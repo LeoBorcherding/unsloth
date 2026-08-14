@@ -2,10 +2,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use cersei_types::{
-    ImageSource, PromptCommandSubagentCompletion, SubagentRunPresentation, SubagentRunStatus,
-    ThinkingKind,
-};
+use cersei_types::{ImageSource, SubagentRunPresentation, SubagentRunStatus, ThinkingKind};
 
 use cersei_agent::HistoryCheckpointPhase;
 use cersei_agent::events::StreamEvent;
@@ -28,10 +25,7 @@ use super::{
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     prepare_transcript_viewport, replace_inline_subagent_placeholders,
     tool::{ToolOutputMode, tool_is_groupable_subagent},
-    turn::{
-        LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
-        turn_lines_with_mode,
-    },
+    turn::{LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines},
 };
 
 fn all_viewport_lines(
@@ -190,30 +184,6 @@ fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
     tool
 }
 
-fn subagent_wait_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
-    let mut run = SubagentRunPresentation::new(id, "explore", description, status);
-    run.turns = 3;
-    run.timeout_ms = 30_000;
-    run.remaining_ms = 12_000;
-    run.phase = "validate".to_string();
-    run.tokens = 12_400;
-    run.elapsed_ms = 4_100;
-    let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
-        .with_preview(cersei_tools::ToolPreviewPolicy::Compact)
-        .with_subagent(run);
-    let input = serde_json::json!({"agent_id": id, "wait": true});
-    let mut tool = ToolCall::running(id, "get_subagent_result", &input, presentation);
-    if status.is_terminal() {
-        tool.status = if status == SubagentRunStatus::Failed {
-            crate::state::ToolStatus::Error
-        } else {
-            crate::state::ToolStatus::Done
-        };
-        tool.output_full = Some(format!("retained result for {id}"));
-    }
-    with_transcript_group_id(tool, "parallel-wait")
-}
-
 fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
     let mut run = SubagentRunPresentation::new(id, "explore", description, status);
     run.remaining_ms = 12_000;
@@ -257,16 +227,16 @@ fn adjacent_inline_agents_render_as_one_mixed_state_group() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Waiting for 2 agents");
+    assert_eq!(rendered[0], "◆︎ Agents");
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("├─ ✓ Explore  Map runtime"))
+            .any(|line| line.contains("├─ ✓ Explore · Map runtime") && line.contains("completed"))
     );
     assert!(
         rendered
             .iter()
-            .any(|line| line.contains("└─ ∗ Explore  Inspect TUI"))
+            .any(|line| line.contains("└─ ∗ Explore · Inspect TUI") && line.contains("running"))
     );
     assert_eq!(
         rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
@@ -341,10 +311,12 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
             .count(),
         2
     );
-    assert!(
-        !rendered
+    assert_eq!(
+        rendered
             .iter()
-            .any(|line| line.contains("Waiting for 2 agents"))
+            .filter(|line| line.as_str() == "◆︎ Agents")
+            .count(),
+        2
     );
 
     let persisted_then_live = Turn {
@@ -372,15 +344,17 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
             .count(),
         2
     );
-    assert!(
-        !rendered
+    assert_eq!(
+        rendered
             .iter()
-            .any(|line| line.contains("Waiting for 2 agents"))
+            .filter(|line| line.as_str() == "◆︎ Agents")
+            .count(),
+        2
     );
 }
 
 #[test]
-fn single_inline_agent_remains_standalone() {
+fn single_inline_agent_uses_the_agents_task_block() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(inline_agent_tool(
@@ -394,132 +368,137 @@ fn single_inline_agent_remains_standalone() {
         .map(line_text)
         .collect::<Vec<_>>();
 
+    assert_eq!(rendered[0], "◆︎ Agents");
+    assert!(rendered.iter().any(|line| line.contains("Inspect TUI")));
     assert_eq!(
         rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
         1
     );
-    assert!(rendered[0].contains("Explore: Inspect TUI"));
-    assert!(!rendered.iter().any(|line| line.contains("Waiting for")));
 }
 
 #[test]
-fn adjacent_subagent_waits_render_as_one_named_group() {
+fn continued_agent_stays_in_the_same_task_block() {
+    let mut tool = inline_agent_tool(
+        "agent-private",
+        "Verify restore path",
+        SubagentRunStatus::Running,
+    );
+    tool.presentation
+        .subagent
+        .as_mut()
+        .expect("subagent presentation")
+        .continued = true;
     let turn = Turn {
         role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(subagent_wait_tool(
-                "agent-private-a",
-                "Map runtime",
-                SubagentRunStatus::Running,
-            )),
-            TurnPart::Tool(subagent_wait_tool(
-                "agent-private-b",
-                "Inspect TUI",
-                SubagentRunStatus::Completed,
-            )),
-        ],
+        parts: vec![TurnPart::Tool(tool)],
     };
 
-    let preview = turn_lines(&turn, 100)
+    let rendered = turn_lines(&turn, 100)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(preview[0], "◆︎ Waiting for 2 agents");
-    assert_eq!(
-        preview
-            .iter()
-            .filter(|line| line.contains("Explore"))
-            .count(),
-        2
-    );
-    assert!(!preview.join("\n").contains("agent-private"));
-    assert!(!preview.join("\n").contains("retained result"));
+    assert_eq!(rendered[0], "◆︎ Agents");
+    assert!(rendered.iter().any(|line| line.contains("continued")));
+    assert!(!rendered.join("\n").contains("attempt"));
+    assert!(!rendered.join("\n").contains("agent-private"));
+}
 
-    let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
+#[test]
+fn agent_control_outcomes_render_on_the_existing_task_row() {
+    let mut app = App::new();
+    let mut run = SubagentRunPresentation::new(
+        "agent-private",
+        "explore",
+        "Inspect auth",
+        SubagentRunStatus::Running,
+    );
+    run.background = true;
+    let launch_presentation =
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone());
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "launch-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "brief": {"objective": "Inspect auth"},
+            "description": "Inspect auth",
+            "run_in_background": true
+        }),
+        launch_presentation.clone(),
+    ));
+    app.state.finish_tool(&finished_tool_for_test(
+        "launch-call",
+        "agent",
+        "Subagent started in background.",
+        false,
+        ToolOutputProfile::default(),
+        launch_presentation,
+        None,
+    ));
+    assert!(app.state.commit_assistant());
+
+    let control_presentation =
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone());
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "steer-call",
+        "send_subagent_message",
+        &serde_json::json!({
+            "agent_id": "agent-private",
+            "message": "Check the restore path"
+        }),
+        control_presentation.clone(),
+    ));
+    app.state.finish_tool(&finished_tool_for_test(
+        "steer-call",
+        "send_subagent_message",
+        "Guidance queued for subagent agent-private.",
+        false,
+        ToolOutputProfile::default(),
+        control_presentation.clone(),
+        None,
+    ));
+
+    let rendered = all_viewport_lines(&app, 100, &mut TranscriptRenderCache::default())
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(rendered.iter().any(|line| line.contains("steered")));
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
+        1
+    );
+
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "error-call",
+        "send_subagent_message",
+        &serde_json::json!({
+            "agent_id": "agent-private",
+            "message": "Check again"
+        }),
+        control_presentation.clone(),
+    ));
+    app.state.finish_tool(&finished_tool_for_test(
+        "error-call",
+        "send_subagent_message",
+        "The subagent is no longer running.",
+        true,
+        ToolOutputProfile::default(),
+        control_presentation,
+        None,
+    ));
+
+    let rendered = all_viewport_lines(&app, 100, &mut TranscriptRenderCache::default())
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     assert!(
-        full.join("\n")
-            .contains("retained result for agent-private-b")
-    );
-}
-
-#[test]
-fn subagent_notice_previews_three_lines_and_expands_to_full_persisted_preview() {
-    let completion = PromptCommandSubagentCompletion::new(
-        "agent-private",
-        "explore",
-        "Map runtime",
-        SubagentRunStatus::Completed,
-        "first result line\nsecond result line\nthird result line\nfourth result line",
-    );
-    let turn = Turn {
-        role: TurnRole::System,
-        parts: vec![TurnPart::SubagentCompletion(completion)],
-    };
-
-    let preview = turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        preview,
-        [
-            "◆︎ Explore completed · attempt 1: Map runtime",
-            "  └ first result line",
-            "    second result line",
-            "    third result line",
-        ]
+        rendered
+            .iter()
+            .any(|line| line.contains("no longer running"))
     );
     assert_eq!(
-        span_fg(
-            &turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)[1],
-            "  └ "
-        ),
-        Some(theme::accent_color())
-    );
-    assert_eq!(
-        span_fg(
-            &turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)[1],
-            "first result line"
-        ),
-        theme::muted_style().fg
-    );
-
-    let full = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert!(full.iter().any(|line| line.contains("fourth result line")));
-    assert!(!full.join("\n").contains("chatgpt/gpt-5.5"));
-}
-
-#[test]
-fn failed_subagent_notice_also_shows_its_result_preview() {
-    let completion = PromptCommandSubagentCompletion::new(
-        "agent-private",
-        "explore",
-        "Map runtime",
-        SubagentRunStatus::Failed,
-        "Provider request failed",
-    );
-    let turn = Turn {
-        role: TurnRole::System,
-        parts: vec![TurnPart::SubagentCompletion(completion)],
-    };
-
-    let preview = turn_lines_with_mode(&turn, 100, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        preview,
-        [
-            "◆︎ Explore failed · attempt 1: Map runtime",
-            "  └ Provider request failed"
-        ]
+        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
+        1
     );
 }
 

@@ -48,7 +48,6 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
                 lines.extend(TranscriptCell::Shell { transcript }.display_lines(width));
             }
             TurnPart::Thinking(_)
-            | TurnPart::SubagentCompletion(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
@@ -68,15 +67,6 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
         match part {
             TurnPart::Text(content) => {
                 lines.extend(TranscriptCell::System { content }.display_lines(width));
-            }
-            TurnPart::SubagentCompletion(completion) => {
-                lines.extend(
-                    TranscriptCell::SubagentCompletion {
-                        completion,
-                        output_mode,
-                    }
-                    .display_lines(width),
-                );
             }
             TurnPart::Checkpoint(notice) => {
                 lines.extend(compaction_lines(notice, width, output_mode));
@@ -204,10 +194,7 @@ fn render_part_segments(
             TurnPart::WorkDuration(duration) => {
                 vec![shared_lines(work_duration_lines(*duration, width))]
             }
-            TurnPart::SubagentCompletion(_)
-            | TurnPart::Shell(_)
-            | TurnPart::Checkpoint(_)
-            | TurnPart::BranchSummary(_) => Vec::new(),
+            TurnPart::Shell(_) | TurnPart::Checkpoint(_) | TurnPart::BranchSummary(_) => Vec::new(),
         };
         let rendered_active_thinking =
             render_active_thinking && part_segments_have_lines(&part_segments);
@@ -285,7 +272,7 @@ fn subagent_group_at(
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
     let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_subagent, false);
-    (tools.len() >= 2).then_some((tools, index))
+    (!tools.is_empty()).then_some((tools, index))
 }
 
 fn contiguous_tool_group(

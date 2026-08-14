@@ -181,7 +181,6 @@ mod tests {
         match part {
             TurnPart::Tool(tool) => tool,
             TurnPart::Text(_)
-            | TurnPart::SubagentCompletion(_)
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)

@@ -456,7 +456,7 @@ pub(super) fn completed_subagent_snapshot(
         agent: "explore".to_string(),
         description: description.to_string(),
 
-        attempt: 1,
+        continued: false,
         status: crate::subagents::runs::SubagentStatus::Completed,
         background: true,
         parent_tool_call_id: None,

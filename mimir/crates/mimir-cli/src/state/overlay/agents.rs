@@ -327,16 +327,9 @@ impl AgentsOverlay {
         let changed = SubagentSetting::from_index(self.selected);
         match changed {
             SubagentSetting::Widget => {
-                self.settings.widget_mode = match (self.settings.widget_mode, increase) {
-                    (AgentWidgetMode::Background, true) | (AgentWidgetMode::Off, false) => {
-                        AgentWidgetMode::All
-                    }
-                    (AgentWidgetMode::All, true) | (AgentWidgetMode::Background, false) => {
-                        AgentWidgetMode::Off
-                    }
-                    (AgentWidgetMode::Off, true) | (AgentWidgetMode::All, false) => {
-                        AgentWidgetMode::Background
-                    }
+                self.settings.widget_mode = match self.settings.widget_mode {
+                    AgentWidgetMode::Background => AgentWidgetMode::Off,
+                    AgentWidgetMode::Off => AgentWidgetMode::Background,
                 };
             }
             SubagentSetting::MaxConcurrent => {

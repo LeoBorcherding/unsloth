@@ -33,7 +33,6 @@ pub struct Turn {
 )]
 pub enum TurnPart {
     Text(String),
-    SubagentCompletion(cersei_types::PromptCommandSubagentCompletion),
     Thinking(ThinkingPart),
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
@@ -213,6 +212,12 @@ pub(crate) enum SubagentAnimationOwner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SubagentTaskNotice {
+    Steered,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -221,6 +226,9 @@ pub struct ToolCall {
     pub output_full: Option<String>,
 
     subagent_animation_owner: SubagentAnimationOwner,
+
+    pub(crate) subagent_task_notice: Option<SubagentTaskNotice>,
+    pub(crate) subagent_control_folded: bool,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
 
@@ -298,13 +306,16 @@ pub enum SubagentToolInput {
     Launch {
         agent: Option<String>,
         description: Option<String>,
+        handle: Option<String>,
         background: bool,
     },
     Result {
         agent_id: Option<String>,
         wait: bool,
     },
-    Message,
+    Message {
+        agent_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,9 +370,6 @@ impl Turn {
         for part in &self.parts {
             match part {
                 TurnPart::Text(text) => content.push_str(text),
-                TurnPart::SubagentCompletion(completion) => {
-                    content.push_str(&crate::subagents::notice::completion_text(completion));
-                }
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
@@ -434,6 +442,8 @@ impl ToolCall {
             status: ToolStatus::Preparing,
             output_full: None,
             subagent_animation_owner: SubagentAnimationOwner::None,
+            subagent_task_notice: None,
+            subagent_control_folded: false,
 
             shell_execution: None,
 
@@ -474,6 +484,8 @@ impl ToolCall {
             status: ToolStatus::Running,
             output_full: None,
             subagent_animation_owner: SubagentAnimationOwner::None,
+            subagent_task_notice: None,
+            subagent_control_folded: false,
 
             shell_execution: None,
 
@@ -498,6 +510,8 @@ impl ToolCall {
         self.input = update.input;
         self.status = ToolStatus::Running;
         self.subagent_animation_owner = SubagentAnimationOwner::None;
+        self.subagent_task_notice = None;
+        self.subagent_control_folded = false;
 
         self.shell_execution = None;
         self.presentation = update.presentation;
@@ -899,12 +913,10 @@ fn turns_from_transcript_items(
                     &messages,
                     artifact_root,
                 ));
-
                 messages.clear();
-                turns.extend(completions.iter().map(|completion| Turn {
-                    role: TurnRole::System,
-                    parts: vec![TurnPart::SubagentCompletion(completion.clone())],
-                }));
+                for completion in completions {
+                    update_restored_subagent(&mut turns, completion);
+                }
             }
             TranscriptItem::PlanReady(preview) => {
                 turns.extend(turns_from_messages_with_artifact_root(
@@ -966,8 +978,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
     match parts.last_mut() {
         Some(TurnPart::Text(existing)) => existing.push_str(text),
         Some(
-            TurnPart::SubagentCompletion(_)
-            | TurnPart::Thinking(_)
+            TurnPart::Thinking(_)
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
@@ -1027,20 +1038,80 @@ pub(crate) fn find_tool_by_id_mut<'a>(
 ) -> Option<&'a mut ToolCall> {
     find_tool_matching_mut(parts, |tool| tool.id == id)
 }
-
-pub(crate) fn find_subagent_result_mut<'a>(
+pub(crate) fn find_subagent_launch_mut<'a>(
     parts: &'a mut [TurnPart],
     agent_id: &str,
 ) -> Option<&'a mut ToolCall> {
     find_tool_matching_mut(parts, |tool| {
-        matches!(
-            tool.input.subagent.as_ref(),
-            Some(SubagentToolInput::Result {
-                agent_id: Some(id),
-                ..
-            }) if id == agent_id
-        ) && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
+        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+            && tool
+                .presentation
+                .subagent
+                .as_ref()
+                .is_some_and(|run| run.agent_id == agent_id)
     })
+}
+
+pub(crate) fn find_subagent_task_mut<'a>(
+    parts: &'a mut [TurnPart],
+    agent_id: &str,
+) -> Option<&'a mut ToolCall> {
+    find_tool_matching_first_mut(parts, |tool| {
+        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+            && matches!(
+                tool.input.subagent,
+                Some(SubagentToolInput::Launch { handle: None, .. })
+            )
+            && tool
+                .presentation
+                .subagent
+                .as_ref()
+                .is_some_and(|run| run.agent_id == agent_id)
+    })
+}
+
+fn update_restored_subagent(
+    turns: &mut [Turn],
+    completion: &cersei_types::PromptCommandSubagentCompletion,
+) {
+    for turn in turns.iter_mut().rev() {
+        let has_task = turn.parts.iter().any(|part| {
+            matches!(
+                part,
+                TurnPart::Tool(tool)
+                    if tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+                        && matches!(
+                            tool.input.subagent,
+                            Some(SubagentToolInput::Launch { handle: None, .. })
+                        )
+                        && tool.presentation.subagent.as_ref().is_some_and(|run| {
+                            run.agent_id == completion.agent_id()
+                        })
+            )
+        });
+        let tool = if has_task {
+            find_subagent_task_mut(&mut turn.parts, completion.agent_id())
+        } else {
+            find_tool_matching_first_mut(&mut turn.parts, |tool| {
+                tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+                    && matches!(
+                        tool.input.subagent.as_ref(),
+                        Some(SubagentToolInput::Launch {
+                            agent: Some(agent),
+                            handle: None,
+                            ..
+                        }) if agent == completion.agent()
+                    )
+            })
+        };
+        let Some(tool) = tool else {
+            continue;
+        };
+        tool.presentation.subagent = Some(completion.run.clone());
+        tool.output_full = Some(completion.result_preview.clone());
+        tool.subagent_animation_owner = SubagentAnimationOwner::None;
+        return;
+    }
 }
 
 fn find_tool_matching_mut(
@@ -1063,7 +1134,6 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
     parts.iter().position(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
-        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -1080,7 +1150,6 @@ fn find_tool_index_rev(
     parts.iter().rposition(|part| match part {
         TurnPart::Tool(tool) => matches_tool(tool),
         TurnPart::Text(_)
-        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -1095,7 +1164,6 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
         Some(TurnPart::Tool(tool)) => Some(tool),
         Some(
             TurnPart::Text(_)
-            | TurnPart::SubagentCompletion(_)
             | TurnPart::Thinking(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)

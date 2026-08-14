@@ -114,7 +114,9 @@ fn mcp_arguments_preview(arguments: Option<&Value>) -> String {
 fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
     let object = arguments.as_object()?;
     if object.contains_key("message") {
-        return Some(SubagentToolInput::Message);
+        return Some(SubagentToolInput::Message {
+            agent_id: string_argument(arguments, "agent_id"),
+        });
     }
     if object.contains_key("agent_id") || object.contains_key("wait") {
         return Some(SubagentToolInput::Result {
@@ -135,6 +137,7 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
             agent: string_argument(arguments, "agent"),
             description: string_argument(arguments, "description")
                 .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
+            handle: string_argument(arguments, "handle"),
             background: arguments
                 .get("run_in_background")
                 .and_then(Value::as_bool)

@@ -18,7 +18,6 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
-        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -34,7 +33,6 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
     match part {
         TurnPart::Shell(shell) => shell,
         TurnPart::Text(_)
-        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::Tool(_)
         | TurnPart::PlanReady(_)
@@ -804,7 +802,7 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
 }
 
 #[test]
-fn typed_completion_keeps_the_earlier_background_launch_static() {
+fn typed_completion_updates_the_existing_background_launch() {
     let mut launch = cersei_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
@@ -812,14 +810,10 @@ fn typed_completion_keeps_the_earlier_background_launch_static() {
         cersei_types::SubagentRunStatus::Running,
     );
     launch.background = true;
-    let expected_launch = launch.clone();
     let mut launch_details = serde_json::Value::Null;
     ToolPresentation::new(ToolDisplayKind::Agent)
         .with_subagent(launch)
         .write_to_details(&mut launch_details);
-    let launch_presentation =
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(expected_launch.clone());
-    launch_presentation.write_to_details(&mut launch_details);
     ToolOutputProfile::Generic.write_to_details(&mut launch_details);
     persisted_projection(
         "Subagent started in background.",
@@ -874,44 +868,132 @@ fn typed_completion_keeps_the_earlier_background_launch_static() {
         ],
     );
 
-    assert_eq!(turns.len(), 2, "completion notice should remain separate");
+    assert_eq!(turns.len(), 1, "completion should fold into the launch row");
     let launch_tool = tool_part(&turns[0].parts[0]);
     assert_eq!(launch_tool.status, ToolStatus::Done);
-    assert_eq!(
-        launch_tool.presentation.subagent.as_ref(),
-        Some(&expected_launch)
-    );
-    assert_eq!(turns[1].role, TurnRole::System);
-    assert!(matches!(
-        turns[1].parts.as_slice(),
-        [TurnPart::SubagentCompletion(_)]
-    ));
+    assert_eq!(launch_tool.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(launch_tool.output_full(), Some("Found the call graph"));
 }
 
 #[test]
-fn typed_subagent_completion_renders_as_a_human_notice() {
-    let completion = cersei_types::PromptCommandSubagentCompletion::new(
-        "agent-private-id",
+fn restored_continuation_completion_updates_the_original_visible_launch() {
+    fn details(run: cersei_types::SubagentRunPresentation) -> serde_json::Value {
+        let mut details = serde_json::Value::Null;
+        ToolPresentation::new(ToolDisplayKind::Agent)
+            .with_subagent(run)
+            .write_to_details(&mut details);
+        ToolOutputProfile::Generic.write_to_details(&mut details);
+        persisted_projection("running", "running", None).write_to_details(&mut details);
+        details["duration_ms"] = serde_json::json!(0);
+        details
+    }
+
+    let mut initial = cersei_types::SubagentRunPresentation::new(
+        "agent-42",
         "explore",
         "Trace auth callers",
         cersei_types::SubagentRunStatus::Completed,
-        "Found the call graph",
-    )
-    .with_changed_files(["src/auth.rs".to_string()], 0);
+    );
+    initial.background = true;
+    let mut continued = cersei_types::SubagentRunPresentation::new(
+        "agent-42",
+        "explore",
+        "Verify restore path",
+        cersei_types::SubagentRunStatus::Running,
+    );
+    continued.background = true;
+    continued.continued = true;
+    let mut completed = continued.clone();
+    completed.status = cersei_types::SubagentRunStatus::Completed;
+    let completion = cersei_types::PromptCommandSubagentCompletion::from_run(
+        completed.clone(),
+        "Restore path verified",
+    );
 
     let turns = turns_from_display_items(
         "session-a",
-        &[SessionDisplayItem::SubagentCompletions(vec![completion])],
+        &[
+            SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "launch-call".to_string(),
+                name: "agent".to_string(),
+                arguments: serde_json::json!({
+                    "agent": "explore",
+                    "brief": {"objective": "Trace auth"},
+                    "description": "Trace auth callers",
+                    "run_in_background": true
+                }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+            }])),
+            SessionDisplayItem::Message(Message::tool_result_with_details(
+                "launch-call",
+                "agent",
+                ToolResultContent::Text("completed".to_string()),
+                false,
+                details(initial.clone()),
+            )),
+            SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "continue-call".to_string(),
+                name: "agent".to_string(),
+                arguments: serde_json::json!({
+                    "handle": "agent-42",
+                    "brief": {"objective": "Verify restore"},
+                    "description": "Verify restore path",
+                    "run_in_background": true
+                }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: cersei_types::ProviderMetadata::default(),
+            }])),
+            SessionDisplayItem::Message(Message::tool_result_with_details(
+                "continue-call",
+                "agent",
+                ToolResultContent::Text("running".to_string()),
+                false,
+                details(continued.clone()),
+            )),
+            SessionDisplayItem::SubagentCompletions(vec![completion]),
+        ],
     );
 
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].role, TurnRole::System);
+    let fresh = turns
+        .iter()
+        .flat_map(|turn| turn.parts.iter())
+        .filter_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .find(|tool| {
+            matches!(
+                tool.input.subagent,
+                Some(SubagentToolInput::Launch { handle: None, .. })
+            )
+        })
+        .expect("fresh launch should be restored");
+    let continuation = turns
+        .iter()
+        .flat_map(|turn| turn.parts.iter())
+        .filter_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .find(|tool| {
+            matches!(
+                tool.input.subagent,
+                Some(SubagentToolInput::Launch {
+                    handle: Some(_),
+                    ..
+                })
+            )
+        })
+        .expect("continuation call should be restored");
+
+    assert_eq!(fresh.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(fresh.output_full(), Some("Restore path verified"));
     assert_eq!(
-        turns[0].text_content(),
-        "● Explore completed · attempt 1: Trace auth callers\n  └ Found the call graph"
+        continuation.presentation.subagent.as_ref(),
+        None,
+        "hidden continuation must not retain a second task row"
     );
-    assert!(!turns[0].text_content().contains("agent-private-id"));
-    assert!(!turns[0].text_content().contains("<subagent_completion>"));
 }
 
 #[test]

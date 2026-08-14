@@ -9,9 +9,10 @@ pub(super) fn agent_heading(tool: &ToolCall) -> ToolHeading {
             agent,
             description,
             background,
+            ..
         }) => launch_heading(tool, agent.as_deref(), description.as_deref(), *background),
         Some(SubagentToolInput::Result { wait, .. }) => result_heading(tool, *wait),
-        Some(SubagentToolInput::Message) => message_heading(tool),
+        Some(SubagentToolInput::Message { .. }) => message_heading(tool),
         None => ToolHeading::plain(lifecycle_title(tool, "Agent")),
     }
 }

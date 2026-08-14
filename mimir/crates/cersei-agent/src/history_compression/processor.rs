@@ -1017,8 +1017,8 @@ struct SubagentFact {
     agent: String,
     description: String,
     status: SubagentRunStatus,
-    #[serde(default = "default_attempt", skip_serializing_if = "is_first_attempt")]
-    attempt: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    continued: bool,
     result_preview: String,
     result_truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1037,7 +1037,7 @@ impl SubagentFact {
             description: bounded(&run.description, FIELD_CHARS),
             status: run.status,
 
-            attempt: run.attempt,
+            continued: run.continued,
             result_preview: String::new(),
             result_truncated: false,
             changed_files: Vec::new(),
@@ -1053,7 +1053,7 @@ impl SubagentFact {
             agent: bounded(completion.agent(), FIELD_CHARS),
             description: bounded(completion.description(), FIELD_CHARS),
             status: completion.status(),
-            attempt: completion.run.attempt,
+            continued: completion.run.continued,
             result_preview: bounded(
                 &sanitize_factual_text(completion.result_preview()),
                 FIELD_CHARS,
@@ -1124,12 +1124,8 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-const fn default_attempt() -> u32 {
-    1
-}
-
-const fn is_first_attempt(value: &u32) -> bool {
-    *value == 1
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl CheckpointFacts {
@@ -2319,7 +2315,7 @@ mod tests {
             SubagentRunStatus::Completed,
         );
 
-        terminal.attempt = 2;
+        terminal.continued = true;
         terminal.background = true;
         let report: SubagentReport = serde_json::from_value(serde_json::json!({
             "role": "explore",
@@ -2388,7 +2384,7 @@ mod tests {
         assert_eq!(facts.subagents[1].changed_files, ["src/auth.rs"]);
         assert_eq!(facts.subagents[1].omitted_changed_files, 2);
 
-        assert_eq!(facts.subagents[1].attempt, 2);
+        assert!(facts.subagents[1].continued);
         assert_eq!(facts.subagents[1].report.as_ref(), Some(&report));
 
         let rendered = facts.render(SessionCompactionTrigger::Automatic);

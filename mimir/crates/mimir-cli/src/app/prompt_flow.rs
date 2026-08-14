@@ -9,6 +9,14 @@ use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence, ThinkingEffort};
 
 use super::{AgentTurnInterruption, App};
 
+fn integration_status(completion_count: usize) -> &'static str {
+    if completion_count == 1 {
+        "Integrating agent result…"
+    } else {
+        "Integrating agent results…"
+    }
+}
+
 impl App {
     pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
         if self.pending_compression.is_some() {
@@ -355,10 +363,14 @@ impl App {
             if completions.is_empty() {
                 continue;
             }
+            let status = integration_status(completions.len());
             self.start_agent_input_with_user_echo(
                 cersei_agent::RunInput::subagent_completion_follow_up(completions),
                 false,
             );
+            if self.session.is_streaming() {
+                self.state.set_status(status);
+            }
             return;
         }
     }
@@ -424,8 +436,7 @@ impl App {
         ) else {
             return;
         };
-        let persisted_completion = completion.clone();
-        self.state.push_subagent_completion(persisted_completion);
+        self.state.push_subagent_completion(completion);
         self.pending_subagent_completions.push(run_id.to_string());
         self.events.send(AppEvent::StartSubagentFollowUp);
     }
@@ -899,7 +910,7 @@ fn thinking_effort_command_message(requested: ThinkingEffort, effective: Thinkin
 
 #[cfg(test)]
 mod tests {
-    use super::{format_mcp_statuses, init_prompt_text};
+    use super::{format_mcp_statuses, init_prompt_text, integration_status};
 
     #[test]
     fn init_prompt_adds_trimmed_focus_to_project_guidelines() {
@@ -907,6 +918,12 @@ mod tests {
 
         assert!(prompt.starts_with("## [INIT] Project Guidelines"));
         assert!(prompt.ends_with("## User Focus\napi docs"));
+    }
+
+    #[test]
+    fn integration_status_distinguishes_one_and_many_results() {
+        assert_eq!(integration_status(1), "Integrating agent result…");
+        assert_eq!(integration_status(2), "Integrating agent results…");
     }
 
     #[test]

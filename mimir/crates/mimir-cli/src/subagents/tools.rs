@@ -1,7 +1,5 @@
 //! Model-facing tools for launching and controlling Mimir subagents.
 
-use std::fmt::Write as _;
-
 use cersei_tools::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
     ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
@@ -94,7 +92,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its stated assignment; do not perform the same work concurrently. Completion arrives automatically, so do not poll or sleep. If the next step depends on the child, use one `get_subagent_result` call with `wait=true`; otherwise continue independent work. When no independent work remains, end the current turn instead of emitting waiting updates or calling unrelated tools solely to stay active. After completion, integrate and verify the result."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically, so do not poll, sleep, or immediately call `get_subagent_result`. If the result was required before continuing, launch foreground instead. Continue independent work or end the turn; integrate and verify the result when completion is delivered."
         )
     }
 }
@@ -250,7 +248,7 @@ impl Tool for AgentTool {
                 r#"{"agent":"general-purpose","brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
                 r#"{"handle":"agent-3f8b2c","brief":{"objective":"Re-check the restore path after the parent fix","known_findings":["The prior review finding was addressed"]},"description":"Recheck restore fix","run_in_background":false}"#,
             ],
-            "Use exactly one of agent or handle. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Keep a background handle and integrate its attributed attempt before dependent work. In Plan Mode, choose a Plan-eligible definition.",
+            "Use exactly one of agent or handle. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Do not launch in background and then immediately wait; use a foreground launch when the result is required next. In Plan Mode, choose a Plan-eligible definition.",
         )
     }
 
@@ -570,7 +568,6 @@ fn outcome_result(
             let report = outcome.report;
             let usage = outcome.usage;
             let result = render_latest_result(outcome.result.unwrap_or_default(), report.as_ref());
-            let result = with_attempt_history(result, &outcome.attempt_history);
             let result = resolution_note.map_or(result.clone(), |note| {
                 if result.is_empty() {
                     note.to_string()
@@ -603,7 +600,6 @@ fn outcome_result(
             let error = outcome
                 .error
                 .unwrap_or_else(|| "No additional error detail was returned.".to_string());
-            let error = with_attempt_history(error, &outcome.attempt_history);
             let result = ToolResult::error(error).with_presentation(presentation);
             if include_usage {
                 result.with_metadata(serde_json::json!({
@@ -626,28 +622,6 @@ fn render_latest_result(result: String, report: Option<&cersei_types::SubagentRe
     } else {
         format!("{result}\n\n{rendered}")
     }
-}
-
-fn with_attempt_history(result: String, history: &[super::runs::SubagentAttemptSummary]) -> String {
-    if history.is_empty() {
-        return result;
-    }
-    let mut rendered = String::from("Attempt history:\n");
-    for attempt in history {
-        let _ = writeln!(
-            rendered,
-            "- Attempt {} [{}] {}: {}",
-            attempt.attempt,
-            attempt.status.label(),
-            attempt.description,
-            attempt.summary
-        );
-    }
-    if !result.is_empty() {
-        rendered.push_str("\nLatest attempt:\n");
-        rendered.push_str(&result);
-    }
-    rendered
 }
 
 fn contract_error(message: impl Into<String>) -> ToolResult {
@@ -883,15 +857,14 @@ mod tests {
     fn background_launch_receipt_states_only_active_run_lifecycle() {
         let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
 
-        assert!(receipt.contains("owns its stated assignment"));
-        assert!(receipt.contains("do not perform the same work concurrently"));
+        assert!(receipt.contains("owns its assignment"));
+        assert!(receipt.contains("do not duplicate that work"));
         assert!(receipt.contains("Completion arrives automatically"));
-        assert!(receipt.contains("do not poll or sleep"));
-        assert!(receipt.contains("one `get_subagent_result` call"));
-        assert!(receipt.contains("After completion, integrate and verify the result"));
+        assert!(receipt.contains("do not poll, sleep, or immediately call"));
+        assert!(receipt.contains("launch foreground instead"));
+        assert!(receipt.contains("integrate and verify the result"));
 
-        assert!(receipt.contains("end the current turn"));
-        assert!(receipt.contains("instead of emitting waiting updates"));
+        assert!(receipt.contains("Continue independent work or end the turn"));
         assert!(!receipt.contains("background mode was the wrong choice"));
         assert!(!receipt.contains("clear leverage"));
     }
@@ -972,17 +945,11 @@ mod tests {
             None,
             true,
         );
-        let mut failed_outcome = test_outcome(
+        let failed_outcome = test_outcome(
             SubagentStatus::Failed,
             None,
             Some("Provider protocol failed"),
         );
-        failed_outcome.attempt_history = vec![super::super::runs::SubagentAttemptSummary {
-            attempt: 1,
-            status: SubagentStatus::Completed,
-            description: "Initial inspection".to_string(),
-            summary: "Located the owning module".to_string(),
-        }];
         let failed = outcome_result(
             Ok(failed_outcome),
             GetSubagentResultTool::result_presentation(),
@@ -992,13 +959,7 @@ mod tests {
 
         assert_eq!(completed.content, "Complete child report\nwith evidence");
         assert!(!completed.is_error);
-        assert!(failed.content.contains("Attempt history:"));
-        assert!(failed.content.contains("Located the owning module"));
-        assert!(
-            failed
-                .content
-                .contains("Latest attempt:\nProvider protocol failed")
-        );
+        assert_eq!(failed.content, "Provider protocol failed");
         assert!(failed.is_error);
     }
 
@@ -1105,7 +1066,7 @@ mod tests {
                 agent: "explore".to_string(),
                 description: "Map runtime contracts".to_string(),
 
-                attempt: 1,
+                continued: false,
                 status,
                 background: true,
                 parent_tool_call_id: None,
@@ -1131,7 +1092,6 @@ mod tests {
             changed_files: Vec::new(),
 
             report: None,
-            attempt_history: Vec::new(),
         }
     }
 }

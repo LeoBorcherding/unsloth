@@ -284,7 +284,7 @@ fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
 }
 
 #[test]
-fn agent_result_wait_input_controls_running_heading_without_showing_id() {
+fn correlated_agent_result_progress_is_folded_into_the_task_card() {
     let presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
         ToolDisplayLabels::new()
             .success("Agent result")
@@ -303,23 +303,12 @@ fn agent_result_wait_input_controls_running_heading_without_showing_id() {
         presentation,
     );
 
-    let waiting = tool_lines(&waiting, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    let checking = tool_lines(&checking, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(waiting, ["◆︎ Waiting for agent"]);
-    assert_eq!(checking, ["◆︎ Checking agent"]);
-    assert!(!waiting[0].contains("agent-2026-opaque"));
-    assert!(!checking[0].contains("agent-2026-opaque"));
+    assert!(tool_lines(&waiting, 80, ToolOutputMode::Preview).is_empty());
+    assert!(tool_lines(&checking, 80, ToolOutputMode::Preview).is_empty());
 }
 
 #[test]
-fn completed_agent_result_keeps_substantive_output_and_human_summary() {
+fn completed_agent_result_is_folded_into_the_task_card() {
     let tool = tool_with_input_presentation(
         "get_subagent_result",
         RuntimeToolPresentation::new(ToolDisplayKind::Agent)
@@ -333,18 +322,7 @@ fn completed_agent_result_keeps_substantive_output_and_human_summary() {
         Some("Mapped the runtime contracts in crates/cersei-agent/src/contract.rs."),
     );
 
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Agent result: Map runtime contracts");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("Mapped the runtime contracts"))
-    );
-    assert!(!rendered[0].contains("agent-2026-opaque"));
+    assert!(tool_lines(&tool, 100, ToolOutputMode::Preview).is_empty());
 }
 
 #[test]
@@ -379,10 +357,7 @@ fn nonterminal_agent_check_is_compact_but_errors_remain_visible() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        running_rendered,
-        ["◆︎ Checking agent result: Map runtime contracts"]
-    );
+    assert!(running_rendered.is_empty());
     assert_eq!(error_rendered[0], "◆︎ Agent result failed");
     assert!(
         error_rendered
@@ -437,8 +412,8 @@ fn agent_guidance_uses_semantic_headings_and_hides_success_acknowledgement() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(running, ["◆︎ Steering agent"]);
-    assert_eq!(done, ["◆︎ Sent agent guidance"]);
+    assert!(running.is_empty());
+    assert!(done.is_empty());
     assert_eq!(error[0], "◆︎ Agent guidance failed");
     assert!(error.iter().any(|line| line.contains("no longer running")));
     assert!(

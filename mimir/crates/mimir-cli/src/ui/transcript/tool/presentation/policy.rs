@@ -208,12 +208,14 @@ mod tests {
         foreground_agent.input.subagent = Some(SubagentToolInput::Launch {
             agent: Some("explore".to_string()),
             description: Some("inspect".to_string()),
+            handle: None,
             background: false,
         });
         let mut background_agent = foreground_agent.clone();
         background_agent.input.subagent = Some(SubagentToolInput::Launch {
             agent: Some("explore".to_string()),
             description: Some("inspect".to_string()),
+            handle: None,
             background: true,
         });
 

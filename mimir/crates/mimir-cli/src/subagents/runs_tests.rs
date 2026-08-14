@@ -38,27 +38,6 @@ const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 
 #[test]
-fn attempt_history_keeps_only_compact_recent_summaries() {
-    let mut history = Vec::new();
-    let attempts = u32::try_from(ATTEMPT_HISTORY_LIMIT).expect("history limit fits u32") + 3;
-    for attempt in 1..=attempts {
-        push_attempt_summary(
-            &mut history,
-            SubagentAttemptSummary {
-                attempt,
-                status: SubagentStatus::Completed,
-                description: format!("attempt {attempt}"),
-                summary: format!("summary {attempt}"),
-            },
-        );
-    }
-
-    assert_eq!(history.len(), ATTEMPT_HISTORY_LIMIT);
-    assert_eq!(history[0].attempt, 4);
-    assert_eq!(history.last().map(|item| item.attempt), Some(11));
-}
-
-#[test]
 fn context_percent_uses_the_complete_request_frame() {
     assert!((context_percent(214_000, 272_000) - 78.67).abs() < f64::EPSILON);
     assert!((context_percent(300_000, 272_000) - 100.0).abs() < f64::EPSILON);
@@ -856,7 +835,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         agent: "general-purpose".to_string(),
         description: "Lifecycle probe".to_string(),
 
-        attempt: 1,
+        continued: false,
         status: SubagentStatus::Running,
         background,
         parent_tool_call_id: None,
@@ -1632,7 +1611,7 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
 
     observed_provider.release(1);
     let first = wait_outcome(&runs, &run_id).await;
-    assert_eq!(first.snapshot.attempt, 1);
+    assert!(!first.snapshot.continued);
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
     assert_eq!(first.usage.input_tokens, 10);
     assert_eq!(first.usage.output_tokens, 5);
@@ -1652,12 +1631,10 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     observed_provider.release(1);
 
     let second = wait_outcome(&runs, &run_id).await;
-    assert_eq!(second.snapshot.attempt, 2);
+    assert!(second.snapshot.continued);
     assert_eq!(second.snapshot.status, SubagentStatus::Completed);
     assert_eq!(second.usage.input_tokens, 10);
     assert_eq!(second.usage.output_tokens, 5);
-    assert_eq!(second.attempt_history.len(), 1);
-    assert_eq!(second.attempt_history[0].attempt, 1);
 
     let requests = observed_provider.requests();
     assert_eq!(requests.len(), 2);
@@ -1746,8 +1723,6 @@ async fn typed_report_history_reaches_the_next_provider_request() {
         .expect("continuation");
     let second = wait_outcome(&runs, &run_id).await;
     assert_eq!(second.snapshot.status, SubagentStatus::Completed);
-    assert_eq!(second.attempt_history.len(), 1);
-    assert_eq!(second.attempt_history[0].summary, "typed report attempt 1");
 
     let requests = observed.requests();
     assert_eq!(requests.len(), 2);
@@ -1783,8 +1758,7 @@ async fn build_failed_handle_can_be_continued_with_the_same_identity() {
         .expect("build-failed handle should remain continuable");
     assert_eq!(continued, run_id);
     let second = wait_outcome(&runs, &run_id).await;
-    assert_eq!(second.snapshot.attempt, 2);
-    assert_eq!(second.attempt_history.len(), 1);
+    assert!(second.snapshot.continued);
     assert_eq!(builds.load(Ordering::SeqCst), 2);
 }
 

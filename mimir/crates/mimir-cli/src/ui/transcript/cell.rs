@@ -38,10 +38,6 @@ pub(super) enum TranscriptCell<'a> {
     System {
         content: &'a str,
     },
-    SubagentCompletion {
-        completion: &'a cersei_types::PromptCommandSubagentCompletion,
-        output_mode: ToolOutputMode,
-    },
     BranchSummary {
         content: &'a str,
     },
@@ -86,10 +82,6 @@ impl TranscriptCell<'_> {
             Self::User { content } => user_message_lines(content, width),
             Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
-            Self::SubagentCompletion {
-                completion,
-                output_mode,
-            } => subagent_completion_lines(completion, width, *output_mode),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
             Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
@@ -392,63 +384,6 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             prefixed_line(prefix, line)
         })
         .collect()
-}
-
-fn subagent_completion_lines(
-    completion: &cersei_types::PromptCommandSubagentCompletion,
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let Some(heading_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled(
-            ASSISTANT_MARKER.trim_end(),
-            theme::system_marker_style(),
-        ))];
-    };
-    let heading = crate::subagents::notice::completion_heading(completion);
-    let mut lines = wrap::adaptive_wrap_line(
-        &Line::from(Span::styled(heading, theme::body_style())),
-        &WrapOptions::new(heading_width),
-    )
-    .into_iter()
-    .enumerate()
-    .map(|(index, line)| {
-        let prefix = if index == 0 {
-            ASSISTANT_MARKER
-        } else {
-            ASSISTANT_CONTINUATION_MARKER
-        };
-        prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
-    })
-    .collect::<Vec<_>>();
-
-    let Some(preview_width) = usable_content_width(width, 4) else {
-        return lines;
-    };
-    if completion.result_preview().trim().is_empty() {
-        return lines;
-    }
-    let preview_limit = if output_mode == ToolOutputMode::Preview {
-        3
-    } else {
-        usize::MAX
-    };
-    let preview_lines = completion
-        .result_preview()
-        .lines()
-        .flat_map(|line| {
-            wrap::adaptive_wrap_line(
-                &Line::from(Span::styled(line.to_string(), theme::muted_style())),
-                &WrapOptions::new(preview_width),
-            )
-        })
-        .take(preview_limit)
-        .collect::<Vec<_>>();
-    lines.extend(preview_lines.into_iter().enumerate().map(|(index, line)| {
-        let prefix = if index == 0 { "  └ " } else { "    " };
-        prefixed_line(Span::styled(prefix, theme::system_marker_style()), line)
-    }));
-    lines
 }
 
 fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<'static>> {

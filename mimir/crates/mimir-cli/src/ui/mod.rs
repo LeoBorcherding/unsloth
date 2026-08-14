@@ -575,7 +575,7 @@ mod tests {
                 agent: "explore".to_string(),
                 description: description.to_string(),
 
-                attempt: 1,
+                continued: false,
                 status: crate::subagents::runs::SubagentStatus::Running,
                 background: true,
                 parent_tool_call_id: None,
@@ -1335,7 +1335,7 @@ mod tests {
             (
                 "eight by four",
                 Rect::new(0, 0, 8, 4),
-                vec!["  ↑0 ↓0 ", "   o-ci ", "        ", " ┌─>  ┐ "],
+                vec!["  ↑0 ↓0 ", "   ew   ", "        ", " ┌─>  ┐ "],
             ),
         ];
         for (case, area, expected_rows) in cases {

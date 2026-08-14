@@ -57,7 +57,7 @@ fn apply_settings_json(settings: &mut MimirSettings, value: &Value, warnings: &m
             settings.subagents.widget_mode = mode;
         } else {
             warnings.push(format!(
-                "Ignoring subagents.widget: expected background, all, or off; got {widget:?}"
+                "Ignoring subagents.widget: expected background or off; got {widget:?}"
             ));
         }
     }

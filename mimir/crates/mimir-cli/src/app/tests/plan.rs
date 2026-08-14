@@ -411,7 +411,6 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         .find_map(|part| match part {
             crate::state::TurnPart::PlanReady(preview) => Some(preview),
             crate::state::TurnPart::Text(_)
-            | crate::state::TurnPart::SubagentCompletion(_)
             | crate::state::TurnPart::Thinking(_)
             | crate::state::TurnPart::Tool(_)
             | crate::state::TurnPart::WorkDuration(_)

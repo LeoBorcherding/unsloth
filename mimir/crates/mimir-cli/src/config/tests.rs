@@ -1740,7 +1740,7 @@ fn subagent_settings_round_trip_in_global_settings() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = ConfigStore::from_agent_dir(tempdir.path());
     let expected = SubagentSettings {
-        widget_mode: AgentWidgetMode::All,
+        widget_mode: AgentWidgetMode::Background,
         max_concurrent: 6,
         default_timeout_seconds: 42,
     };

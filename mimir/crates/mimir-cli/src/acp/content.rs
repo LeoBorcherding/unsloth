@@ -574,7 +574,7 @@ mod tests {
         assert!(matches!(
             &updates[8],
             SessionUpdate::AgentMessageChunk(chunk)
-                if chunk_text(chunk).contains("Explore completed · attempt 1: Trace callers")
+                if chunk_text(chunk).contains("Explore completed: Trace callers")
         ));
     }
 

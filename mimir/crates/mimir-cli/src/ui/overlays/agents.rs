@@ -108,12 +108,12 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                     } else {
                         ""
                     };
+                    let continued = if run.continued { " · continued" } else { "" };
                     owned_row(
                         &format!(
-                            "{}  {} · attempt {} · {}{source} · {progress} · {} tools · {}",
+                            "{}  {}{continued} · {}{source} · {progress} · {} tools · {}",
                             display_agent_name(&run.agent),
                             run.description,
-                            run.attempt,
                             run.status.label(),
                             run.tool_uses,
                             run.id
@@ -390,7 +390,7 @@ mod tests {
             agent: "general-purpose".to_string(),
             description: "Refactor auth module".to_string(),
 
-            attempt: 1,
+            continued: false,
             status: SubagentStatus::Running,
             background: true,
             parent_tool_call_id: Some("call-1".to_string()),

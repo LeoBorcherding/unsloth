@@ -172,7 +172,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
     let mut completion_count = 0usize;
 
     for completion in completions {
-        if !seen.insert((completion.agent_id(), completion.run.attempt)) {
+        if !seen.insert(completion.agent_id()) {
             continue;
         }
 
@@ -184,9 +184,13 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
         push_xml_text(&mut rendered, completion.agent_id());
         rendered.push_str("</agent_id>\n<agent>");
         push_xml_text(&mut rendered, completion.agent());
-        rendered.push_str("</agent>\n<attempt>");
-        let _ = write!(rendered, "{}", completion.run.attempt);
-        rendered.push_str("</attempt>\n<description>");
+        rendered.push_str("</agent>\n<continued>");
+        rendered.push_str(if completion.run.continued {
+            "true"
+        } else {
+            "false"
+        });
+        rendered.push_str("</continued>\n<description>");
         push_xml_text(&mut rendered, completion.description());
         rendered.push_str("</description>\n<status>");
         rendered.push_str(completion.status().as_str());
@@ -224,7 +228,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
             rendered.push_str("` to retrieve the full retained output.");
         } else {
             rendered.push_str(
-                "Interpret this attributed completion and continue the current task. The structured report or complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing.",
+                "Interpret this attributed completion and continue the current task. The structured report or complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing. Integrate available results now; do not wait on still-running siblings because their completions will be delivered separately.",
             );
         }
         rendered.push_str("</usage>\n</subagent_completion>\n");
@@ -953,7 +957,7 @@ mod tests {
                 test_gaps: vec!["Expired session regression".to_string()],
             }),
         });
-        review.run.attempt = 2;
+        review.run.continued = true;
 
         let input = RunInput::subagent_completion_follow_up([explore, review]);
         let message = user_message_for_input(&agent, &input).expect("message");
@@ -961,7 +965,8 @@ mod tests {
 
         assert!(model_text.contains("<agent_id>agent-explore</agent_id>"));
         assert!(model_text.contains("<agent_id>agent-review</agent_id>"));
-        assert!(model_text.contains("<attempt>2</attempt>"));
+        assert!(model_text.contains("<continued>true</continued>"));
+        assert!(!model_text.contains("<attempt>"));
         assert!(model_text.contains("<report role=\"explore\">"));
         assert!(model_text.contains("<report role=\"review\">"));
         assert!(

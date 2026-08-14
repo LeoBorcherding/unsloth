@@ -1278,7 +1278,7 @@ impl App {
                 shown_in_widget,
                 terminal_output,
             );
-            let animation_owner = if !shown_in_widget
+            let animation_owner = if !snapshot.background
                 && snapshot.status == crate::subagents::runs::SubagentStatus::Running
             {
                 crate::state::SubagentAnimationOwner::Inline

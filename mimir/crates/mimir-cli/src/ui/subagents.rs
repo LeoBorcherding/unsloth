@@ -311,7 +311,6 @@ fn widget_scope(mode: AgentWidgetMode) -> Option<crate::subagents::runs::Subagen
 
     match mode {
         AgentWidgetMode::Background => Some(SubagentRunScope::Background),
-        AgentWidgetMode::All => Some(SubagentRunScope::All),
         AgentWidgetMode::Off => None,
     }
 }
@@ -436,23 +435,18 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
         format!(" · ⇊{}", run.compactions)
     };
     let context = run.context_percent.unwrap_or_default();
+    let continued = if run.continued { "continued · " } else { "" };
     let full = format!(
-        "attempt {} · {remaining} · {} tools · {} token ({context}%{compactions})",
-        run.attempt,
+        "{continued}{remaining} · {} tools · {} token ({context}%{compactions})",
         run.tool_uses,
         compact_count(run.tokens)
     );
     let compact = format!(
-        "#{} · {remaining} · {} tools · {} · {context}%{compactions}",
-        run.attempt,
+        "{continued}{remaining} · {} tools · {} · {context}%{compactions}",
         run.tool_uses,
         compact_count(run.tokens)
     );
-    let minimal = format!(
-        "#{} · {remaining} · {}",
-        run.attempt,
-        compact_count(run.tokens)
-    );
+    let minimal = format!("{continued}{remaining} · {}", compact_count(run.tokens));
     [full, compact, minimal]
 }
 
@@ -678,7 +672,7 @@ mod tests {
             agent: "explore".to_string(),
             description: description.to_string(),
 
-            attempt: 1,
+            continued: false,
             status,
             background,
             parent_tool_call_id: Some(format!("tool-{id}")),
@@ -840,7 +834,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · attempt 1 · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
                     "     ⎿  searching…",
                 ],
             ),
@@ -849,7 +843,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · #1 · 15m00s left · 12.4k",
+                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
                     "     ⎿  searching…",
                 ],
             ),
@@ -935,15 +929,15 @@ mod tests {
     }
 
     #[test]
-    fn all_mode_keeps_foreground_and_background_runs_in_launch_order() {
-        let app = app_with_mode(AgentWidgetMode::All);
+    fn background_mode_never_includes_foreground_runs() {
+        let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
             snapshot(
                 "b-background",
                 SubagentStatus::Running,
                 true,
-                "First launched",
+                "Background task",
             ),
         );
         insert(
@@ -952,15 +946,14 @@ mod tests {
                 "a-foreground",
                 SubagentStatus::Running,
                 false,
-                "Second launched",
+                "Foreground inline task",
             ),
         );
 
-        assert_eq!(prepared_height(&app, 24), 5);
-        let rendered = rendered_text(&app, 100, 5);
-        let first = rendered.find("First launched").expect("background row");
-        let second = rendered.find("Second launched").expect("foreground row");
-        assert!(first < second);
+        assert_eq!(prepared_height(&app, 24), 3);
+        let rendered = rendered_text(&app, 100, 3);
+        assert!(rendered.contains("Background task"));
+        assert!(!rendered.contains("Foreground inline task"));
     }
     #[test]
     fn running_and_immediate_failure_render_in_launch_order_before_expiry() {

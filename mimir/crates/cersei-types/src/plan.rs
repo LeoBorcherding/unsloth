@@ -164,7 +164,8 @@ pub struct SubagentRunPresentation {
     pub agent: String,
     pub description: String,
     pub status: SubagentRunStatus,
-    pub attempt: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub continued: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub background: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -201,7 +202,7 @@ impl SubagentRunPresentation {
             agent: agent.into(),
             description: description.into(),
             status,
-            attempt: 1,
+            continued: false,
             background: false,
             turns: 0,
             timeout_ms: 0,
@@ -222,7 +223,7 @@ impl SubagentRunPresentation {
             && self.agent == other.agent
             && self.description == other.description
             && self.status == other.status
-            && self.attempt == other.attempt
+            && self.continued == other.continued
             && self.background == other.background
             && self.turns == other.turns
             && self.timeout_ms == other.timeout_ms

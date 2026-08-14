@@ -37,7 +37,6 @@ const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
 pub(crate) enum AgentWidgetMode {
     #[default]
     Background,
-    All,
     Off,
 }
 
@@ -45,7 +44,6 @@ impl AgentWidgetMode {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Background => "background",
-            Self::All => "all",
             Self::Off => "off",
         }
     }
@@ -53,18 +51,13 @@ impl AgentWidgetMode {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "background" => Some(Self::Background),
-            "all" => Some(Self::All),
             "off" => Some(Self::Off),
             _ => None,
         }
     }
 
     pub(crate) const fn shows(self, background: bool) -> bool {
-        match self {
-            Self::Background => background,
-            Self::All => true,
-            Self::Off => false,
-        }
+        matches!(self, Self::Background) && background
     }
 }
 

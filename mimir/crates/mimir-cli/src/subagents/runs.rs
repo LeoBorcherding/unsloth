@@ -42,8 +42,6 @@ const CHANGED_FILE_LIMIT: usize = 32;
 const COMPLETION_CHANGED_FILE_LIMIT: usize = 8;
 const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
 
-const ATTEMPT_HISTORY_LIMIT: usize = 8;
-
 /// Absolute child budget derived from a trusted ceiling and the parent invocation.
 
 #[derive(Debug, Clone)]
@@ -200,7 +198,7 @@ pub(crate) struct SubagentSnapshot {
     pub id: String,
     pub agent: String,
     pub description: String,
-    pub attempt: u32,
+    pub continued: bool,
     pub status: SubagentStatus,
     pub background: bool,
     pub parent_tool_call_id: Option<String>,
@@ -228,7 +226,7 @@ impl SubagentSnapshot {
             agent: self.agent.clone(),
             description: self.description.clone(),
             status: self.status.into(),
-            attempt: self.attempt,
+            continued: self.continued,
             background: self.background,
             turns: self.turns,
             timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
@@ -244,15 +242,6 @@ impl SubagentSnapshot {
     }
 }
 
-/// Compact identity and result summary for an earlier attempt on the same handle.
-#[derive(Debug, Clone)]
-pub(crate) struct SubagentAttemptSummary {
-    pub attempt: u32,
-    pub status: SubagentStatus,
-    pub description: String,
-    pub summary: String,
-}
-
 /// Terminal output retained for the lifetime of the parent session.
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentOutcome {
@@ -262,7 +251,6 @@ pub(crate) struct SubagentOutcome {
     pub error: Option<String>,
     pub changed_files: Vec<String>,
     pub report: Option<cersei_types::SubagentReport>,
-    pub attempt_history: Vec<SubagentAttemptSummary>,
 }
 
 /// Completion signal delivered to the parent application.
@@ -383,7 +371,6 @@ struct RunRecord {
     attempt_start_usage: cersei_types::Usage,
     carried_usage: cersei_types::Usage,
 
-    attempt_history: Vec<SubagentAttemptSummary>,
     retained: Option<RetainedChild>,
     changes: watch::Sender<()>,
     commands: mpsc::UnboundedSender<RunCommand>,
@@ -400,7 +387,7 @@ struct StoredSnapshot {
     id: String,
     agent: String,
     description: String,
-    attempt: u32,
+    continued: bool,
     status: SubagentStatus,
     background: bool,
     parent_tool_call_id: Option<String>,
@@ -627,7 +614,7 @@ impl SubagentRuns {
                         id: run_id.clone(),
                         agent: launch.agent.clone(),
                         description: launch.attempt.description.clone(),
-                        attempt: 1,
+                        continued: false,
                         status: SubagentStatus::Queued,
                         background: launch.attempt.run_in_background,
                         parent_tool_call_id: launch.attempt.parent_tool_call_id.clone(),
@@ -654,7 +641,6 @@ impl SubagentRuns {
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
 
-                    attempt_history: Vec::new(),
                     retained: Some(RetainedChild {
                         launch: launch.clone(),
                         agent: None,
@@ -739,8 +725,7 @@ impl SubagentRuns {
             if pending_completion {
                 record.carried_usage.merge(&record.snapshot.usage);
             }
-            record.push_attempt_summary();
-            record.snapshot.attempt = record.snapshot.attempt.saturating_add(1);
+            record.snapshot.continued = true;
             record.snapshot.description = launch.attempt.description.clone();
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
@@ -1078,7 +1063,7 @@ impl SubagentRuns {
                     id: snapshot.id,
                     agent: snapshot.agent,
                     description: snapshot.description,
-                    attempt: snapshot.attempt,
+                    continued: snapshot.continued,
                     status: snapshot.status,
                     background: snapshot.background,
                     parent_tool_call_id: snapshot.parent_tool_call_id,
@@ -1110,7 +1095,6 @@ impl SubagentRuns {
                 attempt_start_usage: cersei_types::Usage::default(),
                 carried_usage: cersei_types::Usage::default(),
 
-                attempt_history: Vec::new(),
                 retained: None,
                 changes,
                 commands,
@@ -1849,17 +1833,6 @@ pub(crate) fn completion_context(
     Some(completion)
 }
 
-fn push_attempt_summary(
-    history: &mut Vec<SubagentAttemptSummary>,
-    summary: SubagentAttemptSummary,
-) {
-    history.push(summary);
-    if history.len() > ATTEMPT_HISTORY_LIMIT {
-        let excess = history.len() - ATTEMPT_HISTORY_LIMIT;
-        history.drain(..excess);
-    }
-}
-
 impl RunRecord {
     fn outcome(&self) -> SubagentOutcome {
         SubagentOutcome {
@@ -1869,28 +1842,6 @@ impl RunRecord {
             error: self.error.clone(),
             changed_files: self.changed_files.iter().cloned().collect(),
             report: self.report.clone(),
-            attempt_history: self.attempt_history.clone(),
-        }
-    }
-
-    fn push_attempt_summary(&mut self) {
-        let summary = self.attempt_summary();
-        push_attempt_summary(&mut self.attempt_history, summary);
-    }
-
-    fn attempt_summary(&self) -> SubagentAttemptSummary {
-        SubagentAttemptSummary {
-            attempt: self.snapshot.attempt,
-            status: self.snapshot.status,
-            description: self.snapshot.description.clone(),
-            summary: self
-                .report
-                .as_ref()
-                .map(|report| report.summary.clone())
-                .or_else(|| self.result.clone())
-                .or_else(|| self.error.clone())
-                .map(|text| cersei_types::text::take_chars(&text, 500))
-                .unwrap_or_default(),
         }
     }
 }
@@ -1904,7 +1855,7 @@ impl StoredSnapshot {
         SubagentSnapshot {
             id: self.id.clone(),
             agent: self.agent.clone(),
-            attempt: self.attempt,
+            continued: self.continued,
             description: self.description.clone(),
             status: self.status,
             background: self.background,

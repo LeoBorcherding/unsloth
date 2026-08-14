@@ -26,7 +26,6 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
     match part {
         TurnPart::Tool(tool) => tool,
         TurnPart::Text(_)
-        | TurnPart::SubagentCompletion(_)
         | TurnPart::Thinking(_)
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
@@ -299,7 +298,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 }
 
 #[test]
-fn done_background_agent_launch_remains_a_static_receipt() {
+fn done_background_agent_launch_becomes_the_live_task_card() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent);
     transcript.start_tool(started(
@@ -328,7 +327,7 @@ fn done_background_agent_launch_remains_a_static_receipt() {
         cersei_types::SubagentRunStatus::Running,
     );
     run.background = true;
-    assert!(!update_live_subagent(
+    assert!(update_live_subagent(
         &mut transcript,
         Some("agent-call"),
         "↻3≤30 · 2 tool uses\n⎿ searching…",
@@ -339,7 +338,7 @@ fn done_background_agent_launch_remains_a_static_receipt() {
         Some("missing-call"),
         "ignored",
         &cersei_types::SubagentRunPresentation::new(
-            "agent-1",
+            "agent-2",
             "explore",
             "Find auth files",
             cersei_types::SubagentRunStatus::Running,
@@ -347,16 +346,31 @@ fn done_background_agent_launch_remains_a_static_receipt() {
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("Subagent started in background."));
+    assert_eq!(
+        tool.output_full(),
+        Some("↻3≤30 · 2 tool uses\n⎿ searching…")
+    );
+    assert_eq!(
+        tool.presentation
+            .subagent
+            .as_ref()
+            .map(|run| run.agent_id.as_str()),
+        Some("agent-1")
+    );
 }
 
 #[test]
 fn background_wait_progress_matches_the_preserved_run_id() {
     let mut transcript = TranscriptState::default();
     transcript.start_tool(started(
-        "wait-call",
-        "get_subagent_result",
-        &serde_json::json!({"agent_id": "agent-1", "wait": true}),
+        "agent-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "brief": {"objective": "Find auth files"},
+            "description": "Find auth files",
+            "run_in_background": true
+        }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
     let mut run = cersei_types::SubagentRunPresentation::new(
@@ -370,7 +384,7 @@ fn background_wait_progress_matches_the_preserved_run_id() {
 
     assert!(update_live_subagent(
         &mut transcript,
-        None,
+        Some("agent-call"),
         "searching…",
         &run
     ));
@@ -400,8 +414,13 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     let mut transcript = TranscriptState::default();
     transcript.start_tool(started(
         "wait-call",
-        "get_subagent_result",
-        &serde_json::json!({"agent_id": "agent-1", "wait": true}),
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "brief": {"objective": "Find auth files"},
+            "description": "Find auth files",
+            "run_in_background": true
+        }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
     let mut run = cersei_types::SubagentRunPresentation::new(
@@ -415,7 +434,7 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     run.remaining_ms = 30_000;
     assert!(update_live_subagent(
         &mut transcript,
-        None,
+        Some("wait-call"),
         "3 turns · 2 tools\n⎿ searching…",
         &run,
     ));

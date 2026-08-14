@@ -149,6 +149,20 @@ async fn explicit_follow_up_runs_before_pending_subagent_completions() {
 }
 
 #[tokio::test]
+async fn automatic_completion_follow_up_keeps_integration_status_visible() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot("agent-ready", "Inspect auth"));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-ready");
+
+    app.start_next_follow_up_if_idle();
+
+    assert!(app.session.is_streaming());
+    assert_eq!(app.state.view.status, "Integrating agent result…");
+}
+
+#[tokio::test]
 async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let captured = Arc::new(std::sync::Mutex::new(None));
@@ -204,17 +218,6 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     assert!(model_text.contains("agent-still-running"));
     assert!(model_text.contains("continue the current task"));
     assert!(!model_text.contains("[SUBAGENT_COMPLETION]"));
-    let completion_notices = app
-        .state
-        .transcript
-        .turns
-        .iter()
-        .filter(|turn| {
-            turn.role == crate::state::TurnRole::System
-                && turn.text_content().contains(" completed · attempt ")
-        })
-        .count();
-    assert_eq!(completion_notices, 6);
     assert!(
         app.state
             .transcript
@@ -238,11 +241,10 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
 #[test]
 fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
     for (widget_mode, terminal_height, overlay_open, detailed) in [
-        (crate::config::AgentWidgetMode::All, 24, false, false),
         (crate::config::AgentWidgetMode::Background, 24, false, true),
         (crate::config::AgentWidgetMode::Off, 24, false, true),
-        (crate::config::AgentWidgetMode::All, 11, false, true),
-        (crate::config::AgentWidgetMode::All, 24, true, true),
+        (crate::config::AgentWidgetMode::Background, 11, false, true),
+        (crate::config::AgentWidgetMode::Background, 24, true, true),
     ] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         app.session_config.subagents.widget_mode = widget_mode;
@@ -298,7 +300,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
 #[test]
 fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activity() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::All;
+    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -337,7 +339,7 @@ fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activit
 }
 
 #[test]
-fn terminal_background_outcome_keeps_committed_launch_static_and_adds_one_notice() {
+fn terminal_background_outcome_updates_the_committed_task_card() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -390,21 +392,9 @@ fn terminal_background_outcome_keeps_committed_launch_static_and_adds_one_notice
         .subagent
         .as_ref()
         .expect("launch receipt should retain its presentation");
-    assert_eq!(run.status, cersei_types::SubagentRunStatus::Running);
-    assert_eq!(run.turns, 0);
-    assert_eq!(run.tool_uses, 0);
-    assert_eq!(
-        app.state
-            .transcript
-            .turns
-            .iter()
-            .filter(|turn| matches!(
-                turn.parts.as_slice(),
-                [crate::state::TurnPart::SubagentCompletion(_)]
-            ))
-            .count(),
-        1
-    );
+    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
+    assert_eq!(run.turns, 8);
+    assert_eq!(run.tool_uses, 5);
 }
 
 #[tokio::test]
@@ -1276,14 +1266,13 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
 }
 
 #[test]
-fn terminal_agent_row_keeps_a_deadline_until_it_expires() {
+fn terminal_background_widget_keeps_a_deadline_until_it_expires() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
 
-    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::All;
+    app.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.git_branch_refresh_in_flight = true;
-    let mut snapshot = completed_subagent_snapshot("foreground-agent", "Show completion");
-    snapshot.background = false;
+    let snapshot = completed_subagent_snapshot("background-agent", "Show completion");
     app.subagents.insert_snapshot_for_test(snapshot);
 
     app.refresh_scheduled_state();
