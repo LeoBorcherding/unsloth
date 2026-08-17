@@ -670,7 +670,7 @@ fn response_format_block(selection: SelectedMode) -> String {
                 turn_mode_prompts::build_response_format,
             );
             format!(
-                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response.\n{outcome}"
+                "{tool_call_rule}\nWhen no more tool calls are needed, answer in the final assistant response. Focus final answers on outcomes and key decisions; do not narrate the work chronologically or include internal or tool-by-tool chatter.\n{outcome}"
             )
         }
         SessionMode::Plan => PlanWorker::response_format().to_string(),
@@ -812,6 +812,10 @@ mod tests {
             assert!(prompt.contains(&format!("[{}] - {}", spec.mode.mode_id(), spec.title)));
             assert!(prompt.contains(spec.router_trigger));
             assert!(prompt.contains(spec.response_rule));
+
+            assert!(prompt.contains("Focus final answers on outcomes and key decisions"));
+            assert!(prompt.contains("do not narrate the work chronologically"));
+            assert!(prompt.contains("internal or tool-by-tool chatter"));
         }
     }
 

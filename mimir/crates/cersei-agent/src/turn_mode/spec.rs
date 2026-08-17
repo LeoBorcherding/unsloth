@@ -37,7 +37,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: false,
         session_default: false,
         workflow: chat_workflow,
-        response_rule: "Lead with the answer. Be direct, conversational, and concise; avoid preambles, restating the question, filler, and boilerplate. Match the user's language and tone. Mention files, paths, or low-level details only when requested or necessary. Do not describe project work that was not performed.",
+        response_rule: "Lead with the answer. Be direct, conversational, and concise; avoid preambles, restating the question, filler, and boilerplate. Prefer one or two short sentences; add detail only when asked or genuinely needed. Match the user's language and tone. Mention files, paths, or low-level details only when requested or necessary, using plain human terms. Do not describe project work that was not performed.",
     },
     BuildModeSpec {
         mode: BuildSubmode::Investigate,
@@ -77,7 +77,7 @@ pub const BUILD_MODE_SPECS: &[BuildModeSpec] = &[
         code_task_candidate: true,
         session_default: true,
         workflow: code_workflow,
-        response_rule: "Lead with the result. Concisely report what changed and what verification ran; avoid preambles, restating the request, filler, and boilerplate while preserving technical detail that the user requested or needs. Match the user's language and tone. If verification was not run, say so.",
+        response_rule: "Lead with the result. When applicable, cover the important changes and why, verification, then incomplete work or limitations; omit parts that do not apply. Keep the answer concise and avoid preambles, restating the request, filler, and boilerplate while preserving technical detail that the user requested or needs. Match the user's language and tone. If verification was not run, say so.",
     },
 ];
 
@@ -209,6 +209,9 @@ mod tests {
         assert!(chat.contains("avoid preambles"));
         assert!(chat.contains("Match the user's language and tone"));
 
+        assert!(chat.contains("Prefer one or two short sentences"));
+        assert!(chat.contains("using plain human terms"));
+
         let investigate = build_mode_spec(BuildSubmode::Investigate).response_rule;
         assert!(investigate.contains("evidence-backed answer"));
         assert!(investigate.contains("without unnecessary preamble"));
@@ -216,8 +219,11 @@ mod tests {
 
         let code = build_mode_spec(BuildSubmode::Code).response_rule;
         assert!(code.contains("Lead with the result"));
-        assert!(code.contains("what changed and what verification ran"));
+        assert!(code.contains("important changes and why"));
         assert!(code.contains("preserving technical detail"));
         assert!(code.contains("If verification was not run, say so"));
+
+        assert!(code.contains("incomplete work or limitations"));
+        assert!(code.contains("omit parts that do not apply"));
     }
 }

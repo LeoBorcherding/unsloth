@@ -200,7 +200,7 @@ Workflow:
       - Using skip flags (for example, -DskipTests, --testPathIgnorePatterns).
   8. Run the application when applicable.
     - If <issue_description> or the User's guidelines suggest running the code/application, launch it to verify correct behavior.
-  9. Submit the result in the final assistant response. Provide a concise summary of the solution, the changes made if any, and the final status of the issue.{final_status}
+  9. Submit the result in the final assistant response. Provide a concise, outcome-focused summary in this order when applicable: the result; the important changes and why; verification performed; then incomplete work, known limitations, blockers, or follow-ups. Omit parts that do not apply.{final_status}
 Constraints:
   - Preserve user changes and avoid unrelated refactors.
   - Use the narrowest file/tool operation that can complete the task.
@@ -312,6 +312,17 @@ mod tests {
         assert!(code.contains("Do not post routine progress"));
         assert!(code.contains("surrounding module's naming, imports, layout, comments"));
         assert!(code.contains("file-naming conventions"));
+    }
+
+    #[test]
+    fn code_prompt_uses_outcome_focused_final_response_guidance() {
+        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+
+        assert!(code.contains("concise, outcome-focused summary"));
+        assert!(code.contains("the important changes and why"));
+        assert!(code.contains("verification performed"));
+        assert!(code.contains("incomplete work, known limitations, blockers, or follow-ups"));
+        assert!(code.contains("Omit parts that do not apply"));
     }
 
     #[test]
