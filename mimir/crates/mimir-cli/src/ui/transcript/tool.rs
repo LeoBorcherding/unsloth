@@ -66,6 +66,10 @@ pub(super) fn tool_lines(
     {
         return Vec::new();
     }
+
+    if kind == cersei_tools::ToolDisplayKind::Plan && tool.status == ToolStatus::Done {
+        return Vec::new();
+    }
     if kind == cersei_tools::ToolDisplayKind::UserRequest
         && tool.status == ToolStatus::Done
         && let Some(response) = &tool.ask_user_response
@@ -82,9 +86,16 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
-        shell_command_header_lines(header_status, command, width)
+        shell_command_header_lines(header_status, command, width, output_mode)
     } else if let Some(command) = terminal_command_in_header {
-        shell_command_title_lines(header_status, &view.heading.title, command, width, " · ")
+        shell_command_title_lines(
+            header_status,
+            &view.heading.title,
+            command,
+            width,
+            " · ",
+            output_mode,
+        )
     } else if inline_subagent_animation_active(tool, kind, header_status) {
         let prefix = format!("{INLINE_SUBAGENT_SPINNER_PLACEHOLDER} ");
         tool_header_lines_with_prefix(header_status, &view.heading, width, &prefix)
@@ -333,7 +344,7 @@ fn append_grouped_shell_command_detail(
         && kind == cersei_tools::ToolDisplayKind::Shell
         && let Some(command) = tool.input.command.as_deref()
     {
-        lines.extend(shell_command_detail_lines(command, width));
+        lines.extend(shell_command_detail_lines(command, width, output_mode));
     }
 }
 

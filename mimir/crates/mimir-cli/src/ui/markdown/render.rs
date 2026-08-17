@@ -542,25 +542,7 @@ pub(crate) struct StreamingMarkdownSegments {
 }
 
 impl StreamingMarkdownCache {
-    #[cfg(test)]
     pub(crate) fn render_segments(&mut self, text: &str, width: u16) -> StreamingMarkdownSegments {
-        self.render_segments_with(text, width, render_markdown)
-    }
-
-    pub(crate) fn render_segments_preserving_preformatted(
-        &mut self,
-        text: &str,
-        width: u16,
-    ) -> StreamingMarkdownSegments {
-        self.render_segments_with(text, width, render_markdown_preserving_preformatted)
-    }
-
-    fn render_segments_with(
-        &mut self,
-        text: &str,
-        width: u16,
-        render: fn(&str, u16) -> Vec<Line<'static>>,
-    ) -> StreamingMarkdownSegments {
         let theme_revision = theme::theme_revision();
         if self.theme_revision != theme_revision {
             self.clear_for_width(width);
@@ -575,7 +557,7 @@ impl StreamingMarkdownCache {
             let extension = &text[self.stable_prefix.len()..stable_end];
             let mut stable_lines = Vec::with_capacity(self.stable_lines.len());
             stable_lines.extend(self.stable_lines.iter().cloned());
-            stable_lines.extend(render(extension, width));
+            stable_lines.extend(render_markdown(extension, width));
             self.stable_prefix.push_str(extension);
             self.stable_lines = Arc::from(stable_lines.into_boxed_slice());
             self.stable_revision = self.stable_revision.saturating_add(1);
@@ -585,7 +567,7 @@ impl StreamingMarkdownCache {
         let mut unstable_lines = if suffix.trim().is_empty() {
             Vec::new()
         } else {
-            render(suffix, width)
+            render_markdown(suffix, width)
         };
         if !self.stable_lines.is_empty()
             && !unstable_lines.is_empty()
@@ -661,34 +643,10 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
 
     state.flush_line();
     trim_trailing_blank_lines(&mut state.lines);
-    wrap_markdown_lines(state.lines, width, false)
+    wrap_markdown_lines(state.lines, width)
 }
 
-pub(crate) fn render_markdown_preserving_preformatted(
-    text: &str,
-    width: u16,
-) -> Vec<Line<'static>> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TABLES);
-
-    let mut state = RenderState::new();
-    let parser = Parser::new_ext(text, options);
-
-    for event in parser {
-        state.handle_event(event, width);
-    }
-
-    state.flush_line();
-    trim_trailing_blank_lines(&mut state.lines);
-    wrap_markdown_lines(state.lines, width, true)
-}
-
-fn wrap_markdown_lines(
-    lines: Vec<MarkdownLine>,
-    width: u16,
-    preserve_preformatted: bool,
-) -> Vec<Line<'static>> {
+fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut wrapped = Vec::with_capacity(lines.len());
     let mut current_list_item = None;
@@ -700,7 +658,6 @@ fn wrap_markdown_lines(
         let before = wrapped.len();
         match line.kind {
             MarkdownLineKind::Table => wrapped.push(line.line),
-            MarkdownLineKind::Preformatted if preserve_preformatted => wrapped.push(line.line),
             MarkdownLineKind::Preformatted => {
                 let continuation_indent = wrap::leading_whitespace(&line.line);
                 wrapped.extend(wrap::adaptive_wrap_line(

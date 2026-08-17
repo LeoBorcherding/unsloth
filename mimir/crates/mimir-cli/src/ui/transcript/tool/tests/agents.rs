@@ -29,9 +29,8 @@ fn running_agent_renders_semantic_inline_progress() {
     assert!(rendered.iter().any(|line| line.contains("searching…")));
 }
 #[test]
-fn completed_intermediate_answer_renders_full_semantic_output_without_json() {
-    let answer =
-        "Yes—the plan chooses the policy explicitly.\n\n### Why\nIt keeps the public API stable.";
+fn completed_intermediate_answer_renders_full_markdown_without_json() {
+    let answer = "Yes—the plan chooses the **policy** explicitly.\n\n### Why\n- It keeps the public API stable.";
     let tool = tool_with_input_presentation(
         cersei_tools::tool_names::INTERMEDIATE_ANSWER,
         RuntimeToolPresentation::new(ToolDisplayKind::Answer)
@@ -40,15 +39,14 @@ fn completed_intermediate_answer_renders_full_semantic_output_without_json() {
         Some(answer),
     );
 
-    let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines = tool_lines(&tool, 100, ToolOutputMode::Preview);
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
 
     assert!(rendered.starts_with("◆︎ Answered\n  └ Yes—the plan"));
-    assert!(rendered.contains("### Why"));
-    assert!(rendered.contains("public API stable"));
+    assert!(rendered.contains("Why"));
+    assert!(rendered.contains("• It keeps the public API stable"));
+    assert!(!rendered.contains("### Why"));
+    assert!(!rendered.contains("**policy**"));
     assert!(!rendered.contains("full_answer"));
     assert!(!rendered.contains("{\""));
 }

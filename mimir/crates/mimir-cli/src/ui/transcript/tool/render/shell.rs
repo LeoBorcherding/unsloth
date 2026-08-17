@@ -2,6 +2,8 @@ use ratatui::text::{Line, Span};
 
 use crate::state::ToolStatus;
 
+use super::super::ToolOutputMode;
+
 use super::super::super::super::{
     highlight,
     text::{
@@ -32,12 +34,13 @@ pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
     status: ToolStatus,
     command: &str,
     width: u16,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let title = match status {
         ToolStatus::Preparing | ToolStatus::Running => "Running",
         ToolStatus::Done | ToolStatus::Error | ToolStatus::Interrupted => "Ran",
     };
-    shell_command_title_lines(status, title, command, width, " ")
+    shell_command_title_lines(status, title, command, width, " ", output_mode)
 }
 
 pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
@@ -46,6 +49,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     command: &str,
     width: u16,
     separator: &'static str,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {
@@ -68,7 +72,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     for source_line in source_lines {
         lines.extend(wrap_shell_command_continuation(&source_line, width));
     }
-    limit_shell_command_lines(lines, ASSISTANT_CONTINUATION_MARKER)
+    limit_shell_command_lines(lines, ASSISTANT_CONTINUATION_MARKER, output_mode)
 }
 
 fn wrap_shell_command_header_line(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
@@ -142,14 +146,16 @@ pub(in crate::ui::transcript::tool) fn tool_activity_lines(
 pub(in crate::ui::transcript::tool) fn shell_command_detail_lines(
     command: &str,
     width: u16,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    shell_command_display_lines(command, width, Some("Ran:"))
+    shell_command_display_lines(command, width, Some("Ran:"), output_mode)
 }
 
 fn shell_command_display_lines(
     command: &str,
     width: u16,
     label: Option<&'static str>,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(mut first) = source_lines.next() else {
@@ -173,14 +179,15 @@ fn shell_command_display_lines(
         lines.extend(styled_body_lines(&line, width, Some(0)));
     }
     mark_first_tool_body_line(&mut lines);
-    limit_shell_command_lines(lines, TOOL_BODY_PREFIX)
+    limit_shell_command_lines(lines, TOOL_BODY_PREFIX, output_mode)
 }
 
 fn limit_shell_command_lines(
     mut lines: Vec<Line<'static>>,
     omission_prefix: &'static str,
+    output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    if lines.len() <= SHELL_COMMAND_MAX_LINES {
+    if output_mode == ToolOutputMode::Full || lines.len() <= SHELL_COMMAND_MAX_LINES {
         return lines;
     }
     let omitted = lines.len().saturating_sub(SHELL_COMMAND_MAX_LINES);

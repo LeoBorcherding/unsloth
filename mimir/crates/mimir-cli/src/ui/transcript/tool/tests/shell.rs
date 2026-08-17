@@ -129,7 +129,7 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
 }
 
 #[test]
-fn empty_plan_resubmission_uses_canonical_name_without_raw_arguments() {
+fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
     let mut tool = tool_with_input_presentation(
         cersei_tools::tool_names::SUBMIT,
         RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
@@ -142,33 +142,32 @@ fn empty_plan_resubmission_uses_canonical_name_without_raw_arguments() {
     );
     tool.input.plan_name = Some("apodex-research-backend".to_string());
 
-    let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        rendered[0],
-        "◆︎ Submitted updated plan: apodex-research-backend"
-    );
-    assert!(!rendered.iter().any(|line| line.contains("{}")));
+    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+        assert!(tool_lines(&tool, 80, mode).is_empty());
+    }
 }
 
 #[test]
-fn empty_plan_resubmission_without_name_has_human_readable_fallback() {
-    let tool = tool_with_input_kind(
+fn failed_plan_resubmission_remains_visible() {
+    let mut tool = tool_with_input_presentation(
         cersei_tools::tool_names::SUBMIT,
-        ToolDisplayKind::Plan,
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+            ToolDisplayLabels::new()
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        ),
         json!({}),
-        None,
+        Some("Invalid plan"),
     );
+    tool.status = ToolStatus::Error;
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Submitted updated plan");
+    assert_eq!(rendered[0], "◆︎ Plan submit failed");
+    assert!(rendered.iter().any(|line| line == "  └ Invalid plan"));
 }
 
 #[test]
@@ -215,7 +214,7 @@ fn non_exploring_shell_preserves_multiline_command() {
 }
 
 #[test]
-fn non_exploring_shell_caps_multiline_command_at_three_rows() {
+fn non_exploring_shell_caps_multiline_command_only_in_preview() {
     let tool = tool_with_kind(
         cersei_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
@@ -223,20 +222,26 @@ fn non_exploring_shell_caps_multiline_command_at_three_rows() {
         Some("done"),
     );
 
-    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-        let rendered = tool_lines(&tool, 80, mode)
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
+    let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(preview[0], "◆︎ Ran printf one");
+    assert_eq!(preview[1], "  printf two");
+    assert_eq!(preview[2], "  printf three");
+    assert_eq!(preview[3], "  … +2 lines");
+    assert!(preview.iter().any(|line| line == "  └ done"));
+    assert!(!preview.iter().any(|line| line.contains("printf four")));
 
-        assert_eq!(rendered[0], "◆︎ Ran printf one");
-        assert_eq!(rendered[1], "  printf two");
-        assert_eq!(rendered[2], "  printf three");
-        assert_eq!(rendered[3], "  … +2 lines");
-        assert!(rendered.iter().any(|line| line == "  └ done"));
-        assert!(!rendered.iter().any(|line| line.contains("printf four")));
-        assert!(!rendered[3].contains("transcript"));
-    }
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(full[0], "◆︎ Ran printf one");
+    assert!(full.iter().any(|line| line == "  printf four"));
+    assert!(full.iter().any(|line| line == "  printf five"));
+    assert!(full.iter().any(|line| line == "  └ done"));
+    assert!(!full.iter().any(|line| line.contains("… +2 lines")));
 }
 
 #[test]

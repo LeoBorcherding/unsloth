@@ -2164,6 +2164,93 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
 }
 
 #[tokio::test]
+async fn ctrl_t_transcript_expands_full_shell_command() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    let command = "printf one\nprintf two\nprintf three\nprintf four\nprintf five";
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+
+    app.state.push_user("run it");
+    app.state.start_tool(started(
+        "tool-1",
+        cersei_tools::tool_names::SHELL,
+        &serde_json::json!({ "command": command }),
+        presentation.clone(),
+    ));
+    app.state.finish_tool(&finished(
+        "tool-1",
+        cersei_tools::tool_names::SHELL,
+        "done",
+        false,
+        presentation,
+    ));
+    app.state.commit_assistant();
+
+    let normal = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(normal.iter().any(|line| line == "  … +2 lines"));
+    assert!(!normal.iter().any(|line| line.contains("printf five")));
+
+    app.state.open_latest_assistant_transcript();
+    let expanded = all_viewport_lines(&app, 80, &mut cache)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert!(expanded.iter().any(|line| line == "  printf five"));
+    assert!(!expanded.iter().any(|line| line == "  … +2 lines"));
+}
+
+#[test]
+fn submitted_plan_turn_renders_only_plan_ready_card() {
+    let submit = finished_presented_tool(
+        "plan-1",
+        cersei_tools::tool_names::SUBMIT,
+        &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
+        "Plan submitted",
+        ToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+            ToolDisplayLabels::new()
+                .success("Submitted plan")
+                .error("Plan submit failed"),
+        ),
+        ToolOutputProfile::default(),
+    );
+    let parts = vec![
+        TurnPart::Tool(submit),
+        TurnPart::PlanReady(crate::state::PlanReadyPreview {
+            name: "tui-transcript-ux-fixes".to_string(),
+            section: crate::state::PlanPreviewSection {
+                title: "Delivery Plan".to_string(),
+                body: "1. Make shell commands fully expandable".to_string(),
+            },
+        }),
+    ];
+
+    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+        let rendered = render_parts(&parts, 100, mode, ThinkingState::Complete)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+
+        assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
+        assert_eq!(
+            rendered
+                .iter()
+                .filter(|line| line.contains("Plan is ready: tui-transcript-ux-fixes"))
+                .count(),
+            1
+        );
+        assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("Make shell commands fully expandable"))
+        );
+    }
+}
+
+#[tokio::test]
 async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();

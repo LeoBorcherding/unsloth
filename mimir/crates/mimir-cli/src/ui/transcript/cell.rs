@@ -328,7 +328,7 @@ fn assistant_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         return Vec::new();
     }
 
-    markdown::render_markdown_preserving_preformatted(content, width.max(1))
+    markdown::render_markdown(content, width.max(1))
 }
 
 fn assistant_message_line_segments_streaming(
@@ -340,9 +340,7 @@ fn assistant_message_line_segments_streaming(
         return Vec::new();
     }
 
-    let rendered = cache
-        .markdown
-        .render_segments_preserving_preformatted(content, width.max(1));
+    let rendered = cache.markdown.render_segments(content, width.max(1));
     let stable_key = StableAssistantMessageKey {
         width,
         stable_prefix_len: rendered.stable_prefix_len,
@@ -706,16 +704,24 @@ mod tests {
     }
 
     #[test]
-    fn assistant_message_keeps_preformatted_lines_intact() {
-        let lines =
-            assistant_message_lines("```text\nabcdefghijklmnopqrstuvwxyz0123456789\n```", 16);
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+    fn assistant_message_wraps_preformatted_lines_to_width() {
+        const WIDTH: u16 = 32;
+        let content =
+            "```text\n/home/alice/.mimir/agent/sessions/long-artifact-name/tool-output.txt\n```";
+        let committed = assistant_message_lines(content, WIDTH);
+        let mut cache = StreamingAssistantMessageCache::default();
+        let streaming = assistant_message_line_segments_streaming(content, WIDTH, &mut cache)
+            .into_iter()
+            .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
 
+        assert!(committed.len() > 3, "the long path should wrap");
         assert!(
-            rendered
+            committed
                 .iter()
-                .any(|line| line.contains("abcdefghijklmnopqrstuvwxyz0123456789"))
+                .all(|line| line.width() <= usize::from(WIDTH))
         );
+        assert_eq!(streaming, committed);
     }
 
     #[test]
