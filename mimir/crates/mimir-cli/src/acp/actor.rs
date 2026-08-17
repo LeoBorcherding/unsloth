@@ -6,13 +6,13 @@ use std::{
 use agent_client_protocol::{
     Client, ConnectionTo,
     schema::v1::{
-        PromptRequest, PromptResponse, SessionConfigOption, SessionNotification,
+        PromptRequest, PromptResponse, SessionConfigOption, SessionId, SessionNotification,
         SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
     },
 };
 use cersei_agent::{
     RunInput, SessionMode,
-    events::{RunEvent, SessionEvent, StreamEvent},
+    events::{RunEvent, SessionEvent, StreamEvent, ToolEvent},
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +29,8 @@ use super::{
     error::{internal, invalid_params, invalid_request},
     events::EventTranslator,
 };
+
+use super::terminal::AcpTerminalRuntime;
 
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -89,8 +91,11 @@ pub(super) struct SessionActor {
     memory: cersei_memory::JsonlSessionStore,
     session_id: String,
 
+    activity: StdMutex<EventTranslator>,
+
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
     session_mcp: Vec<SessionMcpServer>,
+    terminal: Option<AcpTerminalRuntime>,
 }
 
 impl SessionActor {
@@ -98,6 +103,8 @@ impl SessionActor {
         host: SessionHost,
         mcp_servers: Vec<SessionMcpServer>,
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
+
+        terminal: Option<AcpTerminalRuntime>,
         restored_projection: Option<&cersei_memory::SessionProjectionSnapshot>,
     ) -> Result<Self, (agent_client_protocol::Error, SessionHost)> {
         let mut config = ConfigState::from_host(&host, SessionMode::Build);
@@ -110,6 +117,11 @@ impl SessionActor {
         let subagents = host.subagents().clone();
         let memory = host.memory().clone();
         let session_id = host.config().id.clone();
+
+        let activity = EventTranslator::new(
+            host.config().cwd.clone(),
+            host.connection().context_window(),
+        );
         Ok(Self {
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ActorLifecycle::default()),
@@ -120,8 +132,12 @@ impl SessionActor {
             superseded_hosts: Mutex::new(Vec::new()),
             memory,
             session_id,
+
+            activity: StdMutex::new(activity),
             subagents: StdMutex::new(subagents),
             session_mcp: mcp_servers,
+
+            terminal,
         })
     }
 
@@ -207,6 +223,11 @@ impl SessionActor {
                 connection: None,
                 mcp_servers: self.session_mcp.clone(),
                 require_trace: false,
+
+                tool_extensions: self.terminal.as_ref().map_or_else(
+                    cersei_tools::Extensions::default,
+                    AcpTerminalRuntime::extensions,
+                ),
             },
         )
         .await
@@ -253,11 +274,18 @@ impl SessionActor {
         }
 
         let subagents = rebuilt.subagents().clone();
+
+        let context_window = rebuilt.connection().context_window();
         let old = locked
             .replace(rebuilt)
             .ok_or_else(|| invalid_request("session is closed"))?;
         *self.config.lock().expect("ACP config mutex poisoned") = selected.clone();
         *self.subagents.lock().expect("ACP subagent mutex poisoned") = subagents;
+
+        self.activity
+            .lock()
+            .expect("ACP activity mutex poisoned")
+            .set_context_size(context_window);
         drop(locked);
 
         self.superseded_hosts.lock().await.push(old);
@@ -373,7 +401,11 @@ impl SessionActor {
             let host = locked
                 .as_ref()
                 .ok_or_else(|| invalid_request("session is closed"))?;
-            prompt_input(&host.config().cwd, &request.prompt)?
+            prompt_input(
+                &host.config().cwd,
+                &request.prompt,
+                host.connection().model_supports_image_input(),
+            )?
         };
         let mut input = input;
         let mut command_mode = None;
@@ -454,106 +486,183 @@ impl SessionActor {
                 .map_err(|error| invalid_request(format!("prompt could not start: {error}")))?;
         }
 
-        let mut translator = EventTranslator::new(
-            host.config().cwd.clone(),
-            host.connection().context_window(),
-        );
-        let mut cancel_deadline = None;
-        let mut streamed = false;
-        loop {
-            let event = if let Some(deadline) = cancel_deadline {
-                match tokio::time::timeout_at(deadline, host.next_event()).await {
-                    Ok(event) => event,
-                    Err(_) => {
-                        host.session_mut().hard_cancel();
-                        drop(locked);
-                        self.recover_after_hard_cancel().await?;
-                        return Ok(PromptResponse::new(StopReason::Cancelled));
+        self.activity
+            .lock()
+            .expect("ACP activity mutex poisoned")
+            .set_context_size(host.connection().context_window());
+        let mut hard_cancelled = false;
+        let result: agent_client_protocol::Result<PromptResponse> = async {
+            let mut cancel_deadline = None;
+            let mut streamed = false;
+            loop {
+                let event = if let Some(deadline) = cancel_deadline {
+                    match tokio::time::timeout_at(deadline, host.next_event()).await {
+                        Ok(event) => event,
+                        Err(_) => {
+                            hard_cancelled = true;
+                            host.session_mut().hard_cancel();
+                            return Ok(PromptResponse::new(StopReason::Cancelled));
+                        }
                     }
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = token.cancelled() => {
-                        host.session_mut().cancel();
-                        cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
-                        continue;
-                    }
-                    event = host.next_event() => event,
-                }
-            };
-            let Some(event) = event else {
-                return if cancel_deadline.is_some() {
-                    Ok(PromptResponse::new(StopReason::Cancelled))
                 } else {
-                    Err(internal("Mimir event stream ended without completion"))
-                };
-            };
-            host.record_event(&event)
-                .await
-                .map_err(|error| internal(format!("failed to persist session event: {error}")))?;
-            if matches!(event, SessionEvent::Stream(StreamEvent::TextDelta { .. })) {
-                streamed = true;
-            }
-            for update in translator.translate(&event) {
-                connection.send_notification(SessionNotification::new(
-                    request.session_id.clone(),
-                    update,
-                ))?;
-            }
-
-            match event {
-                SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
-                SessionEvent::Run(RunEvent::Complete(output)) => {
-                    if !streamed && !output.text().is_empty() {
-                        send_agent_text(&connection, &request.session_id, output.text())?;
-                    }
-                    if cancel_deadline.is_some() {
-                        return Ok(PromptResponse::new(StopReason::Cancelled));
-                    }
-                    let stop_reason = map_stop_reason(&output.stop_reason, prompt_mode)?;
-
-                    if prompt_mode == SessionMode::Plan {
-                        host.finish_plan_turn().await.map_err(|error| {
-                            internal(format!("failed to finish ACP plan turn: {error}"))
-                        })?;
-                        return Ok(PromptResponse::new(stop_reason));
-                    }
-                    let follow_up = tokio::select! {
+                    tokio::select! {
                         biased;
                         () = token.cancelled() => {
                             host.session_mut().cancel();
+                            cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
+                            continue;
+                        }
+                        event = host.next_event() => event,
+                    }
+                };
+                let Some(event) = event else {
+                    return if cancel_deadline.is_some() {
+                        Ok(PromptResponse::new(StopReason::Cancelled))
+                    } else {
+                        Err(internal("Mimir event stream ended without completion"))
+                    };
+                };
+                host.record_event(&event).await.map_err(|error| {
+                    internal(format!("failed to persist session event: {error}"))
+                })?;
+                if matches!(event, SessionEvent::Stream(StreamEvent::TextDelta { .. })) {
+                    streamed = true;
+                }
+                let mut updates = self
+                    .activity
+                    .lock()
+                    .expect("ACP activity mutex poisoned")
+                    .translate(&event);
+                updates.extend(
+                    self.activity
+                        .lock()
+                        .expect("ACP activity mutex poisoned")
+                        .sync_subagents(host.subagents()),
+                );
+                for update in updates {
+                    connection.send_notification(SessionNotification::new(
+                        request.session_id.clone(),
+                        update,
+                    ))?;
+                }
+                if let SessionEvent::Tool(ToolEvent::Finished(tool)) = &event
+                    && let Some(terminal) = &self.terminal
+                {
+                    let retained = tool
+                        .details
+                        .get("sessionId")
+                        .is_some_and(|session_id| !session_id.is_null());
+                    terminal.finish_tool(&tool.id, retained).await;
+                }
+
+
+
+                match event {
+                    SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
+                    SessionEvent::Run(RunEvent::Complete(output)) => {
+                        if !streamed && !output.text().is_empty() {
+                            send_agent_text(&connection, &request.session_id, output.text())?;
+                        }
+                        if cancel_deadline.is_some() {
                             return Ok(PromptResponse::new(StopReason::Cancelled));
                         }
-                        follow_up = host.next_subagent_follow_up(None) => follow_up,
-                    };
-                    match follow_up {
-                        SessionHostFollowUp::Ready(completions) if !completions.is_empty() => {
-                            host.start(RunInput::subagent_completion_follow_up(completions), None)
+                        let stop_reason = map_stop_reason(&output.stop_reason, prompt_mode)?;
+
+                        if prompt_mode == SessionMode::Plan {
+                            host.finish_plan_turn().await.map_err(|error| {
+                                internal(format!("failed to finish ACP plan turn: {error}"))
+                            })?;
+                            return Ok(PromptResponse::new(stop_reason));
+                        }
+                        let follow_up = tokio::select! {
+                            biased;
+                            () = token.cancelled() => {
+                                host.session_mut().cancel();
+                                return Ok(PromptResponse::new(StopReason::Cancelled));
+                            }
+                            follow_up = host.next_subagent_follow_up(None) => follow_up,
+                        };
+
+                        let subagent_updates = self
+                            .activity
+                            .lock()
+                            .expect("ACP activity mutex poisoned")
+                            .sync_subagents(host.subagents());
+                        for update in subagent_updates {
+                            connection.send_notification(SessionNotification::new(
+                                request.session_id.clone(),
+                                update,
+                            ))?;
+                        }
+                        match follow_up {
+                            SessionHostFollowUp::Ready(completions) if !completions.is_empty() => {
+                                host.start(
+                                    RunInput::subagent_completion_follow_up(completions),
+                                    None,
+                                )
                                 .map_err(|error| {
                                     internal(format!(
                                         "failed to integrate subagent completion: {error}"
                                     ))
                                 })?;
-                            streamed = false;
-                        }
-                        SessionHostFollowUp::Ready(_)
-                        | SessionHostFollowUp::Deferred(_)
-                        | SessionHostFollowUp::Finished => {
-                            return Ok(PromptResponse::new(stop_reason));
+                                streamed = false;
+                            }
+                            SessionHostFollowUp::Ready(_)
+                            | SessionHostFollowUp::Deferred(_)
+                            | SessionHostFollowUp::Finished => {
+                                return Ok(PromptResponse::new(stop_reason));
+                            }
                         }
                     }
+                    SessionEvent::Run(RunEvent::Error(error)) => {
+                        return if cancel_deadline.is_some() {
+                            Ok(PromptResponse::new(StopReason::Cancelled))
+                        } else {
+                            Err(internal(format!("Mimir prompt failed: {error}")))
+                        };
+                    }
+                    _ => {}
                 }
-                SessionEvent::Run(RunEvent::Error(error)) => {
-                    return if cancel_deadline.is_some() {
-                        Ok(PromptResponse::new(StopReason::Cancelled))
-                    } else {
-                        Err(internal(format!("Mimir prompt failed: {error}")))
-                    };
-                }
-                _ => {}
             }
         }
+        .await;
+        drop(locked);
+
+        let reason = match &result {
+            Ok(response) if matches!(&response.stop_reason, StopReason::Cancelled) => {
+                "Cancelled by the client."
+            }
+            Ok(_) => "Prompt ended before activity completed.",
+            Err(_) => "Prompt failed before activity completed.",
+        };
+        let cleanup = self.finalize_prompt_activity(&connection, &request.session_id, reason);
+        if hard_cancelled {
+            self.recover_after_hard_cancel().await?;
+        }
+        match result {
+            Ok(response) => {
+                cleanup?;
+                Ok(response)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn finalize_prompt_activity(
+        &self,
+        connection: &ConnectionTo<Client>,
+        session_id: &SessionId,
+        reason: &str,
+    ) -> agent_client_protocol::Result<()> {
+        let updates = self
+            .activity
+            .lock()
+            .expect("ACP activity mutex poisoned")
+            .finalize_active(reason);
+        for update in updates {
+            connection.send_notification(SessionNotification::new(session_id.clone(), update))?;
+        }
+        Ok(())
     }
 
     pub(super) fn retire(&self) {
@@ -607,6 +716,10 @@ impl SessionActor {
         };
         self.cleanup_superseded_hosts().await;
         let superseded_completed = self.superseded_hosts.lock().await.is_empty();
+
+        if let Some(terminal) = &self.terminal {
+            terminal.shutdown().await;
+        }
         if !active_completed || !superseded_completed {
             return Err(internal("session cleanup did not settle"));
         }

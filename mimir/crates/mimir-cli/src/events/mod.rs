@@ -40,6 +40,11 @@ pub(crate) enum EventOutcome<'a> {
     ToolStarted(ToolStarted<'a>),
     ToolFinished(&'a FinishedTool),
 
+    ToolTerminalAttached {
+        id: &'a str,
+        terminal_id: &'a str,
+    },
+
     ToolOutputDelta(&'a cersei_tools::ShellOutputDelta),
     ToolProgress {
         id: &'a str,
@@ -162,6 +167,10 @@ impl<'a> EventOutcome<'a> {
                 presentation,
             }),
             ToolEvent::Finished(tool) => Self::ToolFinished(tool),
+
+            ToolEvent::TerminalAttached { id, terminal_id } => {
+                Self::ToolTerminalAttached { id, terminal_id }
+            }
 
             ToolEvent::OutputDelta(delta) => Self::ToolOutputDelta(delta),
             ToolEvent::Progress { id, text } => Self::ToolProgress { id, text },
@@ -323,6 +332,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
             | Self::ToolFinished(_)
+            | Self::ToolTerminalAttached { .. }
             | Self::ToolOutputDelta(_)
             | Self::ToolProgress { .. }
             | Self::ToolResultCompacted(_)
@@ -506,6 +516,7 @@ impl EventRunState {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::ToolResultCompacted(_)
@@ -698,6 +709,7 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
             | EventOutcome::PlanSubmitted(_)

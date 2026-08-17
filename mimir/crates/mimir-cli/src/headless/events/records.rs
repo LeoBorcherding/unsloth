@@ -81,6 +81,12 @@ pub(in crate::headless) fn event_record(
             "shell": shell_metadata(&tool.details),
             "result_preview": preview(&tool.result),
         }),
+
+        EventOutcome::ToolTerminalAttached { id, terminal_id } => json!({
+            "event": "tool_terminal_attached",
+            "id": id,
+            "terminal_id": terminal_id,
+        }),
         EventOutcome::ToolOutputDelta(delta) => json!({
             "event": "tool_output_delta",
             "id": &delta.tool_call_id,

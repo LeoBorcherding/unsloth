@@ -32,6 +32,8 @@ pub(crate) struct MimirAgentBuilder {
 
     summary_provider: Arc<std::sync::OnceLock<Arc<dyn cersei_provider::Provider>>>,
     mcp: McpRuntime,
+
+    tool_extensions: cersei_tools::Extensions,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn cersei_provider::Provider>>,
 }
@@ -64,9 +66,16 @@ impl MimirAgentBuilder {
 
             summary_provider: Arc::new(std::sync::OnceLock::new()),
             mcp,
+
+            tool_extensions: cersei_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_tool_extensions(mut self, extensions: cersei_tools::Extensions) -> Self {
+        self.tool_extensions = extensions;
+        self
     }
 
     pub(crate) fn for_session(
@@ -348,6 +357,8 @@ impl MimirAgentBuilder {
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)
             .session_id(session_id);
+
+        builder = builder.tool_extensions(self.tool_extensions.clone());
 
         if let Some(sink) = report_sink {
             builder = builder.subagent_report_sink(sink);

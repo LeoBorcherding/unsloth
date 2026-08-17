@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -22,8 +22,9 @@ use crate::tool_primitives::shell::{
 };
 use crate::{
     PermissionLevel, RetainedTerminalStatus, ShellOutputDelta, ShellOutputEmitter,
-    ShellOutputStream, ShellState, ShellWaitOutcome, Tool, ToolContext, ToolContract,
-    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolResult,
+    ShellOutputStream, ShellProcessAdapterHandle, ShellProcessLaunch, ShellState, ShellWaitOutcome,
+    Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
+    ToolResult,
 };
 
 /// Model-facing shell tool.
@@ -163,6 +164,306 @@ pub(crate) fn shell_contract_usage() -> String {
     usage
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ShellStateChange {
+    pub new_cwd: Option<String>,
+    pub env_changed_keys: Vec<String>,
+    pub env_removed: Vec<String>,
+}
+
+struct PreparedShellCommand {
+    command: String,
+    shell: DetectedShell,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    state_path: PathBuf,
+    state_sequence: u64,
+}
+
+impl PreparedShellCommand {
+    fn new(input: &ShellInput, ctx: &ToolContext, session_id: u32) -> Result<Self, ToolResult> {
+        if input.command.trim().is_empty() {
+            return Err(ToolResult::error("action=run requires a non-empty command"));
+        }
+
+        let shell = default_shell();
+        let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
+        let (cwd, mut env, env_remove) = shell_state_snapshot(&shell_state, ctx);
+        let state_path = retained_log_path(&ctx.session_id, session_id).with_extension("state");
+        create_private_state_file(&state_path).map_err(|error| {
+            ToolResult::error(format!(
+                "Failed to create private shell-state file: {error}"
+            ))
+        })?;
+        env.insert(
+            STATE_FILE_ENV.to_string(),
+            state_path.to_string_lossy().into_owned(),
+        );
+        let command = wrap_state_command(
+            shell.kind,
+            &command_with_env_removals(shell.kind, &env_remove, &input.command),
+        );
+        Ok(Self {
+            command,
+            shell,
+            cwd,
+            env: env.into_iter().collect(),
+            state_path,
+            state_sequence,
+        })
+    }
+
+    #[must_use]
+    fn program(&self) -> String {
+        self.shell.path_display()
+    }
+
+    #[must_use]
+    fn args(&self) -> Vec<String> {
+        self.shell.command_args(&self.command)
+    }
+
+    #[must_use]
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    #[must_use]
+    fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
+    /// Applies final cwd/environment state captured by the wrapped command.
+    fn complete(&mut self, ctx: &ToolContext) -> ShellStateChange {
+        let mut change = ShellStateChange::default();
+        if let Ok(payload) = std::fs::read_to_string(&self.state_path)
+            && let Some(payload) = parse_state_payload(&payload)
+        {
+            let state = shell_state_from_payload(
+                &payload,
+                matches!(self.shell.kind, ShellKind::PowerShell | ShellKind::Cmd),
+            );
+            change.new_cwd = state.cwd.as_ref().map(|cwd| cwd.display().to_string());
+            change.env_changed_keys = state.env_vars.keys().cloned().collect();
+            change.env_changed_keys.sort_unstable();
+            change.env_removed = state.removed_env_vars.iter().cloned().collect();
+            change.env_removed.sort_unstable();
+            ctx.tool_runtime
+                .persist_shell_state_if_latest(self.state_sequence, state);
+        }
+        let _ = std::fs::remove_file(&self.state_path);
+        change
+    }
+}
+
+impl Drop for PreparedShellCommand {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.state_path);
+    }
+}
+
+fn command_with_env_removals(kind: ShellKind, removed: &[String], command: &str) -> String {
+    if removed.is_empty() {
+        return command.to_string();
+    }
+    let mut prefix = String::new();
+    match kind {
+        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => {
+            prefix.push_str("unset --");
+            for key in removed {
+                prefix.push(' ');
+                prefix.push('\'');
+                prefix.push_str(&key.replace('\'', "'\"'\"'"));
+                prefix.push('\'');
+            }
+            prefix.push_str("\n");
+        }
+        ShellKind::PowerShell => {
+            for key in removed {
+                prefix.push_str("Remove-Item -LiteralPath 'Env:");
+                prefix.push_str(&key.replace('\'', "''"));
+                prefix.push_str("' -ErrorAction SilentlyContinue\n");
+            }
+        }
+        ShellKind::Cmd => {
+            for key in removed {
+                prefix.push_str("set \"");
+                prefix.push_str(&key.replace('"', "\"\""));
+                prefix.push_str("=\"\r\n");
+            }
+        }
+    }
+    prefix.push_str(command);
+    prefix
+}
+fn process_adapter(ctx: &ToolContext) -> Option<ShellProcessAdapterHandle> {
+    ctx.extensions
+        .get::<ShellProcessAdapterHandle>()
+        .map(|adapter| std::sync::Arc::clone(adapter.as_ref()))
+}
+
+async fn start_frontend_command(
+    input: &ShellInput,
+    ctx: &ToolContext,
+    adapter: ShellProcessAdapterHandle,
+    timeout: RetainedTerminalTimeout,
+) -> Result<u32, ToolResult> {
+    let Some(session_id) = ctx.tool_runtime.allocate_terminal_session_id() else {
+        return Err(ToolResult::error("Retained terminal capacity reached"));
+    };
+    let mut prepared = match PreparedShellCommand::new(input, ctx, session_id) {
+        Ok(prepared) => prepared,
+        Err(result) => {
+            ctx.tool_runtime.release_terminal_session_id(session_id);
+            return Err(result);
+        }
+    };
+    let log_path = retained_log_path(&ctx.session_id, session_id);
+    if let Err(error) = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&log_path)
+    {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        return Err(ToolResult::error(format!(
+            "Failed to open retained log: {error}"
+        )));
+    }
+    let launch = ShellProcessLaunch {
+        session_id,
+        program: prepared.program(),
+        args: prepared.args(),
+        cwd: prepared.cwd().to_path_buf(),
+        env: prepared.env().to_vec(),
+        output_byte_limit: MAX_TERMINAL_LOG_BYTES,
+    };
+    if let Err(error) = adapter.start(launch, ctx).await {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let _ = std::fs::remove_file(&log_path);
+        return Err(ToolResult::error(error));
+    }
+    let started_at_ms = unix_time_millis();
+    if !ctx.tool_runtime.track_retained_terminal(RetainedTerminal {
+        session_id,
+        started_at_ms,
+        pid: None,
+        cwd: prepared.cwd().display().to_string(),
+        command: input.command.clone(),
+        log_path: log_path.clone(),
+        read_offset: 0,
+        status: RetainedTerminalStatus::Running,
+        exit_code: None,
+        duration_ms: None,
+        shell_state: RetainedShellState::default(),
+        termination_reason: None,
+        timeout,
+    }) {
+        ctx.tool_runtime.release_terminal_session_id(session_id);
+        let _ = adapter.kill(session_id).await;
+        let _ = std::fs::remove_file(&log_path);
+        return Err(ToolResult::error("Failed to register retained terminal"));
+    }
+
+    let runtime = ctx.tool_runtime.clone();
+    let state_ctx = ctx.clone();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + timeout.granted_duration();
+        let (status, exit_code, reason) =
+            match tokio::time::timeout_at(deadline, adapter.wait(session_id)).await {
+                Ok(Ok(Some(0))) => (RetainedTerminalStatus::Completed, Some(0), "completed"),
+                Ok(Ok(exit_code)) => (RetainedTerminalStatus::Failed, exit_code, "failed"),
+                Ok(Err(_)) => (RetainedTerminalStatus::Failed, None, "wait_failed"),
+                Err(_) => {
+                    let _ = adapter.kill(session_id).await;
+                    (RetainedTerminalStatus::Terminated, None, "timeout")
+                }
+            };
+        let _ = sync_frontend_output(&state_ctx, &adapter, session_id).await;
+        let state = prepared.complete(&state_ctx);
+        runtime.update_retained_terminal_shell_state(
+            session_id,
+            RetainedShellState {
+                new_cwd: state.new_cwd,
+                env_changed_keys: state.env_changed_keys,
+                env_removed: state.env_removed,
+            },
+        );
+        if runtime
+            .retained_terminal(session_id)
+            .is_some_and(|terminal| terminal.status == RetainedTerminalStatus::Running)
+        {
+            runtime.finish_retained_terminal(
+                session_id,
+                status,
+                exit_code,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                reason,
+            );
+        }
+    });
+    Ok(session_id)
+}
+
+async fn sync_frontend_output(
+    ctx: &ToolContext,
+    adapter: &ShellProcessAdapterHandle,
+    session_id: u32,
+) -> Result<(), String> {
+    let output = adapter.output(session_id).await?;
+    if output.output.is_empty() {
+        return Ok(());
+    }
+    let terminal = ctx
+        .tool_runtime
+        .retained_terminal(session_id)
+        .ok_or_else(|| format!("Unknown retained session: {session_id}"))?;
+    let current = std::fs::metadata(&terminal.log_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if current >= MAX_TERMINAL_LOG_BYTES {
+        return Ok(());
+    }
+    let data_limit =
+        MAX_TERMINAL_LOG_BYTES.saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
+    let available = data_limit.saturating_sub(current);
+    let bytes = output.output.as_bytes();
+    let retained = bytes
+        .len()
+        .min(usize::try_from(available).unwrap_or(usize::MAX));
+    let mut log = OpenOptions::new()
+        .append(true)
+        .open(&terminal.log_path)
+        .map_err(|error| format!("Failed to open retained output: {error}"))?;
+    if retained > 0 {
+        log.write_all(&bytes[..retained])
+            .map_err(|error| format!("Failed to retain terminal output: {error}"))?;
+    }
+    if retained < bytes.len() {
+        log.write_all(TERMINAL_LOG_TRUNCATION_MARKER)
+            .map_err(|error| format!("Failed to retain terminal output: {error}"))?;
+    }
+    ctx.tool_runtime.notify_terminal_output(session_id);
+    Ok(())
+}
+
+async fn terminate_retained_process(
+    ctx: &ToolContext,
+    terminal: &RetainedTerminal,
+) -> Result<(), String> {
+    if let Some(pid) = terminal.pid {
+        process_control::terminate_process_tree(pid).await;
+        Ok(())
+    } else if let Some(adapter) = process_adapter(ctx) {
+        adapter.kill(terminal.session_id).await
+    } else {
+        Err(format!(
+            "Retained session {} has no process adapter",
+            terminal.session_id
+        ))
+    }
+}
+
 async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     if input.command.trim().is_empty() {
         return ToolResult::error("action=run requires a non-empty command");
@@ -184,21 +485,28 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         return ToolResult::error("Command lifetime is exhausted before launch");
     }
 
-    let shell = default_shell();
-    let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
-    let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
-    let session_id = match start_retained_command(
-        input,
-        ctx,
-        &shell,
-        state_sequence,
-        cwd,
-        env_vars,
-        env_remove,
-        timeout,
-    ) {
-        Ok(session_id) => session_id,
-        Err(result) => return result,
+    let session_id = if let Some(adapter) = process_adapter(ctx) {
+        match start_frontend_command(input, ctx, adapter, timeout).await {
+            Ok(session_id) => session_id,
+            Err(result) => return result,
+        }
+    } else {
+        let shell = default_shell();
+        let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
+        let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
+        match start_retained_command(
+            input,
+            ctx,
+            &shell,
+            state_sequence,
+            cwd,
+            env_vars,
+            env_remove,
+            timeout,
+        ) {
+            Ok(session_id) => session_id,
+            Err(result) => return result,
+        }
     };
 
     let requested_yield_ms = input.yield_time_ms.unwrap_or(DEFAULT_RUN_YIELD_MS);
@@ -215,7 +523,9 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         tokio::select! {
             () = tokio::time::sleep(Duration::from_millis(20)) => {}
             () = ctx.cancel_token.cancelled() => {
-                process_control::terminate_process_tree(terminal.pid).await;
+                if let Err(error) = terminate_retained_process(ctx, &terminal).await {
+                    return ToolResult::error(error);
+                }
                 ctx.tool_runtime.finish_retained_terminal(
                     session_id,
                     RetainedTerminalStatus::Terminated,
@@ -320,7 +630,7 @@ fn start_retained_command(
     if !runtime.track_retained_terminal(RetainedTerminal {
         session_id,
         started_at_ms: unix_time_millis(),
-        pid,
+        pid: Some(pid),
         cwd: cwd.display().to_string(),
         command: input.command.clone(),
         log_path: log_path.clone(),
@@ -484,7 +794,9 @@ async fn terminate_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult 
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
     if terminal.status == RetainedTerminalStatus::Running {
-        process_control::terminate_process_tree(terminal.pid).await;
+        if let Err(error) = terminate_retained_process(ctx, &terminal).await {
+            return ToolResult::error(error);
+        }
         ctx.tool_runtime.finish_retained_terminal(
             session_id,
             RetainedTerminalStatus::Terminated,
@@ -546,6 +858,15 @@ async fn drain_session(
     }
 
     let output = if drain_guard.is_some() {
+        if ctx
+            .tool_runtime
+            .retained_terminal(session_id)
+            .is_some_and(|terminal| terminal.pid.is_none())
+            && let Some(adapter) = process_adapter(ctx)
+            && let Err(error) = sync_frontend_output(ctx, &adapter, session_id).await
+        {
+            return ToolResult::error(error);
+        }
         match drain_available_output(ctx, session_id) {
             Ok(output) => output,
             Err(error) => return ToolResult::error(error),
@@ -639,11 +960,18 @@ fn terminal_result(
     {
         let _ = ctx.tool_runtime.remove_retained_terminal(session_id);
     }
-    let result = if terminal.status == RetainedTerminalStatus::Failed {
-        ToolResult::error(format!(
-            "Process exited with code {}\n{content}",
-            terminal.exit_code.unwrap_or(-1)
-        ))
+    let result = if matches!(
+        terminal.status,
+        RetainedTerminalStatus::Failed | RetainedTerminalStatus::Terminated
+    ) {
+        ToolResult::error(if terminal.status == RetainedTerminalStatus::Failed {
+            format!(
+                "Process exited with code {}\n{content}",
+                terminal.exit_code.unwrap_or(-1)
+            )
+        } else {
+            content
+        })
     } else {
         ToolResult::success(content)
     };
@@ -944,6 +1272,77 @@ mod tests {
         ToolContext {
             session_id: name.to_string(),
             ..crate::test_support::tool_context(std::env::temp_dir())
+        }
+    }
+
+    #[derive(Default)]
+    struct LocalProcessAdapter {
+        entries: std::sync::Mutex<HashMap<u32, LocalProcessResult>>,
+        launches: std::sync::Mutex<Vec<ShellProcessLaunch>>,
+    }
+
+    struct LocalProcessResult {
+        output: String,
+        exit_code: Option<i32>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ShellProcessAdapter for LocalProcessAdapter {
+        async fn start(
+            &self,
+            launch: ShellProcessLaunch,
+            _ctx: &ToolContext,
+        ) -> Result<(), String> {
+            self.launches
+                .lock()
+                .expect("launches mutex")
+                .push(launch.clone());
+            let output = tokio::process::Command::new(&launch.program)
+                .args(&launch.args)
+                .current_dir(&launch.cwd)
+                .envs(launch.env)
+                .output()
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            self.entries.lock().expect("entries mutex").insert(
+                launch.session_id,
+                LocalProcessResult {
+                    output: text,
+                    exit_code: output.status.code(),
+                },
+            );
+            Ok(())
+        }
+
+        async fn wait(&self, session_id: u32) -> Result<Option<i32>, String> {
+            self.entries
+                .lock()
+                .expect("entries mutex")
+                .get(&session_id)
+                .map(|entry| entry.exit_code)
+                .ok_or_else(|| format!("Unknown test process: {session_id}"))
+        }
+
+        async fn output(&self, session_id: u32) -> Result<crate::ShellProcessOutput, String> {
+            let mut entries = self.entries.lock().expect("entries mutex");
+            let entry = entries
+                .get_mut(&session_id)
+                .ok_or_else(|| format!("Unknown test process: {session_id}"))?;
+            Ok(crate::ShellProcessOutput {
+                output: std::mem::take(&mut entry.output),
+                truncated: false,
+            })
+        }
+
+        async fn kill(&self, session_id: u32) -> Result<(), String> {
+            self.entries
+                .lock()
+                .expect("entries mutex")
+                .get_mut(&session_id)
+                .ok_or_else(|| format!("Unknown test process: {session_id}"))?;
+            Ok(())
         }
     }
 
@@ -1287,7 +1686,7 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!result.is_error, "{}", result.content);
+        assert!(result.is_error);
         assert!(result.content.contains("before-timeout"));
         assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
         assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
@@ -1309,7 +1708,7 @@ mod tests {
             )
             .await;
         assert!(before.elapsed() < Duration::from_secs(4));
-        assert!(!result.is_error, "{}", result.content);
+        assert!(result.is_error);
         assert!(result.content.contains("leader-finished"));
         assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
         assert_eq!(result.metadata.as_ref().unwrap()["timedOut"], true);
@@ -1336,6 +1735,47 @@ mod tests {
         assert_eq!(
             state.env_vars.get("MIMIR_RETAINED_ENV").map(String::as_str),
             Some("ready")
+        );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn frontend_adapter_uses_canonical_cwd_environment_and_state_persistence() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let destination = workspace.path().join("nested");
+        std::fs::create_dir(&destination).expect("nested directory");
+        let mut ctx = test_ctx("frontend-shell-state");
+        ctx.working_dir = workspace.path().to_path_buf();
+        let adapter = std::sync::Arc::new(LocalProcessAdapter::default());
+        let handle: crate::ShellProcessAdapterHandle = adapter.clone();
+        ctx.extensions.insert(handle);
+
+        let command = format!(
+            "cd '{}'; export MIMIR_FRONTEND_ENV=ready",
+            destination.display()
+        );
+        let first = ShellTool
+            .execute(serde_json::json!({"command": command}), &ctx)
+            .await;
+        assert!(!first.is_error, "{}", first.content);
+
+        let second = ShellTool
+            .execute(
+                serde_json::json!({"command": "printf '%s\\n' \"$MIMIR_FRONTEND_ENV\"; pwd"}),
+                &ctx,
+            )
+            .await;
+        assert!(!second.is_error, "{}", second.content);
+        assert!(second.content.contains("ready"));
+        assert!(second.content.contains(&destination.display().to_string()));
+
+        let launches = adapter.launches.lock().expect("launches mutex");
+        assert_eq!(launches.len(), 2);
+        assert_eq!(launches[1].cwd, destination);
+        assert!(
+            launches[1]
+                .env
+                .iter()
+                .any(|(name, value)| name == "MIMIR_FRONTEND_ENV" && value == "ready")
         );
     }
 
@@ -1493,7 +1933,9 @@ mod tests {
             result.metadata.as_ref().unwrap()["waitOutcome"],
             "cancelled"
         );
-        ctx.tool_runtime.terminate_shell_processes().await;
+        ctx.tool_runtime
+            .terminate_shell_processes(&ctx.extensions)
+            .await;
     }
 
     #[cfg(unix)]
@@ -1515,7 +1957,7 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!result.is_error, "{}", result.content);
+        assert!(result.is_error);
         assert_eq!(result.metadata.as_ref().unwrap()["status"], "terminated");
     }
 }

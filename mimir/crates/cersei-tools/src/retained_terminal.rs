@@ -58,7 +58,7 @@ pub(crate) struct RetainedShellState {
 pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub started_at_ms: u64,
-    pub pid: u32,
+    pub pid: Option<u32>,
     pub cwd: String,
     pub command: String,
     pub log_path: PathBuf,
@@ -317,16 +317,28 @@ impl ToolRuntimeState {
         Some(terminal)
     }
 
-    /// Terminates retained shell process trees during explicit session cleanup.
-    pub async fn terminate_shell_processes(&self) {
+    /// Terminates retained shell processes during explicit session cleanup.
+    pub async fn terminate_shell_processes(&self, extensions: &crate::Extensions) {
         let running = self
             .retained_terminals()
             .into_iter()
             .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
             .collect::<Vec<_>>();
+        let adapter = extensions
+            .get::<crate::ShellProcessAdapterHandle>()
+            .map(|adapter| std::sync::Arc::clone(adapter.as_ref()));
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in &running {
-            terminations.spawn(process_control::terminate_process_tree(terminal.pid));
+            let adapter = adapter.clone();
+            let pid = terminal.pid;
+            let session_id = terminal.session_id;
+            terminations.spawn(async move {
+                if let Some(pid) = pid {
+                    process_control::terminate_process_tree(pid).await;
+                } else if let Some(adapter) = adapter {
+                    let _ = adapter.kill(session_id).await;
+                }
+            });
         }
         while terminations.join_next().await.is_some() {}
         for terminal in running {
@@ -407,8 +419,10 @@ impl ToolRuntimeState {
         let mut registry = self.retained_terminals.registry.lock();
         for entry in &registry.entries {
             let terminal = &entry.terminal;
-            if terminal.status == RetainedTerminalStatus::Running {
-                process_control::terminate_process_tree_blocking(terminal.pid);
+            if terminal.status == RetainedTerminalStatus::Running
+                && let Some(pid) = terminal.pid
+            {
+                process_control::terminate_process_tree_blocking(pid);
             }
             let _ = std::fs::remove_file(&terminal.log_path);
         }
@@ -447,7 +461,7 @@ mod tests {
             assert!(state.track_retained_terminal(RetainedTerminal {
                 session_id,
                 started_at_ms: index,
-                pid: 0,
+                pid: None,
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
                 log_path,
@@ -472,7 +486,7 @@ mod tests {
         assert!(state.track_retained_terminal(RetainedTerminal {
             session_id: live_id,
             started_at_ms: 99,
-            pid: 0,
+            pid: None,
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),
             log_path: live_log,

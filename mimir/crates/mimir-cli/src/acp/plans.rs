@@ -1,29 +1,41 @@
 use agent_client_protocol::schema::v1::{Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus};
+use cersei_tools::status_update::StatusItemStatus;
 use cersei_types::PlanProposal;
 
 const MAX_ENTRY: usize = 16 * 1024;
 const MAX_ENTRIES: usize = 256;
-const MAX_PROPOSAL_BYTES: usize = 256 * 1024;
-const PROPOSAL_TRUNCATION_MARKER: &str = "\n…[proposal truncated]";
 
 pub(crate) fn status_snapshot(input: &serde_json::Value) -> Option<Plan> {
-    let items = input.get("items")?.as_array()?;
-    let entries = items
-        .iter()
+    let snapshot = cersei_tools::status_update::validated_snapshot(input.clone()).ok()?;
+    let entries = snapshot
+        .items
+        .into_iter()
         .take(MAX_ENTRIES)
-        .filter_map(|item| {
-            let content = item.get("step")?.as_str()?;
-            let status = match item.get("status").and_then(serde_json::Value::as_str) {
-                Some("in_progress") => PlanEntryStatus::InProgress,
-                Some("completed") => PlanEntryStatus::Completed,
-                Some("pending" | "failed" | "cancelled") | None => PlanEntryStatus::Pending,
-                Some(_) => PlanEntryStatus::Pending,
+        .map(|item| {
+            let (content, status) = match item.status {
+                StatusItemStatus::Pending => (item.step, PlanEntryStatus::Pending),
+                StatusItemStatus::InProgress => (item.active_form, PlanEntryStatus::InProgress),
+                StatusItemStatus::Completed => (item.step, PlanEntryStatus::Completed),
+                StatusItemStatus::Failed => {
+                    (format!("Failed: {}", item.step), PlanEntryStatus::Completed)
+                }
+                StatusItemStatus::Cancelled => (
+                    format!("Cancelled: {}", item.step),
+                    PlanEntryStatus::Completed,
+                ),
             };
-            Some(PlanEntry::new(
-                bounded(content),
-                PlanEntryPriority::Medium,
-                status,
-            ))
+            let content = if item.blocked_by.is_empty() {
+                content
+            } else {
+                let blockers = item
+                    .blocked_by
+                    .iter()
+                    .map(|index| format!("#{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{content} (blocked by {blockers})")
+            };
+            PlanEntry::new(bounded(&content), PlanEntryPriority::Medium, status)
         })
         .collect();
     Some(Plan::new(entries))
@@ -52,69 +64,13 @@ pub(crate) fn proposal_snapshot(proposal: &PlanProposal) -> Plan {
     Plan::new(entries)
 }
 
-pub(crate) fn proposal_message_chunks(proposal: &PlanProposal) -> Vec<String> {
-    let text = render_proposal(proposal);
-    let mut chunks = Vec::with_capacity(text.len().div_ceil(MAX_ENTRY));
-    let mut start = 0;
-    while start < text.len() {
-        let mut end = (start + MAX_ENTRY).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        chunks.push(text[start..end].to_string());
-        start = end;
-    }
-    chunks
-}
-
-fn render_proposal(proposal: &PlanProposal) -> String {
-    let mut text = String::with_capacity(MAX_PROPOSAL_BYTES.min(4096));
-    for part in ["# ", proposal.name.trim(), "\n"] {
-        if !push_proposal_part(&mut text, part) {
-            return text;
-        }
-    }
-    for tab in &proposal.tabs {
-        for part in ["\n## ", tab.title.trim(), "\n", tab.body.trim(), "\n"] {
-            if !push_proposal_part(&mut text, part) {
-                return text;
-            }
-        }
-    }
-    if !proposal.delivery_steps.is_empty() {
-        if !push_proposal_part(&mut text, "\n## Delivery\n") {
-            return text;
-        }
-        for (index, stage) in proposal.delivery_steps.iter().enumerate() {
-            let number = format!("\n{}. **", index + 1);
-            for part in [
-                number.as_str(),
-                stage.title.trim(),
-                "**\n",
-                stage.body.trim(),
-                "\n",
-            ] {
-                if !push_proposal_part(&mut text, part) {
-                    return text;
-                }
-            }
-        }
-    }
-    text
-}
-
-fn push_proposal_part(text: &mut String, part: &str) -> bool {
-    let content_limit = MAX_PROPOSAL_BYTES - PROPOSAL_TRUNCATION_MARKER.len();
-    let remaining = content_limit.saturating_sub(text.len());
-    if part.len() <= remaining {
-        text.push_str(part);
-        return true;
-    }
-    text.push_str(cersei_types::text::prefix_bytes_on_char_boundary(
-        part, remaining,
-    ));
-    text.push_str(PROPOSAL_TRUNCATION_MARKER);
-    false
+pub(crate) fn proposal_acknowledgment(proposal: &PlanProposal) -> String {
+    let count = proposal.delivery_steps.len();
+    let unit = if count == 1 { "step" } else { "steps" };
+    bounded(&format!(
+        "Plan “{}” is ready ({count} {unit}).",
+        proposal.name.trim()
+    ))
 }
 
 fn bounded(value: &str) -> String {
@@ -135,17 +91,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_updates_are_complete_replacement_snapshots() {
+    fn status_updates_are_complete_replacement_snapshots_with_rich_outcomes() {
         let plan = status_snapshot(&serde_json::json!({"items": [
-            {"step":"inspect","status":"completed"},
-            {"step":"implement","status":"in_progress"},
-            {"step":"verify","status":"failed"}
+            {"step":"inspect","active_form":"inspecting","status":"completed","blocked_by":[]},
+            {"step":"implement","active_form":"implementing now","status":"in_progress","blocked_by":[]},
+            {"step":"verify","active_form":"verifying","status":"failed","blocked_by":[]},
+            {"step":"clean up","active_form":"cleaning","status":"cancelled","blocked_by":[]},
+            {"step":"ship","active_form":"shipping","status":"pending","blocked_by":[2, 4]}
         ]}))
         .unwrap();
-        assert_eq!(plan.entries.len(), 3);
+        assert_eq!(plan.entries.len(), 5);
         assert_eq!(plan.entries[0].status, PlanEntryStatus::Completed);
         assert_eq!(plan.entries[1].status, PlanEntryStatus::InProgress);
-        assert_eq!(plan.entries[2].status, PlanEntryStatus::Pending);
+        assert_eq!(plan.entries[1].content, "implementing now");
+        assert_eq!(plan.entries[2].status, PlanEntryStatus::Completed);
+        assert_eq!(plan.entries[2].content, "Failed: verify");
+        assert_eq!(plan.entries[3].status, PlanEntryStatus::Completed);
+        assert_eq!(plan.entries[3].content, "Cancelled: clean up");
+        assert_eq!(plan.entries[4].status, PlanEntryStatus::Pending);
+        assert_eq!(plan.entries[4].content, "ship (blocked by #2, #4)");
     }
 
     #[test]

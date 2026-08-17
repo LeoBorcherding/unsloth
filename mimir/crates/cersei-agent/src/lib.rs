@@ -199,6 +199,8 @@ struct RuntimeSettings {
     artifact_fault_once: std::sync::atomic::AtomicU8,
     tool_runtime: cersei_tools::ToolRuntimeState,
 
+    tool_extensions: cersei_tools::Extensions,
+
     artifact_lifecycle: tokio::sync::Mutex<()>,
     in_flight_artifacts:
         parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
@@ -695,7 +697,10 @@ impl Agent {
         let cleanup = async {
             let run_result = self.wait_for_active_run_tasks().await;
             self.wait_for_active_run_idle().await;
-            self.runtime.tool_runtime.terminate_shell_processes().await;
+            self.runtime
+                .tool_runtime
+                .terminate_shell_processes(&self.runtime.tool_extensions)
+                .await;
             self.runtime.tool_runtime.clear_shell_state();
             self.runtime.tool_runtime.clear_runtime_observations();
             run_result

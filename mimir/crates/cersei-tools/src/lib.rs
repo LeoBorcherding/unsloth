@@ -52,6 +52,7 @@ pub mod web_search;
 #[doc(inline)]
 pub use context::{
     Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputEmitter, ShellOutputStream,
+    ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessLaunch, ShellProcessOutput,
     ToolContext,
 };
 #[doc(inline)]

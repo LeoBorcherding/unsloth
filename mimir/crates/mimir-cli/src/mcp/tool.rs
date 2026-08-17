@@ -1,22 +1,34 @@
 use std::collections::BTreeSet;
 
+use base64::Engine as _;
+
 use async_trait::async_trait;
 use cersei_tools::{
     PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
     ToolResult, ToolRetryPolicy, ToolUseScope,
 };
-use cersei_types::{ContentBlock as ModelContentBlock, ImageSource, ProviderMetadata};
+use cersei_types::{ContentBlock as ModelContentBlock, ImageSource};
 use rmcp::model::{
-    CallToolResult, ContentBlock, ListResourceTemplatesResult, ListResourcesResult,
-    ResourceContents, Tool as RemoteTool,
+    CallToolResult, ContentBlock, EmbeddedResource, ListResourceTemplatesResult,
+    ListResourcesResult, Resource, ResourceContents, Tool as RemoteTool,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+use crate::observability::{redact_text, redact_value};
 
 use super::runtime::{McpRuntime, McpServerStatus, resource_contents_text};
 
 const DEFAULT_LIMIT: usize = 25;
 const MAX_LIMIT: usize = 100;
+
+const MCP_DISPLAY_CONTENT_KEY: &str = "mcp_display_content";
+const MAX_DISPLAY_BLOCKS: usize = 64;
+const MAX_DISPLAY_BYTES: usize = 24 * 1024 * 1024;
+const MAX_DISPLAY_TEXT_BYTES: usize = 256 * 1024;
+const MAX_DISPLAY_BINARY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DISPLAY_FIELD_BYTES: usize = 4 * 1024;
+const DISPLAY_TRUNCATED: &str = "MCP result content was truncated.";
 
 pub(crate) struct McpTool {
     runtime: McpRuntime,
@@ -457,63 +469,147 @@ fn call_result(
 ) -> ToolResult {
     let mut text = Vec::new();
     let mut model_content = Vec::new();
+    let mut display = DisplayProjection::default();
     for block in result.content {
         match block {
             ContentBlock::Text(content) => {
-                text.push(content.text.clone());
-                model_content.push(ModelContentBlock::Text {
-                    text: content.text,
-                    provider_metadata: ProviderMetadata::default(),
-                });
+                display.push(ContentBlock::text(bounded_display_text(&redact_text(
+                    &content.text,
+                ))));
+                text.push(content.text);
             }
             ContentBlock::Image(image) => {
                 text.push(format!("[image: {}]", image.mime_type));
-                if model_supports_vision {
-                    model_content.push(ModelContentBlock::Image {
-                        source: ImageSource::base64(image.mime_type, image.data, None),
-                    });
+                if let Some(decoded_len) = valid_binary(&image.data, Some(&image.mime_type), true) {
+                    if model_supports_vision {
+                        model_content.push(ModelContentBlock::Image {
+                            source: ImageSource::base64(
+                                image.mime_type.clone(),
+                                image.data.clone(),
+                                None,
+                            ),
+                        });
+                    }
+                    display.push_binary(
+                        ContentBlock::image(image.data, bounded_field(&image.mime_type)),
+                        decoded_len,
+                    );
+                } else {
+                    display.push(ContentBlock::text(format!(
+                        "[invalid MCP image: {}]",
+                        bounded_field(&redact_text(&image.mime_type))
+                    )));
                 }
             }
-            ContentBlock::Audio(audio) => text.push(format!(
-                "[audio content: {}, {} base64 characters]",
-                audio.mime_type,
-                audio.data.len()
-            )),
-            ContentBlock::Resource(resource) => {
-                text.push(resource_contents_text(std::slice::from_ref(
-                    &resource.resource,
-                )));
-                if let ResourceContents::TextResourceContents { text: content, .. } =
-                    resource.resource
-                {
-                    model_content.push(ModelContentBlock::Text {
-                        text: content,
-                        provider_metadata: ProviderMetadata::default(),
-                    });
-                }
+            ContentBlock::Audio(audio) => {
+                let descriptor = format!(
+                    "[audio content: {}, {} base64 characters]",
+                    audio.mime_type,
+                    audio.data.len()
+                );
+                display.push(ContentBlock::text(descriptor.clone()));
+                text.push(descriptor);
             }
-            ContentBlock::ResourceLink(resource) => text.push(format!(
-                "Resource: {}\nName: {}\n{}",
-                resource.uri,
-                resource.name,
-                resource.description.unwrap_or_default()
-            )),
-            _ => text.push("[unsupported MCP content block]".to_string()),
+            ContentBlock::Resource(resource) => match resource.resource {
+                ResourceContents::TextResourceContents {
+                    uri,
+                    mime_type,
+                    text: resource_text,
+                    ..
+                } => {
+                    text.push(format!(
+                        "Resource: {uri}\nContent-Type: {}\n\n{resource_text}",
+                        mime_type.as_deref().unwrap_or("text/plain")
+                    ));
+                    display.push(ContentBlock::Resource(EmbeddedResource::new(
+                        ResourceContents::TextResourceContents {
+                            uri: bounded_field(&redact_text(&uri)),
+                            mime_type: mime_type.map(|value| bounded_field(&redact_text(&value))),
+                            text: bounded_display_text(&redact_text(&resource_text)),
+                            meta: None,
+                        },
+                    )));
+                }
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => {
+                    let content_type = mime_type.as_deref().unwrap_or("application/octet-stream");
+                    text.push(format!(
+                        "Resource: {uri}\nContent-Type: {content_type}\n\n[base64 data: {} characters]",
+                        blob.len()
+                    ));
+                    if let Some(decoded_len) = valid_binary(&blob, mime_type.as_deref(), false) {
+                        if model_supports_vision
+                            && mime_type
+                                .as_deref()
+                                .is_some_and(|value| value.starts_with("image/"))
+                        {
+                            model_content.push(ModelContentBlock::Image {
+                                source: ImageSource::base64(
+                                    mime_type.clone().unwrap_or_default(),
+                                    blob.clone(),
+                                    None,
+                                ),
+                            });
+                        }
+                        display.push_binary(
+                            ContentBlock::Resource(EmbeddedResource::new(
+                                ResourceContents::BlobResourceContents {
+                                    uri: bounded_field(&redact_text(&uri)),
+                                    mime_type: mime_type
+                                        .map(|value| bounded_field(&redact_text(&value))),
+                                    blob,
+                                    meta: None,
+                                },
+                            )),
+                            decoded_len,
+                        );
+                    } else {
+                        display.push(ContentBlock::text(format!(
+                            "[invalid or oversized binary MCP resource: {}]",
+                            bounded_field(&redact_text(&uri))
+                        )));
+                    }
+                }
+                _ => {
+                    text.push("[unsupported MCP resource content]".to_string());
+                    display.push(ContentBlock::text("[unsupported MCP resource content]"));
+                }
+            },
+            ContentBlock::ResourceLink(resource) => {
+                text.push(format!(
+                    "Resource: {}\nName: {}\n{}",
+                    resource.uri,
+                    resource.name,
+                    resource.description.as_deref().unwrap_or_default()
+                ));
+                display.push(ContentBlock::ResourceLink(safe_resource_link(resource)));
+            }
+            _ => {
+                text.push("[unsupported MCP content block]".to_string());
+                display.push(ContentBlock::text("[unsupported MCP content block]"));
+            }
         }
     }
     if let Some(structured) = &result.structured_content {
         let rendered =
             serde_json::to_string_pretty(structured).unwrap_or_else(|_| structured.to_string());
         text.push(format!("Structured result:\n{rendered}"));
-        model_content.push(ModelContentBlock::Text {
-            text: rendered,
-            provider_metadata: ProviderMetadata::default(),
-        });
+        let safe = redact_value(structured);
+        let safe = serde_json::to_string_pretty(&safe).unwrap_or_else(|_| safe.to_string());
+        display.push(ContentBlock::text(format!(
+            "Structured result:\n{}",
+            bounded_display_text(&safe)
+        )));
     }
     if text.is_empty() {
         text.push("MCP tool completed without content.".to_string());
     }
     let content = text.join("\n\n");
+    let display = display.finish();
     let mut tool_result = if result.is_error == Some(true) {
         ToolResult::error(content)
     } else {
@@ -523,11 +619,139 @@ fn call_result(
         "mcp_server": server,
         "mcp_tool": tool,
         "structured_content": result.structured_content.as_ref().map(structured_content_shape),
+        MCP_DISPLAY_CONTENT_KEY: display,
     }));
     if !model_content.is_empty() {
         tool_result = tool_result.with_model_content(model_content);
     }
     tool_result
+}
+
+#[derive(Default)]
+struct DisplayProjection {
+    blocks: Vec<ContentBlock>,
+    serialized_bytes: usize,
+    binary_bytes: usize,
+    truncated: bool,
+}
+
+impl DisplayProjection {
+    fn push(&mut self, block: ContentBlock) {
+        if self.blocks.len() >= MAX_DISPLAY_BLOCKS {
+            self.truncated = true;
+            return;
+        }
+        let bytes = serde_json::to_vec(&block).map_or(usize::MAX, |value| value.len());
+        if self.serialized_bytes.saturating_add(bytes) > MAX_DISPLAY_BYTES {
+            self.truncated = true;
+            return;
+        }
+        self.serialized_bytes += bytes;
+        self.blocks.push(block);
+    }
+
+    fn push_binary(&mut self, block: ContentBlock, decoded_len: usize) {
+        if self.binary_bytes.saturating_add(decoded_len) > MAX_DISPLAY_BINARY_BYTES {
+            self.truncated = true;
+            return;
+        }
+        let previous_len = self.blocks.len();
+        self.push(block);
+        if self.blocks.len() > previous_len {
+            self.binary_bytes += decoded_len;
+        }
+    }
+
+    fn finish(mut self) -> Vec<ContentBlock> {
+        if self.truncated && self.blocks.len() < MAX_DISPLAY_BLOCKS {
+            let marker = ContentBlock::text(DISPLAY_TRUNCATED);
+            let bytes = serde_json::to_vec(&marker).map_or(usize::MAX, |value| value.len());
+            if self.serialized_bytes.saturating_add(bytes) <= MAX_DISPLAY_BYTES {
+                self.blocks.push(marker);
+            }
+        }
+        self.blocks
+    }
+}
+
+fn valid_binary(data: &str, mime_type: Option<&str>, require_image: bool) -> Option<usize> {
+    let is_image = mime_type.is_some_and(|value| value.starts_with("image/"));
+    if require_image && !is_image {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    if decoded.is_empty() || decoded.len() > MAX_DISPLAY_BINARY_BYTES {
+        return None;
+    }
+    if is_image && !valid_image(&decoded, mime_type?) {
+        return None;
+    }
+    Some(decoded.len())
+}
+
+fn valid_image(bytes: &[u8], mime_type: &str) -> bool {
+    let expected = match mime_type {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/webp" => image::ImageFormat::WebP,
+        _ => return false,
+    };
+    image::guess_format(bytes).is_ok_and(|format| format == expected)
+        && image::load_from_memory_with_format(bytes, expected).is_ok()
+}
+
+fn safe_resource_link(resource: Resource) -> Resource {
+    let mut safe = Resource::new(
+        bounded_field(&redact_text(&resource.uri)),
+        bounded_field(&redact_text(&resource.name)),
+    );
+    safe.title = resource
+        .title
+        .map(|value| bounded_field(&redact_text(&value)));
+    safe.description = resource
+        .description
+        .map(|value| bounded_display_text(&redact_text(&value)));
+    safe.mime_type = resource
+        .mime_type
+        .map(|value| bounded_field(&redact_text(&value)));
+    safe.size = resource.size.map(|size| size.min(i64::MAX as u64));
+    safe
+}
+
+fn bounded_display_text(value: &str) -> String {
+    if value.len() <= MAX_DISPLAY_TEXT_BYTES {
+        return value.to_string();
+    }
+    const MARKER: &str = "\n…[truncated]";
+    let end = MAX_DISPLAY_TEXT_BYTES.saturating_sub(MARKER.len());
+    format!(
+        "{}{}",
+        cersei_types::text::prefix_bytes_on_char_boundary(value, end),
+        MARKER
+    )
+}
+
+fn bounded_field(value: &str) -> String {
+    cersei_types::text::prefix_bytes_on_char_boundary(value, MAX_DISPLAY_FIELD_BYTES).to_string()
+}
+
+pub(crate) fn display_content_from_details(details: &Value) -> Vec<ContentBlock> {
+    details
+        .get(MCP_DISPLAY_CONTENT_KEY)
+        .cloned()
+        .and_then(|value| serde_json::from_value::<Vec<ContentBlock>>(value).ok())
+        .filter(|blocks| blocks.len() <= MAX_DISPLAY_BLOCKS)
+        .unwrap_or_default()
+}
+
+pub(crate) fn diagnostic_details(details: &Value) -> Value {
+    let mut diagnostic = details.clone();
+    if let Some(object) = diagnostic.as_object_mut() {
+        object.remove(MCP_DISPLAY_CONTENT_KEY);
+    }
+    diagnostic
 }
 
 fn structured_content_shape(value: &Value) -> Value {
@@ -566,6 +790,19 @@ fn contract_error(error: impl Into<String>) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_png_base64() -> String {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([0, 0, 0, 255]),
+        ));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("test PNG should encode");
+        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    }
 
     #[test]
     fn gateway_schema_keeps_native_arguments_open_and_envelope_closed() {
@@ -667,7 +904,8 @@ mod tests {
 
     #[test]
     fn image_results_are_model_visible_only_for_vision_models() {
-        let result = || CallToolResult::success(vec![ContentBlock::image("aGVsbG8=", "image/png")]);
+        let result =
+            || CallToolResult::success(vec![ContentBlock::image(test_png_base64(), "image/png")]);
 
         let text_only = call_result("images", "render", result(), false);
         assert!(text_only.content.contains("[image: image/png]"));
@@ -682,10 +920,84 @@ mod tests {
     }
 
     #[test]
+    fn rich_result_projection_is_redacted_and_maps_once_to_acp() {
+        let mut remote = CallToolResult::success(vec![
+            ContentBlock::text("ACP_MCP_SENTINEL"),
+            ContentBlock::image(test_png_base64(), "image/png"),
+            ContentBlock::Resource(EmbeddedResource::new(
+                ResourceContents::TextResourceContents {
+                    uri: "memory://fixture".to_string(),
+                    mime_type: Some("text/plain".to_string()),
+                    text: "embedded fixture".to_string(),
+                    meta: None,
+                },
+            )),
+            ContentBlock::ResourceLink(
+                Resource::new("memory://linked", "linked").with_description("linked fixture"),
+            ),
+        ]);
+        remote.structured_content = Some(json!({
+            "password": "structured-secret-value",
+            "count": 2,
+        }));
+
+        let result = call_result("fixture", "rich", remote, false);
+        let details = result.details();
+        let serialized_details = serde_json::to_string(&details).expect("details should serialize");
+        assert!(!serialized_details.contains("structured-secret-value"));
+        assert!(serialized_details.contains("[redacted]"));
+
+        let display = display_content_from_details(&details);
+        assert_eq!(
+            display
+                .iter()
+                .filter(|block| matches!(block, ContentBlock::Text(text) if text.text == "ACP_MCP_SENTINEL"))
+                .count(),
+            1
+        );
+        assert!(
+            display
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image(_)))
+        );
+        assert!(
+            display
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Resource(_)))
+        );
+        assert!(
+            display
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ResourceLink(_)))
+        );
+        let diagnostic = diagnostic_details(&details);
+        assert!(
+            !serde_json::to_string(&diagnostic)
+                .expect("diagnostic output should serialize")
+                .contains("aGVsbG8=")
+        );
+    }
+
+    #[test]
     fn empty_runtime_status_is_terminal_and_does_not_connect() {
         let tool = McpTool::new(McpRuntime::empty());
         let result = tool.status();
         assert!(!result.is_error);
         assert!(result.content.contains("\"servers\": []"));
+    }
+
+    #[test]
+    fn malformed_mcp_image_is_not_attached_to_model_content() {
+        let result = call_result(
+            "images",
+            "broken",
+            CallToolResult::success(vec![ContentBlock::image("aGVsbG8=", "image/png")]),
+            true,
+        );
+
+        assert!(result.model_content().is_none());
+        assert!(display_content_from_details(&result.details()).iter().any(
+            |block| matches!(block, ContentBlock::Text(text) if text.text.contains("invalid MCP image"))
+        ));
     }
 }

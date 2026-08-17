@@ -639,6 +639,18 @@ impl ServerState {
                     .await
                     .map_err(|error| self.error_message("initialization failed", error))
             }
+            TransportConfig::Sse { url, headers } => {
+                let headers = parse_headers(headers)
+                    .map_err(|error| format!("MCP server `{}` {error}", self.name))?;
+                let transport =
+                    super::sse::LegacySseTransport::connect(url, headers, lifetime.child_token())
+                        .await
+                        .map_err(|error| self.error_message("could not start", error))?;
+                events
+                    .serve_with_ct(transport, lifetime)
+                    .await
+                    .map_err(|error| self.error_message("initialization failed", error))
+            }
         }
     }
 

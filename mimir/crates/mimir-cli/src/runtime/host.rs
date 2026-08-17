@@ -30,6 +30,8 @@ pub(crate) struct SessionHostOpen {
     pub(crate) connection: Option<Connection>,
     pub(crate) mcp_servers: Vec<SessionMcpServer>,
     pub(crate) require_trace: bool,
+
+    pub(crate) tool_extensions: cersei_tools::Extensions,
 }
 
 /// Result of waiting for Mimir-native background subagents after a turn.
@@ -130,6 +132,7 @@ impl SessionHost {
             mcp.clone(),
             &credentials,
         );
+        let builder = builder.with_tool_extensions(request.tool_extensions.clone());
         if let Some(warning) = summary_warning {
             warnings.push(warning);
         }

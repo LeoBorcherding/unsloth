@@ -26,6 +26,8 @@ use super::{commands, error::invalid_request, sessions::SessionRegistry};
 
 pub(crate) struct ServerState {
     initialized: AtomicBool,
+
+    terminal_supported: AtomicBool,
     sessions: SessionRegistry,
 }
 
@@ -33,6 +35,8 @@ impl ServerState {
     fn new(args: AcpArgs) -> Self {
         Self {
             initialized: AtomicBool::new(false),
+
+            terminal_supported: AtomicBool::new(false),
             sessions: SessionRegistry::new(args),
         }
     }
@@ -46,6 +50,9 @@ impl ServerState {
                 "initialize may only be called once per connection",
             ));
         }
+
+        self.terminal_supported
+            .store(request.client_capabilities.terminal, Ordering::Release);
         let negotiated = if request.protocol_version == ProtocolVersion::V1 {
             request.protocol_version
         } else {
@@ -61,6 +68,10 @@ impl ServerState {
             Err(invalid_request("connection must be initialized first"))
         }
     }
+
+    fn terminal_supported(&self) -> bool {
+        self.terminal_supported.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> InitializeResponse {
@@ -68,8 +79,13 @@ pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> Initiali
         .agent_capabilities(
             AgentCapabilities::new()
                 .load_session(true)
-                .prompt_capabilities(PromptCapabilities::new())
-                .mcp_capabilities(McpCapabilities::new().http(false).sse(false))
+                .prompt_capabilities(
+                    PromptCapabilities::new()
+                        .image(true)
+                        .audio(false)
+                        .embedded_context(true),
+                )
+                .mcp_capabilities(McpCapabilities::new().http(true).sse(true))
                 .session_capabilities(
                     SessionCapabilities::new()
                         .resume(agent_client_protocol::schema::v1::SessionResumeCapabilities::new())
@@ -118,6 +134,8 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         request.cwd,
                         &request.additional_directories,
                         &request.mcp_servers,
+                        &connection,
+                        new_state.terminal_supported(),
                     )
                     .await?;
                 let session_id = response.session_id.clone();
@@ -142,6 +160,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         &request.mcp_servers,
                         true,
                         &connection,
+                        load_state.terminal_supported(),
                     )
                     .await?;
                 responder.respond(LoadSessionResponse::new().config_options(options))?;
@@ -165,6 +184,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                         &request.mcp_servers,
                         false,
                         &connection,
+                        resume_state.terminal_supported(),
                     )
                     .await?;
                 responder.respond(ResumeSessionResponse::new().config_options(options))?;
@@ -271,16 +291,16 @@ mod tests {
         assert_eq!(response.auth_methods, Vec::new());
         assert_eq!(response.agent_info.expect("agent info").name, "mimir");
         assert!(response.agent_capabilities.load_session);
-        assert!(!response.agent_capabilities.prompt_capabilities.image);
+        assert!(response.agent_capabilities.prompt_capabilities.image);
         assert!(!response.agent_capabilities.prompt_capabilities.audio);
         assert!(
-            !response
+            response
                 .agent_capabilities
                 .prompt_capabilities
                 .embedded_context
         );
-        assert!(!response.agent_capabilities.mcp_capabilities.http);
-        assert!(!response.agent_capabilities.mcp_capabilities.sse);
+        assert!(response.agent_capabilities.mcp_capabilities.http);
+        assert!(response.agent_capabilities.mcp_capabilities.sse);
         let sessions = response.agent_capabilities.session_capabilities;
         assert!(sessions.resume.is_some());
         assert!(sessions.close.is_some());

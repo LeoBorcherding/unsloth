@@ -121,6 +121,11 @@ pub enum ToolEvent {
     },
     Finished(FinishedTool),
 
+    TerminalAttached {
+        id: String,
+        terminal_id: String,
+    },
+
     OutputDelta(cersei_tools::ShellOutputDelta),
     Progress {
         id: String,
@@ -135,6 +140,8 @@ impl ToolEvent {
         match self {
             Self::Started { .. } => "tool_started",
             Self::Finished { .. } => "tool_finished",
+
+            Self::TerminalAttached { .. } => "tool_terminal_attached",
 
             Self::OutputDelta(_) => "tool_output_delta",
             Self::Progress { .. } => "tool_progress",

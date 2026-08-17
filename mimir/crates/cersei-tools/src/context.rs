@@ -60,6 +60,35 @@ impl ShellOutputEmitter {
     }
 }
 
+/// One shell process launch delegated to a frontend-owned terminal.
+#[derive(Debug, Clone)]
+pub struct ShellProcessLaunch {
+    pub session_id: u32,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub output_byte_limit: u64,
+}
+
+/// Incremental output returned by a frontend-owned terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShellProcessOutput {
+    pub output: String,
+    pub truncated: bool,
+}
+
+/// Narrow process boundary used when a frontend owns terminal execution.
+#[async_trait::async_trait]
+pub trait ShellProcessAdapter: Send + Sync {
+    async fn start(&self, launch: ShellProcessLaunch, ctx: &ToolContext) -> Result<(), String>;
+    async fn wait(&self, session_id: u32) -> Result<Option<i32>, String>;
+    async fn output(&self, session_id: u32) -> Result<ShellProcessOutput, String>;
+    async fn kill(&self, session_id: u32) -> Result<(), String>;
+}
+
+pub type ShellProcessAdapterHandle = Arc<dyn ShellProcessAdapter>;
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub working_dir: PathBuf,
@@ -86,6 +115,20 @@ pub struct Extensions {
 impl Extensions {
     pub fn insert<T: Send + Sync + 'static>(&self, val: T) {
         self.data.insert(std::any::TypeId::of::<T>(), Arc::new(val));
+    }
+
+    pub fn extend(&self, other: &Self) {
+        for entry in other.data.iter() {
+            self.data.insert(*entry.key(), Arc::clone(entry.value()));
+        }
+    }
+
+    /// Copies the current entries into an invocation-local type map.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        let fork = Self::default();
+        fork.extend(self);
+        fork
     }
 
     #[must_use]

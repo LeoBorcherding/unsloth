@@ -10,7 +10,7 @@ mod parse;
 mod session;
 
 use parse::parse_server;
-pub(crate) use session::SessionMcpServer;
+pub(crate) use session::{SessionMcpServer, SessionMcpTransport};
 
 use crate::trust::ProjectResource;
 const MAX_SERVERS: usize = 100;
@@ -23,7 +23,7 @@ pub(super) struct ServerConfig {
     pub(super) serialize_requests: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TransportConfig {
     Stdio {
         command: String,
@@ -35,6 +35,10 @@ pub(super) enum TransportConfig {
         url: String,
         headers: BTreeMap<String, String>,
     },
+    Sse {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
 }
 
 impl TransportConfig {
@@ -42,12 +46,15 @@ impl TransportConfig {
         match self {
             Self::Stdio { .. } => "stdio",
             Self::Http { .. } => "http",
+            Self::Sse { .. } => "sse",
         }
     }
 
     pub(super) fn redact_error(&self, error: impl std::fmt::Display) -> String {
         match self {
-            Self::Http { .. } => "HTTP transport error (endpoint and headers redacted)".to_string(),
+            Self::Http { .. } | Self::Sse { .. } => {
+                "HTTP transport error (endpoint and headers redacted)".to_string()
+            }
             Self::Stdio { env, .. } => {
                 let mut error = error.to_string();
                 let mut values = env
@@ -64,7 +71,7 @@ impl TransportConfig {
     }
 
     pub(super) const fn is_http(&self) -> bool {
-        matches!(self, Self::Http { .. })
+        matches!(self, Self::Http { .. } | Self::Sse { .. })
     }
 }
 
@@ -321,6 +328,28 @@ mod tests {
     }
 
     #[test]
+    fn remote_transport_defaults_to_http_and_requires_explicit_sse() {
+        let http = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "url": "https://example.com/mcp"
+        }))
+        .expect("object");
+        let sse = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "url": "https://example.com/events",
+            "transport": "sse"
+        }))
+        .expect("object");
+
+        let http = parse_server("http", &http, &mut Vec::new())
+            .expect("valid")
+            .expect("enabled");
+        let sse = parse_server("sse", &sse, &mut Vec::new())
+            .expect("valid")
+            .expect("enabled");
+        assert!(matches!(http.transport, TransportConfig::Http { .. }));
+        assert!(matches!(sse.transport, TransportConfig::Sse { .. }));
+    }
+
+    #[test]
     fn transport_and_timeout_validation_matrix_covers_invalid_inputs_and_boundaries() {
         let invalid_cases = [
             (
@@ -342,6 +371,16 @@ mod tests {
                 "file URL scheme",
                 serde_json::json!({ "url": "file:///tmp/mcp.sock" }),
                 "URL scheme must be http or https",
+            ),
+            (
+                "invalid remote transport",
+                serde_json::json!({ "url": "https://example.com/mcp", "transport": "stdio" }),
+                "`transport` must be `http` or `sse`",
+            ),
+            (
+                "transport on command",
+                serde_json::json!({ "command": "server", "transport": "sse" }),
+                "`transport` is only valid with `url`",
             ),
             (
                 "zero connect timeout",

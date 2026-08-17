@@ -2243,6 +2243,7 @@ dependencies = [
  "color-eyre",
  "crossbeam-channel",
  "dirs",
+ "futures",
  "ignore",
  "image",
  "mermaid-text",
@@ -2261,6 +2262,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.0",
  "shlex 1.3.0",
+ "sse-stream",
  "syntect",
  "tempfile",
  "textwrap",
@@ -3885,9 +3887,9 @@ dependencies = [
 
 [[package]]
 name = "sse-stream"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f24a9b78c40b90817bbcd1821c74ddfd74916aadd29403d001532a9195532d"
+checksum = "c123f296ade4ec4b8b0f6162116e6629f5146922ca5ab40ca9d3c2e73ab4761e"
 dependencies = [
  "bytes",
  "futures-util",

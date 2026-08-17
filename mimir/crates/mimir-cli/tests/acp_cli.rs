@@ -570,11 +570,11 @@ fn acp_initialize_v1_has_truthful_capability_shape_and_clean_stdout() {
     assert_eq!(result["agentCapabilities"]["loadSession"], true);
     assert_eq!(
         result["agentCapabilities"]["promptCapabilities"],
-        json!({"audio": false, "embeddedContext": false, "image": false})
+        json!({"audio": false, "embeddedContext": true, "image": true})
     );
     assert_eq!(
         result["agentCapabilities"]["mcpCapabilities"],
-        json!({"http": false, "sse": false})
+        json!({"http": true, "sse": true})
     );
     assert_eq!(
         result["agentCapabilities"]["sessionCapabilities"],
@@ -874,21 +874,36 @@ fn submitted_plan_returns_end_turn_instead_of_terminal_tool_error() {
         "{plan_update}"
     );
 
-    let proposal_chunk = acp.matching(|message| {
+    let acknowledgment = acp.matching(|message| {
         message.get("method").and_then(Value::as_str) == Some("session/update")
             && message["params"]["sessionId"] == session_id
             && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
             && message["params"]["update"]["content"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("# fixture-plan"))
+                == "Plan “fixture-plan” is ready (1 step)."
     });
-    assert!(
-        proposal_chunk["params"]["update"]["content"]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("## Delivery")),
-        "{proposal_chunk}"
+    assert_eq!(
+        acknowledgment["params"]["update"]["content"]["text"],
+        "Plan “fixture-plan” is ready (1 step)."
     );
-    assert_prompt_end_turn(&acp.response(4), 4);
+    let response = acp.response(4);
+    assert_prompt_end_turn(&response, 4);
+    let pending = acp.pending.borrow();
+    assert!(
+        pending.iter().all(|message| {
+            let update = &message["params"]["update"];
+            let kind = update["sessionUpdate"].as_str();
+            let text = update["content"]["text"].as_str();
+            kind != Some("tool_call")
+                && kind != Some("tool_call_update")
+                && kind != Some("plan")
+                && !text.is_some_and(|text| {
+                    text.contains("# fixture-plan")
+                        || text == "Plan “fixture-plan” is ready (1 step)."
+                })
+        }),
+        "plan activity must use one native plan and one concise acknowledgment: {pending:?}"
+    );
+    drop(pending);
     acp.finish();
 }
 #[test]
@@ -1100,7 +1115,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
     let started = tool_update(&acp, "call-agent", "tool_call");
     assert_eq!(
         started["params"]["update"]["title"],
-        "explore: Inspect project"
+        "Explore: Inspect project"
     );
     let child = provider.request();
     assert!(
@@ -1134,7 +1149,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
     let finished = tool_update(&acp, "call-agent", "tool_call_update");
     assert_eq!(
         finished["params"]["update"]["title"],
-        "explore: Inspect project"
+        "Explore: Inspect project"
     );
     assert_eq!(finished["params"]["update"]["status"], "completed");
     let follow_up = provider.request();

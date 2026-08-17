@@ -37,6 +37,8 @@ struct BuilderRuntimeSettings {
     available_skills: Vec<SkillSummary>,
     subagent_report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
 
+    tool_extensions: cersei_tools::Extensions,
+
     terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
@@ -81,6 +83,8 @@ impl Default for AgentBuilder {
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 subagent_report_sink: None,
+
+                tool_extensions: cersei_tools::Extensions::default(),
 
                 terminal_tool_names: [
                     cersei_tools::tool_names::SUBMIT.to_string(),
@@ -321,6 +325,12 @@ impl AgentBuilder {
         self
     }
 
+    #[must_use]
+    pub fn tool_extensions(mut self, extensions: cersei_tools::Extensions) -> Self {
+        self.runtime.tool_extensions = extensions;
+        self
+    }
+
     /// Configures the terminal typed-report sink used only by built-in child agents.
     #[must_use]
     pub fn subagent_report_sink(
@@ -406,6 +416,8 @@ impl AgentBuilder {
                 #[cfg(test)]
                 artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
                 tool_runtime: cersei_tools::ToolRuntimeState::new(),
+
+                tool_extensions: self.runtime.tool_extensions,
 
                 artifact_lifecycle: tokio::sync::Mutex::new(()),
                 in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),

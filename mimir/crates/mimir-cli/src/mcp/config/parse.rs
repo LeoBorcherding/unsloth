@@ -49,6 +49,7 @@ fn report_unknown_fields(name: &str, raw: &Map<String, Value>, warnings: &mut Ve
         "env",
         "cwd",
         "url",
+        "transport",
         "headers",
         "enabled",
         "connectTimeoutMs",
@@ -69,12 +70,14 @@ fn report_unknown_fields(name: &str, raw: &Map<String, Value>, warnings: &mut Ve
 }
 
 fn parse_transport(raw: &Map<String, Value>) -> Result<TransportConfig, String> {
+    let selector = optional_string(raw, "transport")?;
     match (
         optional_string(raw, "command")?,
         optional_string(raw, "url")?,
     ) {
-        (Some(command), None) => parse_stdio_transport(raw, &command),
-        (None, Some(url)) => parse_http_transport(raw, &url),
+        (Some(command), None) if selector.is_none() => parse_stdio_transport(raw, &command),
+        (Some(_), None) => Err("`transport` is only valid with `url`".to_string()),
+        (None, Some(url)) => parse_remote_transport(raw, &url, selector.as_deref()),
         (Some(_), Some(_)) => Err("configure either `command` or `url`, not both".to_string()),
         (None, None) => Err("configure one of `command` or `url`".to_string()),
     }
@@ -98,16 +101,25 @@ fn parse_stdio_transport(
     })
 }
 
-fn parse_http_transport(raw: &Map<String, Value>, url: &str) -> Result<TransportConfig, String> {
+fn parse_remote_transport(
+    raw: &Map<String, Value>,
+    url: &str,
+    selector: Option<&str>,
+) -> Result<TransportConfig, String> {
     let url = expand_env(url)?;
     let parsed = url::Url::parse(&url).map_err(|error| format!("invalid URL: {error}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("URL scheme must be http or https".to_string());
     }
-    Ok(TransportConfig::Http {
-        url,
-        headers: expanded_string_map(raw, "headers")?,
-    })
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not contain credentials".to_string());
+    }
+    let headers = expanded_string_map(raw, "headers")?;
+    match selector.unwrap_or("http") {
+        "http" => Ok(TransportConfig::Http { url, headers }),
+        "sse" => Ok(TransportConfig::Sse { url, headers }),
+        _ => Err("`transport` must be `http` or `sse`".to_string()),
+    }
 }
 
 fn expanded_string_map(

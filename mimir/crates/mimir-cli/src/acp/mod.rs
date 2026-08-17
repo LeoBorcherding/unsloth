@@ -16,6 +16,8 @@ mod lifecycle;
 
 mod server;
 mod sessions;
+mod terminal;
+
 mod tools;
 
 pub(crate) use server::run;

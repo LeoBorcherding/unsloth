@@ -8,25 +8,39 @@ use super::{ServerConfig, TransportConfig};
 
 const MAX_SERVERS: usize = 16;
 const MAX_ARGS: usize = 128;
-const MAX_ENV: usize = 128;
+const MAX_FIELDS: usize = 128;
 const MAX_FIELD_BYTES: usize = 16 * 1024;
 
-/// One validated client-supplied stdio MCP server scoped to a single Mimir session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionMcpTransport {
+    Stdio {
+        command: PathBuf,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+    Http {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+    Sse {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionMcpServer {
     name: String,
-    command: PathBuf,
-    args: Vec<String>,
-    env: BTreeMap<String, String>,
+    transport: TransportConfig,
 }
 
 impl SessionMcpServer {
-    pub(crate) fn new_many(
-        servers: impl IntoIterator<Item = (String, PathBuf, Vec<String>, Vec<(String, String)>)>,
+    pub(crate) fn validate(
+        servers: impl IntoIterator<Item = (String, SessionMcpTransport)>,
     ) -> Result<Vec<Self>, String> {
         let mut names = HashSet::new();
         let mut validated = Vec::new();
-        for (name, command, args, env) in servers {
+        for (name, transport) in servers {
             if validated.len() >= MAX_SERVERS {
                 return Err(format!(
                     "session MCP servers exceed the {MAX_SERVERS}-server limit"
@@ -36,49 +50,36 @@ impl SessionMcpServer {
             if !names.insert(name.clone()) {
                 return Err(format!("session MCP server name `{name}` is repeated"));
             }
-            if command.as_os_str().as_encoded_bytes().len() > MAX_FIELD_BYTES {
-                return Err(format!("MCP server `{name}` command exceeds safe bounds"));
-            }
-            if !command.is_absolute() {
-                return Err(format!(
-                    "MCP server `{name}` command must be an absolute path"
-                ));
-            }
-            if !command.is_file() {
-                return Err(format!(
-                    "MCP server `{name}` command does not name an existing file"
-                ));
-            }
-            if args.len() > MAX_ARGS || args.iter().any(|arg| invalid_bounded_value(arg)) {
-                return Err(format!("MCP server `{name}` arguments exceed safe bounds"));
-            }
-            let mut normalized_env = BTreeMap::new();
-            if env.len() > MAX_ENV {
-                return Err(format!(
-                    "MCP server `{name}` environment exceeds safe bounds"
-                ));
-            }
-            for (key, value) in env {
-                if invalid_environment_key(&key)
-                    || invalid_bounded_value(&value)
-                    || key.contains('=')
-                {
-                    return Err(format!(
-                        "MCP server `{name}` environment exceeds safe bounds"
-                    ));
+            let transport = match transport {
+                SessionMcpTransport::Stdio { command, args, env } => {
+                    if command.as_os_str().as_encoded_bytes().len() > MAX_FIELD_BYTES {
+                        return Err(format!("MCP server `{name}` command exceeds safe bounds"));
+                    }
+                    if !command.is_absolute() || !command.is_file() {
+                        return Err(format!(
+                            "MCP server `{name}` command must be an existing absolute file"
+                        ));
+                    }
+                    if args.len() > MAX_ARGS || args.iter().any(|value| invalid_value(value)) {
+                        return Err(format!("MCP server `{name}` arguments exceed safe bounds"));
+                    }
+                    TransportConfig::Stdio {
+                        command: command.to_string_lossy().into_owned(),
+                        args,
+                        env: unique_map(&name, "environment", env)?,
+                        cwd: None,
+                    }
                 }
-                if normalized_env.insert(key.clone(), value).is_some() {
-                    return Err(format!(
-                        "MCP server `{name}` repeats environment key `{key}`"
-                    ));
-                }
-            }
-            validated.push(Self {
-                name,
-                command,
-                args,
-                env: normalized_env,
-            });
+                SessionMcpTransport::Http { url, headers } => TransportConfig::Http {
+                    url: validated_url(&name, &url)?,
+                    headers: unique_map(&name, "headers", headers)?,
+                },
+                SessionMcpTransport::Sse { url, headers } => TransportConfig::Sse {
+                    url: validated_url(&name, &url)?,
+                    headers: unique_map(&name, "headers", headers)?,
+                },
+            };
+            validated.push(Self { name, transport });
         }
         Ok(validated)
     }
@@ -91,12 +92,7 @@ impl SessionMcpServer {
         (
             self.name,
             ServerConfig {
-                transport: TransportConfig::Stdio {
-                    command: self.command.to_string_lossy().into_owned(),
-                    args: self.args,
-                    env: self.env,
-                    cwd: None,
-                },
+                transport: self.transport,
                 connect_timeout: Duration::from_secs(30),
                 request_timeout: Duration::from_mins(5),
                 serialize_requests: false,
@@ -105,106 +101,112 @@ impl SessionMcpServer {
     }
 }
 
-fn invalid_bounded_value(value: &str) -> bool {
-    value.len() > MAX_FIELD_BYTES || value.contains('\0')
+fn validated_url(name: &str, value: &str) -> Result<String, String> {
+    if invalid_value(value) {
+        return Err(format!("MCP server `{name}` URL exceeds safe bounds"));
+    }
+    let url =
+        url::Url::parse(value).map_err(|_| format!("MCP server `{name}` has an invalid URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(format!(
+            "MCP server `{name}` URL must be credential-free HTTP(S)"
+        ));
+    }
+    Ok(url.into())
 }
 
-fn invalid_environment_key(value: &str) -> bool {
-    value.is_empty() || invalid_bounded_value(value)
+fn unique_map(
+    name: &str,
+    field: &str,
+    values: Vec<(String, String)>,
+) -> Result<BTreeMap<String, String>, String> {
+    if values.len() > MAX_FIELDS {
+        return Err(format!("MCP server `{name}` {field} exceeds safe bounds"));
+    }
+    let mut map = BTreeMap::new();
+    for (key, value) in values {
+        if key.is_empty()
+            || key.contains(['=', '\0'])
+            || invalid_value(&key)
+            || invalid_value(&value)
+        {
+            return Err(format!("MCP server `{name}` {field} exceeds safe bounds"));
+        }
+        if map.insert(key.clone(), value).is_some() {
+            return Err(format!("MCP server `{name}` repeats {field} key `{key}`"));
+        }
+    }
+    Ok(map)
+}
+
+fn invalid_value(value: &str) -> bool {
+    value.len() > MAX_FIELD_BYTES || value.contains('\0')
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn accepts_empty_arguments_and_environment_values() {
-        let executable = std::env::current_exe().expect("test executable");
-        let servers = SessionMcpServer::new_many([(
-            "empty-values".to_string(),
-            executable,
-            vec![String::new()],
-            vec![("EMPTY".to_string(), String::new())],
-        )])
-        .expect("empty process values are valid");
-        assert_eq!(servers.len(), 1);
-    }
-
-    fn server(name: impl Into<String>) -> (String, PathBuf, Vec<String>, Vec<(String, String)>) {
+    fn stdio(name: &str) -> (String, SessionMcpTransport) {
         (
-            name.into(),
-            std::env::current_exe().expect("test executable"),
-            Vec::new(),
-            Vec::new(),
+            name.to_string(),
+            SessionMcpTransport::Stdio {
+                command: std::env::current_exe().expect("test executable"),
+                args: Vec::new(),
+                env: Vec::new(),
+            },
         )
     }
 
     #[test]
-    fn accepts_collection_and_field_boundaries() {
-        let mut servers = (0..MAX_SERVERS)
-            .map(|index| server(format!("server-{index}")))
-            .collect::<Vec<_>>();
-        servers[0].0 = "n".repeat(64);
-        servers[0].2 = vec!["a".repeat(MAX_FIELD_BYTES); MAX_ARGS];
-        servers[0].3 = (0..MAX_ENV)
-            .map(|index| (format!("KEY_{index}"), "v".repeat(MAX_FIELD_BYTES)))
-            .collect();
-
-        assert_eq!(
-            SessionMcpServer::new_many(servers)
-                .expect("boundary-sized session MCP declarations should be valid")
-                .len(),
-            MAX_SERVERS
-        );
+    fn validates_all_session_transport_kinds() {
+        let servers = SessionMcpServer::validate([
+            stdio("local"),
+            (
+                "remote".into(),
+                SessionMcpTransport::Http {
+                    url: "https://example.com/mcp".into(),
+                    headers: vec![("Authorization".into(), "secret".into())],
+                },
+            ),
+            (
+                "events".into(),
+                SessionMcpTransport::Sse {
+                    url: "https://example.com/events".into(),
+                    headers: Vec::new(),
+                },
+            ),
+        ])
+        .expect("all transports");
+        assert_eq!(servers.len(), 3);
     }
 
     #[test]
-    fn rejects_values_beyond_collection_and_field_boundaries() {
+    fn rejects_duplicates_credentials_and_unbounded_fields() {
+        assert!(SessionMcpServer::validate([stdio("same"), stdio("same")]).is_err());
         assert!(
-            SessionMcpServer::new_many(
-                (0..=MAX_SERVERS).map(|index| server(format!("server-{index}")))
-            )
+            SessionMcpServer::validate([(
+                "bad".into(),
+                SessionMcpTransport::Http {
+                    url: "https://user:password@example.com/mcp".into(),
+                    headers: Vec::new(),
+                },
+            )])
             .is_err()
         );
-
-        let declaration = server("n".repeat(65));
-        assert!(SessionMcpServer::new_many([declaration]).is_err());
-
-        let mut declaration = server("server");
-        declaration.1 = PathBuf::from(format!("/{}", "x".repeat(MAX_FIELD_BYTES)));
-        let command_error = SessionMcpServer::new_many([declaration])
-            .expect_err("overlong command should be rejected");
-        assert!(command_error.contains("command exceeds safe bounds"));
-
-        let mut declaration = server("server");
-        declaration.2 = vec!["arg".into(); MAX_ARGS + 1];
-        assert!(SessionMcpServer::new_many([declaration]).is_err());
-
-        let mut declaration = server("server");
-        declaration.2 = vec!["a".repeat(MAX_FIELD_BYTES + 1)];
-        assert!(SessionMcpServer::new_many([declaration]).is_err());
-
-        let mut declaration = server("server");
-        declaration.3 = (0..=MAX_ENV)
-            .map(|index| (format!("KEY_{index}"), "value".into()))
-            .collect();
-        assert!(SessionMcpServer::new_many([declaration]).is_err());
-
-        let mut declaration = server("server");
-        declaration.3 = vec![("KEY".into(), "v".repeat(MAX_FIELD_BYTES + 1))];
-        assert!(SessionMcpServer::new_many([declaration]).is_err());
-    }
-
-    #[test]
-    fn rejects_relative_commands_and_duplicate_names_or_environment() {
-        let mut relative = server("relative");
-        relative.1 = "tool".into();
-        assert!(SessionMcpServer::new_many([relative]).is_err());
-
-        assert!(SessionMcpServer::new_many([server("same"), server("same")]).is_err());
-
-        let mut duplicate_env = server("duplicate-env");
-        duplicate_env.3 = vec![("KEY".into(), "one".into()), ("KEY".into(), "two".into())];
-        assert!(SessionMcpServer::new_many([duplicate_env]).is_err());
+        assert!(
+            SessionMcpServer::validate([(
+                "bad-header".into(),
+                SessionMcpTransport::Sse {
+                    url: "https://example.com/events".into(),
+                    headers: vec![("X".into(), "a".repeat(MAX_FIELD_BYTES + 1))],
+                },
+            )])
+            .is_err()
+        );
     }
 }

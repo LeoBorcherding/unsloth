@@ -5,20 +5,26 @@ use std::{
 };
 
 use agent_client_protocol::schema::v1::{
-    Diff, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    BlobResourceContents, ContentBlock as AcpContentBlock, Diff,
+    EmbeddedResource as AcpEmbeddedResource, EmbeddedResourceResource, ImageContent,
+    ResourceLink as AcpResourceLink, TextResourceContents, ToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use cersei_agent::FinishedTool;
 use cersei_tools::{
     FileChangeFile, FileChangeLineKind, FileChangeStatus, MAX_FILE_CHANGE_CONTENT_BYTES,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation,
 };
+use rmcp::model::{ContentBlock as McpContentBlock, ResourceContents as McpResourceContents};
 
 const TRUNCATION_NOTICE: &str = "\n…[truncated]";
 
 use crate::observability::{redact_text, redact_value};
 const MAX_TEXT: usize = MAX_FILE_CHANGE_CONTENT_BYTES;
 const MAX_TITLE: usize = 512;
+
+const MAX_SHELL_PREVIEW_LINES: usize = 3;
+const MAX_SHELL_PREVIEW_CHARS: usize = 120;
 
 const MAX_LOCATIONS: usize = 128;
 const MAX_LOCATION_BYTES: usize = MAX_TEXT / 4;
@@ -37,22 +43,98 @@ pub(crate) fn started_tool(
         .raw_input(external_raw_value(input))
 }
 
-pub(crate) fn progress_update(id: &str, text: &str) -> ToolCallUpdate {
+pub(crate) fn terminal_attachment(id: &str, terminal_id: &str) -> ToolCallUpdate {
     ToolCallUpdate::new(
         id.to_string(),
-        ToolCallUpdateFields::new().content(vec![ToolCallContent::from(bounded(
-            &redact_text(text),
-            MAX_TEXT,
-        ))]),
+        ToolCallUpdateFields::new().content(vec![ToolCallContent::Terminal(
+            agent_client_protocol::schema::v1::Terminal::new(terminal_id.to_string()),
+        )]),
     )
+}
+
+pub(crate) fn interrupted_tool(id: &str, reason: &str) -> ToolCallUpdate {
+    ToolCallUpdate::new(
+        id.to_string(),
+        ToolCallUpdateFields::new()
+            .status(ToolCallStatus::Failed)
+            .content(vec![ToolCallContent::from(bounded(
+                &redact_text(reason),
+                MAX_TEXT,
+            ))]),
+    )
+}
+
+pub(crate) fn subagent_update(
+    cwd: &Path,
+    id: &str,
+    run: &cersei_types::SubagentRunPresentation,
+    completion: Option<&cersei_types::PromptCommandSubagentCompletion>,
+) -> ToolCallUpdate {
+    let status = match run.status {
+        cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running => {
+            ToolCallStatus::InProgress
+        }
+        cersei_types::SubagentRunStatus::Completed => ToolCallStatus::Completed,
+        cersei_types::SubagentRunStatus::Failed
+        | cersei_types::SubagentRunStatus::Deadline
+        | cersei_types::SubagentRunStatus::Stopped => ToolCallStatus::Failed,
+    };
+    let mut fields = ToolCallUpdateFields::new()
+        .title(subagent_title(run))
+        .status(status);
+    if let Some(completion) = completion {
+        let mut result = redact_text(&completion.result_preview);
+        if completion.result_truncated && !result.ends_with(TRUNCATION_NOTICE) {
+            result.push_str(TRUNCATION_NOTICE);
+        }
+        if !result.is_empty() {
+            fields = fields.content(vec![ToolCallContent::from(bounded(&result, MAX_TEXT))]);
+        }
+        fields = fields.locations(bounded_locations(
+            completion
+                .changed_files
+                .iter()
+                .map(|path| (absolute(cwd, path), None)),
+        ));
+        fields = fields.raw_output(external_raw_value(
+            &serde_json::to_value(completion).unwrap_or(serde_json::Value::Null),
+        ));
+    } else {
+        fields = fields.raw_output(external_raw_value(
+            &serde_json::to_value(run).unwrap_or(serde_json::Value::Null),
+        ));
+    }
+    ToolCallUpdate::new(id.to_string(), fields)
+}
+
+fn subagent_title(run: &cersei_types::SubagentRunPresentation) -> String {
+    let role = display_role(&run.agent);
+    bounded(
+        &redact_text(&format!("{role}: {}", run.description.trim())),
+        MAX_TITLE,
+    )
+}
+
+fn display_role(role: &str) -> String {
+    let role = role.trim();
+    let mut chars = role.chars();
+    let Some(first) = chars.next() else {
+        return "Agent".to_string();
+    };
+    first.to_uppercase().chain(chars).collect()
 }
 
 pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
     let mut remaining = MAX_TEXT;
     let (mut content, fully_structured_change) =
         file_diffs(cwd, &tool.output_profile, &mut remaining);
+    if tool.name == crate::mcp::TOOL_NAME {
+        content = mcp_result_content(&tool.details);
+    }
+    let has_rich_mcp_content = tool.name == crate::mcp::TOOL_NAME && !content.is_empty();
     let retain_result = !tool.result.is_empty()
         && remaining > 0
+        && !has_rich_mcp_content
         && (!fully_structured_change || tool.is_error || has_diagnostic_text(&tool.result));
     if retain_result {
         let result = bounded(&redact_text(&tool.result), remaining);
@@ -60,8 +142,13 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
             content.push(ToolCallContent::from(result));
         }
     }
+    let title = if tool.name == cersei_tools::tool_names::SHELL {
+        completed_shell_title(tool)
+    } else {
+        semantic_title(&tool.name, &tool.input, &tool.presentation)
+    };
     let mut fields = ToolCallUpdateFields::new()
-        .title(semantic_title(&tool.name, &tool.input, &tool.presentation))
+        .title(title)
         .status(if tool.is_error {
             ToolCallStatus::Failed
         } else {
@@ -71,8 +158,74 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
         .locations(combined_locations(cwd, &tool.input, &tool.output_profile));
     if tool.name == cersei_tools::tool_names::SHELL {
         fields = fields.raw_output(external_raw_value(&tool.details));
+    } else if tool.name == crate::mcp::TOOL_NAME {
+        fields = fields.raw_output(external_raw_value(&crate::mcp::diagnostic_details(
+            &tool.details,
+        )));
     }
     ToolCallUpdate::new(tool.id.clone(), fields)
+}
+
+fn mcp_result_content(details: &serde_json::Value) -> Vec<ToolCallContent> {
+    crate::mcp::display_content_from_details(details)
+        .into_iter()
+        .filter_map(mcp_content_block)
+        .collect()
+}
+
+fn mcp_content_block(block: McpContentBlock) -> Option<ToolCallContent> {
+    let block = match block {
+        McpContentBlock::Text(content) => {
+            AcpContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(
+                bounded(&redact_text(&content.text), MAX_TEXT),
+            ))
+        }
+        McpContentBlock::Image(image) => {
+            AcpContentBlock::Image(ImageContent::new(image.data, image.mime_type))
+        }
+        McpContentBlock::Resource(resource) => {
+            let resource = match resource.resource {
+                McpResourceContents::TextResourceContents {
+                    uri,
+                    mime_type,
+                    text,
+                    ..
+                } => EmbeddedResourceResource::TextResourceContents(
+                    TextResourceContents::new(
+                        bounded(&redact_text(&text), MAX_TEXT),
+                        redact_text(&uri),
+                    )
+                    .mime_type(mime_type.map(|value| redact_text(&value))),
+                ),
+                McpResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => EmbeddedResourceResource::BlobResourceContents(
+                    BlobResourceContents::new(blob, redact_text(&uri))
+                        .mime_type(mime_type.map(|value| redact_text(&value))),
+                ),
+                _ => return None,
+            };
+            AcpContentBlock::Resource(AcpEmbeddedResource::new(resource))
+        }
+        McpContentBlock::ResourceLink(resource) => {
+            let mut link =
+                AcpResourceLink::new(redact_text(&resource.name), redact_text(&resource.uri))
+                    .title(resource.title.map(|value| redact_text(&value)))
+                    .description(
+                        resource
+                            .description
+                            .map(|value| bounded(&redact_text(&value), MAX_TEXT)),
+                    )
+                    .mime_type(resource.mime_type.map(|value| redact_text(&value)));
+            link.size = resource.size.and_then(|size| i64::try_from(size).ok());
+            AcpContentBlock::ResourceLink(link)
+        }
+        McpContentBlock::Audio(_) | _ => return None,
+    };
+    Some(ToolCallContent::from(block))
 }
 
 pub(crate) fn semantic_title(
@@ -91,12 +244,18 @@ fn semantic_title_unbounded(
 ) -> String {
     use cersei_tools::tool_names;
 
+    if presentation.display_kind == ToolDisplayKind::Agent
+        && let Some(run) = presentation.subagent.as_ref()
+    {
+        return subagent_title(run);
+    }
+
     let string = |key: &str| input.get(key).and_then(serde_json::Value::as_str);
     let paths = input_paths(input);
     match name {
         tool_names::SHELL => string("command").map_or_else(
             || "Run command".to_string(),
-            |command| format!("Run: {command}"),
+            |command| shell_lifecycle_title("Run", command),
         ),
         tool_names::READ_FILE => path_title("Read", &paths, "files"),
         tool_names::GREP => string("pattern").map_or_else(
@@ -129,6 +288,7 @@ fn semantic_title_unbounded(
                         .map(|run| run.description.as_str())
                 })
                 .or(presentation.summary.as_deref());
+            let agent = display_role(agent);
             description.map_or_else(
                 || format!("Delegate to {agent}"),
                 |description| format!("{agent}: {description}"),
@@ -153,6 +313,101 @@ fn semantic_title_unbounded(
             )
         }),
     }
+}
+
+fn completed_shell_title(tool: &FinishedTool) -> String {
+    let metadata = cersei_tools::ShellExecutionMetadata::from_details(&tool.details);
+    let command = tool
+        .input
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .filter(|command| !command.is_empty())
+        .or_else(|| metadata.as_ref().map(|metadata| metadata.command.as_str()))
+        .unwrap_or_default();
+    let metadata = cersei_tools::ShellExecutionMetadata::from_details(&tool.details);
+    let termination_reason = tool
+        .details
+        .get("terminationReason")
+        .and_then(serde_json::Value::as_str);
+    let label = match metadata.as_ref() {
+        Some(metadata) if metadata.timed_out || termination_reason == Some("timeout") => {
+            "Timed out".to_string()
+        }
+        Some(metadata)
+            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Running) =>
+        {
+            "Still running".to_string()
+        }
+        Some(_) if termination_reason == Some("cancelled") => "Cancelled".to_string(),
+        Some(metadata) if let Some(exit_code) = metadata.exit_code => {
+            if exit_code == 0 {
+                "Exited 0".to_string()
+            } else {
+                format!("Failed (exit {exit_code})")
+            }
+        }
+        Some(metadata)
+            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Terminated) =>
+        {
+            "Terminated".to_string()
+        }
+        Some(metadata) if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Failed) => {
+            "Failed (signal)".to_string()
+        }
+        Some(metadata)
+            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Completed) =>
+        {
+            "Completed".to_string()
+        }
+        _ if tool.is_error => "Command failed".to_string(),
+        _ => "Command completed".to_string(),
+    };
+    bounded(
+        &redact_text(&shell_lifecycle_title(&label, command)),
+        MAX_TITLE,
+    )
+}
+
+fn shell_lifecycle_title(label: &str, command: &str) -> String {
+    let preview = shell_command_preview(command);
+    if preview.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label}: {preview}")
+    }
+}
+
+fn shell_command_preview(command: &str) -> String {
+    let normalized = command.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = normalized.split('\n').collect::<Vec<_>>();
+    let mut preview = lines
+        .iter()
+        .take(MAX_SHELL_PREVIEW_LINES)
+        .map(|line| bounded_chars(line, MAX_SHELL_PREVIEW_CHARS))
+        .collect::<Vec<_>>();
+    if lines.len() > MAX_SHELL_PREVIEW_LINES {
+        preview.push(format!(
+            "… +{} lines",
+            lines.len() - MAX_SHELL_PREVIEW_LINES
+        ));
+    }
+    preview.join("\n")
+}
+
+fn bounded_chars(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix = chars.by_ref().take(max_chars).collect::<String>();
+    if chars.next().is_none() {
+        return prefix;
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    prefix
+        .chars()
+        .take(max_chars - 1)
+        .chain(std::iter::once('…'))
+        .collect()
 }
 
 fn path_title(action: &str, paths: &[&str], plural: &str) -> String {
@@ -496,6 +751,43 @@ mod tests {
         Some(&text.text)
     }
 
+    fn finished_shell(
+        command: &str,
+        status: cersei_tools::RetainedTerminalStatus,
+        exit_code: Option<i32>,
+        timed_out: bool,
+        termination_reason: &str,
+    ) -> FinishedTool {
+        let execution = cersei_tools::ShellExecutionMetadata {
+            command: command.to_string(),
+            exit_code,
+            timed_out,
+            requested_timeout_seconds: Some(120),
+            cwd: Some("/repo".to_string()),
+            new_cwd: None,
+            duration_ms: Some(1),
+            session_id: None,
+            status: Some(status),
+            wait_outcome: Some(cersei_tools::ShellWaitOutcome::ProcessExited),
+            requested_yield_time_ms: Some(10_000),
+            effective_yield_time_ms: Some(10_000),
+        };
+        let mut details = serde_json::json!({"terminationReason": termination_reason});
+        execution.write_to_details(&mut details);
+        FinishedTool {
+            name: cersei_tools::tool_names::SHELL.into(),
+            id: "shell-call".into(),
+            input: serde_json::json!({"command": command}),
+            result: "output".into(),
+            model_result: "output".into(),
+            is_error: status == cersei_tools::RetainedTerminalStatus::Failed,
+            details,
+            output_profile: ToolOutputProfile::Generic,
+            presentation: ToolPresentation::new(ToolDisplayKind::Shell),
+            duration: std::time::Duration::ZERO,
+        }
+    }
+
     #[test]
     fn complete_created_file_has_absolute_structured_diff() {
         let cwd = Path::new("/repo");
@@ -626,6 +918,126 @@ mod tests {
         assert!(patch.ends_with("…[truncated]"));
         assert!(patch.len() <= MAX_TEXT);
     }
+    #[test]
+    fn shell_titles_use_bounded_source_line_previews_without_changing_raw_input() {
+        let command = format!(
+            "first\r\n\r\n{}suffix\nfourth\nfifth",
+            "界".repeat(MAX_SHELL_PREVIEW_CHARS)
+        );
+        let started = started_tool(
+            Path::new("/repo"),
+            cersei_tools::tool_names::SHELL,
+            "shell-call",
+            &serde_json::json!({"command": command}),
+            &ToolPresentation::new(ToolDisplayKind::Shell),
+        );
+        let expected_third = format!("{}…", "界".repeat(MAX_SHELL_PREVIEW_CHARS - 1));
+        assert_eq!(
+            started.title,
+            format!("Run: first\n\n{expected_third}\n… +2 lines")
+        );
+        assert_eq!(
+            started.raw_input.as_ref().unwrap()["command"],
+            serde_json::Value::String(command.clone())
+        );
+        assert_eq!(started.title.chars().filter(|ch| *ch == '界').count(), 119);
+
+        let huge = "界".repeat(1_000);
+        let title = semantic_title(
+            cersei_tools::tool_names::SHELL,
+            &serde_json::json!({"command": huge}),
+            &ToolPresentation::new(ToolDisplayKind::Shell),
+        );
+        assert_eq!(title.chars().count(), "Run: ".chars().count() + 120);
+        assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn shell_completion_titles_report_terminal_outcomes() {
+        let cases = [
+            (
+                finished_shell(
+                    "echo ok",
+                    cersei_tools::RetainedTerminalStatus::Completed,
+                    Some(0),
+                    false,
+                    "completed",
+                ),
+                "Exited 0: echo ok",
+            ),
+            (
+                finished_shell(
+                    "exit 7",
+                    cersei_tools::RetainedTerminalStatus::Failed,
+                    Some(7),
+                    false,
+                    "failed",
+                ),
+                "Failed (exit 7): exit 7",
+            ),
+            (
+                finished_shell(
+                    "sleep 30",
+                    cersei_tools::RetainedTerminalStatus::Terminated,
+                    None,
+                    true,
+                    "timeout",
+                ),
+                "Timed out: sleep 30",
+            ),
+            (
+                finished_shell(
+                    "sleep 30",
+                    cersei_tools::RetainedTerminalStatus::Terminated,
+                    None,
+                    false,
+                    "cancelled",
+                ),
+                "Cancelled: sleep 30",
+            ),
+            (
+                finished_shell(
+                    "sleep 30",
+                    cersei_tools::RetainedTerminalStatus::Running,
+                    None,
+                    false,
+                    "running",
+                ),
+                "Still running: sleep 30",
+            ),
+            (
+                finished_shell(
+                    "kill -9 $$",
+                    cersei_tools::RetainedTerminalStatus::Failed,
+                    None,
+                    false,
+                    "failed",
+                ),
+                "Failed (signal): kill -9 $$",
+            ),
+        ];
+        for (tool, expected) in cases {
+            let update = finished_tool(Path::new("/repo"), &tool);
+            assert_eq!(update.fields.title.as_deref(), Some(expected));
+            assert_eq!(
+                update.fields.status,
+                Some(if tool.is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                })
+            );
+            assert_eq!(
+                update
+                    .fields
+                    .content
+                    .as_ref()
+                    .and_then(|content| content.first())
+                    .and_then(text_content),
+                Some("output")
+            );
+        }
+    }
 
     #[test]
     fn semantic_titles_and_locations_are_stable_across_lifecycle() {
@@ -673,7 +1085,7 @@ mod tests {
             (
                 "agent",
                 serde_json::json!({"agent": "explore", "description": "Trace callers"}),
-                "explore: Trace callers",
+                "Explore: Trace callers",
             ),
         ];
         for (name, input, expected) in cases {
@@ -692,12 +1104,17 @@ mod tests {
                 presentation,
                 duration: std::time::Duration::ZERO,
             };
+            let completed_title = if name == cersei_tools::tool_names::SHELL {
+                "Command completed: cargo test"
+            } else {
+                expected
+            };
             assert_eq!(
                 finished_tool(Path::new("/repo"), &tool)
                     .fields
                     .title
                     .as_deref(),
-                Some(expected)
+                Some(completed_title)
             );
         }
 
@@ -765,16 +1182,6 @@ mod tests {
         assert!(!serialized.contains("provider-secret"));
         assert!(!serialized.contains("token-secret"));
         assert!(serialized.contains("[redacted]") || serialized.contains("redacted"));
-
-        let progress = progress_update("call", "Authorization: Bearer progress-secret");
-        let progress = progress
-            .fields
-            .content
-            .as_ref()
-            .and_then(|content| content.first())
-            .and_then(text_content)
-            .expect("progress should include text");
-        assert_eq!(progress, "[redacted]");
 
         let mut tool = finished_file_change(FileChangeFile::from_text_diff(
             "src/lib.rs",

@@ -32,6 +32,7 @@ use super::{
     error::{internal, invalid_params, invalid_request},
     lifecycle::{RegistryState, TransitionError},
     mcp::session_mcp_servers,
+    terminal::AcpTerminalRuntime,
 };
 
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(12);
@@ -55,6 +56,9 @@ impl SessionRegistry {
         cwd: PathBuf,
         additional_directories: &[PathBuf],
         servers: &[agent_client_protocol::schema::v1::McpServer],
+
+        connection: &ConnectionTo<Client>,
+        terminal_supported: bool,
     ) -> agent_client_protocol::Result<NewSessionResponse> {
         let cwd = validate_cwd(cwd)?;
         reject_additional_directories(additional_directories)?;
@@ -66,7 +70,14 @@ impl SessionRegistry {
             }
         };
         let result = self
-            .open_reserved(id.clone(), cwd, mcp_servers, false)
+            .open_reserved(
+                id.clone(),
+                cwd,
+                mcp_servers,
+                false,
+                connection,
+                terminal_supported,
+            )
             .await;
         if result.is_err() {
             self.release_reservation(&id).await;
@@ -90,6 +101,8 @@ impl SessionRegistry {
         servers: &[agent_client_protocol::schema::v1::McpServer],
         replay: bool,
         connection: &ConnectionTo<Client>,
+
+        terminal_supported: bool,
     ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
         let id = session_id.to_string();
         let cwd = validate_cwd(cwd)?;
@@ -99,7 +112,16 @@ impl SessionRegistry {
         let mcp_servers = session_mcp_servers(servers)?;
         self.reserve(&id).await?;
         let result = async {
-            let actor = self.open_actor(id.clone(), cwd, mcp_servers, true).await?;
+            let actor = self
+                .open_actor(
+                    id.clone(),
+                    cwd,
+                    mcp_servers,
+                    true,
+                    connection,
+                    terminal_supported,
+                )
+                .await?;
             let activation = async {
                 if replay {
                     let projection = actor.projection().await?;
@@ -133,9 +155,19 @@ impl SessionRegistry {
         cwd: PathBuf,
         mcp_servers: Vec<SessionMcpServer>,
         restore: bool,
+
+        connection: &ConnectionTo<Client>,
+        terminal_supported: bool,
     ) -> agent_client_protocol::Result<()> {
         let actor = self
-            .open_actor(id.clone(), cwd, mcp_servers, restore)
+            .open_actor(
+                id.clone(),
+                cwd,
+                mcp_servers,
+                restore,
+                connection,
+                terminal_supported,
+            )
             .await?;
         if let Err(error) = self.activate(id, Arc::clone(&actor)).await {
             actor.retire();
@@ -167,6 +199,9 @@ impl SessionRegistry {
         cwd: PathBuf,
         mcp_servers: Vec<SessionMcpServer>,
         restore: bool,
+
+        connection: &ConnectionTo<Client>,
+        terminal_supported: bool,
     ) -> agent_client_protocol::Result<Arc<SessionActor>> {
         let store = ConfigStore::from_env();
         let (mut config, config_warnings) = SessionConfig::for_cwd_with_launch_options(
@@ -186,6 +221,9 @@ impl SessionRegistry {
         }
 
         let prompt_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
+
+        let terminal = terminal_supported
+            .then(|| AcpTerminalRuntime::new(connection.clone(), SessionId::new(id.clone())));
         let (mut host, host_warnings) = SessionHost::open(
             &store,
             SessionHostOpen {
@@ -195,6 +233,11 @@ impl SessionRegistry {
                 connection: None,
                 mcp_servers: mcp_servers.clone(),
                 require_trace: false,
+
+                tool_extensions: terminal.as_ref().map_or_else(
+                    cersei_tools::Extensions::default,
+                    AcpTerminalRuntime::extensions,
+                ),
             },
         )
         .await
@@ -248,6 +291,7 @@ impl SessionRegistry {
             host,
             mcp_servers,
             prompt_cancel,
+            terminal,
             restored_projection.as_ref(),
         ) {
             Ok(actor) => Ok(Arc::new(actor)),

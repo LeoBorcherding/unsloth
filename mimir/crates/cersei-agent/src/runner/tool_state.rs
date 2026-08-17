@@ -26,7 +26,7 @@ impl ToolExecutionState {
 
         Self {
             tool_ctx: {
-                let extensions = cersei_tools::Extensions::default();
+                let extensions = agent.runtime.tool_extensions.fork();
                 extensions.insert(cersei_tools::view_image::ImageInputSupport::new(
                     crate::images::model_accepts_images(agent),
                 ));

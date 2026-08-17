@@ -67,6 +67,8 @@ impl App {
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
 
+            EventOutcome::ToolTerminalAttached { .. } => {}
+
             EventOutcome::ToolOutputDelta(delta) => self
                 .state
                 .append_tool_output(&delta.tool_call_id, &String::from_utf8_lossy(&delta.bytes)),

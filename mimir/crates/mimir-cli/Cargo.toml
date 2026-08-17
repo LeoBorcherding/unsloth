@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = { workspace = true }
+futures = { workspace = true }
 
 agent-client-protocol = { workspace = true }
 cersei-agent = { workspace = true }
@@ -39,6 +40,7 @@ ratatui = { version = "0.30.2", default-features = false, features = [
     "underline-color",
 ] }
 reqwest = { workspace = true }
+sse-stream = { workspace = true }
 rmcp = { version = "2.2.0", default-features = false, features = [
     "client",
     "transport-child-process",

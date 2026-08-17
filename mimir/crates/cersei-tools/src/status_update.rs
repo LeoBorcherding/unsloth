@@ -190,27 +190,32 @@ impl Tool for StatusUpdateTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let mut snapshot = match serde_json::from_value::<StatusSnapshot>(input) {
+        let snapshot = match validated_snapshot(input) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let current = ctx.tool_runtime.get_status_update();
-                return ToolResult::error(format!("Invalid input: {error}"))
-                    .with_metadata(status_details(current.as_ref(), Some(&error.to_string())));
+                return ToolResult::error(error.clone())
+                    .with_metadata(status_details(current.as_ref(), Some(&error)));
             }
         };
-
-        normalize_status(&mut snapshot);
-        let current = ctx.tool_runtime.get_status_update();
-        if let Err(error) = validate_status(&snapshot) {
-            return ToolResult::error(error.clone())
-                .with_metadata(status_details(current.as_ref(), Some(&error)));
-        }
 
         ctx.tool_runtime.set_status_update(snapshot.clone());
 
         ToolResult::success(status_summary(&snapshot))
             .with_metadata(status_details(Some(&snapshot), None))
     }
+}
+
+/// Parses, normalizes, and validates one complete model-supplied status snapshot.
+///
+/// Frontends use the same boundary as the tool so an invalid update is never
+/// presented as accepted before execution reports its error.
+pub fn validated_snapshot(input: Value) -> std::result::Result<StatusSnapshot, String> {
+    let mut snapshot = serde_json::from_value::<StatusSnapshot>(input)
+        .map_err(|error| format!("Invalid input: {error}"))?;
+    normalize_status(&mut snapshot);
+    validate_status(&snapshot)?;
+    Ok(snapshot)
 }
 
 fn normalize_status(snapshot: &mut StatusSnapshot) {

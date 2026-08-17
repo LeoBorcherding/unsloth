@@ -50,6 +50,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
                 connection: None,
                 mcp_servers: Vec::new(),
                 require_trace: true,
+
+                tool_extensions: cersei_tools::Extensions::default(),
             },
         )
         .await?;

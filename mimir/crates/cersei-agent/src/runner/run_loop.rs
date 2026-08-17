@@ -354,7 +354,11 @@ async fn finish_streaming_run(
     result: Result<AgentOutput>,
 ) -> Result<AgentOutput> {
     if matches!(&result, Err(CerseiError::Cancelled)) {
-        agent.runtime.tool_runtime.terminate_shell_processes().await;
+        agent
+            .runtime
+            .tool_runtime
+            .terminate_shell_processes(&agent.runtime.tool_extensions)
+            .await;
     }
     let lifecycle_result = lifecycle.finish(agent, &result, execution).await;
     let terminal_summary = if lifecycle_result.is_err() {
@@ -913,20 +917,32 @@ async fn prepare_next_turn(
 ) -> Result<Option<(u32, ModelRequestKind)>> {
     match cancel::poll_cancellation(control_rx, run_cancel, graceful_cancel) {
         Some(cancel::CancellationKind::Graceful) => {
-            agent.runtime.tool_runtime.terminate_shell_processes().await;
+            agent
+                .runtime
+                .tool_runtime
+                .terminate_shell_processes(&agent.runtime.tool_extensions)
+                .await;
             state.last_stop_reason = StopReason::Cancelled;
             let turn = state.next_turn();
             record_cancelled_turn_if_needed(agent, event_tx, turn).await?;
             return Ok(None);
         }
         Some(cancel::CancellationKind::Hard) => {
-            agent.runtime.tool_runtime.terminate_shell_processes().await;
+            agent
+                .runtime
+                .tool_runtime
+                .terminate_shell_processes(&agent.runtime.tool_extensions)
+                .await;
             return Err(CerseiError::Cancelled);
         }
         None => {}
     }
     if agent.runtime.cancel_token.is_cancelled() {
-        agent.runtime.tool_runtime.terminate_shell_processes().await;
+        agent
+            .runtime
+            .tool_runtime
+            .terminate_shell_processes(&agent.runtime.tool_extensions)
+            .await;
         return Err(CerseiError::Cancelled);
     }
 
