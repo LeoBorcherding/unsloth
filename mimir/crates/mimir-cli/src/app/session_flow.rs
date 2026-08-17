@@ -1010,7 +1010,7 @@ impl App {
             &artifact_root,
             &self.session_config.cwd.join(".mimir").join("plans"),
         );
-        self.apply_projection_runtime_state(projection, true);
+        self.apply_projection_runtime_state(projection, true, true);
     }
 
     pub(super) fn apply_live_session_projection(
@@ -1027,23 +1027,26 @@ impl App {
         if context_window > 0 {
             self.state.stats.context_window = context_window;
         }
-        self.apply_projection_runtime_state(projection, false);
+        self.apply_projection_runtime_state(projection, false, false);
         self.refresh_status_from_session();
     }
 
     fn apply_projection_runtime_state(
         &mut self,
         projection: &SessionProjectionSnapshot,
+        restore_input_mode: bool,
         restore_agent_messages: bool,
     ) {
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
-        let session_mode = projection
-            .selected_mode
-            .map_or(cersei_agent::SessionMode::Build, |selected| {
-                selected.session_mode()
-            });
-        self.sync_input_mode_to_session_mode(session_mode);
+        if restore_input_mode {
+            let session_mode = projection
+                .selected_mode
+                .map_or(cersei_agent::SessionMode::Build, |selected| {
+                    selected.session_mode()
+                });
+            self.sync_input_mode_to_session_mode(session_mode);
+        }
         if restore_agent_messages && let Some(agent) = self.session.agent() {
             agent.restore_session_projection(projection);
         }

@@ -163,6 +163,65 @@ fn stale_manual_compression_completion_preserves_pending_request_and_reports_rev
 }
 
 #[tokio::test]
+async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session_id = "session-a";
+    let session_config = SessionConfig::with_id(temp.path(), session_id);
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let document = app
+        .plan_store
+        .save(
+            session_id,
+            "streaming-markdown-performance-followup",
+            "# Requirements\nKeep Chat active after saving.\n",
+        )
+        .expect("saved plan should write");
+    let lifecycle = document.lifecycle(cersei_memory::PlanLifecycleStatus::SavedStopped, None);
+    memory
+        .append_entries(
+            session_id,
+            cersei_memory::SessionAppendParent::Active,
+            &[
+                cersei_memory::SessionAppendItem::SelectedMode(cersei_types::SelectedMode::new(
+                    cersei_types::TurnMode::Plan,
+                    cersei_types::ModeSelectionOrigin::Requested,
+                )),
+                cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle.clone()),
+            ],
+        )
+        .await
+        .expect("stale Plan mode and saved lifecycle should persist");
+    let projection = memory
+        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .await
+        .expect("session should project");
+    let usage = cersei_agent::context_analyzer::reconcile_projected_prompt_tokens(
+        &projection.model_messages,
+    );
+
+    app.restore_plan_for_session(Some(lifecycle));
+    app.set_input_mode(crate::state::InputMode::Chat);
+    app.pending_compression = Some(PendingCompression {
+        request_id: 42,
+        session_id: session_id.to_string(),
+        cancellation: CancellationToken::new(),
+        started_at: Instant::now(),
+    });
+    app.handle_compression_finished(
+        42,
+        session_id,
+        Ok(cersei_agent::HistoryCompressionOutcome::Applied {
+            projection,
+            used_prompt_tokens: usage.used_prompt_tokens,
+        }),
+    );
+
+    assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
+    assert!(app.state.plan.is_idle());
+}
+
+#[tokio::test]
 async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let old_session_id = app.session_config.id.clone();
