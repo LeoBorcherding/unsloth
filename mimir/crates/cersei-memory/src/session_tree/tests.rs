@@ -122,6 +122,31 @@ fn errored_run_accepts_provider_and_generic_causes_only() {
     assert!(validate_run_lifecycle("entry-invalid", &lifecycle).is_err());
 }
 
+#[test]
+fn plan_lifecycle_notice_kind_is_required_and_round_trips_exactly() {
+    for notice_kind in [PlanNoticeKind::Submitted, PlanNoticeKind::Updated] {
+        let lifecycle = SessionPlanLifecycle {
+            artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "Plan 1"),
+            notice_kind,
+            status: PlanLifecycleStatus::ReviewPending,
+            source_tool_id: Some("submit-1".to_string()),
+        };
+        let value = serde_json::to_value(&lifecycle).expect("plan lifecycle should serialize");
+        assert_eq!(
+            serde_json::from_value::<SessionPlanLifecycle>(value.clone())
+                .expect("complete plan lifecycle should deserialize"),
+            lifecycle
+        );
+
+        let mut missing_notice = value;
+        missing_notice
+            .as_object_mut()
+            .expect("plan lifecycle fixture must be an object")
+            .remove("noticeKind");
+        assert!(serde_json::from_value::<SessionPlanLifecycle>(missing_notice).is_err());
+    }
+}
+
 fn plan_lifecycle_entry(
     id: &str,
     parent_id: Option<&str>,
@@ -133,6 +158,8 @@ fn plan_lifecycle_entry(
         format!("2026-06-24T12:00:{id}.000Z"),
         SessionPlanLifecycle {
             artifact: PlanArtifactIdentity::new("plan-1", "plan-1", "plan 1"),
+
+            notice_kind: PlanNoticeKind::Submitted,
             status,
             source_tool_id: Some("tool-1".to_string()),
         },
@@ -971,6 +998,8 @@ fn compaction_keeps_operational_state_in_reducers_and_out_of_model_messages() {
     );
     let plan = SessionPlanLifecycle {
         artifact: PlanArtifactIdentity::new("secret-plan-id", "active", "active plan"),
+
+        notice_kind: PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: Some("secret-tool-id".to_string()),
     };

@@ -81,6 +81,11 @@ pub(in crate::headless) fn event_record(
             "shell": shell_metadata(&tool.details),
             "result_preview": preview(&tool.result),
         }),
+        EventOutcome::ToolCompletionStatus { id, is_error } => json!({
+            "event": "tool_completion_status",
+            "id": id,
+            "is_error": is_error,
+        }),
 
         EventOutcome::ToolTerminalAttached { id, terminal_id } => json!({
             "event": "tool_terminal_attached",

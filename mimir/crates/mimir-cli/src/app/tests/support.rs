@@ -491,9 +491,11 @@ pub(super) fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifec
         .plan
         .document()
         .expect("plan document should exist before setting lifecycle");
-    app.state
-        .plan
-        .set_lifecycle(document.lifecycle(status, None));
+    app.state.plan.set_lifecycle(document.lifecycle(
+        status,
+        cersei_memory::PlanNoticeKind::Submitted,
+        None,
+    ));
 }
 
 pub(super) fn transcript_with_plan_lifecycle(
@@ -513,7 +515,7 @@ pub(super) fn transcript_with_plan_lifecycle(
                 "plan".to_string(),
                 Some("root".to_string()),
                 "2026-06-24T12:00:01.000Z".to_string(),
-                document.lifecycle(status, None),
+                document.lifecycle(status, cersei_memory::PlanNoticeKind::Submitted, None),
             ),
         ],
         path: None,

@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use cersei_tools::{ToolContext, ToolDisplayKind, ToolPresentation, ToolResult, ToolRetryPolicy};
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 
 use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
@@ -35,9 +35,10 @@ pub(super) async fn run_tools_parallel(
     tool_use_blocks: &[ToolUseBlock],
     metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
-    let futures = tool_use_blocks
+    let mut pending = tool_use_blocks
         .iter()
-        .map(|(tool_id, tool_name, tool_input)| {
+        .enumerate()
+        .map(|(index, (tool_id, tool_name, tool_input))| {
             let mut tool_ctx = tool_ctx.clone();
             tool_ctx.tool_call_id = Some(tool_id.clone());
 
@@ -56,11 +57,33 @@ pub(super) async fn run_tools_parallel(
                 mode_selection: metadata.mode_selection,
             };
 
-            async move { run_single_tool(agent, request).await }
+            async move { (index, run_single_tool(agent, request).await) }
         })
-        .collect::<Vec<_>>();
+        .collect::<FuturesUnordered<_>>();
+    let completion_events = tool_ctx
+        .extensions
+        .get::<tokio::sync::mpsc::Sender<crate::events::SessionEvent>>();
+    let mut ordered = (0..tool_use_blocks.len()).map(|_| None).collect::<Vec<_>>();
 
-    futures::future::join_all(futures).await
+    while let Some((index, result)) = pending.next().await {
+        if let Some(event_tx) = &completion_events {
+            super::context_events::emit_agent_event(
+                agent,
+                event_tx,
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::CompletionStatus {
+                    id: result.tool_id.clone(),
+                    is_error: result.result.is_error,
+                }),
+            )
+            .await;
+        }
+        ordered[index] = Some(result);
+    }
+
+    ordered
+        .into_iter()
+        .map(|result| result.expect("every tool future produced one result"))
+        .collect()
 }
 
 pub(super) struct ToolRunRequest {

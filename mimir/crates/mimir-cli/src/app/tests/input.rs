@@ -349,6 +349,56 @@ async fn user_request_notes_accept_text_after_tab() {
             .active_user_request()
             .is_some_and(crate::state::ActiveRequest::notes_visible)
     );
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "a yxb12345");
+}
+
+#[tokio::test]
+async fn inactive_user_request_notes_keep_left_right_question_navigation() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        name: "ask_user".to_string(),
+        id: "ask-navigation".to_string(),
+        input: json!({
+            "questions": [
+                {"id": "first", "prompt": "First?", "options": [{"label": "A", "description": "A"}]},
+                {"id": "second", "prompt": "Second?", "options": [{"label": "B", "description": "B"}]}
+            ]
+        }),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+    })));
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .map(crate::state::ActiveRequest::current_question_index),
+        Some(1)
+    );
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .map(crate::state::ActiveRequest::current_question_index),
+        Some(0)
+    );
 }
 
 #[tokio::test]
@@ -378,7 +428,25 @@ async fn user_request_large_paste_is_restored_as_text() {
     app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
         .await
         .unwrap();
+    assert!(app.state.prompt.text().starts_with("[Pasted Content "));
+    assert_eq!(app.state.prompt.expanded_text(), pasted);
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .map(crate::state::ActiveRequest::current_question_index),
+        Some(0)
+    );
 
+    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+        .await
+        .unwrap();
     assert_eq!(app.state.prompt.text(), pasted);
     assert_eq!(
         app.state

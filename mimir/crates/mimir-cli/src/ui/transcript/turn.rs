@@ -296,7 +296,10 @@ fn contiguous_tool_group(
                 if tool.transcript_group_id.as_deref() != Some(group_id)
                     && !(bridge_active_without_group_id
                         && tool.transcript_group_id.is_none()
-                        && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)) =>
+                        && (matches!(
+                            tool.status,
+                            ToolStatus::Preparing | ToolStatus::Running
+                        ) || tool.is_provisionally_completed())) =>
             {
                 break;
             }

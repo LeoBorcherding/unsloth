@@ -12,6 +12,12 @@ impl App {
             .transcript
             .active_user_request()
             .is_some_and(crate::state::ActiveRequest::freeform_input_is_active);
+
+        let notes_active = self
+            .state
+            .transcript
+            .active_user_request()
+            .is_some_and(crate::state::ActiveRequest::notes_visible);
         match action {
             UserRequestInputAction::AddNotes => self.show_user_request_notes(),
             UserRequestInputAction::Back => self.handle_user_request_back(),
@@ -23,6 +29,12 @@ impl App {
                     .transcript
                     .select_user_request_option(nonzero_digit_index(digit));
                 self.state.request_redraw();
+            }
+            UserRequestInputAction::EditText(edit) if !notes_active && edit.is_right() => {
+                self.move_user_request_question(true);
+            }
+            UserRequestInputAction::EditText(edit) if !notes_active && edit.is_left() => {
+                self.move_user_request_question(false);
             }
             UserRequestInputAction::EditText(edit) => {
                 self.edit_user_request_notes(edit);
@@ -45,8 +57,6 @@ impl App {
 
                 self.state.request_redraw();
             }
-            UserRequestInputAction::NextQuestion => self.move_user_request_question(true),
-            UserRequestInputAction::PreviousQuestion => self.move_user_request_question(false),
             UserRequestInputAction::Submit => self.submit_current_user_request_answer(),
             UserRequestInputAction::ToggleHighlighted if freeform_input_active => {
                 self.edit_user_request_notes(TextEdit::plain_char(' '));

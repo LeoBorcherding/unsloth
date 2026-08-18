@@ -121,6 +121,11 @@ pub enum ToolEvent {
     },
     Finished(FinishedTool),
 
+    CompletionStatus {
+        id: String,
+        is_error: bool,
+    },
+
     TerminalAttached {
         id: String,
         terminal_id: String,
@@ -140,6 +145,8 @@ impl ToolEvent {
         match self {
             Self::Started { .. } => "tool_started",
             Self::Finished { .. } => "tool_finished",
+
+            Self::CompletionStatus { .. } => "tool_completion_status",
 
             Self::TerminalAttached { .. } => "tool_terminal_attached",
 

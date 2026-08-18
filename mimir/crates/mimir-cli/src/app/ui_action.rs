@@ -32,9 +32,7 @@ pub(crate) enum UserRequestInputAction {
     InsertNewline,
     Interrupt,
     Next,
-    NextQuestion,
     Previous,
-    PreviousQuestion,
     Submit,
     ToggleHighlighted,
 }
@@ -217,8 +215,7 @@ fn user_request_action(key_event: KeyEvent) -> UiAction {
         KeyCode::Char(ch) if ch.is_ascii_digit() && ch != '0' => UserRequestInputAction::Digit(ch),
         KeyCode::Down => UserRequestInputAction::Next,
         KeyCode::Up => UserRequestInputAction::Previous,
-        KeyCode::Right => UserRequestInputAction::NextQuestion,
-        KeyCode::Left => UserRequestInputAction::PreviousQuestion,
+        KeyCode::Right | KeyCode::Left => UserRequestInputAction::EditText(text_edit(key_event)),
         _ => UserRequestInputAction::EditText(text_edit(key_event)),
     };
     UiAction::UserRequest(action)

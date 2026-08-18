@@ -1462,6 +1462,42 @@ fn reloaded_exploration_tools_with_same_group_id_group_into_one_cell() {
 }
 
 #[test]
+fn provisionally_completed_exploration_tool_bridges_ordered_hydration_group() {
+    let mut provisional = ToolCall::running(
+        "search-1",
+        "search_contents_by_grep",
+        &serde_json::json!({ "pattern": "tool_header_lines", "path": "src" }),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+    );
+    provisional.set_provisional_completion(false);
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(with_transcript_group_id(
+                file_read_tool("read-1", "src/render.rs", 979, 1011, "fn render() {}"),
+                "tool-round-4",
+            )),
+            TurnPart::Tool(provisional),
+        ],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with('◆')).count(),
+        1
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "    Search tool_header_lines in src")
+    );
+}
+
+#[test]
 fn reloaded_exploration_tools_with_different_group_ids_render_separately() {
     let turn = Turn {
         role: TurnRole::Assistant,
@@ -2164,6 +2200,63 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
 }
 
 #[tokio::test]
+async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_output() {
+    let mut app = App::new();
+    let mut cache = TranscriptRenderCache::default();
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    app.state.push_user("run it");
+    app.state.start_tool(started(
+        "tool-live",
+        cersei_tools::tool_names::SHELL,
+        &serde_json::json!({ "command": "stream output" }),
+        presentation.clone(),
+    ));
+
+    let first = (0..8)
+        .map(|index| format!("line-{index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.state.append_tool_output("tool-live", &first);
+    let first_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(first_preview.contains("... +4 lines (ctrl + t to view transcript)"));
+
+    let growth = (8..15)
+        .map(|index| format!("line-{index}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.state
+        .append_tool_output("tool-live", &format!("\n{growth}"));
+    let grown_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(grown_preview.contains("... +11 lines (ctrl + t to view transcript)"));
+    assert!(!grown_preview.contains("... +4 lines (ctrl + t to view transcript)"));
+
+    app.state.open_latest_assistant_transcript();
+    let expanded_live = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(expanded_live.contains("line-7"));
+    assert!(expanded_live.contains("line-14"));
+    assert!(!expanded_live.contains("ctrl + t to view transcript"));
+
+    let final_output = (0..21)
+        .map(|index| format!("final-{index}"))
+        .chain(std::iter::once("authoritative-tail".to_string()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.state.finish_tool(&finished(
+        "tool-live",
+        cersei_tools::tool_names::SHELL,
+        &final_output,
+        false,
+        presentation,
+    ));
+    app.state.commit_assistant();
+
+    let expanded_final = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(expanded_final.contains("authoritative-tail"));
+    assert!(!expanded_final.contains("line-14"));
+    assert!(!expanded_final.contains("ctrl + t to view transcript"));
+}
+
+#[tokio::test]
 async fn ctrl_t_transcript_expands_full_shell_command() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
@@ -2203,50 +2296,65 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
 }
 
 #[test]
-fn submitted_plan_turn_renders_only_plan_ready_card() {
-    let submit = finished_presented_tool(
-        "plan-1",
-        cersei_tools::tool_names::SUBMIT,
-        &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
-        "Plan submitted",
-        ToolPresentation::new(ToolDisplayKind::Plan).with_labels(
-            ToolDisplayLabels::new()
-                .success("Submitted plan")
-                .error("Plan submit failed"),
+fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
+    for (notice_kind, expected_notice, unexpected_notice) in [
+        (
+            cersei_memory::PlanNoticeKind::Submitted,
+            "Plan is ready: tui-transcript-ux-fixes",
+            "Plan is updated:",
         ),
-        ToolOutputProfile::default(),
-    );
-    let parts = vec![
-        TurnPart::Tool(submit),
-        TurnPart::PlanReady(crate::state::PlanReadyPreview {
-            name: "tui-transcript-ux-fixes".to_string(),
-            section: crate::state::PlanPreviewSection {
-                title: "Delivery Plan".to_string(),
-                body: "1. Make shell commands fully expandable".to_string(),
-            },
-        }),
-    ];
-
-    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-        let rendered = render_parts(&parts, 100, mode, ThinkingState::Complete)
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
-
-        assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
-        assert_eq!(
-            rendered
-                .iter()
-                .filter(|line| line.contains("Plan is ready: tui-transcript-ux-fixes"))
-                .count(),
-            1
+        (
+            cersei_memory::PlanNoticeKind::Updated,
+            "Plan is updated: tui-transcript-ux-fixes",
+            "Plan is ready:",
+        ),
+    ] {
+        let submit = finished_presented_tool(
+            "plan-1",
+            cersei_tools::tool_names::SUBMIT,
+            &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
+            "Plan submitted",
+            ToolPresentation::new(ToolDisplayKind::Plan).with_labels(
+                ToolDisplayLabels::new()
+                    .success("Submitted plan")
+                    .error("Plan submit failed"),
+            ),
+            ToolOutputProfile::default(),
         );
-        assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
-        assert!(
-            rendered
+        let parts = vec![
+            TurnPart::Tool(submit),
+            TurnPart::PlanReady(crate::state::PlanReadyPreview {
+                notice_kind,
+                name: "tui-transcript-ux-fixes".to_string(),
+                section: crate::state::PlanPreviewSection {
+                    title: "Delivery Plan".to_string(),
+                    body: "1. Make shell commands fully expandable".to_string(),
+                },
+            }),
+        ];
+
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            let rendered = render_parts(&parts, 100, mode, ThinkingState::Complete)
                 .iter()
-                .any(|line| line.contains("Make shell commands fully expandable"))
-        );
+                .map(line_text)
+                .collect::<Vec<_>>();
+
+            assert!(!rendered.iter().any(|line| line.contains("Submitted plan")));
+            assert_eq!(
+                rendered
+                    .iter()
+                    .filter(|line| line.contains(expected_notice))
+                    .count(),
+                1
+            );
+            assert!(!rendered.iter().any(|line| line.contains(unexpected_notice)));
+            assert!(rendered.iter().any(|line| line.contains("Delivery Plan")));
+            assert!(
+                rendered
+                    .iter()
+                    .any(|line| line.contains("Make shell commands fully expandable"))
+            );
+        }
     }
 }
 

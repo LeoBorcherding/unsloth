@@ -653,6 +653,8 @@ mod tests {
             )),
             SessionDisplayItem::PlanLifecycle(SessionPlanLifecycle {
                 artifact: PlanArtifactIdentity::new("plan-1", "ship-feature", "Ship feature"),
+
+                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                 status: PlanLifecycleStatus::ReviewPending,
                 source_tool_id: Some("submit-1".to_string()),
             }),

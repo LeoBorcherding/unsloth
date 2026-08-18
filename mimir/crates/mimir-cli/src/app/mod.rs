@@ -973,7 +973,10 @@ impl App {
                         }
                     }
                 }
-                Ok(StreamingAction::Agent { kind: stream_kind, events })
+                Ok(StreamingAction::Agent {
+                    kind: stream_kind,
+                    events: coalesce_shell_output_deltas(events),
+                })
             },
         }
     }
@@ -1364,13 +1367,41 @@ impl App {
     }
 }
 
+fn coalesce_shell_output_deltas(
+    events: Vec<Option<Box<SessionEvent>>>,
+) -> Vec<Option<Box<SessionEvent>>> {
+    let mut coalesced: Vec<Option<Box<SessionEvent>>> = Vec::with_capacity(events.len());
+    for mut event in events {
+        let mut merged = false;
+        if let (
+            Some(Some(previous)),
+            Some(SessionEvent::Tool(cersei_agent::events::ToolEvent::OutputDelta(next))),
+        ) = (coalesced.last_mut(), event.as_deref_mut())
+            && let SessionEvent::Tool(cersei_agent::events::ToolEvent::OutputDelta(previous)) =
+                previous.as_mut()
+            && previous.tool_call_id == next.tool_call_id
+            && previous.stream == next.stream
+        {
+            previous.bytes.append(&mut next.bytes);
+            merged = true;
+        }
+        if !merged {
+            coalesced.push(event);
+        }
+    }
+    coalesced
+}
+
 fn is_coalescible_stream_event(event: &SessionEvent) -> bool {
     matches!(
         event,
         SessionEvent::Stream(
             cersei_agent::events::StreamEvent::TextDelta { .. }
                 | cersei_agent::events::StreamEvent::ThinkingDelta { .. }
-        ) | SessionEvent::Tool(cersei_agent::events::ToolEvent::Progress { .. })
+        ) | SessionEvent::Tool(
+            cersei_agent::events::ToolEvent::OutputDelta(_)
+                | cersei_agent::events::ToolEvent::Progress { .. }
+        )
     )
 }
 

@@ -200,6 +200,11 @@ impl AppState {
     pub(crate) fn finish_tool(&mut self, tool: &FinishedTool) {
         self.finish_tool_with_artifact_root(tool, None);
     }
+    pub(crate) fn update_tool_completion_status(&mut self, id: &str, is_error: bool) {
+        if self.transcript.update_tool_completion_status(id, is_error) {
+            self.view.dirty = true;
+        }
+    }
 
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) {
         if self.transcript.update_tool_progress(id, text) {

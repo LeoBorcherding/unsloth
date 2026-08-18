@@ -632,6 +632,161 @@ fn streaming_segment_lines(segments: &StreamingMarkdownSegments) -> Vec<Line<'st
         .collect()
 }
 
+fn assert_incremental_markdown_matches_canonical(chunks: &[&str], width: u16) {
+    let mut cache = StreamingMarkdownCache::default();
+    let mut streamed = String::new();
+    for chunk in chunks {
+        streamed.push_str(chunk);
+        let segments = cache.render_segments(&streamed, width);
+        assert_eq!(
+            streaming_segment_lines(&segments),
+            render_markdown(&streamed, width),
+            "streamed render diverged after chunk {chunk:?}"
+        );
+    }
+}
+
+#[test]
+fn streaming_markdown_preserves_each_incremental_paragraph_boundary() {
+    assert_incremental_markdown_matches_canonical(&["Alpha\n\nBeta", "\n\nGamma", "\n\nDelta"], 80);
+}
+
+#[test]
+fn streaming_markdown_preserves_heading_list_and_fence_boundaries() {
+    assert_incremental_markdown_matches_canonical(
+        &["# Heading\n\n- one", "\n- two\n\nAfter", "\n\nFinal"],
+        32,
+    );
+    assert_incremental_markdown_matches_canonical(
+        &[
+            "# Heading\n\n```rust\nlet x = 1;",
+            "\n```\n\nAfter",
+            "\n\nFinal",
+        ],
+        24,
+    );
+}
+
+#[test]
+fn streaming_markdown_rebuilds_frozen_prefix_for_a_later_reference_definition() {
+    let chunks = [
+        "Intro paragraph.\n\nRead",
+        " [docs][ref].",
+        "\n\n[ref]: https://example.com/docs",
+    ];
+    let mut cache = StreamingMarkdownCache::default();
+    let mut streamed = String::new();
+
+    for (index, chunk) in chunks.iter().enumerate() {
+        streamed.push_str(chunk);
+        let segments = cache.render_segments(&streamed, 80);
+        assert_eq!(
+            streaming_segment_lines(&segments),
+            render_markdown(&streamed, 80),
+            "streamed render diverged after chunk {chunk:?}"
+        );
+        if index == 0 {
+            assert!(segments.stable_prefix_len > 0);
+        } else {
+            assert_eq!(segments.stable_prefix_len, 0);
+            assert!(segments.stable_lines.is_empty());
+        }
+    }
+}
+
+#[test]
+fn streaming_markdown_keeps_an_earlier_reference_definition_visible_to_the_suffix() {
+    let chunks = [
+        "[ref]: https://example.com/docs\n\nIntro paragraph.\n\nPending",
+        "\n\nRead [docs][ref].",
+    ];
+    let mut cache = StreamingMarkdownCache::default();
+    let mut streamed = String::new();
+
+    for chunk in chunks {
+        streamed.push_str(chunk);
+        let segments = cache.render_segments(&streamed, 80);
+        assert_eq!(
+            streaming_segment_lines(&segments),
+            render_markdown(&streamed, 80),
+            "streamed render diverged after chunk {chunk:?}"
+        );
+        assert_eq!(segments.stable_prefix_len, 0);
+        assert!(segments.stable_lines.is_empty());
+    }
+}
+
+#[test]
+fn streaming_markdown_keeps_direct_inline_links_partitionable() {
+    let mut cache = StreamingMarkdownCache::default();
+    let mut streamed =
+        String::from("Intro paragraph.\n\nSee [the docs](https://example.com/docs).");
+
+    let first = cache.render_segments(&streamed, 80);
+    assert_eq!(
+        streaming_segment_lines(&first),
+        render_markdown(&streamed, 80)
+    );
+    assert!(first.stable_prefix_len > 0);
+
+    streamed.push_str("\n\nTail paragraph.");
+    let second = cache.render_segments(&streamed, 80);
+    assert_eq!(
+        streaming_segment_lines(&second),
+        render_markdown(&streamed, 80)
+    );
+    assert!(second.stable_prefix_len > first.stable_prefix_len);
+}
+
+#[test]
+fn streaming_markdown_keeps_list_container_content_unstable() {
+    assert_incremental_markdown_matches_canonical(
+        &[
+            "- Parent item with a long first paragraph",
+            "\n\n  Continuation paragraph that belongs to the parent item.",
+            "\n\n  - Nested item with enough text to wrap at narrow width.",
+            "\n\nAfter the list.",
+        ],
+        18,
+    );
+}
+
+#[test]
+fn streaming_markdown_requires_a_matching_full_length_fence_closer() {
+    for chunks in [
+        [
+            "````rust\nlet outer = true;",
+            "\n\n```\nshorter backticks stay inside",
+            "\n\n~~~\nmismatched tildes stay inside",
+            "\n````\n\nAfter the fence.",
+        ],
+        [
+            "~~~~text\ntilde fence",
+            "\n\n~~~\nshorter tildes stay inside",
+            "\n\n```\nmismatched backticks stay inside",
+            "\n~~~~\n\nAfter the fence.",
+        ],
+    ] {
+        let mut cache = StreamingMarkdownCache::default();
+        let mut streamed = String::new();
+        for (index, chunk) in chunks.iter().enumerate() {
+            streamed.push_str(chunk);
+            let segments = cache.render_segments(&streamed, 24);
+            assert_eq!(
+                streaming_segment_lines(&segments),
+                render_markdown(&streamed, 24),
+                "streamed fence render diverged after chunk {chunk:?}"
+            );
+            if index < chunks.len() - 1 {
+                assert_eq!(
+                    segments.stable_prefix_len, 0,
+                    "an unmatched fence must remain entirely unstable after {chunk:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn streaming_markdown_resets_for_width_replacement_and_partition_boundaries() {
     let original = "First paragraph.\n\nSecond paragraph.";

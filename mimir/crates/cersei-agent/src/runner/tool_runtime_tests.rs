@@ -36,6 +36,10 @@ mod tests {
 
     struct ToolCallIdTool;
 
+    struct ReverseCompletionTool {
+        release_first: Arc<tokio::sync::Notify>,
+    }
+
     struct PendingDeadlineTool;
 
     struct CancellationObservingTool {
@@ -390,6 +394,94 @@ mod tests {
         assert_eq!(shell["requestedTimeoutSeconds"], 30);
         assert_eq!(shell["grantedTimeoutSeconds"], 2.0);
         assert_eq!(shell["deadlineLimited"], true);
+    }
+
+    #[async_trait]
+    impl Tool for ReverseCompletionTool {
+        fn name(&self) -> &'static str {
+            "ReverseCompletion"
+        }
+
+        fn display_kind(&self) -> cersei_tools::ToolDisplayKind {
+            cersei_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        async fn execute(&self, _input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            let id = ctx.tool_call_id.as_deref().unwrap_or("missing");
+            if id == "call-first" {
+                self.release_first.notified().await;
+            }
+            ToolResult::error(format!("{id} failed"))
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_completion_status_is_immediate_but_results_stay_input_ordered() {
+        let release_first = Arc::new(tokio::sync::Notify::new());
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(ReverseCompletionTool {
+                release_first: Arc::clone(&release_first),
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
+        state.tool_ctx.extensions.insert(event_tx);
+        let duplicate_input = json!({ "paths": ["src/missing.rs"] });
+        let calls = vec![
+            (
+                "call-first".to_string(),
+                "ReverseCompletion".to_string(),
+                duplicate_input.clone(),
+            ),
+            (
+                "call-second".to_string(),
+                "ReverseCompletion".to_string(),
+                duplicate_input.clone(),
+            ),
+        ];
+        let run = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &calls,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        );
+        tokio::pin!(run);
+
+        let event = tokio::select! {
+            event = event_rx.recv() => event.expect("fast completion status"),
+            _ = &mut run => panic!("blocked first tool should keep the batch open"),
+        };
+        assert!(matches!(
+            event,
+            crate::events::SessionEvent::Tool(
+                crate::events::ToolEvent::CompletionStatus { id, is_error: true }
+            ) if id == "call-second"
+        ));
+        assert!(event_rx.try_recv().is_err());
+
+        release_first.notify_one();
+        let results = run.await;
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.tool_id.as_str())
+                .collect::<Vec<_>>(),
+            ["call-first", "call-second"]
+        );
+        assert_eq!(results[0].tool_input, duplicate_input);
+        assert_eq!(results[1].tool_input, duplicate_input);
+        assert_eq!(results[0].result.content, "call-first failed");
+        assert_eq!(results[1].result.content, "call-second failed");
     }
 
     #[tokio::test]

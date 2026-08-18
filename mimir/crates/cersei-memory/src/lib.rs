@@ -30,7 +30,7 @@ pub use paths::{
 };
 #[doc(inline)]
 pub use session_tree::{
-    CompletedRun, PlanLifecycleStatus, ProjectedCompaction, ProjectedMessage,
+    CompletedRun, PlanLifecycleStatus, PlanNoticeKind, ProjectedCompaction, ProjectedMessage,
     ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
     SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay,
     SessionCompactionRef, SessionCompactionTrigger, SessionDisplayItem, SessionEntry,

@@ -40,6 +40,11 @@ pub(crate) enum EventOutcome<'a> {
     ToolStarted(ToolStarted<'a>),
     ToolFinished(&'a FinishedTool),
 
+    ToolCompletionStatus {
+        id: &'a str,
+        is_error: bool,
+    },
+
     ToolTerminalAttached {
         id: &'a str,
         terminal_id: &'a str,
@@ -166,6 +171,11 @@ impl<'a> EventOutcome<'a> {
                 presentation,
             }),
             ToolEvent::Finished(tool) => Self::ToolFinished(tool),
+
+            ToolEvent::CompletionStatus { id, is_error } => Self::ToolCompletionStatus {
+                id,
+                is_error: *is_error,
+            },
 
             ToolEvent::TerminalAttached { id, terminal_id } => {
                 Self::ToolTerminalAttached { id, terminal_id }
@@ -330,6 +340,7 @@ impl<'a> EventOutcome<'a> {
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
             | Self::ToolFinished(_)
+            | Self::ToolCompletionStatus { .. }
             | Self::ToolTerminalAttached { .. }
             | Self::ToolOutputDelta(_)
             | Self::ToolProgress { .. }
@@ -488,6 +499,7 @@ impl EventRunState {
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
             }),
+            EventOutcome::ToolCompletionStatus { .. } => {}
             EventOutcome::ModeSelected { selected, .. } => {
                 self.mode = Some(selected.session_mode());
             }
@@ -704,6 +716,7 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolCompletionStatus { .. }
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }

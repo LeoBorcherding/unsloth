@@ -191,6 +191,7 @@ impl App {
         tool_id: &str,
         session_id: &str,
         plan: &PlanProposal,
+        notice_kind: cersei_memory::PlanNoticeKind,
     ) {
         if !self.state.is_plan_mode() {
             self.state.set_status("Plan ignored · not in Plan Mode");
@@ -203,10 +204,15 @@ impl App {
             return;
         }
 
-        self.save_submitted_plan(tool_id, plan).await;
+        self.save_submitted_plan(tool_id, plan, notice_kind).await;
     }
 
-    async fn save_submitted_plan(&mut self, tool_id: &str, plan: &PlanProposal) {
+    async fn save_submitted_plan(
+        &mut self,
+        tool_id: &str,
+        plan: &PlanProposal,
+        notice_kind: cersei_memory::PlanNoticeKind,
+    ) {
         let current_document = self.state.plan.document().cloned();
         let saved = if let Some(document) = current_document.as_ref().filter(|document| {
             document.session_id == self.session_config.id && document.path.exists()
@@ -219,11 +225,12 @@ impl App {
 
         match saved {
             Ok(document) => {
-                let preview = PlanReadyPreview::from_document(&document);
+                let preview = PlanReadyPreview::from_document(&document, notice_kind);
                 self.state.plan.set_document(document);
                 if let Some(document) = self.state.plan.document().cloned() {
                     let lifecycle = document.lifecycle(
                         cersei_memory::PlanLifecycleStatus::ReviewPending,
+                        notice_kind,
                         Some(tool_id.to_string()),
                     );
                     if self.session.has_agent()
@@ -402,7 +409,15 @@ impl App {
         status: cersei_memory::PlanLifecycleStatus,
         source_tool_id: Option<&str>,
     ) -> color_eyre::Result<()> {
-        let lifecycle = document.lifecycle(status, source_tool_id.map(ToString::to_string));
+        let notice_kind = self
+            .state
+            .plan
+            .lifecycle()
+            .map_or(cersei_memory::PlanNoticeKind::Submitted, |lifecycle| {
+                lifecycle.notice_kind
+            });
+        let lifecycle =
+            document.lifecycle(status, notice_kind, source_tool_id.map(ToString::to_string));
         if self.session.has_agent() {
             self.session
                 .append_plan_lifecycle(lifecycle.clone())

@@ -82,6 +82,14 @@ impl TextEdit {
         matches!(self.key, TextEditKey::Tab)
     }
 
+    pub(crate) const fn is_left(self) -> bool {
+        matches!(self.key, TextEditKey::Left)
+    }
+
+    pub(crate) const fn is_right(self) -> bool {
+        matches!(self.key, TextEditKey::Right)
+    }
+
     pub(crate) const fn is_plain_left(self) -> bool {
         matches!(self.key, TextEditKey::Left) && !self.modifiers.ctrl && !self.modifiers.alt
     }

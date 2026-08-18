@@ -124,7 +124,14 @@ impl PlanState {
             .lifecycle
             .as_ref()
             .and_then(|lifecycle| lifecycle.source_tool_id.clone());
-        self.lifecycle = Some(document.lifecycle(status, source_tool_id));
+
+        let notice_kind = self
+            .lifecycle
+            .as_ref()
+            .map_or(cersei_memory::PlanNoticeKind::Submitted, |lifecycle| {
+                lifecycle.notice_kind
+            });
+        self.lifecycle = Some(document.lifecycle(status, notice_kind, source_tool_id));
     }
 
     pub fn restore_lifecycle(&mut self, lifecycle: SessionPlanLifecycle) {

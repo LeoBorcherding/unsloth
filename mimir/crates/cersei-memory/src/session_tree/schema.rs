@@ -659,12 +659,22 @@ impl PlanLifecycleStatus {
     }
 }
 
+/// User-facing identity of a persisted plan review notice.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanNoticeKind {
+    Submitted,
+    Updated,
+}
+
 /// Persisted active-plan lifecycle entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPlanLifecycle {
     pub artifact: PlanArtifactIdentity,
+
+    pub notice_kind: PlanNoticeKind,
     pub status: PlanLifecycleStatus,
     pub source_tool_id: Option<String>,
 }

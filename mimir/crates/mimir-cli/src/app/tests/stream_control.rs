@@ -603,6 +603,11 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
             id: "tool-1".to_string(),
             text: "working".to_string(),
         }),
+        SessionEvent::Tool(ToolEvent::OutputDelta(cersei_tools::ShellOutputDelta {
+            tool_call_id: "tool-1".to_string(),
+            stream: cersei_tools::ShellOutputStream::Stdout,
+            bytes: b"output".to_vec(),
+        })),
     ];
     assert!(safe.iter().all(is_coalescible_stream_event));
 
@@ -619,6 +624,213 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
             .iter()
             .all(|event| !is_coalescible_stream_event(event))
     );
+}
+
+fn shell_delta(
+    id: &str,
+    stream: cersei_tools::ShellOutputStream,
+    bytes: impl Into<Vec<u8>>,
+) -> Option<Box<SessionEvent>> {
+    Some(Box::new(SessionEvent::Tool(ToolEvent::OutputDelta(
+        cersei_tools::ShellOutputDelta {
+            tool_call_id: id.to_string(),
+            stream,
+            bytes: bytes.into(),
+        },
+    ))))
+}
+
+fn delta_bytes(event: &Option<Box<SessionEvent>>) -> Option<&[u8]> {
+    match event.as_deref() {
+        Some(SessionEvent::Tool(ToolEvent::OutputDelta(delta))) => Some(&delta.bytes),
+        _ => None,
+    }
+}
+
+#[test]
+fn adjacent_shell_deltas_coalesce_raw_bytes_before_utf8_decode() {
+    let events = coalesce_shell_output_deltas(vec![
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            vec![b'a', 0xe2],
+        ),
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            vec![0x82],
+        ),
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            vec![0xac, b'b'],
+        ),
+    ]);
+
+    assert_eq!(events.len(), 1);
+    let bytes = delta_bytes(&events[0]).expect("merged output delta should remain typed");
+    assert_eq!(bytes, "a€b".as_bytes());
+    assert_eq!(String::from_utf8_lossy(bytes), "a€b");
+}
+
+#[test]
+fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
+    let final_tool = crate::state::finished_tool_for_test(
+        "shell-1",
+        "shell",
+        "authoritative",
+        false,
+        ToolOutputProfile::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell),
+        None,
+    );
+    let events = coalesce_shell_output_deltas(vec![
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            b"a".to_vec(),
+        ),
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            b"b".to_vec(),
+        ),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stdout,
+            b"c".to_vec(),
+        ),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"d".to_vec(),
+        ),
+        Some(Box::new(SessionEvent::Tool(ToolEvent::Progress {
+            id: "shell-2".to_string(),
+            text: "progress".to_string(),
+        }))),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"e".to_vec(),
+        ),
+        Some(Box::new(SessionEvent::Stream(StreamEvent::TextDelta {
+            index: 1,
+            text: "text barrier".to_string(),
+        }))),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"f".to_vec(),
+        ),
+        Some(Box::new(SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-1".to_string(),
+            plan: submitted_plan("plan barrier"),
+        }))),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"g".to_vec(),
+        ),
+        Some(Box::new(SessionEvent::Tool(ToolEvent::CompletionStatus {
+            id: "shell-2".to_string(),
+            is_error: false,
+        }))),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"h".to_vec(),
+        ),
+        Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(
+            final_tool,
+        )))),
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"i".to_vec(),
+        ),
+        None,
+        shell_delta(
+            "shell-2",
+            cersei_tools::ShellOutputStream::Stderr,
+            b"j".to_vec(),
+        ),
+    ]);
+
+    assert_eq!(events.len(), 15);
+    assert_eq!(delta_bytes(&events[0]), Some(b"ab".as_slice()));
+    assert_eq!(delta_bytes(&events[1]), Some(b"c".as_slice()));
+    assert_eq!(delta_bytes(&events[2]), Some(b"d".as_slice()));
+    assert!(events[13].is_none());
+}
+
+#[test]
+fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    app.state
+        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+            "shell-1",
+            "shell",
+            &serde_json::json!({"command": "printf"}),
+            presentation.clone(),
+        ));
+    let generation = app.state.progressing_generation();
+    let finished = crate::state::finished_tool_for_test(
+        "shell-1",
+        "shell",
+        "final tail\nline two",
+        false,
+        ToolOutputProfile::default(),
+        presentation,
+        None,
+    );
+    let events = coalesce_shell_output_deltas(vec![
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            vec![0xe2],
+        ),
+        shell_delta(
+            "shell-1",
+            cersei_tools::ShellOutputStream::Stdout,
+            vec![0x82, 0xac, b' ', b'l', b'i', b'v', b'e'],
+        ),
+        Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(finished)))),
+    ]);
+
+    assert_eq!(
+        events.len(),
+        2,
+        "Finished must remain behind one merged delta"
+    );
+    app.handle_agent_event(events[0].clone().map(|event| *event));
+    assert_eq!(app.state.progressing_generation(), generation + 1);
+    let live = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            TurnPart::Tool(tool) => tool.output_full(),
+            _ => None,
+        });
+    assert_eq!(live, Some("€ live"));
+
+    app.handle_agent_event(events[1].clone().map(|event| *event));
+    let tool = app
+        .state
+        .transcript
+        .progressing_parts()
+        .iter()
+        .find_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .expect("shell tool should remain visible");
+    assert_eq!(tool.status, crate::state::ToolStatus::Done);
+    assert_eq!(tool.output_full(), Some("final tail\nline two"));
 }
 
 #[test]

@@ -1344,6 +1344,8 @@ mod tests {
         agent
             .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
                 artifact: artifact.clone(),
+
+                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                 status: cersei_memory::PlanLifecycleStatus::ReviewPending,
                 source_tool_id: Some("submit-1".to_string()),
             })
@@ -1377,6 +1379,8 @@ mod tests {
         agent
             .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
                 artifact,
+
+                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                 status: cersei_memory::PlanLifecycleStatus::SavedStopped,
                 source_tool_id: None,
             })
@@ -1385,6 +1389,8 @@ mod tests {
         let failed = agent
             .append_plan_lifecycle(cersei_memory::SessionPlanLifecycle {
                 artifact: cersei_types::PlanArtifactIdentity::new("invalid", "", "Invalid"),
+
+                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                 status: cersei_memory::PlanLifecycleStatus::Abandoned,
                 source_tool_id: None,
             })
@@ -1415,6 +1421,8 @@ mod tests {
                     long_name,
                 ),
                 status: cersei_memory::PlanLifecycleStatus::SavedStopped,
+
+                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                 source_tool_id: None,
             })
             .await

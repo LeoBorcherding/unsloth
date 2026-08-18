@@ -94,6 +94,7 @@ impl EventTranslator {
             SessionEvent::Tool(
                 ToolEvent::OutputDelta(_)
                 | ToolEvent::Progress { .. }
+                | ToolEvent::CompletionStatus { .. }
                 | ToolEvent::ResultCompacted(_),
             ) => Vec::new(),
             SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => {

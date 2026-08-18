@@ -307,19 +307,12 @@ fn compact_duration(duration_ms: u64) -> String {
 }
 
 fn plan_heading(tool: &ToolCall) -> ToolHeading {
-    let title = if tool.input.plan_update && tool.status == ToolStatus::Done {
-        "Submitted updated plan".to_string()
-    } else {
-        lifecycle_title(tool, "Submitted plan")
-    };
-    let summary = tool.input.plan_name.clone().or_else(|| {
-        if tool.input.plan_update {
-            None
-        } else {
-            non_empty_summary(tool)
-        }
-    });
-    ToolHeading::plain(title).with_colon_summary(summary)
+    ToolHeading::plain(lifecycle_title(tool, "Submitted plan")).with_colon_summary(
+        tool.input
+            .plan_name
+            .clone()
+            .or_else(|| non_empty_summary(tool)),
+    )
 }
 
 fn mcp_heading(tool: &ToolCall) -> ToolHeading {

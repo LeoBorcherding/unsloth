@@ -218,6 +218,7 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
     transcript.show_plan_ready(
         "plan-1",
         PlanReadyPreview {
+            notice_kind: cersei_memory::PlanNoticeKind::Submitted,
             name: "apodex-research-backend".to_string(),
             section: PlanPreviewSection {
                 title: "Delivery Plan".to_string(),
@@ -868,6 +869,56 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
     assert_eq!(first.output_full(), Some("first result"));
     assert_eq!(second.status, ToolStatus::Done);
     assert_eq!(second.output_full(), Some("second result"));
+}
+
+#[test]
+fn provisional_completion_ignores_empty_id_and_canonical_finish_hydrates() {
+    let mut transcript = TranscriptState::default();
+
+    transcript.start_tool(started(
+        "",
+        "Grep",
+        &serde_json::json!({ "query": "needle" }),
+        ToolPresentation::default(),
+    ));
+
+    assert!(!transcript.update_tool_completion_status("", false));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Running);
+
+    assert!(transcript.finish_tool(&finished(
+        "",
+        "Grep",
+        "canonical result",
+        false,
+        ToolPresentation::default(),
+    )));
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.status, ToolStatus::Done);
+    assert_eq!(tool.output_full(), Some("canonical result"));
+}
+
+#[test]
+fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
+    for (id, is_error) in [("successful-tool", false), ("failing-tool", true)] {
+        let mut transcript = TranscriptState::default();
+        transcript.start_tool(started(
+            id,
+            "shell",
+            &serde_json::json!({ "command": "sleep 1" }),
+            ToolPresentation::default(),
+        ));
+
+        assert!(transcript.update_tool_completion_status(id, is_error));
+        assert!(transcript.commit_assistant());
+
+        let tool = tool_part(&transcript.turns[0].parts[0]);
+        assert_eq!(tool.status, ToolStatus::Interrupted);
+        assert_eq!(
+            tool.output_full(),
+            Some("Tool interrupted before completion.")
+        );
+    }
 }
 
 fn user_request_presentation() -> ToolPresentation {

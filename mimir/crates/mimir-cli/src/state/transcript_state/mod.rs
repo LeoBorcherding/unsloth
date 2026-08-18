@@ -677,6 +677,19 @@ impl TranscriptState {
     pub(crate) fn finish_tool(&mut self, tool: &FinishedTool) -> bool {
         self.finish_tool_with_artifact_root(tool, None)
     }
+    pub(crate) fn update_tool_completion_status(&mut self, id: &str, is_error: bool) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let Some(tool) = find_tool_by_id_mut(&mut self.progressing.parts, id)
+            .filter(|tool| tool.status == ToolStatus::Running)
+        else {
+            return false;
+        };
+        tool.set_provisional_completion(is_error);
+        self.mark_progressing_changed();
+        true
+    }
 
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) -> bool {
         let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
@@ -1519,8 +1532,7 @@ impl ProgressingTranscript {
         let Some(tool) = find_tool_mut(&mut self.parts, &finished.id, &finished.name) else {
             return false;
         };
-        tool.status = ToolStatus::Error;
-        tool.output_full = Some(finished.result.clone());
+        tool.finish_invalid(finished);
         self.ids.complete(&finished.id);
         true
     }
@@ -1593,9 +1605,8 @@ impl ProgressingTranscript {
             let TurnPart::Tool(tool) = part else {
                 continue;
             };
-            if tool.status == ToolStatus::Running {
-                tool.status = ToolStatus::Interrupted;
-                tool.output_full = Some("Tool interrupted before completion.".to_string());
+            if tool.status == ToolStatus::Running || tool.is_provisionally_completed() {
+                tool.interrupt_before_completion();
             }
         }
         parts

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
+use cersei_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
 use cersei_types::PlanArtifactIdentity;
 use cersei_types::PlanProposal;
 
@@ -68,10 +68,12 @@ impl PlanDocument {
     pub fn lifecycle(
         &self,
         status: PlanLifecycleStatus,
+        notice_kind: PlanNoticeKind,
         source_tool_id: Option<String>,
     ) -> SessionPlanLifecycle {
         SessionPlanLifecycle {
             artifact: self.identity(),
+            notice_kind,
             status,
             source_tool_id,
         }

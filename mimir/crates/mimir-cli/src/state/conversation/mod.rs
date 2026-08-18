@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use cersei_agent::events::ToolResultCompaction;
 use cersei_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
-use cersei_memory::{PlanLifecycleStatus, SessionDisplayItem, SessionPlanLifecycle};
+use cersei_memory::{
+    PlanLifecycleStatus, PlanNoticeKind, SessionDisplayItem, SessionPlanLifecycle,
+};
 #[cfg(test)]
 use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
 use cersei_tools::ask_user::{AskUserQuestion, AskUserResponse};
@@ -194,6 +196,7 @@ pub(crate) fn shell_transcript_output(output: &str, terminal_status: Option<&str
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReadyPreview {
+    pub notice_kind: PlanNoticeKind,
     pub name: String,
     pub section: PlanPreviewSection,
 }
@@ -223,6 +226,7 @@ pub struct ToolCall {
     pub name: String,
     pub input: ToolInput,
     pub status: ToolStatus,
+    provisional_completion: bool,
     pub output_full: Option<String>,
 
     subagent_animation_owner: SubagentAnimationOwner,
@@ -287,7 +291,6 @@ pub struct ToolInput {
     pub patch_paths: Vec<String>,
     pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
-    pub plan_update: bool,
     pub subagent: Option<SubagentToolInput>,
     pub mcp_invocation: Option<McpInvocation>,
     pub offset: Option<usize>,
@@ -398,7 +401,7 @@ impl Turn {
 }
 
 impl PlanReadyPreview {
-    pub(crate) fn from_document(document: &PlanDocument) -> Self {
+    pub(crate) fn from_document(document: &PlanDocument, notice_kind: PlanNoticeKind) -> Self {
         let section = document
             .sections
             .iter()
@@ -416,6 +419,7 @@ impl PlanReadyPreview {
             );
 
         Self {
+            notice_kind,
             name: document.display_name(),
             section,
         }
@@ -440,6 +444,7 @@ impl ToolCall {
             name: name.into(),
             input: ToolInput::default(),
             status: ToolStatus::Preparing,
+            provisional_completion: false,
             output_full: None,
             subagent_animation_owner: SubagentAnimationOwner::None,
             subagent_task_notice: None,
@@ -482,6 +487,7 @@ impl ToolCall {
             name: update.name,
             input: update.input,
             status: ToolStatus::Running,
+            provisional_completion: false,
             output_full: None,
             subagent_animation_owner: SubagentAnimationOwner::None,
             subagent_task_notice: None,
@@ -509,6 +515,7 @@ impl ToolCall {
         self.name = update.name;
         self.input = update.input;
         self.status = ToolStatus::Running;
+        self.provisional_completion = false;
         self.subagent_animation_owner = SubagentAnimationOwner::None;
         self.subagent_task_notice = None;
         self.subagent_control_folded = false;
@@ -529,6 +536,25 @@ impl ToolCall {
         self.subagent_animation_owner
     }
 
+    pub(crate) fn set_provisional_completion(&mut self, is_error: bool) {
+        self.status = if is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Done
+        };
+        self.provisional_completion = true;
+    }
+
+    pub(crate) const fn is_provisionally_completed(&self) -> bool {
+        self.provisional_completion
+    }
+
+    pub(crate) fn interrupt_before_completion(&mut self) {
+        self.status = ToolStatus::Interrupted;
+        self.provisional_completion = false;
+        self.output_full = Some("Tool interrupted before completion.".to_string());
+    }
+
     pub(crate) fn finish_with_restoration(
         &mut self,
         tool: &FinishedTool,
@@ -541,6 +567,7 @@ impl ToolCall {
         } else {
             ToolStatus::Done
         };
+        self.provisional_completion = false;
         self.output_full = Some(restoration.output);
 
         self.shell_execution = ShellExecutionMetadata::from_details(&tool.details);
@@ -565,6 +592,12 @@ impl ToolCall {
         for compaction in restoration.model_compactions {
             self.add_model_compaction(compaction);
         }
+    }
+
+    pub(crate) fn finish_invalid(&mut self, tool: &FinishedTool) {
+        self.status = ToolStatus::Error;
+        self.provisional_completion = false;
+        self.output_full = Some(tool.result.clone());
     }
 
     #[cfg(test)]
@@ -880,7 +913,7 @@ fn plan_ready_item_from_lifecycle(
     let snapshot = PlanArtifactSnapshot::from_identity(session_id, plan_root, &lifecycle.artifact);
     let item = match PlanStore::load_artifact(&snapshot) {
         Ok(Some(document)) => {
-            let mut preview = PlanReadyPreview::from_document(&document);
+            let mut preview = PlanReadyPreview::from_document(&document, lifecycle.notice_kind);
             if !lifecycle.artifact.display_name.trim().is_empty() {
                 preview.name.clone_from(&lifecycle.artifact.display_name);
             }

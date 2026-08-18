@@ -122,14 +122,16 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
         return vec![Line::from(Span::styled("◆︎", theme::running_style()))];
     };
     let content_width_u16 = usize_to_u16_saturating(content_width);
+
+    let notice = match preview.notice_kind {
+        cersei_memory::PlanNoticeKind::Submitted => "Plan is ready: ",
+        cersei_memory::PlanNoticeKind::Updated => "Plan is updated: ",
+    };
     let section = &preview.section;
     let mut lines = vec![
         Line::from(vec![
             Span::styled(ASSISTANT_MARKER, theme::running_style()),
-            Span::styled(
-                "Plan is ready: ",
-                theme::body_style().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(notice, theme::body_style().add_modifier(Modifier::BOLD)),
             Span::styled(preview.name.clone(), theme::tool_name_style()),
         ]),
         prefixed_line(
@@ -727,6 +729,7 @@ mod tests {
     #[test]
     fn plan_ready_preview_renders_final_section() {
         let preview = PlanReadyPreview {
+            notice_kind: cersei_memory::PlanNoticeKind::Submitted,
             name: "Structured plan".to_string(),
             section: crate::state::PlanPreviewSection {
                 title: "Delivery Plan".to_string(),

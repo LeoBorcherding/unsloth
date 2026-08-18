@@ -117,6 +117,8 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
                 cersei_memory::SessionAppendItem::PlanLifecycle(
                     cersei_memory::SessionPlanLifecycle {
                         artifact: artifact.clone(),
+
+                        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                         status: cersei_memory::PlanLifecycleStatus::ReviewPending,
                         source_tool_id: Some("submit-1".to_string()),
                     },
@@ -124,6 +126,8 @@ async fn projection_restore_retains_terminal_plan_lifecycle_outside_model_messag
                 cersei_memory::SessionAppendItem::PlanLifecycle(
                     cersei_memory::SessionPlanLifecycle {
                         artifact,
+
+                        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
                         status: cersei_memory::PlanLifecycleStatus::Completed,
                         source_tool_id: None,
                     },

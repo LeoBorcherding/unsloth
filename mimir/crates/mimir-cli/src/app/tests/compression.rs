@@ -176,7 +176,11 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
             "# Requirements\nKeep Chat active after saving.\n",
         )
         .expect("saved plan should write");
-    let lifecycle = document.lifecycle(cersei_memory::PlanLifecycleStatus::SavedStopped, None);
+    let lifecycle = document.lifecycle(
+        cersei_memory::PlanLifecycleStatus::SavedStopped,
+        cersei_memory::PlanNoticeKind::Submitted,
+        None,
+    );
     memory
         .append_entries(
             session_id,

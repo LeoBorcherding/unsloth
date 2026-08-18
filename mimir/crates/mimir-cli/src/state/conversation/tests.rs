@@ -1009,6 +1009,8 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     .expect("plan should be written");
     let lifecycle = SessionPlanLifecycle {
         artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Ship plan"),
+
+        notice_kind: cersei_memory::PlanNoticeKind::Updated,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: Some("plan-1".to_string()),
     };
@@ -1026,6 +1028,8 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
         panic!("saved artifact should render a plan-ready preview");
     };
     assert_eq!(preview.name, "Ship plan");
+
+    assert_eq!(preview.notice_kind, cersei_memory::PlanNoticeKind::Updated);
     assert_eq!(preview.section.title, "Delivery Plan");
     assert!(preview.section.body.contains("Ship it."));
 }
@@ -1034,6 +1038,8 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
 fn plan_ready_lifecycle_renders_missing_artifact_error() {
     let lifecycle = SessionPlanLifecycle {
         artifact: cersei_types::PlanArtifactIdentity::new("missing", "missing", "Missing plan"),
+
+        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };
@@ -1066,6 +1072,8 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
     .expect("corrupt plan should be written");
     let lifecycle = SessionPlanLifecycle {
         artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Old plan"),
+
+        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };

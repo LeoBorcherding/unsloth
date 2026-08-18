@@ -26,9 +26,12 @@ impl SessionEventPersistence {
         session_store: &JsonlSessionStore,
     ) -> Result<Option<PlanDocument>> {
         let outcome = EventOutcome::from_event(event);
-        let (EventOutcome::PlanSubmitted(update) | EventOutcome::PlanUpdated(update)) = outcome
-        else {
-            return Ok(None);
+        let (update, notice_kind) = match outcome {
+            EventOutcome::PlanSubmitted(update) => {
+                (update, cersei_memory::PlanNoticeKind::Submitted)
+            }
+            EventOutcome::PlanUpdated(update) => (update, cersei_memory::PlanNoticeKind::Updated),
+            _ => return Ok(None),
         };
         if mode != SessionMode::Plan || update.session_id != session.id {
             return Ok(None);
@@ -46,6 +49,7 @@ impl SessionEventPersistence {
                 SessionAppendParent::Active,
                 &[SessionAppendItem::PlanLifecycle(document.lifecycle(
                     PlanLifecycleStatus::ReviewPending,
+                    notice_kind,
                     Some(update.id.to_string()),
                 ))],
             )

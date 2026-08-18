@@ -154,6 +154,15 @@ async fn plan_events_persist_review_pending_lifecycle() {
         );
 
         assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
+
+        assert_eq!(
+            lifecycle.notice_kind,
+            if updated {
+                cersei_memory::PlanNoticeKind::Updated
+            } else {
+                cersei_memory::PlanNoticeKind::Submitted
+            }
+        );
         assert_eq!(lifecycle.source_tool_id.as_deref(), Some(tool_id));
         let lifecycle_path = lifecycle.artifact.path_in(&session.cwd);
         assert_eq!(
@@ -194,6 +203,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
             &[cersei_memory::SessionAppendItem::PlanLifecycle(
                 original.lifecycle(
                     PlanLifecycleStatus::ReviewPending,
+                    cersei_memory::PlanNoticeKind::Submitted,
                     Some("initial".to_string()),
                 ),
             )],
@@ -244,6 +254,11 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     assert_eq!(lifecycle.artifact.slug, original.slug);
     assert_eq!(lifecycle.artifact.path_in(&session.cwd), original.path);
     assert_eq!(lifecycle.source_tool_id.as_deref(), Some("plan-update-2"));
+
+    assert_eq!(
+        lifecycle.notice_kind,
+        cersei_memory::PlanNoticeKind::Updated
+    );
     assert_eq!(
         restored
             .display_items

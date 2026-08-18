@@ -25,11 +25,11 @@ pub use projection::{ProjectedCompaction, ProjectedMessage, ProjectedSessionEntr
 pub(crate) use projection::{branch_messages_after_common_ancestor, project_entries};
 pub(crate) use schema::SessionEntryPayload;
 pub use schema::{
-    PlanLifecycleStatus, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
-    SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionRef,
-    SessionCompactionTrigger, SessionEntry, SessionFileContextRecord, SessionFileContextSource,
-    SessionForkOrigin, SessionHeader, SessionPlanLifecycle, SessionPromptCommand,
-    SessionRunLifecycle,
+    PlanLifecycleStatus, PlanNoticeKind, PromptCommandImage, PromptCommandStatus,
+    RunLifecycleStatus, SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction,
+    SessionCompactionRef, SessionCompactionTrigger, SessionEntry, SessionFileContextRecord,
+    SessionFileContextSource, SessionForkOrigin, SessionHeader, SessionPlanLifecycle,
+    SessionPromptCommand, SessionRunLifecycle,
 };
 pub(crate) use snapshot::session_usage;
 pub use snapshot::{

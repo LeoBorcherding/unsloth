@@ -2,10 +2,10 @@
 //!
 //! Adapted from the OpenAI TUI markdown renderer, licensed Apache-2.0.
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BrokenLink, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use crate::ui::{highlight, markdown::table, text::wrap, theme};
 
@@ -552,12 +552,31 @@ impl StreamingMarkdownCache {
             self.clear_for_width(width);
         }
 
-        let stable_end = stable_markdown_prefix_end(text);
+        let Some(stable_end) = stable_markdown_prefix_end(text) else {
+            if !self.stable_prefix.is_empty() || !self.stable_lines.is_empty() {
+                self.clear_for_width(width);
+            }
+            return StreamingMarkdownSegments {
+                stable_prefix_len: 0,
+                stable_revision: self.stable_revision,
+                stable_lines: self.stable_lines.clone(),
+                unstable_lines: render_markdown(text, width),
+            };
+        };
         if stable_end > self.stable_prefix.len() {
             let extension = &text[self.stable_prefix.len()..stable_end];
-            let mut stable_lines = Vec::with_capacity(self.stable_lines.len());
+            let extension_lines = render_markdown(extension, width);
+            let mut stable_lines = Vec::with_capacity(
+                self.stable_lines
+                    .len()
+                    .saturating_add(extension_lines.len())
+                    .saturating_add(1),
+            );
             stable_lines.extend(self.stable_lines.iter().cloned());
-            stable_lines.extend(render_markdown(extension, width));
+            if !stable_lines.is_empty() && !extension_lines.is_empty() {
+                stable_lines.push(Line::default());
+            }
+            stable_lines.extend(extension_lines);
             self.stable_prefix.push_str(extension);
             self.stable_lines = Arc::from(stable_lines.into_boxed_slice());
             self.stable_revision = self.stable_revision.saturating_add(1);
@@ -591,27 +610,45 @@ impl StreamingMarkdownCache {
         self.stable_revision = self.stable_revision.saturating_add(1);
     }
 }
-
-fn stable_markdown_prefix_end(text: &str) -> usize {
+fn stable_markdown_prefix_end(text: &str) -> Option<usize> {
+    let has_unresolved_reference = Cell::new(false);
+    let callback = |_: BrokenLink<'_>| {
+        has_unresolved_reference.set(true);
+        None
+    };
+    let parser = Parser::new_with_broken_link_callback(text, markdown_options(), Some(callback));
+    let has_reference_definition = parser.reference_definitions().iter().next().is_some();
     let mut stable_end = 0;
-    for (index, _) in text.match_indices("\n\n") {
-        let candidate = index.saturating_add(2);
-        if candidate < text.len() && !has_unclosed_fence(&text[..candidate]) {
-            stable_end = candidate;
+    let mut tag_depth = 0usize;
+    let mut saw_top_level_block = false;
+
+    for (event, range) in parser.into_offset_iter() {
+        match event {
+            Event::Start(_) => {
+                if tag_depth == 0 {
+                    if saw_top_level_block
+                        && range.start < text.len()
+                        && text[..range.start].ends_with("\n\n")
+                    {
+                        stable_end = range.start;
+                    }
+                    saw_top_level_block = true;
+                }
+                tag_depth = tag_depth.saturating_add(1);
+            }
+            Event::End(_) => tag_depth = tag_depth.saturating_sub(1),
+            _ => {}
         }
     }
-    stable_end
+
+    (!has_reference_definition && !has_unresolved_reference.get()).then_some(stable_end)
 }
 
-fn has_unclosed_fence(text: &str) -> bool {
-    let mut fence_open = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fence_open = !fence_open;
-        }
-    }
-    fence_open
+fn markdown_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TABLES);
+    options
 }
 
 pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
@@ -630,10 +667,7 @@ pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
 }
 
 fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TABLES);
-
+    let options = markdown_options();
     let mut state = RenderState::new();
     let parser = Parser::new_ext(text, options);
 

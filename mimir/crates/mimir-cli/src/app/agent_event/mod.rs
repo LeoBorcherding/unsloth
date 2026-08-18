@@ -67,6 +67,10 @@ impl App {
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
 
+            EventOutcome::ToolCompletionStatus { id, is_error } => {
+                self.state.update_tool_completion_status(id, is_error);
+            }
+
             EventOutcome::ToolTerminalAttached { .. } => {}
 
             EventOutcome::ToolOutputDelta(delta) => self
@@ -76,9 +80,23 @@ impl App {
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());
             }
-            EventOutcome::PlanSubmitted(plan) | EventOutcome::PlanUpdated(plan) => {
-                self.handle_plan_proposal(plan.id, plan.session_id, plan.plan)
-                    .await;
+            EventOutcome::PlanSubmitted(plan) => {
+                self.handle_plan_proposal(
+                    plan.id,
+                    plan.session_id,
+                    plan.plan,
+                    cersei_memory::PlanNoticeKind::Submitted,
+                )
+                .await;
+            }
+            EventOutcome::PlanUpdated(plan) => {
+                self.handle_plan_proposal(
+                    plan.id,
+                    plan.session_id,
+                    plan.plan,
+                    cersei_memory::PlanNoticeKind::Updated,
+                )
+                .await;
             }
             EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
@@ -582,6 +600,47 @@ mod tests {
 
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
+    }
+    #[test]
+    fn provisional_completion_changes_only_status_until_finished_hydrates_row() {
+        let mut app = app();
+        for (id, name) in [
+            ("fast", "read_file"),
+            ("blocked", "search_contents_by_grep"),
+        ] {
+            app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+                id: id.to_string(),
+                name: name.to_string(),
+                input: serde_json::json!({ "path": "src" }),
+                presentation: ToolPresentation::default(),
+            })));
+        }
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::CompletionStatus {
+            id: "fast".to_string(),
+            is_error: false,
+        })));
+
+        let parts = app.state.transcript.progressing_parts();
+        assert_eq!(tool_part(&parts[0]).status, ToolStatus::Done);
+        assert_eq!(tool_part(&parts[0]).output_full(), None);
+        assert_eq!(tool_part(&parts[1]).status, ToolStatus::Running);
+        assert_eq!(app.state.stats.tool_count, 2);
+
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
+            "fast",
+            "read_file",
+            "hydrated output",
+            false,
+            ToolPresentation::default(),
+            Some(Duration::from_millis(7)),
+        )))));
+
+        let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.output_full(), Some("hydrated output"));
+        assert_eq!(tool.duration_ms, Some(7));
+        assert_eq!(app.state.stats.tool_count, 2);
     }
 
     #[test]

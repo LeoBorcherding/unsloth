@@ -131,6 +131,15 @@ fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
             }),
         ),
 
+        ToolEvent::CompletionStatus { id, is_error } => (
+            "tool_completion_status",
+            json!({
+                "id": id,
+                "is_error": is_error,
+                "otel_operation": "execute_tool",
+            }),
+        ),
+
         ToolEvent::TerminalAttached { id, terminal_id } => (
             "tool_terminal_attached",
             json!({

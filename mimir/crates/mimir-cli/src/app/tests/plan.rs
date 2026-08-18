@@ -372,6 +372,7 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
             &[cersei_memory::SessionAppendItem::PlanLifecycle(
                 document.lifecycle(
                     cersei_memory::PlanLifecycleStatus::ReviewPending,
+                    cersei_memory::PlanNoticeKind::Submitted,
                     Some("plan-1".to_string()),
                 ),
             )],
@@ -474,6 +475,26 @@ fn plan_updated_replaces_content_without_moving_current_artifact() {
     assert!(app.state.view.is_streaming);
     assert!(!app.state.plan.review_is_pending());
     complete_agent_turn(&mut app);
+
+    assert_eq!(
+        app.state
+            .plan
+            .lifecycle()
+            .map(|lifecycle| lifecycle.notice_kind),
+        Some(cersei_memory::PlanNoticeKind::Updated)
+    );
+    assert!(
+        app.state
+            .transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .any(|part| matches!(
+                part,
+                crate::state::TurnPart::PlanReady(preview)
+                    if preview.notice_kind == cersei_memory::PlanNoticeKind::Updated
+            ))
+    );
 
     let document = app
         .state
@@ -1889,6 +1910,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
         .expect("source plan should save");
     let source_lifecycle = source_document.lifecycle(
         cersei_memory::PlanLifecycleStatus::SavedStopped,
+        cersei_memory::PlanNoticeKind::Submitted,
         Some("submit-plan".to_string()),
     );
     memory

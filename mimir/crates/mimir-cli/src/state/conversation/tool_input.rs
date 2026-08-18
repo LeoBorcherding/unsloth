@@ -31,8 +31,6 @@ impl ToolInput {
         let session_id = u32_argument(arguments, "session_id");
         let url = string_argument(arguments, "url");
         let plan_name = string_argument(arguments, "name");
-        let plan_update =
-            plan_name.is_none() && arguments.as_object().is_some_and(serde_json::Map::is_empty);
         let status_items = status_items_argument(arguments);
         let subagent = subagent_argument(arguments);
         let mcp_invocation = mcp_invocation_argument(arguments);
@@ -83,7 +81,6 @@ impl ToolInput {
             patch_paths,
             status_items,
             plan_name,
-            plan_update,
             subagent,
             mcp_invocation,
             offset: usize_argument(arguments, "offset"),
