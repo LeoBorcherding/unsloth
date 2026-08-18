@@ -2,7 +2,7 @@ mod core;
 mod tui;
 
 pub(crate) use core::{
-    SESSION_COMMAND_SPECS, SessionCommand, SessionCommandArgument, init_run_input,
+    GoalCommand, SESSION_COMMAND_SPECS, SessionCommand, SessionCommandArgument, init_run_input,
     parse_session_command,
 };
 pub(crate) use tui::{

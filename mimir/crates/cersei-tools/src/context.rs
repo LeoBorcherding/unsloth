@@ -117,6 +117,10 @@ impl Extensions {
         self.data.insert(std::any::TypeId::of::<T>(), Arc::new(val));
     }
 
+    pub fn remove<T: Send + Sync + 'static>(&self) {
+        self.data.remove(&std::any::TypeId::of::<T>());
+    }
+
     pub fn extend(&self, other: &Self) {
         for entry in other.data.iter() {
             self.data.insert(*entry.key(), Arc::clone(entry.value()));

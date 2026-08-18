@@ -89,6 +89,7 @@ impl Default for AgentBuilder {
                 terminal_tool_names: [
                     cersei_tools::tool_names::SUBMIT.to_string(),
                     cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
+                    cersei_tools::tool_names::FINISH_GOAL.to_string(),
                 ]
                 .into_iter()
                 .collect(),

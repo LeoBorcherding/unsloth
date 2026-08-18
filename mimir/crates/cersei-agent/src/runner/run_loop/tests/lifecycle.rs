@@ -100,6 +100,8 @@ fn prompt_command_terminal_status_matches_run_result() {
         tool_calls: Vec::new(),
         execution: crate::ExecutionController::new(None)
             .finish(crate::ExecutionTerminalCause::Completed),
+
+        goal_completion: None,
     };
     assert_eq!(
         prompt_command_terminal_status(&Ok(output.clone())),

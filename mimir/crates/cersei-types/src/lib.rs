@@ -7,6 +7,8 @@ mod compaction;
 mod error;
 
 mod execution;
+
+mod goal;
 mod message;
 pub mod mode;
 mod plan;
@@ -28,6 +30,9 @@ pub use error::{
 
 #[doc(inline)]
 pub use execution::{ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause};
+
+#[doc(inline)]
+pub use goal::{GoalDuration, GoalId, GoalTask};
 #[doc(inline)]
 pub use message::{
     AssistantMessage, ContentBlock, IMAGE_SOURCE_TYPE_BASE64, IMAGE_SOURCE_TYPE_LOCAL_PATH,

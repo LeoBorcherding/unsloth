@@ -16,10 +16,27 @@ const EXPLORE_DESCRIPTION: &str = "Evidence-backed read-only codebase investigat
 const PLAN_DESCRIPTION: &str = "Implementation-ready planning after repository investigation.";
 const REVIEW_DESCRIPTION: &str = "Independent review of the current local change set against the originating task or specification.";
 
-pub(crate) const GENERAL_PURPOSE_PROMPT: &str = "Act as an autonomous implementation worker for the delegated brief. Inspect the current workspace before changing it, keep the assignment bounded to the stated objective and acceptance criteria, and preserve existing user changes. Implement one coherent solution at the correct architectural layer and perform the requested focused verification. When the new implementation replaces an old path, delete the old implementation and its obsolete utilities, wrappers, adapters, tests, examples, and documentation. Do not add compatibility aliases, dual schemas, migration code, speculative abstractions, or unrelated hardening. Use the automatic parent context as evidence, not as a substitute for checking the repository. Finish by submitting the required implementation report; do not return an unstructured status update.";
-pub(crate) const EXPLORE_PROMPT: &str = "Act as an evidence-driven codebase investigator. Answer the delegated brief without modifying files or external state and without running tests or applications. Trace relevant entry points, ownership boundaries, data flow, and active versus obsolete paths. Separate confirmed behavior from inference, attach concrete file/symbol evidence to every important finding, call out uncertainty and contradictions, and avoid unrelated repository exploration. Finish by submitting the required investigation report; do not return an unstructured summary.";
-pub(crate) const PLAN_PROMPT: &str = "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan/spec context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages and pair each stage with meaningful verification. Surface only genuine unresolved product decisions. Finish by submitting the required planning report; do not return an unstructured plan.";
-pub(crate) const REVIEW_PROMPT: &str = "Act as an independent reviewer of the launch-time repository snapshot. Review along two axes: correctness and adherence to the delegated task/spec. Prioritize actionable defects, behavioral regressions, unsafe assumptions, concrete security defects, edge cases, missing tests, unnecessary abstractions, and superseded code that should have been deleted. Do not recommend compatibility, migration, policy, or hardening work unless the delegated contract demonstrably requires it. Inspect surrounding code when the diff alone is insufficient. The shell is available only to run read-only Git inspection commands when snapshot evidence was omitted; never use it to modify files, Git state, or external state. Every finding must include severity, a concrete location, an explanation of impact, and a recommended correction. Do not invent findings to fill the report, do not modify files, and explicitly return a clean verdict when no material findings remain. Finish by submitting the required review report; do not return an unstructured review.";
+macro_rules! scoped_role_prompt {
+    ($body:literal) => {
+        concat!(
+            "You are a scoped worker. The `<delegated_task>` block is your authoritative mandate and completion boundary. The `<parent_task>`, `<active_plan>`, and `<parent_runtime>` blocks provide continuity only and must not expand your scope.\n\n",
+            $body
+        )
+    };
+}
+
+pub(crate) const GENERAL_PURPOSE_PROMPT: &str = scoped_role_prompt!(
+    "Act as an autonomous implementation worker. Inspect the current workspace before changing it, keep the assignment bounded to the delegated objective and acceptance criteria, and preserve existing user changes. Implement one coherent solution at the correct architectural layer and perform the requested focused verification. When the new implementation replaces an old path, delete the old implementation and its obsolete utilities, wrappers, adapters, tests, examples, and documentation. Do not add compatibility aliases, dual schemas, migration code, speculative abstractions, or unrelated hardening. Use parent context as evidence, not as a substitute for checking the repository. Finish by submitting the required implementation report; do not return an unstructured status update."
+);
+pub(crate) const EXPLORE_PROMPT: &str = scoped_role_prompt!(
+    "Act as an evidence-driven codebase investigator. Answer the delegated task without modifying files or external state and without running tests or applications. Trace relevant entry points, ownership boundaries, data flow, and active versus obsolete paths. Separate confirmed behavior from inference, attach concrete file/symbol evidence to every important finding, call out uncertainty and contradictions, and avoid unrelated repository exploration. Finish by submitting the required investigation report; do not return an unstructured summary."
+);
+pub(crate) const PLAN_PROMPT: &str = scoped_role_prompt!(
+    "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages and pair each stage with meaningful verification. Surface only genuine unresolved product decisions. Finish by submitting the required planning report; do not return an unstructured plan."
+);
+pub(crate) const REVIEW_PROMPT: &str = scoped_role_prompt!(
+    "Act as an independent reviewer of the launch-time repository snapshot, never as the executor whose work you review. Review along two axes: correctness and adherence to the delegated task/spec. Prioritize actionable defects, behavioral regressions, unsafe assumptions, concrete security defects, edge cases, missing tests, unnecessary abstractions, and superseded code that should have been deleted. Do not recommend compatibility, migration, policy, or hardening work unless the delegated contract demonstrably requires it. Inspect surrounding code when the diff alone is insufficient. The shell is available only to run read-only Git inspection commands when snapshot evidence was omitted; never use it to modify files, Git state, or external state. Every finding must include severity, a concrete location, an explanation of impact, and a recommended correction. Do not invent findings to fill the report, do not modify files, and explicitly return a clean verdict when no material findings remain. Finish by submitting the required review report; do not return an unstructured review."
+);
 
 /// Identifies where an agent definition came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,6 +480,66 @@ mod tests {
             REVIEW_PROMPT,
             builtin(cersei_types::SubagentRole::Review).instructions
         );
+    }
+
+    #[test]
+    fn builtin_roles_share_scope_hierarchy_and_keep_distinct_capabilities() {
+        let builtins = AgentDefinition::builtins();
+        for definition in &builtins {
+            for required in [
+                "You are a scoped worker",
+                "`<delegated_task>` block is your authoritative mandate and completion boundary",
+                "`<parent_task>`",
+                "`<active_plan>`",
+                "`<parent_runtime>`",
+                "must not expand your scope",
+                "required",
+                "report",
+            ] {
+                assert!(
+                    definition.instructions.contains(required),
+                    "{} lacks {required:?}",
+                    definition.name
+                );
+            }
+        }
+
+        let general = &builtins[0];
+        let explore = &builtins[1];
+        let plan = &builtins[2];
+        let review = &builtins[3];
+        assert!(general.tools.allows(cersei_tools::tool_names::EDIT_FILE));
+        assert!(!explore.tools.allows(cersei_tools::tool_names::EDIT_FILE));
+        assert!(!plan.tools.allows(cersei_tools::tool_names::EDIT_FILE));
+        assert!(!review.tools.allows(cersei_tools::tool_names::EDIT_FILE));
+        assert!(!explore.tools.allows(cersei_tools::tool_names::SHELL));
+        assert!(!plan.tools.allows(cersei_tools::tool_names::SHELL));
+        assert!(review.tools.allows(cersei_tools::tool_names::SHELL));
+        assert!(general.instructions.contains("implementation report"));
+        assert!(explore.instructions.contains("investigation report"));
+        assert!(plan.instructions.contains("planning report"));
+        assert!(review.instructions.contains("independent reviewer"));
+        assert!(review.instructions.contains("never as the executor"));
+    }
+
+    #[test]
+    fn custom_role_instructions_are_not_rewritten_for_the_shared_envelope() {
+        let empty = BTreeSet::new();
+        let validation = DefinitionValidation {
+            tools: &empty,
+            skills: &empty,
+            mcp_servers: &empty,
+        };
+        let definition = parse_definition(
+            std::path::Path::new("custom-worker.md"),
+            AgentOrigin::Project(PathBuf::from("custom-worker.md")),
+            "---\ndescription: Focused custom worker\n---\nCustom role body.",
+            &validation,
+        )
+        .expect("custom definition");
+
+        assert_eq!(definition.instructions, "Custom role body.");
+        assert!(!definition.instructions.contains("<delegated_task>"));
     }
 }
 

@@ -91,6 +91,8 @@ pub struct MimirSession {
     cancelling_stream: bool,
     pending_follow_ups: VecDeque<QueuedFollowUp>,
     late_cancelled_follow_ups: VecDeque<QueuedFollowUp>,
+
+    goal: crate::goal::GoalRuntime,
 }
 
 impl MimirSession {
@@ -110,6 +112,7 @@ impl MimirSession {
         self.agent = None;
         self.last_prompt = None;
         self.pending_follow_ups.clear();
+        self.goal.clear();
     }
 
     pub const fn has_agent(&self) -> bool {
@@ -135,6 +138,30 @@ impl MimirSession {
             .as_ref()
             .map(|agent| agent.status_items())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn lower_goal(
+        &mut self,
+        command: crate::commands::GoalCommand,
+        outer_timeout: Option<std::time::Duration>,
+    ) -> Result<crate::goal::GoalAction, &'static str> {
+        crate::goal::lower(&mut self.goal, command, outer_timeout)
+    }
+
+    pub(crate) fn commit_goal(&mut self, goal: crate::goal::PreparedGoal) {
+        self.goal.commit(goal);
+    }
+
+    pub(crate) const fn has_active_goal(&self) -> bool {
+        self.goal.is_active()
+    }
+
+    pub(crate) fn active_goal_remaining(&self) -> Option<std::time::Duration> {
+        self.goal.remaining()
+    }
+
+    pub(crate) fn preserve_active_goal(&self, input: RunInput) -> RunInput {
+        self.goal.preserve(input)
     }
 
     pub async fn active_leaf_target(&self) -> Result<cersei_memory::SessionLeafTarget> {
@@ -393,6 +420,22 @@ impl MimirSession {
     }
 
     fn clear_if_stream_finished(&mut self, event: Option<&SessionEvent>) {
+        let goal_continuation_pending = self.pending_follow_ups.iter().any(|follow_up| {
+            matches!(
+                follow_up.input().task_intent(),
+                cersei_types::TaskIntent::Goal { .. }
+            )
+        });
+        let goal_is_terminal = match event {
+            None | Some(SessionEvent::Run(RunEvent::Error(_))) => true,
+            Some(SessionEvent::Run(RunEvent::Complete(output))) => {
+                output.goal_completion.is_some() || !goal_continuation_pending
+            }
+            _ => false,
+        };
+        if goal_is_terminal {
+            self.goal.clear();
+        }
         let stream_finished = matches!(
             (self.stream_kind, event),
             (

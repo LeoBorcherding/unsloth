@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn build_prompts_do_not_adopt_foreign_protocols_or_modes() {
+    fn build_prompts_avoid_unowned_protocols_or_modes() {
         for spec in super::super::spec::BUILD_MODE_SPECS {
             let rendered = build_mode_contract(
                 spec.mode,
@@ -346,7 +346,7 @@ mod tests {
             ] {
                 assert!(
                     !rendered.contains(rejected),
-                    "unexpected foreign protocol: {rejected}"
+                    "unexpected unowned protocol: {rejected}"
                 );
             }
         }

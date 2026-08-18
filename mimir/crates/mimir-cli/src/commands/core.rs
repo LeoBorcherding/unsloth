@@ -1,4 +1,5 @@
 use cersei_agent::RunInput;
+use cersei_types::GoalDuration;
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -39,6 +40,8 @@ Adapt or omit sections based on what the repository contains:
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionCommandId {
     Plan,
+
+    Goal,
     Compress,
     Init,
 }
@@ -66,6 +69,14 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
         argument: SessionCommandArgument::Optional { hint: "task" },
     },
     SessionCommandSpec {
+        id: SessionCommandId::Goal,
+        name: "goal",
+        description: "Run an autonomous objective",
+        argument: SessionCommandArgument::Optional {
+            hint: "[duration] objective|stop",
+        },
+    },
+    SessionCommandSpec {
         id: SessionCommandId::Compress,
         name: "compress",
         description: "Compress context",
@@ -80,8 +91,19 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GoalCommand {
+    Start {
+        objective: String,
+        duration: Option<GoalDuration>,
+    },
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCommand {
     Plan { task: Option<String> },
+
+    Goal(GoalCommand),
     Compress,
     Init { focus: Option<String> },
 }
@@ -115,12 +137,83 @@ pub fn parse_session_command(
     let optional = (!tail.is_empty()).then(|| tail.to_string());
     Some(match spec.id {
         SessionCommandId::Plan => Ok(SessionCommand::Plan { task: optional }),
+
+        SessionCommandId::Goal => parse_goal_command(tail).map(SessionCommand::Goal),
         SessionCommandId::Init => Ok(SessionCommand::Init { focus: optional }),
         SessionCommandId::Compress if optional.is_none() => Ok(SessionCommand::Compress),
         SessionCommandId::Compress => Err(SessionCommandParseError {
             message: "Usage: /compress (this command takes no arguments)",
         }),
     })
+}
+fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseError> {
+    if tail.is_empty() {
+        return Err(SessionCommandParseError {
+            message: "Usage: /goal [<duration>] <objective> | /goal stop",
+        });
+    }
+    if tail == "stop" {
+        return Ok(GoalCommand::Stop);
+    }
+    if let Some(objective) = tail.strip_prefix("--").and_then(|rest| {
+        rest.chars()
+            .next()
+            .filter(|ch| ch.is_whitespace())
+            .map(|_| rest.trim())
+    }) {
+        return nonempty_goal(objective, None);
+    }
+
+    let (first, rest) = tail
+        .split_once(char::is_whitespace)
+        .map_or((tail, ""), |(first, rest)| (first, rest.trim()));
+    if first.starts_with(|ch: char| ch.is_ascii_digit()) {
+        let duration = parse_goal_duration(first)?;
+        return nonempty_goal(rest, Some(duration));
+    }
+    nonempty_goal(tail, None)
+}
+
+fn nonempty_goal(
+    objective: &str,
+    duration: Option<GoalDuration>,
+) -> Result<GoalCommand, SessionCommandParseError> {
+    if objective.is_empty() {
+        return Err(SessionCommandParseError {
+            message: "Goal objective must not be empty",
+        });
+    }
+    Ok(GoalCommand::Start {
+        objective: objective.to_string(),
+        duration,
+    })
+}
+
+const MIN_GOAL_DURATION_SECONDS: u64 = 30 * 60;
+
+fn parse_goal_duration(token: &str) -> Result<GoalDuration, SessionCommandParseError> {
+    let (amount, multiplier) = match token.as_bytes().split_last() {
+        Some((b'm', amount)) => (amount, 60),
+        Some((b'h', amount)) => (amount, 60 * 60),
+        _ => return Err(invalid_goal_duration()),
+    };
+    let amount = std::str::from_utf8(amount)
+        .ok()
+        .filter(|amount| !amount.is_empty() && amount.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|amount| amount.parse::<u64>().ok())
+        .ok_or_else(invalid_goal_duration)?;
+    let seconds = amount
+        .checked_mul(multiplier)
+        .filter(|seconds| *seconds >= MIN_GOAL_DURATION_SECONDS)
+        .and_then(GoalDuration::from_seconds)
+        .ok_or_else(invalid_goal_duration)?;
+    Ok(seconds)
+}
+
+const fn invalid_goal_duration() -> SessionCommandParseError {
+    SessionCommandParseError {
+        message: "Goal duration must be a single-unit value of at least 30m using m or h",
+    }
 }
 
 pub fn init_run_input(focus: Option<&str>) -> RunInput {
@@ -168,6 +261,49 @@ mod tests {
         assert!(parse_session_command("/planx task").is_none());
         assert!(parse_session_command("/unknown task").is_none());
         assert!(parse_session_command("ordinary prompt").is_none());
+    }
+
+    #[test]
+    fn goal_parser_covers_duration_escape_stop_and_rejections() {
+        assert_eq!(
+            parse_session_command("/goal 2h finish parser"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
+                objective: "finish parser".into(),
+                duration: GoalDuration::from_seconds(7_200),
+            })))
+        );
+        assert_eq!(
+            parse_session_command("/goal -- 2h is objective text"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
+                objective: "2h is objective text".into(),
+                duration: None,
+            })))
+        );
+        assert_eq!(
+            parse_session_command("/goal stop"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Stop)))
+        );
+        assert_eq!(
+            parse_session_command("/goal 30m finish parser"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
+                objective: "finish parser".into(),
+                duration: GoalDuration::from_seconds(1_800),
+            })))
+        );
+        for invalid in [
+            "/goal",
+            "/goal 1s task",
+            "/goal 1800s task",
+            "/goal 2m task",
+            "/goal 29m task",
+            "/goal 2d task",
+            "/goal 2h",
+        ] {
+            assert!(
+                parse_session_command(invalid).unwrap().is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

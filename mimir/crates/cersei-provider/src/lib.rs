@@ -186,6 +186,11 @@ pub struct ProviderOptions {
     pub local_cache_prompt: bool,
     /// Whether the model may invoke one of the supplied tools for this request.
     pub tool_choice: ToolChoice,
+
+    /// This tool loop will later require a forced terminal tool call.
+    /// Adapters whose reasoning mode conflicts with forced tool choice can disable it from the
+    /// first request so the provider sees one consistent loop configuration.
+    pub forced_tool_finalization: bool,
     /// OpenAI-family request options shared by Chat, Responses, and ChatGPT adapters.
     pub openai: OpenAiProviderOptions,
 }
@@ -196,6 +201,8 @@ pub enum ToolChoice {
     #[default]
     Auto,
     None,
+    /// At least one of the supplied tools must be invoked.
+    Required,
 }
 
 /// OpenAI-family request options.

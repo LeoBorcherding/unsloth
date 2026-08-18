@@ -2,8 +2,8 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use cersei_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use cersei_types::{
-    AcceptedPlanContext, ImageDetail, ImageSource, PlanArtifactIdentity, PromptCommandLineRange,
-    PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
+    AcceptedPlanContext, GoalTask, ImageDetail, ImageSource, PlanArtifactIdentity,
+    PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
     SubagentRunPresentation, TaskIntent,
 };
@@ -252,6 +252,21 @@ impl RunInput {
     #[must_use]
     pub fn code_task(visible_text: impl Into<String>) -> Self {
         Self::new(visible_text).with_task_intent(TaskIntent::CodeTask)
+    }
+
+    /// Creates an autonomous goal request in Build execution.
+    #[must_use]
+    pub fn goal(visible_text: impl Into<String>, goal: GoalTask) -> Self {
+        Self::new(visible_text).with_task_intent(TaskIntent::Goal { goal })
+    }
+
+    /// Returns goal metadata when this input belongs to a goal.
+    #[must_use]
+    pub const fn goal_task(&self) -> Option<&GoalTask> {
+        match &self.task_intent {
+            TaskIntent::Goal { goal } => Some(goal),
+            _ => None,
+        }
     }
 
     /// Creates run input for implementing an accepted plan artifact.

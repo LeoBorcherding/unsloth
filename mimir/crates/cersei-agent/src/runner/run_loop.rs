@@ -71,6 +71,32 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
     }
 }
 
+struct GoalExtensionScope {
+    extensions: cersei_tools::Extensions,
+    installed: bool,
+}
+
+impl GoalExtensionScope {
+    fn new(extensions: cersei_tools::Extensions, goal: Option<cersei_types::GoalTask>) -> Self {
+        let installed = goal.is_some();
+        if let Some(goal) = goal {
+            extensions.insert(goal);
+        }
+        Self {
+            extensions,
+            installed,
+        }
+    }
+}
+
+impl Drop for GoalExtensionScope {
+    fn drop(&mut self) {
+        if self.installed {
+            self.extensions.remove::<cersei_types::GoalTask>();
+        }
+    }
+}
+
 /// Core agentic loop with streaming events.
 pub async fn run_agent_streaming(
     agent: &Agent,
@@ -80,6 +106,10 @@ pub async fn run_agent_streaming(
     mut steering_rx: mpsc::UnboundedReceiver<String>,
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
+    let _goal_scope = GoalExtensionScope::new(
+        agent.runtime.tool_extensions.clone(),
+        input.goal_task().cloned(),
+    );
     let execution = ExecutionController::new(input.execution_window());
     emit_agent_event(
         agent,
@@ -546,7 +576,7 @@ fn terminal_status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
 fn input_targets_build(agent: &Agent, input: &RunInput) -> bool {
     match input.task_intent() {
         TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. } => false,
-        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask => true,
+        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => true,
         TaskIntent::Mode { mode } => mode.session_mode() == SessionMode::Build,
         TaskIntent::AutoRoute => agent.mode() == SessionMode::Build,
     }
@@ -560,6 +590,11 @@ fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
                 tool.as_ref(),
                 false,
                 ModelRequestKind::Ordinary,
+                agent
+                    .runtime
+                    .tool_extensions
+                    .get::<cersei_types::GoalTask>()
+                    .is_some(),
             )
     })
 }
@@ -714,10 +749,12 @@ fn request_local_mode_selection(
             default_selection_for_session_mode(SessionMode::Plan),
             ModeSelectionOrigin::Requested,
         )),
-        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask => Some((
-            crate::turn_mode::code_task_selection(),
-            ModeSelectionOrigin::Requested,
-        )),
+        TaskIntent::PlanImplement { .. } | TaskIntent::CodeTask | TaskIntent::Goal { .. } => {
+            Some((
+                crate::turn_mode::code_task_selection(),
+                ModeSelectionOrigin::Requested,
+            ))
+        }
         TaskIntent::Mode { mode } => Some((
             ModeCandidates::single(*mode),
             ModeSelectionOrigin::Requested,
@@ -986,6 +1023,16 @@ async fn handle_stop_reason(
 ) -> Result<TurnAction> {
     state.last_stop_reason = response.stop_reason.clone();
     match response.stop_reason {
+        StopReason::EndTurn
+            if agent
+                .runtime
+                .tool_extensions
+                .get::<cersei_types::GoalTask>()
+                .is_some() =>
+        {
+            state.guidance.push_goal_continuation();
+            Ok(TurnAction::ContinueImmediately)
+        }
         StopReason::EndTurn => Ok(stop_decision_action(StopPolicy::handle_end_turn())),
         StopReason::ToolUse => {
             handle_tool_use_stop(
@@ -999,7 +1046,15 @@ async fn handle_stop_reason(
             )
             .await
         }
-        StopReason::MaxTokens => Ok(handle_max_tokens_stop(state, request_kind)),
+        StopReason::MaxTokens => Ok(handle_max_tokens_stop(
+            state,
+            request_kind,
+            agent
+                .runtime
+                .tool_extensions
+                .get::<cersei_types::GoalTask>()
+                .is_some(),
+        )),
         StopReason::StopSequence | StopReason::ContentFilter | StopReason::Error => {
             Ok(handle_terminal_stop())
         }
@@ -1044,9 +1099,16 @@ async fn handle_tool_use_stop(
     .await?;
     record_tool_batch_status(state, first_new_tool_call);
 
-    if request_kind == ModelRequestKind::Finalization
-        || StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
-            == StopDecision::Break
+    let terminal_tool_seen =
+        StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
+            == StopDecision::Break;
+    let goal_finalization = request_kind == ModelRequestKind::Finalization
+        && agent
+            .runtime
+            .tool_extensions
+            .get::<cersei_types::GoalTask>()
+            .is_some();
+    if terminal_tool_seen || (request_kind == ModelRequestKind::Finalization && !goal_finalization)
     {
         return Ok(TurnAction::Break);
     }
@@ -1073,9 +1135,14 @@ fn record_tool_batch_status(state: &mut StreamingRunState, first_new_tool_call: 
 fn handle_max_tokens_stop(
     state: &mut StreamingRunState,
     request_kind: ModelRequestKind,
+    active_goal: bool,
 ) -> TurnAction {
     if request_kind == ModelRequestKind::Finalization {
-        return TurnAction::Break;
+        if active_goal {
+            state.guidance.push_goal_continuation();
+            return TurnAction::ContinueImmediately;
+        }
+        return handle_terminal_stop();
     }
     if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
         return handle_terminal_stop();

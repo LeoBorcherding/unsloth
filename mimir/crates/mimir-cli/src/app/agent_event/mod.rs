@@ -171,6 +171,8 @@ mod tests {
             turns: 1,
             tool_calls: Vec::new(),
             execution: cersei_agent::ExecutionController::new(None).finish(terminal_cause),
+
+            goal_completion: None,
         }
     }
     use crate::state::{ToolCall, ToolStatus, TurnPart};

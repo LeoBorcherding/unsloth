@@ -27,6 +27,12 @@ impl GuidanceQueue {
         self.push(RequestGuidance::StatusReminder);
     }
 
+    pub(super) fn push_goal_continuation(&mut self) {
+        self.push(RequestGuidance::Custom(
+            crate::goal::termination::CONTINUE_GUIDANCE.to_string(),
+        ));
+    }
+
     pub(super) fn push_tool_outcome(&mut self, guidance: impl Into<String>) {
         let guidance = trim_tool_outcome_guidance(guidance.into());
         let already_pending = self.pending.iter().any(

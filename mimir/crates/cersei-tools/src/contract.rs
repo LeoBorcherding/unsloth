@@ -213,7 +213,7 @@ pub enum PermissionLevel {
 
 // ─── Tool use scopes ────────────────────────────────────────────────────────
 
-/// Declares which session modes may expose a tool to the model.
+/// Declares which execution contexts may expose a tool to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolUseScope {
@@ -221,13 +221,15 @@ pub enum ToolUseScope {
     AllModes,
     /// The tool is only visible while plan mode is active.
     PlanOnly,
+    /// The tool is only visible while a build-mode goal is active.
+    GoalOnly,
 }
 
 impl ToolUseScope {
     /// Returns whether this scope can be exposed during normal build turns.
     #[must_use]
     pub const fn visible_in_build_mode(self) -> bool {
-        !matches!(self, Self::PlanOnly)
+        matches!(self, Self::AllModes)
     }
 }
 

@@ -68,11 +68,15 @@ impl App {
         self.start_agent_input(input);
     }
 
-    pub(super) fn start_agent_input(&mut self, input: cersei_agent::RunInput) {
-        self.start_agent_input_with_user_echo(input, true);
+    pub(super) fn start_agent_input(&mut self, input: cersei_agent::RunInput) -> bool {
+        self.start_agent_input_with_user_echo(input, true)
     }
 
-    fn start_agent_input_with_user_echo(&mut self, input: cersei_agent::RunInput, echo_user: bool) {
+    fn start_agent_input_with_user_echo(
+        &mut self,
+        input: cersei_agent::RunInput,
+        echo_user: bool,
+    ) -> bool {
         self.clear_stream_control();
         let input = input.with_active_subagents(self.subagents.active_background_presentations());
         if echo_user {
@@ -83,13 +87,13 @@ impl App {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
-            return;
+            return false;
         }
 
         self.session.set_mode(self.session_mode());
         if let Err(error) = self.session.start(input) {
             self.state.fail_stream(error.to_string());
-            return;
+            return false;
         }
 
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
@@ -98,6 +102,7 @@ impl App {
         }
         self.state.begin_parent_agent_execution();
         self.state.begin_stream();
+        true
     }
 
     pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
@@ -107,10 +112,13 @@ impl App {
         let request_id = self.next_background_request_id();
         let command_id = format!("prompt-{request_id}");
         let session_id = self.session_config.id.clone();
-        let input = self
-            .agent_input_for_current_mode(prompt)
-            .realtime_follow_up()
-            .with_prompt_command_id(command_id.clone());
+        let input = self.agent_input_for_current_mode(prompt);
+        let input = if self.session.has_active_goal() {
+            self.session.preserve_active_goal(input)
+        } else {
+            input.realtime_follow_up()
+        }
+        .with_prompt_command_id(command_id.clone());
         let Some(agent) = self.session.agent() else {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
@@ -658,10 +666,38 @@ impl App {
     fn execute_session_command(&mut self, command: SessionCommand) {
         match command {
             SessionCommand::Compress => self.queue_context_compression(),
+
+            SessionCommand::Goal(command) => match self.session.lower_goal(command, None) {
+                Ok(crate::goal::GoalAction::Start(goal)) => {
+                    self.set_input_mode(InputMode::Chat);
+                    if self.start_agent_input(goal.input()) {
+                        self.session.commit_goal(goal);
+                    }
+                }
+                Ok(crate::goal::GoalAction::Stop(goal_id)) => {
+                    self.subagents.settle_goal(&goal_id);
+                    self.pending_subagent_completions
+                        .retain(|run_id| self.subagents.completion_is_pending(run_id));
+                    self.session.cancel();
+                    self.state.cancel_stream();
+                    self.state.set_status("Goal stopped");
+                }
+                Err(message) => {
+                    self.state.push_system(message);
+                    self.state.set_status("Command rejected");
+                }
+            },
             SessionCommand::Init { focus } => {
                 self.submit_init_prompt(focus.as_deref().unwrap_or_default())
             }
             SessionCommand::Plan { task } => {
+                if self.session.has_active_goal() {
+                    self.state.push_system(
+                        "Stop the active goal with /goal stop before entering Plan mode.",
+                    );
+                    self.state.set_status("Command rejected");
+                    return;
+                }
                 self.set_input_mode(InputMode::Plan);
                 if !self.state.plan.review_is_pending() {
                     self.state.plan.begin_planning();

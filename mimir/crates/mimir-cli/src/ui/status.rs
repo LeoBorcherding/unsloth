@@ -239,6 +239,11 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
         )
     } else if app.state.view.is_cancelling_stream() {
         "Cancelling…".to_string()
+    } else if app.has_active_goal() {
+        app.active_goal_remaining().map_or_else(
+            || format!("Goal {seconds:.1}s"),
+            |remaining| format!("Goal {seconds:.1}s · {:.0}s left", remaining.as_secs_f64()),
+        )
     } else {
         format!("Working {seconds:.1}s")
     };

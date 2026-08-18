@@ -939,6 +939,8 @@ mod tests {
                 tool_calls: Vec::new(),
                 execution: cersei_agent::ExecutionController::new(None)
                     .finish(cersei_agent::ExecutionTerminalCause::Completed),
+
+                goal_completion: None,
             }))),
         ];
 

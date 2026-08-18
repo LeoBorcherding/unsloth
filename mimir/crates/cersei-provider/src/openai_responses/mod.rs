@@ -198,8 +198,10 @@ pub(crate) fn build_body(
         body["tools"] = serde_json::Value::Array(
             crate::openai_responses_request::tool_definitions(&request.tools, Some(false)),
         );
-        if request.options.tool_choice == ToolChoice::None {
-            body["tool_choice"] = serde_json::json!("none");
+        match request.options.tool_choice {
+            ToolChoice::Auto => {}
+            ToolChoice::None => body["tool_choice"] = serde_json::json!("none"),
+            ToolChoice::Required => body["tool_choice"] = serde_json::json!("required"),
         }
     }
 

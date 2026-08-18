@@ -570,6 +570,32 @@ impl TranscriptState {
         changed
     }
 
+    pub(crate) fn replace_progressing_text(&mut self, text: &str) {
+        let mut remap = vec![None; self.progressing.parts.len()];
+        let mut retained = Vec::with_capacity(self.progressing.parts.len());
+        for (old_index, part) in self.progressing.parts.drain(..).enumerate() {
+            if matches!(part, TurnPart::Text(_)) {
+                continue;
+            }
+            remap[old_index] = Some(retained.len());
+            retained.push(part);
+        }
+        self.progressing.parts = retained;
+        self.progressing.stream_blocks.retain(|_, block| {
+            if matches!(block.kind, ProgressingBlockKind::Text) {
+                return false;
+            }
+            if let Some(old_index) = block.part_index {
+                block.part_index = remap.get(old_index).copied().flatten();
+            }
+            true
+        });
+        self.progressing
+            .parts
+            .push(TurnPart::Text(text.to_string()));
+        self.mark_progressing_changed();
+    }
+
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
         if update.display_kind() == ToolDisplayKind::UserRequest {
             let removed_inline_tool = self

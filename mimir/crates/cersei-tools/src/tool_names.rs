@@ -14,6 +14,8 @@ pub const WEB_SEARCH: &str = "web_search";
 pub const VIEW_IMAGE: &str = "view_image";
 
 pub const UPDATE_STATUS: &str = "update_status";
+
+pub const FINISH_GOAL: &str = "finish_goal";
 pub const SUBMIT: &str = "submit";
 pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";
 pub const ASK_USER: &str = "ask_user";

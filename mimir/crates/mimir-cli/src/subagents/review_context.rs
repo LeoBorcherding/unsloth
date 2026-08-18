@@ -24,13 +24,6 @@ pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
         return Err("Review subagent requires a Git repository".to_string());
     }
     let state = read_state(cwd).await?;
-    let status = &state.status;
-    if status.files.is_empty() {
-        return Err(
-            "Review subagent requires at least one staged, unstaged, or untracked change"
-                .to_string(),
-        );
-    }
     let root = git::repository_root(cwd)
         .await
         .map_err(|error| error.to_string())?;

@@ -9,15 +9,21 @@ pub(super) fn build_output(
     tool_calls: Vec<FinishedTool>,
     execution: ExecutionSummary,
 ) -> AgentOutput {
-    let last_message = agent
-        .conversation
-        .messages
-        .lock()
-        .iter()
-        .rev()
-        .find(|message| message.role() == Role::Assistant)
-        .cloned()
-        .unwrap_or_else(|| Message::assistant(""));
+    let goal_completion = crate::goal::termination::completion(&tool_calls);
+    let last_message = goal_completion.as_ref().map_or_else(
+        || {
+            agent
+                .conversation
+                .messages
+                .lock()
+                .iter()
+                .rev()
+                .find(|message| message.role() == Role::Assistant)
+                .cloned()
+                .unwrap_or_else(|| Message::assistant(""))
+        },
+        crate::goal::termination::authoritative_message,
+    );
 
     AgentOutput {
         message: last_message,
@@ -26,5 +32,7 @@ pub(super) fn build_output(
         turns,
         tool_calls,
         execution,
+
+        goal_completion,
     }
 }

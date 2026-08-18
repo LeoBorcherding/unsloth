@@ -27,6 +27,7 @@ pub(super) fn availability_denial(
                 tool,
                 has_existing_plan,
                 request_kind,
+                ctx.extensions.get::<cersei_types::GoalTask>().is_some(),
             ) {
                 None
             } else if !tool.is_available() {
@@ -78,6 +79,7 @@ pub(super) fn model_execution_denial(
         tool,
         has_existing_plan,
         request_kind,
+        ctx.extensions.get::<cersei_types::GoalTask>().is_some(),
     ) {
         return Some(format!(
             "Tool '{}' is not visible in {} mode",

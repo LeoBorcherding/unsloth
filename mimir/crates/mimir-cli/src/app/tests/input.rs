@@ -404,6 +404,90 @@ async fn enter_submits_buffered_input() {
     }
 }
 
+#[tokio::test]
+async fn goal_stop_is_parsed_while_the_goal_is_streaming() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
+    let action = app
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "keep working".to_string(),
+                duration: cersei_types::GoalDuration::from_seconds(1_800),
+            },
+            None,
+        )
+        .expect("goal should start");
+    let crate::goal::GoalAction::Start(goal) = action else {
+        panic!("expected a goal start");
+    };
+    assert!(app.start_agent_input(goal.input()));
+    app.session.commit_goal(goal);
+    assert!(app.session.is_streaming());
+    assert!(app.session.has_active_goal());
+
+    for command in ["/goal another objective", "/plan replace the goal"] {
+        app.state.insert_str(command);
+        app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(app.session.has_active_goal());
+        assert!(app.session.is_streaming());
+        assert_eq!(app.state.view.status, "Command rejected");
+    }
+
+    app.state.insert_str("/goal stop");
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(!app.session.has_active_goal());
+    assert_eq!(app.state.view.status, "Goal stopped");
+    assert!(app.state.input_is_empty());
+}
+
+#[test]
+fn failed_goal_start_does_not_commit_active_state() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.submit_prompt(prompt_submission("/goal 30m work without an agent"));
+
+    assert!(!app.session.has_active_goal());
+    assert_eq!(app.state.view.status, "No agent attached");
+}
+
+#[tokio::test]
+async fn accepted_goal_completion_drains_queued_steering() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"));
+    assert!(app.session.has_active_goal());
+    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
+    let goal_id = match app
+        .session
+        .pending_follow_up()
+        .expect("goal steering should be queued")
+        .input()
+        .task_intent()
+    {
+        cersei_types::TaskIntent::Goal { goal } => goal.id.clone(),
+        intent => panic!("expected goal intent, got {intent:?}"),
+    };
+    let mut output = *cancelled_output();
+    output.message = Message::assistant("Done");
+    output.stop_reason = StopReason::ToolUse;
+    output.goal_completion = Some(cersei_agent::goal::GoalCompletion {
+        goal_id,
+        summary: "Done".to_string(),
+    });
+
+    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+        output,
+    )))));
+
+    assert_eq!(app.session.pending_follow_up_count(), 0);
+}
+
 #[test]
 fn blocked_submission_does_not_overwrite_newer_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());

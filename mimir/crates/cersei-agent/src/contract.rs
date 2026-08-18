@@ -122,6 +122,8 @@ pub struct AgentContractOptions {
     pub subordinate_guidelines: Vec<ContractBlock>,
     pub dynamic_context: Vec<ContractBlock>,
     pub execution_state: Option<String>,
+
+    pub goal: bool,
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
     pub request_guidance: Vec<RequestGuidance>,
@@ -142,6 +144,8 @@ impl Default for AgentContractOptions {
             subordinate_guidelines: Vec::new(),
             dynamic_context: Vec::new(),
             execution_state: None,
+
+            goal: false,
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
             request_guidance: Vec::new(),
@@ -350,6 +354,27 @@ fn build_request_local_prompt_blocks(
     build_context: BuildPromptContext,
 ) -> Vec<String> {
     let mut dynamic_blocks = Vec::new();
+
+    if opts.goal {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "goal_orchestration",
+            crate::goal::prompt::COORDINATOR_PROMPT,
+        );
+    }
+
+    if opts.goal
+        && opts
+            .request_guidance
+            .iter()
+            .any(|guidance| matches!(guidance, RequestGuidance::Finalization))
+    {
+        push_xml_block(
+            &mut dynamic_blocks,
+            "goal_finalization",
+            crate::goal::prompt::FINALIZATION_PROMPT,
+        );
+    }
 
     push_xml_block(
         &mut dynamic_blocks,

@@ -96,6 +96,7 @@ pub(super) struct SessionActor {
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
     session_mcp: Vec<SessionMcpServer>,
     terminal: Option<AcpTerminalRuntime>,
+    goal: StdMutex<crate::goal::GoalRuntime>,
 }
 
 impl SessionActor {
@@ -136,6 +137,8 @@ impl SessionActor {
             activity: StdMutex::new(activity),
             subagents: StdMutex::new(subagents),
             session_mcp: mcp_servers,
+
+            goal: StdMutex::new(crate::goal::GoalRuntime::default()),
 
             terminal,
         })
@@ -409,6 +412,8 @@ impl SessionActor {
         };
         let mut input = input;
         let mut command_mode = None;
+
+        let mut pending_goal = None;
         if let Some(command) = crate::commands::parse_session_command(input.visible_text()) {
             let command = command.map_err(|error| invalid_params(error.to_string()))?;
             match command {
@@ -434,6 +439,31 @@ impl SessionActor {
                                 Ok(PromptResponse::new(StopReason::EndTurn))
                             })
                     };
+                }
+
+                crate::commands::SessionCommand::Goal(command) => {
+                    let action = crate::goal::lower(
+                        &mut self.goal.lock().expect("ACP goal mutex poisoned"),
+                        command,
+                        None,
+                    )
+                    .map_err(|message| invalid_request(message))?;
+                    match action {
+                        crate::goal::GoalAction::Start(goal) => {
+                            command_mode = Some(SessionMode::Build);
+                            input = goal.input();
+                            pending_goal = Some(goal);
+                        }
+                        crate::goal::GoalAction::Stop(goal_id) => {
+                            self.subagents
+                                .lock()
+                                .expect("ACP subagent mutex poisoned")
+                                .settle_goal(&goal_id);
+                            token.cancel();
+                            send_agent_text(&connection, &request.session_id, "Goal stopped.")?;
+                            return Ok(PromptResponse::new(StopReason::Cancelled));
+                        }
+                    }
                 }
                 crate::commands::SessionCommand::Plan { task } => {
                     command_mode = Some(SessionMode::Plan);
@@ -480,10 +510,18 @@ impl SessionActor {
             let lifecycle = self.lifecycle.lock().expect("ACP lifecycle mutex poisoned");
             lifecycle.ensure_active()?;
             if token.is_cancelled() {
+                self.settle_active_goal();
                 return Ok(PromptResponse::new(StopReason::Cancelled));
             }
             host.start(input, None)
                 .map_err(|error| invalid_request(format!("prompt could not start: {error}")))?;
+        }
+
+        if let Some(goal) = pending_goal {
+            self.goal
+                .lock()
+                .expect("ACP goal mutex poisoned")
+                .commit(goal);
         }
 
         self.activity
@@ -494,6 +532,8 @@ impl SessionActor {
         let result: agent_client_protocol::Result<PromptResponse> = async {
             let mut cancel_deadline = None;
             let mut streamed = false;
+
+            let mut streamed_text = String::new();
             loop {
                 let event = if let Some(deadline) = cancel_deadline {
                     match tokio::time::timeout_at(deadline, host.next_event()).await {
@@ -525,8 +565,9 @@ impl SessionActor {
                 host.record_event(&event).await.map_err(|error| {
                     internal(format!("failed to persist session event: {error}"))
                 })?;
-                if matches!(event, SessionEvent::Stream(StreamEvent::TextDelta { .. })) {
+                if let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = &event {
                     streamed = true;
+                    streamed_text.push_str(text);
                 }
                 let mut updates = self
                     .activity
@@ -560,13 +601,37 @@ impl SessionActor {
                 match event {
                     SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
                     SessionEvent::Run(RunEvent::Complete(output)) => {
-                        if !streamed && !output.text().is_empty() {
+                        if let Some(completion) = &output.goal_completion {
+                            if !streamed_text.ends_with(&completion.summary) {
+                                send_agent_text(
+                                    &connection,
+                                    &request.session_id,
+                                    &completion.summary,
+                                )?;
+                            }
+                            self.subagents
+                                .lock()
+                                .expect("ACP subagent mutex poisoned")
+                                .settle_goal(&completion.goal_id);
+                        } else if !streamed && !output.text().is_empty() {
                             send_agent_text(&connection, &request.session_id, output.text())?;
                         }
+                        self.goal
+                            .lock()
+                            .expect("ACP goal mutex poisoned")
+                            .clear();
                         if cancel_deadline.is_some() {
                             return Ok(PromptResponse::new(StopReason::Cancelled));
                         }
-                        let stop_reason = map_stop_reason(&output.stop_reason, prompt_mode)?;
+                        let stop_reason = if output.goal_completion.is_some() {
+                            StopReason::EndTurn
+                        } else {
+                            map_stop_reason(&output.stop_reason, prompt_mode)?
+                        };
+
+                        if output.goal_completion.is_some() {
+                            return Ok(PromptResponse::new(stop_reason));
+                        }
 
                         if prompt_mode == SessionMode::Plan {
                             host.finish_plan_turn().await.map_err(|error| {
@@ -606,6 +671,8 @@ impl SessionActor {
                                     ))
                                 })?;
                                 streamed = false;
+
+                                streamed_text.clear();
                             }
                             SessionHostFollowUp::Ready(_)
                             | SessionHostFollowUp::Deferred(_)
@@ -628,6 +695,8 @@ impl SessionActor {
         .await;
         drop(locked);
 
+        self.settle_active_goal();
+
         let reason = match &result {
             Ok(response) if matches!(&response.stop_reason, StopReason::Cancelled) => {
                 "Cancelled by the client."
@@ -645,6 +714,21 @@ impl SessionActor {
                 Ok(response)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    fn settle_active_goal(&self) {
+        let goal_id = {
+            let mut goal = self.goal.lock().expect("ACP goal mutex poisoned");
+            let goal_id = goal.active_id().cloned();
+            goal.clear();
+            goal_id
+        };
+        if let Some(goal_id) = goal_id {
+            self.subagents
+                .lock()
+                .expect("ACP subagent mutex poisoned")
+                .settle_goal(&goal_id);
         }
     }
 

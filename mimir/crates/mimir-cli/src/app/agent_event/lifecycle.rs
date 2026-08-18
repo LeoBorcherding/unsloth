@@ -61,6 +61,16 @@ impl App {
         if output.stop_reason == cersei_types::StopReason::EndTurn {
             self.complete_implementing_plan().await;
         }
+        if let Some(completion) = &output.goal_completion {
+            self.state
+                .transcript
+                .replace_progressing_text(&completion.summary);
+            self.subagents.settle_goal(&completion.goal_id);
+            self.pending_subagent_completions
+                .retain(|run_id| self.subagents.completion_is_pending(run_id));
+            self.cancel_pending_follow_ups().await;
+        }
+
         self.finish_agent_turn();
         if cancelled {
             self.state.set_status("Operation aborted");

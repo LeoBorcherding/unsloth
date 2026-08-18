@@ -66,8 +66,26 @@ impl App {
                 self.state.commit_input_submission(&prompt);
                 self.run_user_shell(prompt.text());
             } else if self.session.is_streaming() {
+                let command = parse_inline_command(prompt.text());
                 self.state.commit_input_submission(&prompt);
-                self.enqueue_realtime_follow_up(prompt);
+                let command = match command {
+                    Some(Ok(
+                        command @ crate::commands::TuiCommand::Session(
+                            crate::commands::SessionCommand::Goal(_),
+                        ),
+                    )) => Some(command),
+                    Some(Ok(
+                        command @ crate::commands::TuiCommand::Session(
+                            crate::commands::SessionCommand::Plan { .. },
+                        ),
+                    )) if self.session.has_active_goal() => Some(command),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    self.execute_tui_command(command);
+                } else {
+                    self.enqueue_realtime_follow_up(prompt);
+                }
             } else {
                 self.state.commit_input_submission(&prompt);
                 self.events.send(AppEvent::SubmitInput(prompt));

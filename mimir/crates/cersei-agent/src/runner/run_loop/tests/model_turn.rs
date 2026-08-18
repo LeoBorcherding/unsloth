@@ -23,6 +23,37 @@ async fn finalization_transitions_remove_status_reminder_guidance() {
     assert_eq!(guidance, vec![RequestGuidance::Finalization]);
     assert_eq!(names, vec!["finalization"]);
 }
+#[test]
+fn max_tokens_in_finalization_continues_only_for_goals() {
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([]))
+        .build()
+        .expect("agent should build");
+    let input = RunInput::new("finish");
+    let mut ordinary = StreamingRunState::new(
+        &agent,
+        &input,
+        CancellationToken::new(),
+        active_code_selection(),
+    );
+    let mut goal = StreamingRunState::new(
+        &agent,
+        &input,
+        CancellationToken::new(),
+        active_code_selection(),
+    );
+
+    assert_eq!(
+        handle_max_tokens_stop(&mut ordinary, ModelRequestKind::Finalization, false),
+        TurnAction::Break
+    );
+    assert_eq!(
+        handle_max_tokens_stop(&mut goal, ModelRequestKind::Finalization, true),
+        TurnAction::ContinueImmediately
+    );
+}
+
+
 
 #[tokio::test]
 async fn completed_run_preparation_changes_the_next_provider_request() {

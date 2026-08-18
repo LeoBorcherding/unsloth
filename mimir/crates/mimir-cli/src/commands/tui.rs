@@ -15,6 +15,8 @@ pub enum CommandId {
     Tree,
     Init,
     Plan,
+
+    Goal,
     Compress,
     Effort,
     Mcp,
@@ -86,6 +88,8 @@ impl From<&SessionCommandSpec> for CommandItem {
     fn from(spec: &SessionCommandSpec) -> Self {
         let id = match spec.id {
             SessionCommandId::Plan => CommandId::Plan,
+
+            SessionCommandId::Goal => CommandId::Goal,
             SessionCommandId::Compress => CommandId::Compress,
             SessionCommandId::Init => CommandId::Init,
         };
@@ -182,6 +186,8 @@ pub fn command_for_item(item: CommandItem) -> Option<TuiCommand> {
     match item.id {
         CommandId::Init => Some(TuiCommand::Session(SessionCommand::Init { focus: None })),
         CommandId::Plan => Some(TuiCommand::Session(SessionCommand::Plan { task: None })),
+
+        CommandId::Goal => None,
         CommandId::Compress => Some(TuiCommand::Session(SessionCommand::Compress)),
         CommandId::New => Some(TuiCommand::New),
         CommandId::Sessions => Some(TuiCommand::Sessions),
@@ -305,7 +311,7 @@ fn command_names(
 fn command_accepts_arguments(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::Init | CommandId::Plan | CommandId::Mcp | CommandId::Effort
+        CommandId::Init | CommandId::Plan | CommandId::Goal | CommandId::Mcp | CommandId::Effort
     )
 }
 fn command_name_matches_filter(command: CommandItem, filter: &str) -> bool {

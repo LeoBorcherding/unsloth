@@ -242,13 +242,15 @@ impl Tool for AgentTool {
         explicit_contract(
             self,
             "Launch or continue a Mimir subagent.",
-            "Capability: starts a session-scoped child in the same working tree. A fresh launch uses an exact definition name and a fresh conversation: the child does not inherit the parent transcript, but receives a structured assignment and automatic request-local context. A continuation reuses a terminal handle with its prior conversation and report. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent or an active skill explicitly requires delegation; task complexity or possible parallelism is not authorization; otherwise work directly. With run_in_background=false, wait and return the result. With run_in_background=true, return immediately; while queued or running the child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result.",
+            "Capability: starts a session-scoped child in the same working tree. A fresh launch uses an exact definition name and a fresh conversation: it sees the structured brief and bounded parent context, not the old child transcript. A continuation reuses one terminal handle with its role, model, conversation, and report. Continue only when the objective and scope are unchanged, retained context remains useful, and the child made measurable progress or needs a narrow local correction. Launch fresh for independent work, an independent review, a materially different task, or recovery when the same material defect/no-progress pattern shows that the prior approach is anchored. For fresh recovery, use the shared working tree as implementation truth and distill only adjudicated facts into known_findings, require a meaningfully different strategy in objective or constraints, and request focused proof in acceptance_criteria or verification. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent, the active `/goal` orchestration requires delegation, or an active skill explicitly requires delegation; task complexity or possible parallelism is not authorization; otherwise work directly. With run_in_background=false, wait and return the result. With run_in_background=true, return immediately; while queued or running the child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result.",
             &[
                 r#"{"agent":"explore","brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
                 r#"{"agent":"general-purpose","brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
-                r#"{"handle":"agent-3f8b2c","brief":{"objective":"Re-check the restore path after the parent fix","known_findings":["The prior review finding was addressed"]},"description":"Recheck restore fix","run_in_background":false}"#,
+                r#"{"handle":"agent-3f8b2c","brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","known_findings":["The independent review found one missing invalid-token test"],"verification":["Add and run the invalid-token regression test"]},"description":"Correct auth tests","run_in_background":false}"#,
+                r#"{"agent":"general-purpose","brief":{"objective":"Replace the stalled auth parsing approach","scope":"crates/auth/src/validation.rs","known_findings":["Two reviewed attempts still parse escaped delimiters incorrectly","The shared worktree contains the incomplete prior patch"],"constraints":["Use the existing token scanner instead of extending delimiter splitting"],"acceptance_criteria":["Escaped delimiters parse through one canonical path"],"verification":["Run focused parser regressions"]},"description":"Recover auth parser","run_in_background":false}"#,
+                r#"{"agent":"review","brief":{"objective":"Review the auth validation change independently","scope":"crates/auth/src/validation.rs","verification":["Report only concrete task or correctness defects"]},"description":"Review auth validation","run_in_background":false}"#,
             ],
-            "Use exactly one of agent or handle. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Do not launch in background and then immediately wait; use a foreground launch when the result is required next. In Plan Mode, choose a Plan-eligible definition.",
+            "Use exactly one of agent or handle. Continue the exact terminal handle only for the same objective and scope after progress or for a narrow correction. Launch a fresh child for independent work or review and after an anchored approach; do not reuse a review handle as an executor. A fresh recovery must carry validated failure facts without dumping or replaying the old transcript, and must state the changed strategy and focused proof. Adjudicate reviewer findings before placing them in known_findings. Never continue and freshly relaunch the same assignment concurrently, and never omit validated failure facts from a recovery brief. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Do not launch in background and then immediately wait; use a foreground launch when the result is required next. In Plan Mode, choose a Plan-eligible definition.",
         )
     }
 
@@ -789,9 +791,10 @@ mod tests {
                     "same working tree",
                     "Subagents are strictly opt-in",
                     "do not call this tool unless the user explicitly asks",
+                    "active `/goal` orchestration requires delegation",
                     "active skill explicitly requires delegation",
                     "is not authorization; otherwise work directly",
-                    "child does not inherit the parent transcript",
+                    "not the old child transcript",
                     "run_in_background=false",
                     "run_in_background=true",
                     "do not duplicate that work",
@@ -851,6 +854,131 @@ mod tests {
                 "obsolete recovery heuristic {obsolete:?}"
             );
         }
+    }
+
+    #[test]
+    fn agent_contract_defines_hybrid_recovery_with_the_existing_schema() {
+        let tool = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {}));
+        let contract = tool.contract();
+
+        for required in [
+            "objective and scope are unchanged",
+            "measurable progress",
+            "narrow local correction",
+            "independent review",
+            "same material defect/no-progress pattern",
+            "prior approach is anchored",
+            "shared working tree as implementation truth",
+            "adjudicated facts into known_findings",
+            "meaningfully different strategy",
+            "focused proof",
+        ] {
+            assert!(
+                contract.usage.contains(required),
+                "usage lacks {required:?}"
+            );
+        }
+        for required in [
+            "exact terminal handle",
+            "same objective and scope",
+            "fresh child for independent work or review",
+            "do not reuse a review handle as an executor",
+            "without dumping or replaying the old transcript",
+            "Adjudicate reviewer findings",
+            "Never continue and freshly relaunch the same assignment concurrently",
+            "never omit validated failure facts",
+        ] {
+            assert!(
+                contract.recovery.contains(required),
+                "recovery lacks {required:?}"
+            );
+        }
+
+        let examples = contract
+            .examples
+            .iter()
+            .map(|example| serde_json::from_str::<Value>(example).expect("valid example"))
+            .collect::<Vec<_>>();
+        let continuation = examples
+            .iter()
+            .find(|example| example.get("handle").is_some())
+            .expect("continuation example");
+        assert_eq!(continuation["handle"], "agent-3f8b2c");
+        assert!(continuation["brief"]["known_findings"].is_array());
+        assert!(continuation["brief"]["verification"].is_array());
+
+        let recovery = examples
+            .iter()
+            .find(|example| example["description"] == "Recover auth parser")
+            .expect("fresh recovery example");
+        assert_eq!(recovery["agent"], "general-purpose");
+        assert!(recovery.get("handle").is_none());
+        assert_eq!(
+            recovery["brief"]["known_findings"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(recovery["brief"]["constraints"].is_array());
+        assert!(recovery["brief"]["acceptance_criteria"].is_array());
+        assert!(recovery["brief"]["verification"].is_array());
+
+        let review = examples
+            .iter()
+            .find(|example| example["agent"] == "review")
+            .expect("independent review example");
+        assert!(review.get("handle").is_none());
+
+        let schema = tool.input_schema();
+        assert!(schema.pointer("/properties/agent").is_some());
+        assert!(schema.pointer("/properties/handle").is_some());
+        assert!(
+            schema
+                .pointer("/properties/brief/properties/known_findings")
+                .is_some()
+        );
+        assert!(schema.pointer("/properties/restart_from").is_none());
+        assert!(schema.pointer("/properties/strategy").is_none());
+    }
+
+    #[test]
+    fn scripted_parent_calls_cover_reuse_recovery_and_independence() {
+        let research = json!({"agent":"explore","brief":{"objective":"Trace parser ownership"},"description":"Trace parser ownership","run_in_background":false});
+        let research_follow_up = json!({"handle":"agent-research","brief":{"objective":"Trace parser ownership","known_findings":["The first pass found the parser entry point"]},"description":"Clarify parser ownership","run_in_background":false});
+        let executor = json!({"agent":"general-purpose","brief":{"objective":"Fix parser ownership"},"description":"Fix parser ownership","run_in_background":false});
+        let review = json!({"agent":"review","brief":{"objective":"Review parser ownership fix"},"description":"Review parser fix","run_in_background":false});
+        let narrow_correction = json!({"handle":"agent-executor","brief":{"objective":"Fix parser ownership","known_findings":["Review found one missing malformed-input test"],"verification":["Add and run the focused regression"]},"description":"Correct parser test","run_in_background":false});
+        let fresh_recovery = json!({"agent":"general-purpose","brief":{"objective":"Replace the stalled parser strategy","known_findings":["The same malformed-input defect remained after two reviewed attempts"],"constraints":["Use the existing token scanner instead of delimiter splitting"],"verification":["Run malformed-input regressions"]},"description":"Recover parser fix","run_in_background":false});
+        let independent = json!({"agent":"explore","brief":{"objective":"Trace serializer ownership"},"description":"Trace serializer ownership","run_in_background":true});
+
+        for call in [
+            &research,
+            &research_follow_up,
+            &executor,
+            &review,
+            &narrow_correction,
+            &fresh_recovery,
+            &independent,
+        ] {
+            serde_json::from_value::<AgentInput>(call.clone()).expect("scripted provider call");
+        }
+        assert_eq!(research_follow_up["handle"], "agent-research");
+        assert_eq!(narrow_correction["handle"], "agent-executor");
+        assert_eq!(review["agent"], "review");
+        assert!(review.get("handle").is_none());
+        assert_eq!(fresh_recovery["agent"], "general-purpose");
+        assert!(fresh_recovery.get("handle").is_none());
+        assert!(fresh_recovery["brief"]["known_findings"].is_array());
+        assert!(fresh_recovery["brief"]["constraints"].is_array());
+        assert!(fresh_recovery["brief"]["verification"].is_array());
+        assert_eq!(independent["agent"], "explore");
+        assert!(independent["run_in_background"].as_bool().unwrap());
+
+        let recovery = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {}))
+            .contract()
+            .recovery;
+        assert!(
+            recovery
+                .contains("Never continue and freshly relaunch the same assignment concurrently")
+        );
     }
 
     #[test]

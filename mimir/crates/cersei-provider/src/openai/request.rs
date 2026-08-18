@@ -156,8 +156,10 @@ fn apply_tools(body: &mut serde_json::Value, request: &CompletionRequest) {
         })
         .collect::<Vec<_>>();
     body["tools"] = serde_json::Value::Array(tools);
-    if request.options.tool_choice == ToolChoice::None {
-        body["tool_choice"] = serde_json::json!("none");
+    match request.options.tool_choice {
+        ToolChoice::Auto => {}
+        ToolChoice::None => body["tool_choice"] = serde_json::json!("none"),
+        ToolChoice::Required => body["tool_choice"] = serde_json::json!("required"),
     }
 }
 

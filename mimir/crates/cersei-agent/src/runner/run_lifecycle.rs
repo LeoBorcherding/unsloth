@@ -243,6 +243,7 @@ pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
         }
         TaskIntent::AutoRoute
         | TaskIntent::CodeTask
+        | TaskIntent::Goal { .. }
         | TaskIntent::Mode { .. }
         | TaskIntent::PlanDraft => {
             agent.runtime.tool_runtime.clear_plan_file();
@@ -301,5 +302,7 @@ pub(super) async fn complete_cancelled_before_turn(
         turns: 1,
         tool_calls: Vec::new(),
         execution: execution.finish(ExecutionTerminalCause::UserCancelled),
+
+        goal_completion: None,
     })
 }

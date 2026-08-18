@@ -16,17 +16,26 @@ pub fn model_visible_tool(
     tool: &dyn Tool,
     has_existing_plan: bool,
     request_kind: ModelRequestKind,
+    active_goal: bool,
 ) -> bool {
     if !tool.is_available() {
         return false;
     }
 
-    if selection.session_mode() == SessionMode::Build {
-        return tool.use_scope().visible_in_build_mode();
+    let session_mode = selection.session_mode();
+    let scope = tool.use_scope();
+    if active_goal && request_kind == ModelRequestKind::Finalization {
+        return session_mode == SessionMode::Build && scope == cersei_tools::ToolUseScope::GoalOnly;
+    }
+    if scope == cersei_tools::ToolUseScope::GoalOnly {
+        return active_goal && session_mode == SessionMode::Build;
+    }
+    if session_mode == SessionMode::Build {
+        return scope.visible_in_build_mode();
     }
 
     if request_kind == ModelRequestKind::Finalization {
-        return selection.session_mode() == SessionMode::Plan
+        return session_mode == SessionMode::Plan
             && matches!(
                 tool.name(),
                 cersei_tools::tool_names::SUBMIT | cersei_tools::tool_names::INTERMEDIATE_ANSWER
@@ -34,7 +43,7 @@ pub fn model_visible_tool(
             && PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
-    if selection.session_mode() == SessionMode::Plan {
+    if session_mode == SessionMode::Plan {
         return PlanWorker::tool_visible(tool, has_existing_plan);
     }
 
@@ -48,13 +57,21 @@ pub fn model_tool_invocation_allowed(
     tool: &dyn Tool,
     has_existing_plan: bool,
     request_kind: ModelRequestKind,
+    active_goal: bool,
 ) -> bool {
     if selection.session_mode() == SessionMode::Build
         && request_kind == ModelRequestKind::Finalization
+        && !active_goal
     {
         return false;
     }
-    model_visible_tool(selection, tool, has_existing_plan, request_kind)
+    model_visible_tool(
+        selection,
+        tool,
+        has_existing_plan,
+        request_kind,
+        active_goal,
+    )
 }
 
 #[cfg(test)]
@@ -138,7 +155,7 @@ mod tests {
                             };
 
                         assert_eq!(
-                            model_visible_tool(&selected(mode), &tool, false, request_kind,),
+                            model_visible_tool(&selected(mode), &tool, false, request_kind, false,),
                             expected,
                             "mode={mode:?}, available={available}, scope={scope:?}, request_kind={request_kind:?}"
                         );
@@ -217,7 +234,13 @@ mod tests {
                 permission,
             };
             assert_eq!(
-                model_visible_tool(&selected(mode), &tool, has_existing_plan, request_kind),
+                model_visible_tool(
+                    &selected(mode),
+                    &tool,
+                    has_existing_plan,
+                    request_kind,
+                    false,
+                ),
                 expected,
                 "mode={mode:?}, name={name}, has_existing_plan={has_existing_plan}, request_kind={request_kind:?}"
             );
@@ -239,12 +262,14 @@ mod tests {
             &tool,
             false,
             ModelRequestKind::Finalization,
+            false,
         ));
         assert!(!model_tool_invocation_allowed(
             &selection,
             &tool,
             false,
             ModelRequestKind::Finalization,
+            false,
         ));
     }
 }

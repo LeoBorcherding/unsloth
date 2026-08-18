@@ -50,6 +50,8 @@ fn agent_output(text: &str, turns: u32, total_tokens: u64) -> AgentOutput {
         tool_calls: Vec::new(),
         execution: cersei_agent::ExecutionController::new(None)
             .finish(cersei_agent::ExecutionTerminalCause::Completed),
+
+        goal_completion: None,
     }
 }
 
@@ -352,6 +354,8 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             tool_calls: Vec::new(),
             execution: cersei_agent::ExecutionController::new(None)
                 .finish(cersei_agent::ExecutionTerminalCause::Completed),
+
+            goal_completion: None,
         }))),
     ];
 

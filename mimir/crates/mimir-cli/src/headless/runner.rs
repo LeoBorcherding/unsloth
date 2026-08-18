@@ -108,11 +108,44 @@ async fn run_prepared_headless(
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     output.write_start()?;
-    host.start(RunInput::new(prompt), execution_window.as_ref())?;
+    let (input, use_outer_window) = match crate::commands::parse_session_command(&prompt) {
+        Some(Ok(crate::commands::SessionCommand::Goal(command))) => {
+            let mut goal = crate::goal::GoalRuntime::default();
+            let outer_remaining = execution_window.as_ref().map(ExecutionWindow::remaining);
+            match crate::goal::lower(&mut goal, command, outer_remaining)
+                .map_err(|message| eyre!(message))?
+            {
+                crate::goal::GoalAction::Start(goal) => (goal.input(), false),
+                crate::goal::GoalAction::Stop(_) => return Err(eyre!("No goal is active")),
+            }
+        }
+        Some(Err(error)) => return Err(eyre!(error.to_string())),
+        _ => (RunInput::new(prompt), true),
+    };
+    host.start(
+        input,
+        use_outer_window
+            .then_some(execution_window.as_ref())
+            .flatten(),
+    )?;
     let mut subagent_follow_up_started = false;
 
     loop {
         drain_session_events(host, &mut state, &mut output, args.mode).await?;
+
+        if state
+            .output()
+            .is_some_and(|output| output.goal_completion.is_some())
+        {
+            if let Some(completion) = state
+                .output()
+                .and_then(|output| output.goal_completion.as_ref())
+            {
+                host.subagents().settle_goal(&completion.goal_id);
+            }
+
+            break;
+        }
         if subagent_follow_up_started && args.output != OutputFormat::Text {
             state.refresh_primary_result();
         } else {
@@ -317,13 +350,21 @@ impl<'a> RunOutput<'a> {
 
     fn write_text_finish(&self, state: &RunState) -> Result<()> {
         let mut stdout = io::stdout().lock();
+        let final_text = state.final_text();
+        let goal_summary_is_authoritative = state
+            .output()
+            .is_some_and(|output| output.goal_completion.is_some());
         if state.streamed_text().is_empty() {
-            let text = state.final_text();
-            if !text.is_empty() {
-                writeln!(stdout, "{text}")?;
+            if !final_text.is_empty() {
+                writeln!(stdout, "{final_text}")?;
             }
-        } else if !state.streamed_text().ends_with('\n') {
-            writeln!(stdout)?;
+        } else {
+            if !state.streamed_text().ends_with('\n') {
+                writeln!(stdout)?;
+            }
+            if goal_summary_is_authoritative && final_text != state.streamed_text() {
+                writeln!(stdout, "{final_text}")?;
+            }
         }
 
         if let Some(path) = state.plan_path() {

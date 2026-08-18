@@ -1650,6 +1650,54 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
 }
 
 #[tokio::test]
+async fn fresh_recovery_gets_a_new_identity_and_conversation() {
+    let runs = SubagentRuns::new("fresh-recovery-session", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let first_id = runs
+        .launch(launch("first parser strategy", false, 10))
+        .expect("first launch");
+    while observed_provider.call_count() < 1 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+    let first = wait_outcome(&runs, &first_id).await;
+    assert!(!first.snapshot.continued);
+
+    let mut recovery = launch("fresh parser recovery", false, 10);
+    recovery.attempt.brief.known_findings =
+        vec!["The reviewed delimiter strategy remained broken".to_string()];
+    recovery.attempt.brief.constraints = vec!["Use the existing token scanner instead".to_string()];
+    recovery.attempt.brief.verification = vec!["Run parser regressions".to_string()];
+    let recovery_id = runs.launch(recovery).expect("fresh recovery launch");
+    assert_ne!(recovery_id, first_id);
+    while observed_provider.call_count() < 2 {
+        tokio::task::yield_now().await;
+    }
+    observed_provider.release(1);
+    let recovered = wait_outcome(&runs, &recovery_id).await;
+    assert!(!recovered.snapshot.continued);
+
+    let requests = observed_provider.requests();
+    let second_text = requests[1]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(second_text.contains("Complete fresh parser recovery"));
+    assert!(second_text.contains("reviewed delimiter strategy remained broken"));
+    assert!(second_text.contains("Use the existing token scanner instead"));
+    assert!(second_text.contains("Run parser regressions"));
+    assert!(!second_text.contains("Complete first parser strategy"));
+    assert!(!second_text.contains("captured child result"));
+}
+
+#[tokio::test]
 async fn continuation_carries_usage_from_an_unclaimed_background_attempt() {
     let runs = SubagentRuns::new("continuation-usage-session", 1, |_| {});
     let provider = ReleasingCaptureProvider::default();

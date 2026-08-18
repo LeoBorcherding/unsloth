@@ -1115,3 +1115,40 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
     assert!(tools.contains(&cersei_tools::tool_names::READ_FILE));
     assert!(!tools.contains(&"UnavailableRead"));
 }
+
+
+#[tokio::test]
+async fn finish_goal_is_terminal_and_its_summary_is_authoritative() {
+    let provider = StaticToolCallProvider::new(
+        cersei_tools::tool_names::FINISH_GOAL,
+        serde_json::json!({ "summary": "Goal delivered and verified." }),
+    );
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(cersei_tools::finish_goal::FinishGoalTool)
+        .build()
+        .expect("goal agent should build");
+    let goal = cersei_types::GoalTask::new(cersei_types::GoalId::new("goal-routing"), None);
+
+    let output = run_agent(&agent, RunInput::goal("deliver it", goal.clone()))
+        .await
+        .expect("goal should finish");
+
+    assert_eq!(output.text(), "Goal delivered and verified.");
+    assert_eq!(
+        output.goal_completion,
+        Some(crate::goal::GoalCompletion {
+            goal_id: goal.id,
+            summary: "Goal delivered and verified.".to_string(),
+        })
+    );
+    assert_eq!(
+        captured
+            .requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .len(),
+        1
+    );
+}

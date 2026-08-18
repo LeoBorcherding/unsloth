@@ -246,6 +246,8 @@ pub(super) fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
         tool_calls: Vec::new(),
         execution: cersei_agent::ExecutionController::new(None)
             .finish(cersei_agent::ExecutionTerminalCause::UserCancelled),
+
+        goal_completion: None,
     })
 }
 
@@ -356,6 +358,8 @@ pub(super) fn empty_agent_output() -> cersei_agent::AgentOutput {
         tool_calls: Vec::new(),
         execution: cersei_agent::ExecutionController::new(None)
             .finish(cersei_agent::ExecutionTerminalCause::Completed),
+
+        goal_completion: None,
     }
 }
 

@@ -371,6 +371,8 @@ struct RunRecord {
     attempt_start_usage: cersei_types::Usage,
     carried_usage: cersei_types::Usage,
 
+    completion_suppressed: bool,
+
     retained: Option<RetainedChild>,
     changes: watch::Sender<()>,
     commands: mpsc::UnboundedSender<RunCommand>,
@@ -391,6 +393,8 @@ struct StoredSnapshot {
     status: SubagentStatus,
     background: bool,
     parent_tool_call_id: Option<String>,
+
+    goal_owner: Option<cersei_types::GoalId>,
     turns: u32,
     allocation: SubagentAllocation,
     remaining_after: Option<Duration>,
@@ -618,6 +622,8 @@ impl SubagentRuns {
                         status: SubagentStatus::Queued,
                         background: launch.attempt.run_in_background,
                         parent_tool_call_id: launch.attempt.parent_tool_call_id.clone(),
+
+                        goal_owner: goal_owner(&launch.attempt.parent_context.task_intent),
                         turns: 0,
                         allocation: launch.attempt.allocation.clone(),
                         remaining_after: None,
@@ -640,6 +646,8 @@ impl SubagentRuns {
                     report: None,
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
+
+                    completion_suppressed: false,
 
                     retained: Some(RetainedChild {
                         launch: launch.clone(),
@@ -730,6 +738,8 @@ impl SubagentRuns {
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
             record.snapshot.parent_tool_call_id = launch.attempt.parent_tool_call_id.clone();
+
+            record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
             record.snapshot.allocation = launch.attempt.allocation.clone();
             record.snapshot.remaining_after = None;
@@ -747,6 +757,8 @@ impl SubagentRuns {
             record.error = None;
             record.changed_files.clear();
             record.report = None;
+
+            record.completion_suppressed = false;
             record.changes.send_replace(());
             record.commands = commands;
             record.cancel = cancel.clone();
@@ -895,6 +907,37 @@ impl SubagentRuns {
                 record.cancel.cancel();
                 stopped += 1;
             }
+        }
+        stopped
+    }
+
+    /// Cancels active work owned by one goal and suppresses its unclaimed completions.
+    pub(crate) fn settle_goal(&self, goal_id: &cersei_types::GoalId) -> usize {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let owned = state
+            .records
+            .iter()
+            .filter(|(_, record)| record.snapshot.goal_owner.as_ref() == Some(goal_id))
+            .map(|(run_id, _)| run_id.clone())
+            .collect::<Vec<_>>();
+        let mut stopped = 0;
+        for run_id in &owned {
+            let record = state
+                .records
+                .get_mut(run_id)
+                .expect("goal-owned subagent remains present while locked");
+            record.completion_suppressed = true;
+            if !record.snapshot.status.is_terminal() {
+                record.cancel.cancel();
+                stopped += 1;
+            }
+        }
+        for run_id in owned {
+            state.pending_completions.remove(&run_id);
         }
         stopped
     }
@@ -1067,6 +1110,8 @@ impl SubagentRuns {
                     status: snapshot.status,
                     background: snapshot.background,
                     parent_tool_call_id: snapshot.parent_tool_call_id,
+
+                    goal_owner: None,
                     turns: snapshot.turns,
                     allocation: SubagentAllocation::new(
                         NonZeroU64::new(snapshot.timeout.as_secs().max(1))
@@ -1094,6 +1139,8 @@ impl SubagentRuns {
                 report: None,
                 attempt_start_usage: cersei_types::Usage::default(),
                 carried_usage: cersei_types::Usage::default(),
+
+                completion_suppressed: false,
 
                 retained: None,
                 changes,
@@ -1358,7 +1405,8 @@ impl SubagentRuns {
             .mode_selection
             .single_mode()
             .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
-        let context = super::roles::assemble(&launch.attempt.brief, &launch.attempt.parent_context);
+        let context =
+            super::prompt::assemble(&launch.attempt.brief, &launch.attempt.parent_context);
         let skills = super::roles::merge_skills(&context.skills, &launch.preloaded_skills);
         let input = if continuation {
             RunInput::continue_task(context.visible_prompt)
@@ -1698,6 +1746,8 @@ impl SubagentRuns {
         record.snapshot.finished_at = Some(Instant::now());
         record.start.take();
         record.changes.send_replace(());
+
+        let notify_parent = notify_parent && !record.completion_suppressed;
         if occupied_slot {
             state.running = state.running.saturating_sub(1);
         }
@@ -1722,6 +1772,12 @@ impl SubagentRuns {
         }
     }
 }
+fn goal_owner(task_intent: &TaskIntent) -> Option<cersei_types::GoalId> {
+    match task_intent {
+        TaskIntent::Goal { goal } => Some(goal.id.clone()),
+        _ => None,
+    }
+}
 
 impl RunsState {
     fn admit_queued(&mut self) -> Vec<SubagentCompletion> {
@@ -1742,7 +1798,10 @@ impl RunsState {
                 record.snapshot.finished_at = Some(Instant::now());
                 record.start.take();
                 record.changes.send_replace(());
-                if record.snapshot.background && self.pending_completions.insert(run_id.clone()) {
+                if record.snapshot.background
+                    && !record.completion_suppressed
+                    && self.pending_completions.insert(run_id.clone())
+                {
                     completions.push(SubagentCompletion {
                         session_id: self.session_id.clone(),
                         run_id,

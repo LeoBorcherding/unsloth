@@ -433,6 +433,7 @@ fn build_body(
         "tool_choice": match request.options.tool_choice {
             ToolChoice::Auto => "auto",
             ToolChoice::None => "none",
+            ToolChoice::Required => "required",
         },
         "parallel_tool_calls": true,
     });

@@ -10,6 +10,9 @@ pub enum ExecutionBudgetSource {
     InteractiveUnbounded,
     /// A timeout configured for a root agent run.
     ConfiguredRoot,
+
+    /// A duration supplied by an autonomous `/goal` request.
+    Goal,
     /// A timeout allocated to autonomous child work.
     SubagentAllocation,
 }

@@ -62,10 +62,18 @@ pub(crate) fn build_body(
         body["tools"] = serde_json::json!([{
             "functionDeclarations": function_declarations,
         }]);
-        if request.options.tool_choice == crate::ToolChoice::None {
-            body["toolConfig"] = serde_json::json!({
-                "functionCallingConfig": { "mode": "NONE" }
-            });
+        match request.options.tool_choice {
+            crate::ToolChoice::Auto => {}
+            crate::ToolChoice::None => {
+                body["toolConfig"] = serde_json::json!({
+                    "functionCallingConfig": { "mode": "NONE" }
+                });
+            }
+            crate::ToolChoice::Required => {
+                body["toolConfig"] = serde_json::json!({
+                    "functionCallingConfig": { "mode": "ANY" }
+                });
+            }
         }
     }
 

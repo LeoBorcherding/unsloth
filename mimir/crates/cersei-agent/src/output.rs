@@ -11,6 +11,8 @@ pub struct AgentOutput {
     pub turns: u32,
     pub tool_calls: Vec<FinishedTool>,
     pub execution: crate::ExecutionSummary,
+
+    pub goal_completion: Option<crate::goal::GoalCompletion>,
 }
 
 impl AgentOutput {

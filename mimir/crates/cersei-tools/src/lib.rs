@@ -19,8 +19,10 @@ pub mod ask_user;
 mod context;
 mod contract;
 pub mod file_context;
+
 pub mod file_create;
 pub mod file_read;
+pub mod finish_goal;
 pub mod glob_tool;
 pub mod grep_tool;
 pub mod intermediate_answer;

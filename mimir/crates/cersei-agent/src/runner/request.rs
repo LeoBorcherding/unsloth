@@ -116,11 +116,23 @@ pub(super) fn build_completion_request_with_guidance(
         .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
 
     let has_existing_plan = agent.runtime.tool_runtime.plan_file().is_some();
+
+    let active_goal = agent
+        .runtime
+        .tool_extensions
+        .get::<cersei_types::GoalTask>()
+        .is_some();
     let visible_tools = agent
         .tools
         .iter()
         .filter(|tool| {
-            model_visible_tool(selection, tool.as_ref(), has_existing_plan, request_kind)
+            model_visible_tool(
+                selection,
+                tool.as_ref(),
+                has_existing_plan,
+                request_kind,
+                active_goal,
+            )
         })
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
@@ -169,13 +181,17 @@ pub(super) fn build_completion_request_with_guidance(
                 cache_affinity,
                 prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
                 local_cache_prompt: cache_policy.local_cache_prompt,
-                tool_choice: if selection.session_mode() == crate::SessionMode::Build
+                tool_choice: if active_goal && request_kind == ModelRequestKind::Finalization {
+                    cersei_provider::ToolChoice::Required
+                } else if selection.session_mode() == crate::SessionMode::Build
                     && request_kind == ModelRequestKind::Finalization
                 {
                     cersei_provider::ToolChoice::None
                 } else {
                     cersei_provider::ToolChoice::Auto
                 },
+
+                forced_tool_finalization: active_goal,
                 openai: agent.model.openai.clone(),
             },
         },
@@ -189,8 +205,15 @@ fn model_visible_tool(
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
     request_kind: ModelRequestKind,
+    active_goal: bool,
 ) -> bool {
-    turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, request_kind)
+    turn_tool_policy::model_visible_tool(
+        &selection,
+        tool,
+        has_existing_plan,
+        request_kind,
+        active_goal,
+    )
 }
 
 pub(super) async fn open_stream(
@@ -835,6 +858,12 @@ fn contract_options_for_turn(
         subordinate_guidelines: subordinate_guidelines(agent),
         dynamic_context: plan_lifecycle_context(agent).into_iter().collect(),
         execution_state: Some(execution_state::assemble(agent, execution, messages)),
+
+        goal: agent
+            .runtime
+            .tool_extensions
+            .get::<cersei_types::GoalTask>()
+            .is_some(),
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
@@ -1534,6 +1563,49 @@ mod tests {
                 .request_local
                 .as_deref()
                 .is_some_and(|context| { context.contains("<execution_state>") })
+        );
+    }
+
+    #[test]
+    fn goal_finalization_exposes_only_finish_goal_and_goal_guidance() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(cersei_tools::finish_goal::FinishGoalTool)
+            .tool(cersei_tools::file_read::ReadFileTool)
+            .build()
+            .expect("goal request agent should build");
+        agent
+            .runtime
+            .tool_extensions
+            .insert(cersei_types::GoalTask::new(
+                cersei_types::GoalId::new("goal-test"),
+                None,
+            ));
+        let request = build_completion_request_with_guidance(
+            &agent,
+            vec![Message::user("finish the goal")],
+            vec![RequestGuidance::Finalization],
+            selection_for(TurnMode::Build(BuildSubmode::Code)),
+            &ExecutionController::new(None),
+            ModelRequestKind::Finalization,
+        )
+        .request;
+
+        assert_eq!(request.tools.len(), 1);
+        assert_eq!(request.tools[0].name, cersei_tools::tool_names::FINISH_GOAL);
+        assert_eq!(
+            request.options.tool_choice,
+            cersei_provider::ToolChoice::Required
+        );
+
+        assert!(request.options.forced_tool_finalization);
+        assert!(
+            request
+                .instructions
+                .request_local
+                .as_deref()
+                .is_some_and(|prompt| prompt.contains("<goal_finalization>")
+                    && prompt.contains("Call finish_goal now"))
         );
     }
 

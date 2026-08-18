@@ -400,6 +400,9 @@ pub enum TaskIntent {
     AutoRoute,
     /// Route a coding task through the canonical Build candidates.
     CodeTask,
+
+    /// Coordinate an autonomous goal in Build execution.
+    Goal { goal: crate::GoalTask },
     /// Request one exact mode.
     Mode { mode: TurnMode },
     /// Draft a plan in Plan Mode.

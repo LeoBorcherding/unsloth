@@ -11,6 +11,8 @@ pub mod effort;
 pub mod events;
 pub mod execution;
 
+pub mod goal;
+
 mod history_compression;
 pub use history_compression::HistoryCompressionOutcome;
 mod images;

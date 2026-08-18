@@ -31,6 +31,7 @@ pub(crate) fn mimir_toolset(
             session.web_search_provider,
         )),
         Box::new(cersei_tools::status_update::StatusUpdateTool),
+        Box::new(cersei_tools::finish_goal::FinishGoalTool),
         Box::new(cersei_tools::submit::SubmitTool),
         Box::new(cersei_tools::intermediate_answer::IntermediateAnswerTool),
     ];
@@ -97,5 +98,6 @@ pub(crate) fn mimir_tool_visible(selection: SelectedMode, tool: &dyn cersei_tool
         tool,
         false,
         cersei_agent::turn_mode::tool_policy::ModelRequestKind::Ordinary,
+        false,
     )
 }

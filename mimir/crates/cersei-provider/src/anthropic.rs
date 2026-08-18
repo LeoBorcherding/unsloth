@@ -127,8 +127,10 @@ impl Provider for AnthropicMessages {
                 last_tool["cache_control"] = serde_json::json!({ "type": "ephemeral" });
             }
             body["tools"] = serde_json::Value::Array(api_tools);
-            if request.options.tool_choice == ToolChoice::None {
-                body["tool_choice"] = serde_json::json!({ "type": "none" });
+            match request.options.tool_choice {
+                ToolChoice::Auto => {}
+                ToolChoice::None => body["tool_choice"] = serde_json::json!({ "type": "none" }),
+                ToolChoice::Required => body["tool_choice"] = serde_json::json!({ "type": "any" }),
             }
         }
 
@@ -140,14 +142,7 @@ impl Provider for AnthropicMessages {
             body["stop_sequences"] = serde_json::json!(request.stop_sequences);
         }
 
-        // Thinking config
-        let thinking_budget = request.options.thinking_budget.or(self.thinking_budget);
-        if let Some(budget) = thinking_budget {
-            body["thinking"] = serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": budget,
-            });
-        }
+        apply_anthropic_thinking(&mut body, &request, self.thinking_budget);
         apply_body_params(&mut body, &self.body_params, ANTHROPIC_RESERVED_BODY_PARAMS);
 
         // Build HTTP request
@@ -614,6 +609,22 @@ fn anthropic_provider_usage(
     serde_json::Value::Object(provider_usage)
 }
 
+fn apply_anthropic_thinking(
+    body: &mut serde_json::Value,
+    request: &CompletionRequest,
+    default_budget: Option<u32>,
+) {
+    if request.options.forced_tool_finalization {
+        return;
+    }
+    if let Some(budget) = request.options.thinking_budget.or(default_budget) {
+        body["thinking"] = serde_json::json!({
+            "type": "enabled",
+            "budget_tokens": budget,
+        });
+    }
+}
+
 const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
     "model",
     "max_tokens",
@@ -628,6 +639,20 @@ const ANTHROPIC_RESERVED_BODY_PARAMS: &[&str] = &[
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    #[test]
+    fn forced_tool_finalization_never_serializes_extended_thinking() {
+        let mut request = CompletionRequest::new("claude");
+        request.options.thinking_budget = Some(4_096);
+        request.options.tool_choice = ToolChoice::Required;
+        request.options.forced_tool_finalization = true;
+        let mut body = serde_json::json!({ "tool_choice": { "type": "any" } });
+
+        apply_anthropic_thinking(&mut body, &request, Some(8_192));
+
+        assert_eq!(body["tool_choice"]["type"], "any");
+        assert!(body.get("thinking").is_none());
+    }
 
     #[test]
     fn anthropic_content_preserves_image_blocks() {

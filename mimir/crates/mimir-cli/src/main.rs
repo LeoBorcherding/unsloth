@@ -13,6 +13,8 @@ mod config;
 mod events;
 mod file_reference;
 mod headless;
+
+mod goal;
 mod llm;
 mod mcp;
 mod observability;

@@ -477,11 +477,12 @@ fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
             .iter()
             .map(|command| command["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["plan", "compress", "init"]
+        vec!["plan", "goal", "compress", "init"]
     );
     assert_eq!(commands[0]["input"]["hint"], "task");
-    assert!(commands[1].get("input").is_none());
-    assert_eq!(commands[2]["input"]["hint"], "focus");
+    assert_eq!(commands[1]["input"]["hint"], "[duration] objective|stop");
+    assert!(commands[2].get("input").is_none());
+    assert_eq!(commands[3]["input"]["hint"], "focus");
 }
 
 fn lifecycle_params(session_id: &str, cwd: &Path) -> Value {
@@ -829,6 +830,33 @@ fn provider_prompt_streams_updates_and_returns_end_turn() {
     request.respond(&text_completion("fixture response"));
 
     assert_agent_chunk(&acp, &session_id, "fixture response");
+    assert_prompt_end_turn(&acp.response(3), 3);
+    acp.finish();
+}
+#[test]
+fn finished_goal_publishes_summary_and_returns_end_turn() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("finished-goal");
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+
+    send_prompt(&mut acp, 3, &session_id, "/goal 30m inspect the fixture");
+    let request = provider.request();
+    assert!(
+        request.body["tools"].as_array().is_some_and(|tools| tools
+            .iter()
+            .any(|tool| { tool["function"]["name"] == cersei_tools::tool_names::FINISH_GOAL })),
+        "goal request must expose finish_goal: {}",
+        request.body
+    );
+    request.respond(&tool_completion(
+        "goal-finish",
+        cersei_tools::tool_names::FINISH_GOAL,
+        json!({"summary": "The fixture is healthy."}),
+    ));
+
+    assert_agent_chunk(&acp, &session_id, "The fixture is healthy.");
     assert_prompt_end_turn(&acp.response(3), 3);
     acp.finish();
 }

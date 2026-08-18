@@ -74,6 +74,7 @@ pub(crate) fn render(
         }
         TaskIntent::AutoRoute
         | TaskIntent::CodeTask
+        | TaskIntent::Goal { .. }
         | TaskIntent::Mode { .. }
         | TaskIntent::PlanDraft => None,
     }
