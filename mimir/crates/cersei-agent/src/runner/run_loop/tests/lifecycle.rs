@@ -39,10 +39,6 @@ async fn dangling_started_run_is_reconciled_as_interrupted_without_wall_clock_ma
         lifecycle.terminal_cause,
         Some(crate::ExecutionTerminalCause::ParentCancelled)
     );
-    assert_eq!(
-        lifecycle.final_phase,
-        Some(crate::ExecutionPhase::Unbounded)
-    );
     assert_eq!(lifecycle.consumed_ms, 0);
     assert_eq!(lifecycle.model_calls, 0);
 }
@@ -125,7 +121,7 @@ fn prompt_command_terminal_status_matches_run_result() {
 }
 
 #[tokio::test]
-async fn run_emits_sparse_execution_lifecycle_in_order() {
+async fn run_emits_factual_execution_lifecycle_in_order() {
     let agent = Arc::new(
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -138,25 +134,18 @@ async fn run_emits_sparse_execution_lifecycle_in_order() {
         .iter()
         .filter_map(|event| match event {
             SessionEvent::Run(RunEvent::ExecutionStarted(snapshot)) => {
-                Some(("started", snapshot.phase))
-            }
-            SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)) => {
-                Some(("phase", snapshot.phase))
+                assert!(snapshot.remaining_ms.is_none());
+                Some("started")
             }
             SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
-                Some(("finished", summary.final_phase))
+                assert_eq!(summary.terminal_cause, crate::ExecutionTerminalCause::Completed);
+                Some("finished")
             }
             _ => None,
         })
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        execution_events,
-        [
-            ("started", crate::ExecutionPhase::Unbounded),
-            ("finished", crate::ExecutionPhase::Unbounded),
-        ]
-    );
+    assert_eq!(execution_events, ["started", "finished"]);
     let finished = events
         .iter()
         .position(|event| matches!(event, SessionEvent::Run(RunEvent::ExecutionFinished(_))))
@@ -169,7 +158,7 @@ async fn run_emits_sparse_execution_lifecycle_in_order() {
 }
 
 #[tokio::test]
-async fn typed_file_change_advances_phase_event_and_next_request_context() {
+async fn typed_file_change_preserves_one_deadline_and_updates_next_request_context() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let provider = CreateThenEndProvider::default();
     let captured = provider.clone();
@@ -191,39 +180,28 @@ async fn typed_file_change_advances_phase_event_and_next_request_context() {
         RunInput::new("create the file").with_execution_window(window),
     )
     .await;
-    let execution_events = events
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::Run(RunEvent::ExecutionStarted(snapshot)) => {
-                Some(("started", snapshot.phase))
-            }
-            SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot)) => {
-                Some(("phase", snapshot.phase))
-            }
-            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
-                Some(("finished", summary.final_phase))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
     assert_eq!(
-        execution_events,
-        [
-            ("started", crate::ExecutionPhase::Explore),
-            ("phase", crate::ExecutionPhase::Implement),
-            ("finished", crate::ExecutionPhase::Implement),
-        ]
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Run(RunEvent::ExecutionStarted(_)) => Some("started"),
+                SessionEvent::Run(RunEvent::ExecutionFinished(_)) => Some("finished"),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["started", "finished"]
     );
     let requests = captured.requests();
     assert_eq!(requests.len(), 2);
     assert!(
         requests[1]
-            .instructions.request_local
+            .instructions
+            .request_local
             .as_deref()
             .is_some_and(|context| {
-                context.contains("phase implement")
-                    && context.contains("focus on the requested result using established evidence")
+                context.contains("remaining")
+                    && context.contains("changed 1 file(s)")
+                    && !context.contains("phase ")
             })
     );
 }

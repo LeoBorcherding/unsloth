@@ -255,10 +255,6 @@ pub(in crate::headless) fn event_record(
             "event": "execution_started",
             "execution": snapshot,
         }),
-        EventOutcome::ExecutionPhaseChanged(snapshot) => json!({
-            "event": "execution_phase_changed",
-            "execution": snapshot,
-        }),
         EventOutcome::ExecutionFinished(summary) => json!({
             "event": "execution_finished",
             "execution": summary,
@@ -299,6 +295,8 @@ pub(in crate::headless) fn summary_record(
     let run_stats = state.stats_summary(&final_text);
     let output = state.output();
 
+    let terminal_error = state.terminal_error();
+
     let execution = state
         .execution()
         .or_else(|| output.map(|output| &output.execution));
@@ -311,7 +309,7 @@ pub(in crate::headless) fn summary_record(
     json!({
         "schema": "mimir.run.v2",
         "event": "run_finished",
-        "outcome": if state.error().is_some() || !state.is_complete() {
+        "outcome": if terminal_error.is_some() || !state.is_complete() {
             "error"
         } else {
             "completed"
@@ -338,7 +336,7 @@ pub(in crate::headless) fn summary_record(
         "evidence_anchor_count": run_stats.evidence_anchor_count,
         "largest_tool_result": run_stats.largest_tool_result.as_ref().map(largest_tool_result),
         "final_output_length": run_stats.final_output_length,
-        "error": state.error(),
+        "error": terminal_error,
     })
 }
 

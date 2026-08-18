@@ -39,6 +39,7 @@ pub(crate) fn started_tool(
     ToolCall::new(id.to_string(), semantic_title(name, input, presentation))
         .kind(tool_kind(presentation.display_kind))
         .status(ToolCallStatus::InProgress)
+        .content(vec![ToolCallContent::from("In progress")])
         .locations(input_locations(cwd, input))
         .raw_input(external_raw_value(input))
 }
@@ -277,7 +278,9 @@ fn semantic_title_unbounded(
             |url| format!("Fetch URL: {url}"),
         ),
         "agent" => {
-            let agent = string("agent")
+            let agent = input
+                .pointer("/operation/agent")
+                .and_then(serde_json::Value::as_str)
                 .or_else(|| presentation.subagent.as_ref().map(|run| run.agent.as_str()))
                 .unwrap_or("agent");
             let description = string("description")
@@ -1084,7 +1087,7 @@ mod tests {
             ),
             (
                 "agent",
-                serde_json::json!({"agent": "explore", "description": "Trace callers"}),
+                serde_json::json!({"operation": {"kind": "launch", "agent": "explore"}, "description": "Trace callers"}),
                 "Explore: Trace callers",
             ),
         ];
@@ -1092,6 +1095,12 @@ mod tests {
             let presentation = inferred_presentation(name);
             let started = started_tool(Path::new("/repo"), name, "call", &input, &presentation);
             assert_eq!(started.title, expected);
+
+            assert_eq!(
+                started.content.first().and_then(text_content),
+                Some("In progress")
+            );
+            assert_ne!(started.title, "In progress");
             let tool = FinishedTool {
                 name: name.into(),
                 id: "call".into(),

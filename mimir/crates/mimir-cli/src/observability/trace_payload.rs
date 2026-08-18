@@ -419,7 +419,6 @@ fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
         ),
 
         RunEvent::ExecutionStarted(snapshot) => ("execution_started", json!(snapshot)),
-        RunEvent::ExecutionPhaseChanged(snapshot) => ("execution_phase_changed", json!(snapshot)),
         RunEvent::ExecutionFinished(summary) => ("execution_finished", json!(summary)),
         RunEvent::Error(message) => ("error", text_capture(message)),
         RunEvent::Complete(output) => ("complete", agent_output(output)),
@@ -779,7 +778,8 @@ mod tests {
         assert_eq!(payload["cause"], "provider context overflow");
         assert_eq!(payload["before_request_tokens"], 90_000);
         assert_eq!(payload["after_request_tokens"], 30_000);
-        assert_eq!(payload["execution"]["phase"], "unbounded");
+        assert_eq!(payload["execution"]["hardDeadlineReached"], false);
+        assert!(payload["execution"]["remainingMs"].is_null());
     }
 
     #[test]

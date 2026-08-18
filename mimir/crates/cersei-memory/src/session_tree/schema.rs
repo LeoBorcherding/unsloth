@@ -1,7 +1,7 @@
 //! Persisted session JSONL schema types.
 
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PlanArtifactIdentity,
+    ExecutionBudgetSource, ExecutionTerminalCause, Message, PlanArtifactIdentity,
     PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
     PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, SessionBranchState, TaskIntent,
 };
@@ -614,8 +614,6 @@ pub struct SessionRunLifecycle {
     pub finished_at: Option<String>,
     #[serde(deserialize_with = "deserialize_required_option")]
     pub terminal_cause: Option<ExecutionTerminalCause>,
-    #[serde(deserialize_with = "deserialize_required_option")]
-    pub final_phase: Option<ExecutionPhase>,
 
     pub consumed_ms: u64,
     pub model_calls: u32,

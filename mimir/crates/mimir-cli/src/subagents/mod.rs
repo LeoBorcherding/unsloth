@@ -1,5 +1,6 @@
 //! Mimir-native subagent definitions and model selection.
 
+pub(crate) mod assignment;
 pub(crate) mod catalog;
 pub(crate) mod definition;
 pub(crate) mod model;

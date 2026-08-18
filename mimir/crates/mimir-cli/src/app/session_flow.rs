@@ -534,6 +534,8 @@ impl App {
         self.session.detach_agent();
         self.session_config.id = cersei_memory::new_session_id();
         self.subagents.reset(self.session_config.id.clone());
+
+        self.rebind_subagent_journal();
         self.pending_subagent_completions.clear();
         self.state = crate::state::AppState::for_session(&self.session_config.id);
         self.trace_recorder = None;
@@ -748,6 +750,8 @@ impl App {
         self.cancel_pending_compression();
         self.session_config.id.clone_from(&session.id);
         self.subagents.reset(self.session_config.id.clone());
+
+        self.rebind_subagent_journal();
         self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
         self.apply_session_projection(&projection);
@@ -976,6 +980,8 @@ impl App {
         self.session.clear_plan_artifact();
         self.session_config.id = result.target_session_id;
         self.subagents.reset(self.session_config.id.clone());
+
+        self.rebind_subagent_journal();
         self.pending_subagent_completions.clear();
         self.state.plan.start_session(&self.session_config.id);
         self.apply_session_projection(&result.projection);

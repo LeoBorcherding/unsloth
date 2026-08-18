@@ -1,5 +1,5 @@
 #[tokio::test(start_paused = true)]
-async fn provider_setup_stall_stops_at_work_cutoff() {
+async fn provider_setup_stall_stops_at_hard_deadline() {
     let agent = Agent::builder()
         .provider(PendingProvider::default())
         .build()
@@ -20,14 +20,14 @@ async fn provider_setup_stall_stops_at_work_cutoff() {
         &run_cancel,
         &graceful_cancel,
         &execution,
-        execution.provider_grant(false),
+        execution.grant(),
     )
     .await;
 
     assert!(matches!(
         result,
         Err(request::ModelAttemptError::Boundary {
-            boundary: crate::execution::ExecutionBoundary::WorkCutoff,
+            boundary: crate::execution::ExecutionBoundary::HardDeadline,
             response: None,
         })
     ));
@@ -384,7 +384,6 @@ async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
     let graceful_cancel = CancellationToken::new();
     let grant = crate::execution::RunnerGrant {
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-        boundary: crate::execution::ExecutionBoundary::HardDeadline,
     };
 
     let result = request::collect_stream_response(

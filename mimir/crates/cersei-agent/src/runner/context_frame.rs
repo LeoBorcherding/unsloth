@@ -1,8 +1,6 @@
 use crate::{
-    Agent, ExecutionController,
-    context_analyzer::ContextAnalysis,
-    contract::RequestGuidance,
-    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
+    Agent, ExecutionController, context_analyzer::ContextAnalysis, contract::RequestGuidance,
+    turn_mode::SelectedMode,
 };
 
 use cersei_types::Result;
@@ -14,17 +12,11 @@ pub(super) fn build_analyzed_request(
     request_guidance: &[RequestGuidance],
     selection: SelectedMode,
     execution: &ExecutionController,
-    request_kind: ModelRequestKind,
 ) -> Result<(
     request::CompletionRequestBundle,
     ContextAnalysis,
     ContextFrameOutcome,
 )> {
-    let frame = ContextManager::new(agent).build_request(
-        request_guidance,
-        selection,
-        execution,
-        request_kind,
-    )?;
+    let frame = ContextManager::new(agent).build_request(request_guidance, selection, execution)?;
     Ok((frame.request_bundle, frame.analysis, frame.outcome))
 }

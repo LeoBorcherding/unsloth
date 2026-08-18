@@ -586,7 +586,7 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn active_checkpoint_stops_at_work_cutoff() {
+async fn active_checkpoint_stops_at_hard_deadline() {
     let memory = cersei_memory::JsonlSessionStore::temporary();
     let summary = PendingProvider::default();
     let projection_details = serde_json::json!({
@@ -608,7 +608,7 @@ async fn active_checkpoint_stops_at_work_cutoff() {
         }
     });
     let messages = vec![
-        Message::user("checkpoint before reserve"),
+        Message::user("checkpoint before deadline"),
         checkpoint_tool_call("slow-summary", "custom_tool"),
         Message::tool_result_with_details(
             "slow-summary",
@@ -653,22 +653,22 @@ async fn active_checkpoint_stops_at_work_cutoff() {
         "timeout test",
     )
     .await
-    .expect("work-cutoff timeout should be contained")
+    .expect("hard-deadline timeout should be contained")
     .expect("checkpoint should return an outcome");
 
     assert!(matches!(
         outcome,
         crate::HistoryCompressionOutcome::TimeUnavailable
     ));
-    assert_eq!(execution.snapshot().elapsed_ms, 9_000);
+    assert_eq!(execution.snapshot().elapsed_ms, 10_000);
     assert_eq!(summary.calls.load(Ordering::SeqCst), 1);
     let events = std::iter::from_fn(|| event_rx.try_recv().ok()).collect::<Vec<_>>();
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
             if checkpoint.phase == crate::HistoryCheckpointPhase::Skipped
-                && checkpoint.duration_ms == Some(9_000)
-                && checkpoint.execution.as_ref().is_some_and(|snapshot| snapshot.work_cutoff_reached)
+                && checkpoint.duration_ms == Some(10_000)
+                && checkpoint.execution.as_ref().is_some_and(|snapshot| snapshot.remaining_ms == Some(0))
     )));
 }
 
@@ -791,7 +791,6 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         &mut tool_state,
         &active_code_selection(),
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -908,7 +907,6 @@ async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
         &mut tool_state,
         &active_code_selection(),
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -923,7 +921,7 @@ async fn stream_context_overflow_before_output_checkpoints_and_retries_once() {
     let (result, provider, memory) = run_stream_context_overflow(false, "stream-overflow").await;
     let response = result.expect("overflow before output should recover");
 
-    assert_eq!(response.0.stop_reason, StopReason::EndTurn);
+    assert_eq!(response.stop_reason, StopReason::EndTurn);
     assert_eq!(provider.requests().len(), 2);
     assert_eq!(compaction_count(&memory, "stream-overflow").await, 1);
 }
@@ -1011,7 +1009,6 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         &mut tool_state,
         &selection,
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -1084,7 +1081,6 @@ async fn execution_state_uses_repaired_request_frame() {
         &mut tool_state,
         &selection,
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await

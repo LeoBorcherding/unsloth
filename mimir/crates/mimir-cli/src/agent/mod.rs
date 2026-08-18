@@ -78,6 +78,10 @@ impl MimirAgentBuilder {
         self
     }
 
+    fn agent_tool_extensions(&self) -> cersei_tools::Extensions {
+        self.tool_extensions.fork()
+    }
+
     pub(crate) fn for_session(
         session: SessionConfig,
         mcp: McpRuntime,
@@ -160,7 +164,10 @@ impl MimirAgentBuilder {
             mode: SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: Arc::new(JsonlSessionStore::temporary()),
+            session_memory: Arc::new(JsonlSessionStore::with_cwd(
+                self.session.dir.join("subagents").join(&self.session.id),
+                &self.session.cwd,
+            )),
             subagents: None,
             tool_policy: Some(&policy),
             mcp_tool,
@@ -358,7 +365,7 @@ impl MimirAgentBuilder {
             .cache_scope_id(cache_scope_id)
             .session_id(session_id);
 
-        builder = builder.tool_extensions(self.tool_extensions.clone());
+        builder = builder.tool_extensions(self.agent_tool_extensions());
 
         if let Some(sink) = report_sink {
             builder = builder.subagent_report_sink(sink);

@@ -86,6 +86,18 @@ impl RunState {
         self.run.error()
     }
 
+    pub(in crate::headless) fn terminal_error(&self) -> Option<&str> {
+        self.error().or_else(|| {
+            let deadline = self
+                .output()
+                .is_some_and(|output| output.stop_reason == cersei_types::StopReason::Deadline)
+                || self.execution().is_some_and(|execution| {
+                    execution.terminal_cause == cersei_types::ExecutionTerminalCause::Deadline
+                });
+            deadline.then_some("execution deadline reached")
+        })
+    }
+
     pub(in crate::headless) fn is_complete(&self) -> bool {
         self.run.is_complete()
     }

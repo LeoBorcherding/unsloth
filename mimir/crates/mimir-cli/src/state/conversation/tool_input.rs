@@ -127,17 +127,23 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
                 .unwrap_or(false),
         });
     }
-    if object.contains_key("agent")
-        || object.contains_key("handle")
+    let operation = object.get("operation").and_then(Value::as_object);
+    if operation.is_some()
         || object.contains_key("brief")
         || object.contains_key("description")
         || object.contains_key("run_in_background")
     {
         return Some(SubagentToolInput::Launch {
-            agent: string_argument(arguments, "agent"),
+            agent: operation
+                .and_then(|operation| operation.get("agent"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
             description: string_argument(arguments, "description")
                 .map(|description| take_chars(&description, TOOL_INPUT_PREVIEW_CHARS)),
-            handle: string_argument(arguments, "handle"),
+            handle: operation
+                .and_then(|operation| operation.get("handle"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
             background: arguments
                 .get("run_in_background")
                 .and_then(Value::as_bool)

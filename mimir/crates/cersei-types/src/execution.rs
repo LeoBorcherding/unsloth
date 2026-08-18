@@ -10,23 +10,10 @@ pub enum ExecutionBudgetSource {
     InteractiveUnbounded,
     /// A timeout configured for a root agent run.
     ConfiguredRoot,
-
     /// A duration supplied by an autonomous `/goal` request.
     Goal,
     /// A timeout allocated to autonomous child work.
     SubagentAllocation,
-}
-
-/// Coarse phase within bounded or unbounded execution.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionPhase {
-    /// Execution has no configured time bound.
-    Unbounded,
-    Explore,
-    Implement,
-    Validate,
-    Reserve,
 }
 
 /// Authoritative terminal cause for an execution run.

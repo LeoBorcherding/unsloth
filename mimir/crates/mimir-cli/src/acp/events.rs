@@ -718,7 +718,7 @@ mod tests {
     fn subagent_controls_update_only_the_canonical_launch_card() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let launch_input = serde_json::json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "description": "Trace callers",
             "run_in_background": true
         });

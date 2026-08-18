@@ -409,6 +409,40 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     );
 }
 
+#[test]
+fn deadline_run_summary_is_an_error_with_an_honest_cause() {
+    let temp = tempfile::tempdir().expect("tempdir should be created");
+    let session = SessionConfig::with_id(temp.path(), "session-deadline");
+    let mut state = RunState::new();
+    state.observe_event(
+        &SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
+            message: Message::assistant(""),
+            usage: Usage::default(),
+            stop_reason: StopReason::Deadline,
+            turns: 1,
+            tool_calls: Vec::new(),
+            execution: cersei_agent::ExecutionController::new(None)
+                .finish(cersei_agent::ExecutionTerminalCause::Deadline),
+            goal_completion: None,
+        }))),
+        SessionMode::Build,
+        None,
+    );
+
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+
+    assert_eq!(summary["outcome"], "error");
+    assert_eq!(summary["stop_reason"], "deadline");
+    assert_eq!(summary["execution"]["terminalCause"], "deadline");
+    assert_eq!(summary["error"], "execution deadline reached");
+    assert_eq!(state.terminal_error(), Some("execution deadline reached"));
+}
+
 #[tokio::test]
 async fn run_summary_uses_recorded_final_mode() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -561,7 +595,8 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     assert_eq!(record["cause"], "assembled request pressure");
     assert_eq!(record["before_request_tokens"], 120_000);
     assert_eq!(record["after_request_tokens"], 40_000);
-    assert_eq!(record["execution"]["phase"], "unbounded");
+    assert_eq!(record["execution"]["hardDeadlineReached"], false);
+    assert!(record["execution"]["remainingMs"].is_null());
     assert!(record.get("ordering").is_none());
     assert!(record.get("source_run_id").is_none());
 }

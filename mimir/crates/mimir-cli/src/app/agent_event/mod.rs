@@ -105,9 +105,6 @@ impl App {
             }
             EventOutcome::ExecutionFinished(_) => self.handle_execution_finished(stream_kind),
             EventOutcome::ExecutionStarted(snapshot) => self.handle_execution_started(snapshot),
-            EventOutcome::ExecutionPhaseChanged(snapshot) => {
-                self.handle_execution_phase_changed(snapshot);
-            }
             EventOutcome::RunError(message) => self.handle_run_error(stream_kind, message),
             EventOutcome::RunComplete(output) => {
                 self.handle_run_complete(stream_kind, output).await;

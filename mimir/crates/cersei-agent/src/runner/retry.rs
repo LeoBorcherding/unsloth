@@ -4,13 +4,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Agent, ExecutionController, SessionMode,
-    contract::RequestGuidance,
     events::{AgentControl, SessionEvent},
-    turn_mode::tool_policy::ModelRequestKind,
 };
 
-use super::{context_events::record_completed_model_turn, guidance::guidance_trace_names, request};
-
+use super::{context_events::record_completed_model_turn, request};
 #[derive(Clone, Copy)]
 
 pub(super) enum RetryRequest {
@@ -132,50 +129,15 @@ async fn wait_for_retry(
 
 pub(super) fn retry_refusal_reason(
     execution: &ExecutionController,
-    request_kind: ModelRequestKind,
     error: &CerseiError,
     retry_plan: RetryPlan,
 ) -> Option<String> {
     let delay = request::assistant_retry_wait_duration(error, retry_plan.attempt);
-    (!execution.retry_fits(request_kind == ModelRequestKind::Finalization, delay)).then(|| {
+    (!execution.retry_fits(delay)).then(|| {
         format!(
-            "Skipped provider retry {}: its {}ms delay plus the minimum attempt allowance would cross the {} boundary.",
+            "Skipped provider retry {}: its {}ms delay plus the minimum attempt allowance would cross the hard deadline.",
             retry_plan.attempt,
             delay.as_millis(),
-            if request_kind == ModelRequestKind::Finalization {
-                "hard deadline"
-            } else {
-                "finalization reserve"
-            }
         )
     })
-}
-
-pub(super) fn enter_finalization(
-    request_kind: &mut ModelRequestKind,
-    request_guidance: &mut Vec<RequestGuidance>,
-    guidance_names: &mut Vec<String>,
-    reason: Option<String>,
-) {
-    *request_kind = ModelRequestKind::Finalization;
-    request_guidance.retain(|guidance| !matches!(guidance, RequestGuidance::StatusReminder));
-    request_guidance.push(RequestGuidance::Finalization);
-    if let Some(reason) = reason {
-        request_guidance.push(RequestGuidance::Custom(reason));
-    }
-    *guidance_names = guidance_trace_names(request_guidance);
-}
-
-pub(super) fn promote_to_finalization(
-    execution: &ExecutionController,
-    request_kind: &mut ModelRequestKind,
-    request_guidance: &mut Vec<RequestGuidance>,
-    guidance_names: &mut Vec<String>,
-) {
-    if *request_kind == ModelRequestKind::Ordinary && execution.snapshot().work_cutoff_reached {
-        *request_kind = ModelRequestKind::Finalization;
-        request_guidance.retain(|guidance| !matches!(guidance, RequestGuidance::StatusReminder));
-        request_guidance.push(RequestGuidance::Finalization);
-        *guidance_names = guidance_trace_names(request_guidance);
-    }
 }

@@ -81,21 +81,6 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
     assert_cancelled_assistant(stored[1], "");
 }
 
-#[tokio::test(start_paused = true)]
-async fn graceful_cancellation_precedes_post_response_deadline() {
-    let window = crate::ExecutionWindow::new(
-        Duration::from_secs(100),
-        crate::ExecutionBudgetSource::ConfiguredRoot,
-    );
-    let execution = ExecutionController::new(Some(&window));
-    tokio::time::advance(Duration::from_secs(101)).await;
-    let response = request::cancelled_response("model");
-
-    assert!(!should_mark_response_deadline(
-        &response,
-        &execution.snapshot()
-    ));
-}
 
 #[tokio::test]
 async fn cancellation_during_slow_tool_drops_work_without_late_result_or_side_effect() {

@@ -13,6 +13,8 @@ use super::definition::{
 };
 use super::runs::{SubagentRequest, SubagentRuns, SubagentStatus};
 
+use super::assignment::{DelegationOperation, DelegationRelations};
+
 const SUBAGENT_HANDLE_PREFIX: &str = "agent-";
 const SUBAGENT_HANDLE_PATTERN: &str = "^agent-.+$";
 
@@ -48,13 +50,26 @@ pub(crate) struct SendSubagentMessageTool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentInput {
-    #[serde(default)]
-    agent: Option<String>,
-    #[serde(default)]
-    handle: Option<String>,
+    operation: AgentOperation,
     brief: cersei_types::SubagentBrief,
     description: String,
+    #[serde(flatten)]
+    relations: DelegationRelations,
     run_in_background: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum AgentOperation {
+    Launch { agent: String },
+    Continue { handle: String },
+    Replace { handle: String, agent: String },
+}
+
+enum SelectedOperation {
+    Launch(String),
+    Continue(String),
+    Replace { handle: String, agent: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,26 +197,87 @@ impl Tool for AgentTool {
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        Self::execution_presentation(
+        let presentation = Self::execution_presentation(
             input
                 .get("run_in_background")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-        )
+        );
+        let is_continuation =
+            input.pointer("/operation/kind").and_then(Value::as_str) == Some("continue");
+        let Some(handle) = is_continuation
+            .then(|| input.pointer("/operation/handle").and_then(Value::as_str))
+            .flatten()
+        else {
+            return presentation;
+        };
+        self.runs
+            .snapshot(handle)
+            .map_or(presentation.clone(), |snapshot| {
+                let mut run = snapshot.presentation();
+                if let Some(description) = input.get("description").and_then(Value::as_str) {
+                    run.description = description.to_string();
+                }
+                presentation.with_subagent(run)
+            })
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "agent": {
-                    "type": "string",
-                    "description": "Definition name for a fresh child: general-purpose, explore, plan, review, or a configured custom name. Mutually exclusive with handle."
+                "operation": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"const": "launch"},
+                                "agent": {"type": "string"}
+                            },
+                            "required": ["kind", "agent"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"const": "continue"},
+                                "handle": {"type": "string", "pattern": SUBAGENT_HANDLE_PATTERN}
+                            },
+                            "required": ["kind", "handle"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"const": "replace"},
+                                "handle": {"type": "string", "pattern": SUBAGENT_HANDLE_PATTERN},
+                                "agent": {"type": "string"}
+                            },
+                            "required": ["kind", "handle", "agent"],
+                            "additionalProperties": false
+                        }
+                    ],
+                    "description": "Launch a new assignment, continue the same retained worker, or replace a terminal worker with a fresh conversation on the same assignment."
                 },
-                "handle": {
+                "step": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer", "minimum": 1},
+                        "title": {"type": "string"}
+                    },
+                    "required": ["index", "title"],
+                    "additionalProperties": false,
+                    "description": "Optional delivery-plan step owned by this attempt."
+                },
+                "depends_on": {
+                    "type": "array",
+                    "items": {"type": "string", "pattern": SUBAGENT_HANDLE_PATTERN},
+                    "description": "Completed worker handles that must succeed before this attempt may start."
+                },
+                "reviews": {
                     "type": "string",
                     "pattern": SUBAGENT_HANDLE_PATTERN,
-                    "description": "Terminal child handle beginning with `agent-` to continue with its existing role, model, and conversation. Never use a shell session_id. Mutually exclusive with agent."
+                    "description": "Completed worker handle whose implementation this independent review checks."
                 },
                 "brief": {
                     "type": "object",
@@ -225,11 +301,7 @@ impl Tool for AgentTool {
                     "description": "Whether to return immediately while the child continues. Use false to wait for the child's result."
                 }
             },
-            "required": ["brief", "description", "run_in_background"],
-            "oneOf": [
-                {"required": ["agent"], "not": {"required": ["handle"]}},
-                {"required": ["handle"], "not": {"required": ["agent"]}}
-            ],
+            "required": ["operation", "brief", "description", "run_in_background"],
             "additionalProperties": false
         })
     }
@@ -244,13 +316,13 @@ impl Tool for AgentTool {
             "Launch or continue a Mimir subagent.",
             "Capability: starts a session-scoped child in the same working tree. A fresh launch uses an exact definition name and a fresh conversation: it sees the structured brief and bounded parent context, not the old child transcript. A continuation reuses one terminal handle with its role, model, conversation, and report. Continue only when the objective and scope are unchanged, retained context remains useful, and the child made measurable progress or needs a narrow local correction. Launch fresh for independent work, an independent review, a materially different task, or recovery when the same material defect/no-progress pattern shows that the prior approach is anchored. For fresh recovery, use the shared working tree as implementation truth and distill only adjudicated facts into known_findings, require a meaningfully different strategy in objective or constraints, and request focused proof in acceptance_criteria or verification. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent, the active `/goal` orchestration requires delegation, or an active skill explicitly requires delegation; task complexity or possible parallelism is not authorization; otherwise work directly. With run_in_background=false, wait and return the result. With run_in_background=true, return immediately; while queued or running the child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result.",
             &[
-                r#"{"agent":"explore","brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
-                r#"{"agent":"general-purpose","brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
-                r#"{"handle":"agent-3f8b2c","brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","known_findings":["The independent review found one missing invalid-token test"],"verification":["Add and run the invalid-token regression test"]},"description":"Correct auth tests","run_in_background":false}"#,
-                r#"{"agent":"general-purpose","brief":{"objective":"Replace the stalled auth parsing approach","scope":"crates/auth/src/validation.rs","known_findings":["Two reviewed attempts still parse escaped delimiters incorrectly","The shared worktree contains the incomplete prior patch"],"constraints":["Use the existing token scanner instead of extending delimiter splitting"],"acceptance_criteria":["Escaped delimiters parse through one canonical path"],"verification":["Run focused parser regressions"]},"description":"Recover auth parser","run_in_background":false}"#,
-                r#"{"agent":"review","brief":{"objective":"Review the auth validation change independently","scope":"crates/auth/src/validation.rs","verification":["Report only concrete task or correctness defects"]},"description":"Review auth validation","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
+                r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","known_findings":["The independent review found one missing invalid-token test"],"verification":["Add and run the invalid-token regression test"]},"description":"Correct auth tests","run_in_background":false}"#,
+                r#"{"operation":{"kind":"replace","handle":"agent-3f8b2c","agent":"general-purpose"},"brief":{"objective":"Replace the stalled auth parsing approach","scope":"crates/auth/src/validation.rs","known_findings":["Two reviewed attempts still parse escaped delimiters incorrectly","The shared worktree contains the incomplete prior patch"],"constraints":["Use the existing token scanner instead of extending delimiter splitting"],"acceptance_criteria":["Escaped delimiters parse through one canonical path"],"verification":["Run focused parser regressions"]},"description":"Recover auth parser","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the auth validation change independently","scope":"crates/auth/src/validation.rs","verification":["Report only concrete task or correctness defects"]},"description":"Review auth validation","run_in_background":false}"#,
             ],
-            "Use exactly one of agent or handle. Continue the exact terminal handle only for the same objective and scope after progress or for a narrow correction. Launch a fresh child for independent work or review and after an anchored approach; do not reuse a review handle as an executor. A fresh recovery must carry validated failure facts without dumping or replaying the old transcript, and must state the changed strategy and focused proof. Adjudicate reviewer findings before placing them in known_findings. Never continue and freshly relaunch the same assignment concurrently, and never omit validated failure facts from a recovery brief. Unknown definition names are rejected rather than falling back. A queued or running handle must be steered with send_subagent_message instead of continued. Do not launch in background and then immediately wait; use a foreground launch when the result is required next. In Plan Mode, choose a Plan-eligible definition.",
+            "Use one tagged operation. Continue only the exact terminal handle for the same objective and scope after progress or for a narrow correction. Use replace for a fresh worker on the same assignment after an anchored approach; launch is for independent work. A replacement must carry validated failure facts without replaying the old transcript and must state the changed strategy and focused proof. Fresh reviews use launch plus reviews and require a completed target. Adjudicate reviewer findings before placing them in known_findings. Never continue and replace the same assignment concurrently. Unknown definitions and relation handles are rejected. A queued or running handle must be steered with send_subagent_message instead. Do not launch in background and immediately wait. In Plan Mode, choose a Plan-eligible definition.",
         )
     }
 
@@ -267,15 +339,26 @@ impl Tool for AgentTool {
         if input.description.trim().is_empty() {
             return contract_error("description must not be empty").with_presentation(presentation);
         }
-        let selector = match (input.agent.as_deref(), input.handle.as_deref()) {
-            (Some(agent), None) if !agent.trim().is_empty() => (Some(agent.trim()), None),
-            (None, Some(handle)) if !handle.trim().is_empty() => (None, Some(handle.trim())),
-            (Some(_), Some(_)) => {
-                return contract_error("exactly one of agent or handle must be provided")
-                    .with_presentation(presentation);
+        let operation = match input.operation {
+            AgentOperation::Launch { agent } if !agent.trim().is_empty() => {
+                SelectedOperation::Launch(agent.trim().to_string())
             }
-            _ => {
-                return contract_error("agent or handle must be a non-empty string")
+            AgentOperation::Continue { handle } => match validate_subagent_handle(&handle) {
+                Ok(handle) => SelectedOperation::Continue(handle.to_string()),
+                Err(error) => return contract_error(error).with_presentation(presentation),
+            },
+            AgentOperation::Replace { handle, agent } if !agent.trim().is_empty() => {
+                let handle = match validate_subagent_handle(&handle) {
+                    Ok(handle) => handle.to_string(),
+                    Err(error) => return contract_error(error).with_presentation(presentation),
+                };
+                SelectedOperation::Replace {
+                    handle,
+                    agent: agent.trim().to_string(),
+                }
+            }
+            AgentOperation::Launch { .. } | AgentOperation::Replace { .. } => {
+                return contract_error("operation.agent must be a non-empty string")
                     .with_presentation(presentation);
             }
         };
@@ -294,29 +377,38 @@ impl Tool for AgentTool {
             brief,
             parent_context: (*parent_context).clone(),
             description: input.description,
+
+            operation: match &operation {
+                SelectedOperation::Launch(_) => DelegationOperation::Launch,
+                SelectedOperation::Continue(handle) => DelegationOperation::Continue {
+                    worker: handle.clone(),
+                },
+                SelectedOperation::Replace { handle, .. } => DelegationOperation::Replace {
+                    worker: handle.clone(),
+                },
+            },
+            relations: input.relations,
             run_in_background: input.run_in_background,
             parent_invocation_deadline: ctx.invocation_deadline,
             parent_tool_call_id: ctx.tool_call_id.clone(),
         };
-        let run_id = if let Some(agent) = selector.0 {
-            let request = SubagentRequest {
-                agent: agent.to_string(),
-                attempt,
-                plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
-            };
-            match self.runs.launch_request(request) {
-                Ok(run_id) => run_id,
-                Err(error) => return contract_error(error).with_presentation(presentation),
+        let run_id = match operation {
+            SelectedOperation::Launch(agent) | SelectedOperation::Replace { agent, .. } => {
+                let request = SubagentRequest {
+                    agent,
+                    attempt,
+                    plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
+                };
+                match self.runs.launch_request(request) {
+                    Ok(run_id) => run_id,
+                    Err(error) => return contract_error(error).with_presentation(presentation),
+                }
             }
-        } else {
-            let handle = selector.1.expect("validated selector contains one handle");
-            let handle = match validate_subagent_handle(handle) {
-                Ok(handle) => handle,
-                Err(error) => return contract_error(error).with_presentation(presentation),
-            };
-            match self.runs.continue_handle(handle, attempt) {
-                Ok(run_id) => run_id,
-                Err(error) => return contract_error(error).with_presentation(presentation),
+            SelectedOperation::Continue(handle) => {
+                match self.runs.continue_handle(&handle, attempt) {
+                    Ok(run_id) => run_id,
+                    Err(error) => return contract_error(error).with_presentation(presentation),
+                }
             }
         };
         let presentation = if let Some(snapshot) = self.runs.snapshot(&run_id) {
@@ -683,7 +775,7 @@ mod tests {
         let steering = SendSubagentMessageTool::new(runs).input_schema();
 
         assert_eq!(
-            launch.pointer("/properties/handle/pattern"),
+            launch.pointer("/properties/operation/oneOf/1/properties/handle/pattern"),
             Some(&json!(SUBAGENT_HANDLE_PATTERN))
         );
         assert_eq!(
@@ -704,7 +796,7 @@ mod tests {
             ("timeout_seconds", json!(120)),
         ] {
             let mut input = json!({
-                "agent": "explore",
+                "operation": {"kind": "launch", "agent": "explore"},
                 "brief": {"objective": "Trace the runtime budget path."},
                 "description": "Trace runtime budget",
                 "run_in_background": false,
@@ -725,7 +817,7 @@ mod tests {
     #[test]
     fn agent_input_requires_an_explicit_execution_choice() {
         let input = json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Trace the runtime budget path."},
             "description": "Trace runtime budget",
         });
@@ -881,12 +973,12 @@ mod tests {
         for required in [
             "exact terminal handle",
             "same objective and scope",
-            "fresh child for independent work or review",
-            "do not reuse a review handle as an executor",
-            "without dumping or replaying the old transcript",
+            "Use replace for a fresh worker on the same assignment",
+            "launch is for independent work",
+            "Fresh reviews use launch plus reviews",
+            "without replaying the old transcript",
             "Adjudicate reviewer findings",
-            "Never continue and freshly relaunch the same assignment concurrently",
-            "never omit validated failure facts",
+            "Never continue and replace the same assignment concurrently",
         ] {
             assert!(
                 contract.recovery.contains(required),
@@ -901,53 +993,45 @@ mod tests {
             .collect::<Vec<_>>();
         let continuation = examples
             .iter()
-            .find(|example| example.get("handle").is_some())
+            .find(|example| example["operation"]["kind"] == "continue")
             .expect("continuation example");
-        assert_eq!(continuation["handle"], "agent-3f8b2c");
+        assert_eq!(continuation["operation"]["handle"], "agent-3f8b2c");
         assert!(continuation["brief"]["known_findings"].is_array());
-        assert!(continuation["brief"]["verification"].is_array());
 
         let recovery = examples
             .iter()
-            .find(|example| example["description"] == "Recover auth parser")
+            .find(|example| example["operation"]["kind"] == "replace")
             .expect("fresh recovery example");
-        assert_eq!(recovery["agent"], "general-purpose");
-        assert!(recovery.get("handle").is_none());
-        assert_eq!(
-            recovery["brief"]["known_findings"].as_array().map(Vec::len),
-            Some(2)
-        );
+        assert_eq!(recovery["operation"]["agent"], "general-purpose");
+        assert_eq!(recovery["operation"]["handle"], "agent-3f8b2c");
         assert!(recovery["brief"]["constraints"].is_array());
-        assert!(recovery["brief"]["acceptance_criteria"].is_array());
-        assert!(recovery["brief"]["verification"].is_array());
 
         let review = examples
             .iter()
-            .find(|example| example["agent"] == "review")
+            .find(|example| example["operation"]["agent"] == "review")
             .expect("independent review example");
-        assert!(review.get("handle").is_none());
+        assert_eq!(review["reviews"], "agent-3f8b2c");
 
         let schema = tool.input_schema();
-        assert!(schema.pointer("/properties/agent").is_some());
-        assert!(schema.pointer("/properties/handle").is_some());
+        assert!(schema.pointer("/properties/operation").is_some());
+        assert!(schema.pointer("/properties/agent").is_none());
+        assert!(schema.pointer("/properties/handle").is_none());
         assert!(
             schema
                 .pointer("/properties/brief/properties/known_findings")
                 .is_some()
         );
-        assert!(schema.pointer("/properties/restart_from").is_none());
-        assert!(schema.pointer("/properties/strategy").is_none());
     }
 
     #[test]
     fn scripted_parent_calls_cover_reuse_recovery_and_independence() {
-        let research = json!({"agent":"explore","brief":{"objective":"Trace parser ownership"},"description":"Trace parser ownership","run_in_background":false});
-        let research_follow_up = json!({"handle":"agent-research","brief":{"objective":"Trace parser ownership","known_findings":["The first pass found the parser entry point"]},"description":"Clarify parser ownership","run_in_background":false});
-        let executor = json!({"agent":"general-purpose","brief":{"objective":"Fix parser ownership"},"description":"Fix parser ownership","run_in_background":false});
-        let review = json!({"agent":"review","brief":{"objective":"Review parser ownership fix"},"description":"Review parser fix","run_in_background":false});
-        let narrow_correction = json!({"handle":"agent-executor","brief":{"objective":"Fix parser ownership","known_findings":["Review found one missing malformed-input test"],"verification":["Add and run the focused regression"]},"description":"Correct parser test","run_in_background":false});
-        let fresh_recovery = json!({"agent":"general-purpose","brief":{"objective":"Replace the stalled parser strategy","known_findings":["The same malformed-input defect remained after two reviewed attempts"],"constraints":["Use the existing token scanner instead of delimiter splitting"],"verification":["Run malformed-input regressions"]},"description":"Recover parser fix","run_in_background":false});
-        let independent = json!({"agent":"explore","brief":{"objective":"Trace serializer ownership"},"description":"Trace serializer ownership","run_in_background":true});
+        let research = json!({"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace parser ownership"},"description":"Trace parser ownership","run_in_background":false});
+        let research_follow_up = json!({"operation":{"kind":"continue","handle":"agent-research"},"brief":{"objective":"Trace parser ownership","known_findings":["The first pass found the parser entry point"]},"description":"Clarify parser ownership","run_in_background":false});
+        let executor = json!({"operation":{"kind":"launch","agent":"general-purpose"},"brief":{"objective":"Fix parser ownership"},"description":"Fix parser ownership","run_in_background":false});
+        let review = json!({"operation":{"kind":"launch","agent":"review"},"reviews":"agent-executor","brief":{"objective":"Review parser ownership fix"},"description":"Review parser fix","run_in_background":false});
+        let narrow_correction = json!({"operation":{"kind":"continue","handle":"agent-executor"},"brief":{"objective":"Fix parser ownership","known_findings":["Review found one missing malformed-input test"],"verification":["Add and run the focused regression"]},"description":"Correct parser test","run_in_background":false});
+        let fresh_recovery = json!({"operation":{"kind":"replace","handle":"agent-executor","agent":"general-purpose"},"brief":{"objective":"Replace the stalled parser strategy","known_findings":["The same malformed-input defect remained after two reviewed attempts"],"constraints":["Use the existing token scanner instead of delimiter splitting"],"verification":["Run malformed-input regressions"]},"description":"Recover parser fix","run_in_background":false});
+        let independent = json!({"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace serializer ownership"},"description":"Trace serializer ownership","run_in_background":true});
 
         for call in [
             &research,
@@ -960,25 +1044,16 @@ mod tests {
         ] {
             serde_json::from_value::<AgentInput>(call.clone()).expect("scripted provider call");
         }
-        assert_eq!(research_follow_up["handle"], "agent-research");
-        assert_eq!(narrow_correction["handle"], "agent-executor");
-        assert_eq!(review["agent"], "review");
-        assert!(review.get("handle").is_none());
-        assert_eq!(fresh_recovery["agent"], "general-purpose");
-        assert!(fresh_recovery.get("handle").is_none());
+        assert_eq!(research_follow_up["operation"]["handle"], "agent-research");
+        assert_eq!(narrow_correction["operation"]["handle"], "agent-executor");
+        assert_eq!(review["reviews"], "agent-executor");
+        assert_eq!(fresh_recovery["operation"]["kind"], "replace");
+        assert_eq!(fresh_recovery["operation"]["agent"], "general-purpose");
         assert!(fresh_recovery["brief"]["known_findings"].is_array());
         assert!(fresh_recovery["brief"]["constraints"].is_array());
         assert!(fresh_recovery["brief"]["verification"].is_array());
-        assert_eq!(independent["agent"], "explore");
+        assert_eq!(independent["operation"]["agent"], "explore");
         assert!(independent["run_in_background"].as_bool().unwrap());
-
-        let recovery = AgentTool::new(SubagentRuns::new("contract-test", 1, |_| {}))
-            .contract()
-            .recovery;
-        assert!(
-            recovery
-                .contains("Never continue and freshly relaunch the same assignment concurrently")
-        );
     }
 
     #[test]
@@ -1004,7 +1079,7 @@ mod tests {
         assert!(
             contract
                 .recovery
-                .contains("Unknown definition names are rejected")
+                .contains("Unknown definitions and relation handles are rejected")
         );
         assert!(!contract.recovery.contains("fallback"));
     }

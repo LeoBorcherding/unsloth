@@ -7,7 +7,7 @@ use cersei_tools::status_update::StatusItemStatus;
 use cersei_tools::{RuntimeObservation, RuntimeObservationKind, ToolOutputProfile};
 use cersei_types::{Message, text::truncate_middle_with_marker};
 
-use crate::{Agent, ExecutionController, ExecutionPhase};
+use crate::{Agent, ExecutionController};
 
 const RECENT_OBSERVATION_LIMIT: usize = 8;
 const RETAINED_TERMINAL_LIMIT: usize = 4;
@@ -29,12 +29,10 @@ pub(super) fn assemble(
     if let Some(remaining_ms) = snapshot.remaining_ms {
         let _ = writeln!(
             text,
-            "- Time: {} elapsed; {} remaining; phase {}",
+            "- Time: {} elapsed; {} remaining",
             coarse_duration(snapshot.elapsed_ms),
             coarse_duration(remaining_ms),
-            phase_label(snapshot.phase)
         );
-        let _ = writeln!(text, "- Policy now: {}", phase_guidance(snapshot.phase));
     } else {
         let _ = writeln!(
             text,
@@ -247,34 +245,6 @@ pub(super) fn display_path(path: &Path, working_dir: &Path) -> String {
         ".".to_string()
     } else {
         display
-    }
-}
-
-fn phase_label(phase: ExecutionPhase) -> &'static str {
-    match phase {
-        ExecutionPhase::Unbounded => "unbounded",
-        ExecutionPhase::Explore => "explore",
-        ExecutionPhase::Implement => "implement",
-        ExecutionPhase::Validate => "validate",
-        ExecutionPhase::Reserve => "reserve",
-    }
-}
-
-fn phase_guidance(phase: ExecutionPhase) -> &'static str {
-    match phase {
-        ExecutionPhase::Explore => {
-            "inspect the relevant path, establish acceptance criteria, and identify costly work"
-        }
-        ExecutionPhase::Implement => {
-            "focus on the requested result using established evidence; keep further investigation targeted"
-        }
-        ExecutionPhase::Validate => {
-            "stop broad exploration; check the highest-value acceptance criteria and report or address observed gaps as requested"
-        }
-        ExecutionPhase::Reserve => {
-            "preserve the best result and provide an honest concise completion now"
-        }
-        ExecutionPhase::Unbounded => "continue proportionately toward the requested result",
     }
 }
 
@@ -553,7 +523,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn bounded_state_renders_time_progress_and_phase_guidance() {
+    async fn bounded_state_renders_only_factual_deadline_progress() {
         let window = ExecutionWindow::new(
             Duration::from_secs(100),
             ExecutionBudgetSource::ConfiguredRoot,
@@ -563,32 +533,11 @@ mod tests {
 
         let rendered = assemble(&agent(), &execution, &[]);
 
-        assert!(rendered.contains("1m 5s elapsed; 35s remaining; phase validate"));
-        assert!(rendered.contains("stop broad exploration"));
+        assert!(rendered.contains("1m 5s elapsed; 35s remaining"));
         assert!(rendered.contains("0 model call(s); 0 tool call(s)"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn semantic_phase_guidance_is_early_and_mode_neutral() {
-        let window = ExecutionWindow::new(
-            Duration::from_secs(100),
-            ExecutionBudgetSource::ConfiguredRoot,
-        );
-        let execution = ExecutionController::new(Some(&window));
-        execution.promote_to_implement();
-
-        let implement = assemble(&agent(), &execution, &[]);
-        assert!(implement.contains("0s elapsed; 1m 40s remaining; phase implement"));
-        assert!(implement.contains("focus on the requested result using established evidence"));
-        assert!(!implement.contains("write code"));
-        assert!(!implement.contains("viable implementation"));
-
-        execution.promote_to_validate();
-        let validate = assemble(&agent(), &execution, &[]);
-        assert!(validate.contains("0s elapsed; 1m 40s remaining; phase validate"));
-        assert!(validate.contains("report or address observed gaps as requested"));
-        assert!(!validate.contains("run the highest-value"));
-        assert!(!validate.contains("repair observed failures"));
+        assert!(!rendered.contains("phase "));
+        assert!(!rendered.contains("Policy now"));
+        assert!(!rendered.contains("stop broad exploration"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -602,19 +551,6 @@ mod tests {
         assert!(!rendered.contains("phase "));
         assert!(!rendered.contains("remaining"));
         assert!(!rendered.contains("Policy now"));
-    }
-
-    #[test]
-    fn every_bounded_phase_has_distinct_guidance() {
-        let guidance = [
-            phase_guidance(ExecutionPhase::Explore),
-            phase_guidance(ExecutionPhase::Implement),
-            phase_guidance(ExecutionPhase::Validate),
-            phase_guidance(ExecutionPhase::Reserve),
-        ];
-        for (index, item) in guidance.iter().enumerate() {
-            assert!(guidance[..index].iter().all(|earlier| earlier != item));
-        }
     }
 
     #[test]

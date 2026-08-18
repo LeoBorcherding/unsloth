@@ -7,10 +7,7 @@ use super::{
     tool_hooks::{run_post_tool_hooks, run_pre_tool_hooks, with_hook_context},
     tool_policy::{self, ToolInvocationOrigin},
 };
-use crate::{
-    Agent,
-    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
-};
+use crate::{Agent, turn_mode::SelectedMode};
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 
@@ -28,8 +25,6 @@ pub(super) struct ToolBatchMetadata {
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: SelectedMode,
-
-    pub(super) request_kind: ModelRequestKind,
 
     pub(super) invocation_deadline: Option<cersei_tools::InvocationDeadline>,
 }
@@ -59,8 +54,6 @@ pub(super) async fn run_tools_parallel(
                 message_count: metadata.message_count,
                 origin: metadata.origin,
                 mode_selection: metadata.mode_selection,
-
-                request_kind: metadata.request_kind,
             };
 
             async move { run_single_tool(agent, request).await }
@@ -80,8 +73,6 @@ pub(super) struct ToolRunRequest {
     pub(super) message_count: usize,
     pub(super) origin: ToolInvocationOrigin,
     pub(super) mode_selection: SelectedMode,
-
-    pub(super) request_kind: ModelRequestKind,
 }
 
 async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
@@ -101,7 +92,6 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
         request.mode_selection,
         tool,
         request.origin,
-        request.request_kind,
         &request.tool_ctx,
     ) {
         return finish_tool_execution(
@@ -205,7 +195,6 @@ async fn invoke_tool(
         request.origin,
         &request.tool_ctx,
         &final_input,
-        request.request_kind,
     ) {
         return ToolResult::error(format!("Permission denied: {reason}"))
             .with_retry_policy(ToolRetryPolicy::PolicyDenied);
@@ -295,7 +284,7 @@ async fn execute_with_cancel(
                 return result;
             }
             invocation_cancel.cancel();
-            ToolResult::error("Tool execution stopped at the run work cutoff")
+            ToolResult::error("Tool execution stopped at the run deadline")
         }
     }
 }

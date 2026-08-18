@@ -674,9 +674,7 @@ impl SessionActor {
 
                                 streamed_text.clear();
                             }
-                            SessionHostFollowUp::Ready(_)
-                            | SessionHostFollowUp::Deferred(_)
-                            | SessionHostFollowUp::Finished => {
+                            SessionHostFollowUp::Ready(_) | SessionHostFollowUp::Finished => {
                                 return Ok(PromptResponse::new(stop_reason));
                             }
                         }

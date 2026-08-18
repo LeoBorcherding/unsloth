@@ -917,7 +917,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
                 arguments: serde_json::json!({
-                    "agent": "explore",
+                    "operation": {"kind": "launch", "agent": "explore"},
                     "brief": {"objective": "Trace auth"},
                     "description": "Trace auth callers",
                     "run_in_background": true
@@ -936,7 +936,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
                 arguments: serde_json::json!({
-                    "handle": "agent-42",
+                    "operation": {"kind": "continue", "handle": "agent-42"},
                     "brief": {"objective": "Verify restore"},
                     "description": "Verify restore path",
                     "run_in_background": true

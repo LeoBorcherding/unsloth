@@ -1,9 +1,9 @@
 use super::*;
 use crate::session_tree::validate::validate_canonical_transcript;
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, MessageContent,
-    MessageMetadata, PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent, Role,
-    SelectedMode, SubagentRunStatus, TaskIntent, Usage,
+    ExecutionBudgetSource, ExecutionTerminalCause, Message, MessageContent, MessageMetadata,
+    PlanArtifactIdentity, PromptCommandSubagentCompletion, PromptIntent, Role, SelectedMode,
+    SubagentRunStatus, TaskIntent, Usage,
 };
 
 fn message_entry(id: &str, parent_id: Option<&str>, message: Message) -> SessionEntry {
@@ -40,8 +40,6 @@ fn run_lifecycle(run_id: &str, status: RunLifecycleStatus) -> SessionRunLifecycl
             RunLifecycleStatus::Completed => Some(ExecutionTerminalCause::Completed),
             RunLifecycleStatus::Started => None,
         },
-        final_phase: (status != RunLifecycleStatus::Started).then_some(ExecutionPhase::Unbounded),
-
         finished_at: (status != RunLifecycleStatus::Started)
             .then(|| "2026-06-24T12:00:05.000Z".to_string()),
         consumed_ms: u64::from(status != RunLifecycleStatus::Started) * 5_000,
@@ -71,7 +69,6 @@ fn run_lifecycle_json_required_field_matrix_is_exhaustive_and_strict() {
         "deadlineAt",
         "finishedAt",
         "terminalCause",
-        "finalPhase",
         "consumedMs",
         "modelCalls",
         "toolCalls",
@@ -109,14 +106,10 @@ fn run_budget_source_uses_only_the_strict_v8_configured_root_name() {
 }
 
 #[test]
-fn terminal_run_lifecycle_requires_terminal_cause_and_final_phase() {
+fn terminal_run_lifecycle_requires_terminal_cause() {
     let mut lifecycle = run_lifecycle("run-a", RunLifecycleStatus::Completed);
     lifecycle.terminal_cause = None;
     assert!(validate_run_lifecycle("entry-a", &lifecycle).is_err());
-
-    let mut lifecycle = run_lifecycle("run-b", RunLifecycleStatus::Completed);
-    lifecycle.final_phase = None;
-    assert!(validate_run_lifecycle("entry-b", &lifecycle).is_err());
 }
 
 #[test]

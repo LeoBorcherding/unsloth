@@ -96,9 +96,6 @@ fn test_run_lifecycle(
             }
             cersei_memory::RunLifecycleStatus::Started => None,
         },
-        final_phase: (status != cersei_memory::RunLifecycleStatus::Started)
-            .then_some(crate::ExecutionPhase::Unbounded),
-
         finished_at: (status != cersei_memory::RunLifecycleStatus::Started)
             .then(|| "2026-07-10T00:00:01.000Z".to_string()),
         consumed_ms: u64::from(status != cersei_memory::RunLifecycleStatus::Started) * 1_000,
@@ -190,11 +187,6 @@ struct ControlledToolThenPendingProvider {
 #[derive(Clone, Default)]
 struct DeadlineTextProvider;
 
-#[derive(Clone, Default)]
-struct AdvanceThenFinalizeProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
-    calls: Arc<AtomicUsize>,
-}
 
 #[derive(Clone, Default)]
 struct ControlledToolThenCaptureProvider {
@@ -228,7 +220,6 @@ struct ContextOverflowCheckpointProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
     always_overflow: bool,
-    advance_before_overflow: bool,
     stream_overflow_after_output: Option<bool>,
 }
 
@@ -238,15 +229,7 @@ impl ContextOverflowCheckpointProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(AtomicUsize::new(0)),
             always_overflow,
-            advance_before_overflow: false,
             stream_overflow_after_output: None,
-        }
-    }
-
-    fn crossing_cutoff() -> Self {
-        Self {
-            advance_before_overflow: true,
-            ..Self::new(false)
         }
     }
 
@@ -405,15 +388,6 @@ impl SilentThenSuccessProvider {
 impl FastToolThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
-    }
-}
-
-impl AdvanceThenFinalizeProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
     }
 }
 
@@ -845,46 +819,6 @@ impl Provider for DeadlineTextProvider {
             tokio::time::sleep(Duration::from_secs(101)).await;
         });
         Ok(CompletionStream::new(rx))
-    }
-}
-
-#[async_trait]
-
-impl Provider for AdvanceThenFinalizeProvider {
-    fn name(&self) -> &'static str {
-        "advance-then-finalize"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call == 0 {
-            tokio::time::advance(Duration::from_secs(91)).await;
-            Ok(streaming_tool_call_response(
-                "FastTool",
-                serde_json::json!({}),
-            ))
-        } else {
-            Ok(streaming_text_content_response(
-                "finalized result",
-                StopReason::EndTurn,
-            ))
-        }
     }
 }
 
@@ -1377,9 +1311,6 @@ impl Provider for ContextOverflowCheckpointProvider {
             .expect("request capture mutex should not be poisoned")
             .push(request);
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call_index == 0 && self.advance_before_overflow {
-            tokio::time::advance(Duration::from_secs(91)).await;
-        }
         if call_index == 0
             && let Some(semantic_output) = self.stream_overflow_after_output
         {
@@ -1794,7 +1725,7 @@ async fn run_stream_context_overflow(
     semantic_output: bool,
     session_id: &str,
 ) -> (
-    Result<(CompletionResponse, ModelRequestKind)>,
+    Result<CompletionResponse>,
     ContextOverflowCheckpointProvider,
     cersei_memory::JsonlSessionStore,
 ) {
@@ -1825,7 +1756,6 @@ async fn run_stream_context_overflow(
         &mut ToolExecutionState::new(&agent, run_cancel.clone()),
         &active_code_selection(),
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await;

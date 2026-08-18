@@ -32,8 +32,8 @@ pub use cersei_types::{
 pub use effort::EffortLevel;
 #[doc(inline)]
 pub use execution::{
-    ExecutionBudgetSource, ExecutionController, ExecutionPhase, ExecutionSnapshot,
-    ExecutionSummary, ExecutionTerminalCause, ExecutionWindow,
+    ExecutionBudgetSource, ExecutionController, ExecutionSnapshot, ExecutionSummary,
+    ExecutionTerminalCause, ExecutionWindow,
 };
 pub use output::{AgentOutput, FinishedTool};
 

@@ -1,8 +1,6 @@
 use cersei_tools::{Tool, ToolContext};
 
 use crate::plan_worker::PlanWorker;
-
-use crate::turn_mode::tool_policy::ModelRequestKind;
 use crate::turn_mode::{SelectedMode, tool_policy as turn_tool_policy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,8 +13,6 @@ pub(super) fn availability_denial(
     selection: SelectedMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
-    request_kind: ModelRequestKind,
-
     ctx: &ToolContext,
 ) -> Option<String> {
     match origin {
@@ -26,7 +22,6 @@ pub(super) fn availability_denial(
                 &selection,
                 tool,
                 has_existing_plan,
-                request_kind,
                 ctx.extensions.get::<cersei_types::GoalTask>().is_some(),
             ) {
                 None
@@ -41,11 +36,7 @@ pub(super) fn availability_denial(
             }
         }
         ToolInvocationOrigin::User => {
-            if tool.is_available() {
-                None
-            } else {
-                Some(format!("Tool '{}' is unavailable", tool.name()))
-            }
+            (!tool.is_available()).then(|| format!("Tool '{}' is unavailable", tool.name()))
         }
     }
 }
@@ -61,13 +52,13 @@ pub(super) fn model_plan_mode_denial(
     }
     PlanWorker::model_tool_denial(ctx, tool, tool_input)
 }
+
 pub(super) fn model_execution_denial(
     selection: SelectedMode,
     tool: &dyn Tool,
     origin: ToolInvocationOrigin,
     ctx: &ToolContext,
     tool_input: &serde_json::Value,
-    request_kind: ModelRequestKind,
 ) -> Option<String> {
     if origin != ToolInvocationOrigin::Model {
         return None;
@@ -78,7 +69,6 @@ pub(super) fn model_execution_denial(
         &selection,
         tool,
         has_existing_plan,
-        request_kind,
         ctx.extensions.get::<cersei_types::GoalTask>().is_some(),
     ) {
         return Some(format!(

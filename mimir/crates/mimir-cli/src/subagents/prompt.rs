@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use cersei_agent::{DelegationContextSnapshot, RunReference, RunSkill};
 use cersei_types::SubagentBrief;
 
+use super::assignment::{AttemptHandoff, DelegationOperation};
+
 const PARENT_REQUEST_CHARS: usize = 12_000;
 const REQUEST_HISTORY_CHARS: usize = 16_000;
 const PLAN_CHARS: usize = 20_000;
@@ -19,8 +21,15 @@ pub(crate) struct ChildContext {
     pub(crate) skills: Vec<RunSkill>,
 }
 
-pub(crate) fn assemble(brief: &SubagentBrief, parent: &DelegationContextSnapshot) -> ChildContext {
+pub(crate) fn assemble(
+    brief: &SubagentBrief,
+    parent: &DelegationContextSnapshot,
+    handoff: Option<&AttemptHandoff>,
+) -> ChildContext {
     let mut prompt = String::from(HIERARCHY);
+    if let Some(handoff) = handoff {
+        render_handoff(&mut prompt, handoff);
+    }
     prompt.push_str("\n\n<delegated_task>\n");
     render_brief(&mut prompt, brief);
     prompt.push_str("\n</delegated_task>\n\n<parent_task>");
@@ -82,6 +91,32 @@ pub(crate) fn assemble(brief: &SubagentBrief, parent: &DelegationContextSnapshot
         references: parent.references.clone(),
         skills: parent.skills.clone(),
     }
+}
+
+fn render_handoff(output: &mut String, handoff: &AttemptHandoff) {
+    let operation = match &handoff.operation {
+        DelegationOperation::Launch => "launch",
+        DelegationOperation::Continue { .. } => "continue",
+        DelegationOperation::Replace { .. } => "replace",
+    };
+    let _ = write!(
+        output,
+        "\n\n<delegation_handoff>\n- Assignment: {}\n- Attempt: {}\n- Operation: {}",
+        handoff.assignment_id, handoff.attempt, operation
+    );
+    if let Some(predecessor) = &handoff.predecessor {
+        let _ = write!(output, "\n- Predecessor: {predecessor}");
+    }
+    if let Some(step) = &handoff.step {
+        let _ = write!(output, "\n- Plan step: {}. {}", step.index, step.title);
+    }
+    if let Some(reviewed_worker) = &handoff.reviews {
+        let _ = write!(output, "\n- Reviews: {reviewed_worker}");
+    }
+    if !handoff.depends_on.is_empty() {
+        let _ = write!(output, "\n- Depends on: {}", handoff.depends_on.join(", "));
+    }
+    output.push_str("\n</delegation_handoff>");
 }
 
 fn render_brief(output: &mut String, brief: &SubagentBrief) {
@@ -169,7 +204,7 @@ mod tests {
 
     #[test]
     fn canonical_envelope_states_hierarchy_and_preserves_tag_order() {
-        let context = assemble(&brief(), &parent());
+        let context = assemble(&brief(), &parent(), None);
         let prompt = &context.visible_prompt;
 
         assert!(prompt.starts_with(HIERARCHY));
@@ -213,7 +248,7 @@ mod tests {
         parent.plan_artifact = None;
         parent.plan_markdown = None;
 
-        let context = assemble(&brief, &parent);
+        let context = assemble(&brief, &parent, None);
         assert!(context.visible_prompt.contains("<delegated_task>"));
         assert!(
             context
@@ -236,7 +271,7 @@ mod tests {
         parent.issue_updates = vec!["h".repeat(REQUEST_HISTORY_CHARS + 11)];
         parent.plan_markdown = Some("p".repeat(PLAN_CHARS + 13));
 
-        let prompt = assemble(&brief(), &parent).visible_prompt;
+        let prompt = assemble(&brief(), &parent, None).visible_prompt;
         assert!(prompt.contains("[7 current request characters omitted]"));
         assert!(prompt.contains("[13 active plan characters omitted]"));
         assert!(prompt.contains("request history characters omitted]"));
@@ -245,7 +280,7 @@ mod tests {
 
     #[test]
     fn assignment_and_current_request_are_not_synthesized_or_duplicated() {
-        let prompt = assemble(&brief(), &parent()).visible_prompt;
+        let prompt = assemble(&brief(), &parent(), None).visible_prompt;
         assert_eq!(
             prompt.matches("Implement the parser replacement").count(),
             1

@@ -302,7 +302,7 @@ async fn hidden_subagent_completion_reroutes_when_brainstorm_is_disabled() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn mode_router_obeys_work_cutoff_and_counts_admitted_call() {
+async fn mode_router_obeys_hard_deadline_and_counts_admitted_call() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
     let router = PendingProvider::default();
@@ -330,11 +330,13 @@ async fn mode_router_obeys_work_cutoff_and_counts_admitted_call() {
     .await;
 
     assert_eq!(captured_router.calls(), 1);
-    assert_eq!(captured.requests().len(), 1);
+    assert!(captured.requests().is_empty());
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) if summary.model_calls == 2
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary))
+                if summary.model_calls == 1
+                    && summary.terminal_cause == crate::ExecutionTerminalCause::Deadline
         )
     }));
 }

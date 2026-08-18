@@ -534,7 +534,7 @@ impl HistoryProcessor {
                     event_tx,
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
-                    Some("checkpoint reached the work cutoff before the run".to_string()),
+                    Some("checkpoint reached the hard deadline before the run".to_string()),
                     None,
                     true,
                 );
@@ -567,7 +567,7 @@ impl HistoryProcessor {
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
                     Some(format!(
-                        "{}: insufficient ordinary-work time for a useful checkpoint",
+                        "{}: insufficient time before the hard deadline for a useful checkpoint",
                         context.cause
                     )),
                     Some(&diagnostics),
@@ -585,7 +585,7 @@ impl HistoryProcessor {
                     SessionCompactionTrigger::Automatic,
                     HistoryCheckpointPhase::Skipped,
                     Some(format!(
-                        "{}: checkpoint reached the work cutoff",
+                        "{}: checkpoint reached the hard deadline",
                         context.cause
                     )),
                     Some(&diagnostics),
@@ -2798,7 +2798,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn before_run_checkpoint_uses_existing_execution_work_cutoff() {
+    async fn before_run_checkpoint_uses_existing_hard_deadline() {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
@@ -2832,7 +2832,7 @@ mod tests {
             .await
             .expect("deadline exhaustion should skip prior checkpoint work");
 
-        assert_eq!(execution.snapshot().elapsed_ms, 9_000);
+        assert_eq!(execution.snapshot().elapsed_ms, 10_000);
         assert!(matches!(
             event_rx.try_recv(),
             Ok(SessionEvent::Context(ContextEvent::Checkpoint(event)))

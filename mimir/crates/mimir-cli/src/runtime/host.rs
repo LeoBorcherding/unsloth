@@ -15,8 +15,7 @@ use crate::{
     plan::PlanStore,
     session::{MimirSession, SessionConfig},
     subagents::runs::{
-        COMPLETION_FOLLOW_UP_MAX_ITEMS, PARENT_INTEGRATION_RESERVE, SubagentCompletion,
-        SubagentRuns, SubagentStatus,
+        COMPLETION_FOLLOW_UP_MAX_ITEMS, SubagentCompletion, SubagentRuns, SubagentStatus,
     },
 };
 
@@ -38,7 +37,6 @@ pub(crate) struct SessionHostOpen {
 #[derive(Debug)]
 pub(crate) enum SessionHostFollowUp {
     Ready(Vec<cersei_agent::PromptCommandSubagentCompletion>),
-    Deferred(Vec<cersei_agent::PromptCommandSubagentCompletion>),
     Finished,
 }
 
@@ -145,6 +143,12 @@ impl SessionHost {
                 let _ = completion_tx.send(completion);
             },
         );
+
+        let delegation_store = cersei_memory::DelegationStore::new(
+            request.session_config.dir.join("delegations"),
+            &request.session_config.id,
+        )?;
+        subagents.set_journal(delegation_store.clone());
         warnings.extend(
             crate::subagents::runtime::configure(
                 &subagents,
@@ -156,6 +160,8 @@ impl SessionHost {
             .into_iter()
             .map(|warning| format!("subagent configuration: {warning}")),
         );
+
+        subagents.restore(delegation_store.load()?);
 
         let trace_recorder = match AgentTraceRecorder::start(&request.session_config) {
             Ok(recorder) => recorder,
@@ -313,15 +319,6 @@ impl SessionHost {
         .await
     }
 
-    pub(crate) fn queued_subagent_follow_up(
-        completions: Vec<cersei_agent::PromptCommandSubagentCompletion>,
-    ) -> cersei_memory::SessionPromptCommand {
-        let command_id = format!("prompt-headless-{}", cersei_memory::new_session_id());
-        RunInput::subagent_completion_follow_up(completions)
-            .with_prompt_command_id(command_id.clone())
-            .prompt_command(command_id, cersei_memory::PromptCommandStatus::Queued)
-    }
-
     /// Cancels active work and deterministically retires all host-owned resources.
     pub(crate) async fn shutdown(&mut self) -> SessionHostShutdownOutcome {
         if self.shutdown {
@@ -397,9 +394,7 @@ pub(crate) async fn next_subagent_follow_up_for(
         Ok(completion) => completion,
         Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
             if let Some(window) = execution_window {
-                let wait = window
-                    .work_remaining()
-                    .saturating_sub(PARENT_INTEGRATION_RESERVE);
+                let wait = window.remaining();
                 if wait.is_zero() {
                     return SessionHostFollowUp::Finished;
                 }
@@ -434,12 +429,7 @@ pub(crate) async fn next_subagent_follow_up_for(
         .into_iter()
         .filter_map(|completion| claimed_completion_context(subagents, session_id, &completion))
         .collect();
-    if execution_window.is_some_and(|window| window.work_remaining() <= PARENT_INTEGRATION_RESERVE)
-    {
-        SessionHostFollowUp::Deferred(completions)
-    } else {
-        SessionHostFollowUp::Ready(completions)
-    }
+    SessionHostFollowUp::Ready(completions)
 }
 
 fn claimed_completion_context(

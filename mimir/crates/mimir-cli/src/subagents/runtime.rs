@@ -427,6 +427,9 @@ mod tests {
                     },
                 },
                 description: objective.to_string(),
+
+                operation: crate::subagents::assignment::DelegationOperation::Launch,
+                relations: crate::subagents::assignment::DelegationRelations::default(),
                 run_in_background: false,
                 parent_invocation_deadline: None,
                 parent_tool_call_id: None,

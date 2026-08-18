@@ -10,15 +10,8 @@ impl App {
         }
     }
 
-    pub(super) fn handle_execution_started(&mut self, snapshot: &ExecutionSnapshot) {
+    pub(super) fn handle_execution_started(&mut self, _snapshot: &ExecutionSnapshot) {
         self.refresh_status_from_session();
-        self.state
-            .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
-    }
-
-    pub(super) fn handle_execution_phase_changed(&mut self, snapshot: &ExecutionSnapshot) {
-        self.state
-            .set_status(format!("Execution {:?}", snapshot.phase).to_lowercase());
     }
 
     pub(super) fn handle_run_error(

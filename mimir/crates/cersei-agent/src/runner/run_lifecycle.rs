@@ -126,7 +126,6 @@ fn run_lifecycle_record(
         finished_at: (!started).then(utc_now),
 
         terminal_cause: (!started).then_some(summary.terminal_cause),
-        final_phase: (!started).then_some(summary.final_phase),
         consumed_ms: if started { 0 } else { summary.consumed_ms },
         model_calls: if started { 0 } else { summary.model_calls },
         tool_calls: if started { 0 } else { summary.tool_calls },
@@ -157,13 +156,6 @@ pub(super) async fn reconcile_interrupted_run(agent: &Agent) -> Result<()> {
 
     lifecycle.finished_at = Some(utc_now());
     lifecycle.terminal_cause = Some(ExecutionTerminalCause::ParentCancelled);
-    lifecycle.final_phase = Some(lifecycle.final_phase.unwrap_or(
-        if lifecycle.budget_limit_ms.is_some() {
-            crate::ExecutionPhase::Explore
-        } else {
-            crate::ExecutionPhase::Unbounded
-        },
-    ));
     let mut entries = vec![SessionAppendItem::RunLifecycle(lifecycle.clone())];
     if let Some(mut command) = projection
         .prompt_commands

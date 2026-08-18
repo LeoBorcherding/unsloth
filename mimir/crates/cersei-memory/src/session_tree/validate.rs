@@ -303,7 +303,7 @@ pub(crate) fn validate_run_lifecycle(id: &str, lifecycle: &SessionRunLifecycle) 
     }
     let started = lifecycle.status == super::RunLifecycleStatus::Started;
 
-    if started != lifecycle.terminal_cause.is_none() || started != lifecycle.final_phase.is_none() {
+    if started != lifecycle.terminal_cause.is_none() {
         return Err(CerseiError::Config(format!(
             "Run lifecycle entry '{id}' has inconsistent terminal execution fields"
         )));

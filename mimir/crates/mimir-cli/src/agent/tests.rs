@@ -95,6 +95,25 @@ fn mimir_toolset_for_test(
 }
 
 #[test]
+fn agent_builds_receive_isolated_tool_extension_maps() {
+    let builder = MimirAgentBuilder::new(
+        SessionConfig::with_id(".", "isolated-extensions"),
+        crate::mcp::McpRuntime::empty(),
+    );
+    builder.tool_extensions.insert(41_u8);
+
+    let parent_extensions = builder.agent_tool_extensions();
+    parent_extensions.insert(cersei_types::GoalTask::new(
+        cersei_types::GoalId::new("goal-parent"),
+        None,
+    ));
+    let child_extensions = builder.agent_tool_extensions();
+
+    assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));
+    assert!(child_extensions.get::<cersei_types::GoalTask>().is_none());
+}
+
+#[test]
 fn configured_custom_model_context_window_comes_from_connection() {
     let mut session = SessionConfig::with_id(".", "qwen-session");
     session.custom_providers.insert(
@@ -318,6 +337,10 @@ fn build_summary_parent_and_child(
                         ),
                     },
                     description: "summary selection".to_string(),
+
+                    operation: crate::subagents::assignment::DelegationOperation::Launch,
+                    relations: crate::subagents::assignment::DelegationRelations::default(),
+                    handoff: None,
                     allocation: crate::subagents::runs::SubagentAllocation::new(
                         std::num::NonZeroU64::new(60).expect("positive timeout"),
                         None,

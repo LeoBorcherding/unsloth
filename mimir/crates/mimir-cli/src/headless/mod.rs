@@ -11,9 +11,7 @@ mod events;
 mod runner;
 
 #[cfg(test)]
-use crate::runtime::{
-    SessionEventPersistence, SessionHost, SessionHostFollowUp, next_subagent_follow_up_for,
-};
+use crate::runtime::{SessionEventPersistence, SessionHostFollowUp, next_subagent_follow_up_for};
 #[allow(unused_imports)]
 pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, RunArgs};
 use args::{ContractDumpFormat, USAGE};
@@ -328,14 +326,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn bounded_headless_run_defers_completion_when_work_reserve_has_started() {
+    async fn bounded_headless_run_delivers_completion_before_hard_deadline() {
         let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
         let runs = crate::subagents::runs::SubagentRuns::new("late-session", 1, |_| {});
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
             id: "agent-late".to_string(),
             agent: "explore".to_string(),
             description: "Late result".to_string(),
-
             continued: false,
             status: crate::subagents::runs::SubagentStatus::Completed,
             background: true,
@@ -343,7 +340,7 @@ mod tests {
             turns: 1,
             timeout: Duration::from_mins(1),
             remaining: Duration::ZERO,
-            phase: "reserve".to_string(),
+            phase: "completed".to_string(),
             tool_uses: 0,
             tokens: 0,
             context_percent: 0.0,
@@ -363,35 +360,15 @@ mod tests {
         );
         tokio::time::advance(Duration::from_secs(81)).await;
 
-        let SessionHostFollowUp::Deferred(completions) =
+        let SessionHostFollowUp::Ready(completions) =
             next_subagent_follow_up_for(&runs, &mut completion_rx, "late-session", Some(&window))
                 .await
         else {
-            panic!("ready completion should be deferred");
+            panic!("completion should remain deliverable until the hard deadline");
         };
         assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].agent_id(), "agent-late");
         assert!(!runs.completion_is_pending("agent-late"));
-
-        let tempdir = tempfile::tempdir().expect("temporary session directory");
-        let store = cersei_memory::JsonlSessionStore::with_cwd(tempdir.path(), tempdir.path());
-        store
-            .append_entries(
-                "late-session",
-                cersei_memory::SessionAppendParent::Active,
-                &[cersei_memory::SessionAppendItem::PromptCommand(
-                    SessionHost::queued_subagent_follow_up(completions),
-                )],
-            )
-            .await
-            .expect("deferred follow-up should persist");
-        let restored = store
-            .project_session("late-session", cersei_memory::SessionLeafTarget::Default)
-            .await
-            .expect("session should restore");
-        assert_eq!(restored.pending_prompt_commands.len(), 1);
-        let input = RunInput::from_prompt_command(restored.pending_prompt_commands[0].clone());
-        assert_eq!(input.subagent_completions().len(), 1);
-        assert_eq!(input.subagent_completions()[0].agent_id(), "agent-late");
     }
 
     #[test]

@@ -170,7 +170,7 @@ async fn run_prepared_headless(
 }
 
 pub(super) fn validate_terminal_state(state: &RunState) -> Result<()> {
-    if let Some(error) = state.error() {
+    if let Some(error) = state.terminal_error() {
         return Err(eyre!(error.to_string()));
     }
     if !state.is_complete() {
@@ -207,14 +207,6 @@ async fn continue_after_subagent_work(
                 )?;
             }
             Ok(Some(started))
-        }
-        SessionHostFollowUp::Deferred(completions) => {
-            if !completions.is_empty() {
-                host.session()
-                    .append_prompt_command(SessionHost::queued_subagent_follow_up(completions))
-                    .await?;
-            }
-            Ok(None)
         }
         SessionHostFollowUp::Finished => Ok(None),
     }

@@ -441,6 +441,27 @@ impl App {
             })
     }
 
+    fn bind_subagent_journal(
+        subagents: &crate::subagents::runs::SubagentRuns,
+        session_config: &SessionConfig,
+    ) -> color_eyre::Result<()> {
+        let store = cersei_memory::DelegationStore::new(
+            session_config.dir.join("delegations"),
+            &session_config.id,
+        )?;
+        let records = store.load()?;
+        subagents.set_journal(store);
+        subagents.restore(records);
+        Ok(())
+    }
+
+    fn rebind_subagent_journal(&mut self) {
+        if let Err(error) = Self::bind_subagent_journal(&self.subagents, &self.session_config) {
+            self.state
+                .set_status(format!("Delegation journal warning: {error}"));
+        }
+    }
+
     fn from_session_config_with_store(
         events: EventHandler,
         mut session_config: SessionConfig,
@@ -451,9 +472,9 @@ impl App {
         let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
 
         #[cfg(test)]
-        let (mcp, mcp_warnings) = (McpRuntime::empty(), Vec::new());
+        let (mcp, mut mcp_warnings) = (McpRuntime::empty(), Vec::new());
         #[cfg(not(test))]
-        let (mcp, mcp_warnings) = McpRuntime::load(
+        let (mcp, mut mcp_warnings) = McpRuntime::load(
             config_store.agent_dir(),
             &session_config.cwd,
             session_config.project_trusted,
@@ -472,6 +493,10 @@ impl App {
                 ));
             },
         );
+
+        if let Err(error) = Self::bind_subagent_journal(&subagents, &session_config) {
+            mcp_warnings.push(format!("delegation journal: {error}"));
+        }
         let app = Self {
             state: AppState::for_session(&session_config.id),
             session: MimirSession::new(),

@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::{
     Agent, ExecutionController, FinishedTool,
     events::SessionEvent,
-    turn_mode::{ModeSelectionOrigin, SelectedMode, tool_policy::ModelRequestKind},
+    turn_mode::{ModeSelectionOrigin, SelectedMode},
 };
 
 use super::{
@@ -23,7 +23,6 @@ use super::{
 pub(super) struct ToolExecutionRunContext<'a> {
     pub(super) turn: u32,
     pub(super) mode_selection: SelectedMode,
-    pub(super) request_kind: ModelRequestKind,
     pub(super) execution: &'a ExecutionController,
 }
 
@@ -54,7 +53,7 @@ pub(super) async fn execute_tool_calls(
     let msg_count = agent.conversation.messages.lock().len();
     let invocation_deadline = run_context
         .execution
-        .tool_grant(run_context.request_kind == ModelRequestKind::Finalization)
+        .grant()
         .map(|grant| cersei_tools::InvocationDeadline::new(grant.deadline));
     let results = run_tools_parallel(
         agent,
@@ -65,8 +64,6 @@ pub(super) async fn execute_tool_calls(
             message_count: msg_count,
             origin: ToolInvocationOrigin::Model,
             mode_selection: run_context.mode_selection,
-
-            request_kind: run_context.request_kind,
 
             invocation_deadline,
         },
@@ -126,7 +123,6 @@ pub(super) async fn execute_tool_once(
                 crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
                 ModeSelectionOrigin::Default,
             ),
-            request_kind: ModelRequestKind::Ordinary,
 
             invocation_deadline: None,
         },

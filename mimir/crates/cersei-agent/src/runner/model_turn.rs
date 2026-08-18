@@ -1,5 +1,5 @@
 use cersei_provider::{CompletionResponse, CompletionStream, StreamAccumulator};
-use cersei_types::{CerseiError, RequestTokenAnchor, Result, StopReason};
+use cersei_types::{CerseiError, RequestTokenAnchor, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -8,7 +8,7 @@ use crate::{
     context_analyzer::ContextAnalysis,
     contract::RequestGuidance,
     events::{AgentControl, SessionEvent},
-    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
+    turn_mode::SelectedMode,
 };
 
 use super::{
@@ -18,14 +18,13 @@ use super::{
     },
     context_frame,
     guidance::{GuidanceQueue, guidance_trace_names},
-    history, request,
+    request,
     retry::{self, RetryRequest},
     tool_hooks,
     tool_state::ToolExecutionState,
 };
 
 const CONTEXT_SAFETY_TOKENS: u64 = 4_096;
-pub(super) const FINALIZATION_MAX_TOKENS: u32 = 1_024;
 
 pub(super) fn request_input_tokens(
     request_bundle: &request::CompletionRequestBundle,
@@ -187,7 +186,6 @@ async fn checkpoint_and_rebuild_after_overflow(
     tool_state: &mut ToolExecutionState,
     selection: &SelectedMode,
     execution: &ExecutionController,
-    request_kind: &mut ModelRequestKind,
     request_guidance: &mut Vec<RequestGuidance>,
     guidance_names: &mut Vec<String>,
     before_request_tokens: u64,
@@ -195,8 +193,6 @@ async fn checkpoint_and_rebuild_after_overflow(
     model: &str,
     error: &CerseiError,
 ) -> Result<Option<request::CompletionRequestBundle>> {
-    retry::promote_to_finalization(execution, request_kind, request_guidance, guidance_names);
-
     let Some(outcome) = process_active_checkpoint(
         agent,
         event_tx,
@@ -229,13 +225,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
 
     let (mut request_bundle, analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            request_guidance,
-            *selection,
-            execution,
-            *request_kind,
-        )?;
+        context_frame::build_analyzed_request(agent, request_guidance, *selection, execution)?;
     let context_window = agent.provider.context_window(&request_bundle.model);
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
@@ -262,7 +252,6 @@ async fn checkpoint_and_rebuild_after_overflow(
         .await?;
         return Err(error);
     }
-    clamp_finalization_output(&mut request_bundle, *request_kind);
     activate_request_frame(
         agent,
         event_tx,
@@ -277,20 +266,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     Ok(Some(request_bundle))
 }
 
-fn clamp_finalization_output(
-    request_bundle: &mut request::CompletionRequestBundle,
-    request_kind: ModelRequestKind,
-) {
-    if request_kind == ModelRequestKind::Finalization {
-        request_bundle.request.max_tokens = request_bundle
-            .request
-            .max_tokens
-            .min(FINALIZATION_MAX_TOKENS);
-    }
-}
-
 struct ModelTurnState {
-    request_kind: ModelRequestKind,
     request_guidance: Vec<RequestGuidance>,
     guidance_names: Vec<String>,
     request_bundle: request::CompletionRequestBundle,
@@ -303,20 +279,14 @@ struct ModelTurnState {
 
 enum ModelTurnPreparation {
     Ready(Box<ModelTurnState>),
-    Complete(Box<CompletionResponse>, ModelRequestKind),
+    Complete(Box<CompletionResponse>),
 }
 
 fn prepare_request_guidance(
     agent: &Agent,
     guidance: &mut GuidanceQueue,
-    request_kind: ModelRequestKind,
 ) -> (Vec<RequestGuidance>, Vec<String>) {
-    let mut request_guidance = request::merge_request_guidance(agent, guidance.drain());
-    if request_kind == ModelRequestKind::Finalization {
-        request_guidance
-            .retain(|guidance| !matches!(guidance, RequestGuidance::AcceptancePacks { .. }));
-        request_guidance.push(RequestGuidance::Finalization);
-    }
+    let request_guidance = request::merge_request_guidance(agent, guidance.drain());
     let guidance_names = guidance_trace_names(&request_guidance);
     (request_guidance, guidance_names)
 }
@@ -326,21 +296,19 @@ fn initial_cancellation(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     model: &str,
-    request_kind: ModelRequestKind,
 ) -> Result<Option<ModelTurnPreparation>> {
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(CerseiError::Cancelled);
     }
-    Ok(graceful_cancel.is_cancelled().then(|| {
-        ModelTurnPreparation::Complete(Box::new(request::cancelled_response(model)), request_kind)
-    }))
+    Ok(graceful_cancel
+        .is_cancelled()
+        .then(|| ModelTurnPreparation::Complete(Box::new(request::cancelled_response(model)))))
 }
 
 fn fit_assembled_request(
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &ContextAnalysis,
     context_window: u64,
-    request_kind: ModelRequestKind,
 ) -> Result<()> {
     let input_tokens = request_input_tokens(request_bundle, analysis);
     if !fit_request_output_budget(request_bundle, input_tokens, context_window) {
@@ -349,7 +317,6 @@ fn fit_assembled_request(
                 .to_string(),
         ));
     }
-    clamp_finalization_output(request_bundle, request_kind);
     Ok(())
 }
 
@@ -364,9 +331,7 @@ fn apply_assembled_checkpoint_outcome(
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
     before_checkpoint_tokens: u64,
-    request_kind: &mut ModelRequestKind,
     request_guidance: &mut Vec<RequestGuidance>,
-    guidance_names: &mut Vec<String>,
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
@@ -379,7 +344,6 @@ fn apply_assembled_checkpoint_outcome(
                 request_guidance,
                 *selection,
                 execution,
-                *request_kind,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
             crate::history_compression::HistoryProcessor::emit_active_measurement(
@@ -392,18 +356,11 @@ fn apply_assembled_checkpoint_outcome(
             );
         }
         crate::HistoryCompressionOutcome::TimeUnavailable => {
-            retry::promote_to_finalization(
-                execution,
-                request_kind,
-                request_guidance,
-                guidance_names,
-            );
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
                 execution,
-                *request_kind,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
         }
@@ -426,25 +383,13 @@ async fn prepare_model_turn(
     tool_state: &mut ToolExecutionState,
     selection: &SelectedMode,
     execution: &ExecutionController,
-    mut request_kind: ModelRequestKind,
 ) -> Result<ModelTurnPreparation> {
-    let (mut request_guidance, mut guidance_names) =
-        prepare_request_guidance(agent, guidance, request_kind);
+    let (mut request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(
-            agent,
-            &request_guidance,
-            *selection,
-            execution,
-            request_kind,
-        )?;
-    if let Some(completion) = initial_cancellation(
-        agent,
-        run_cancel,
-        graceful_cancel,
-        &request_bundle.model,
-        request_kind,
-    )? {
+        context_frame::build_analyzed_request(agent, &request_guidance, *selection, execution)?;
+    if let Some(completion) =
+        initial_cancellation(agent, run_cancel, graceful_cancel, &request_bundle.model)?
+    {
         return Ok(completion);
     }
 
@@ -461,10 +406,9 @@ async fn prepare_model_turn(
         )
         .await?
         else {
-            return Ok(ModelTurnPreparation::Complete(
-                Box::new(request::cancelled_response(&request_bundle.model)),
-                request_kind,
-            ));
+            return Ok(ModelTurnPreparation::Complete(Box::new(
+                request::cancelled_response(&request_bundle.model),
+            )));
         };
         apply_assembled_checkpoint_outcome(
             agent,
@@ -473,16 +417,14 @@ async fn prepare_model_turn(
             execution,
             outcome,
             before_checkpoint_tokens,
-            &mut request_kind,
             &mut request_guidance,
-            &mut guidance_names,
             &mut request_bundle,
             &mut analysis,
             &mut context_outcome,
             &mut context_window,
         )?;
     }
-    fit_assembled_request(&mut request_bundle, &analysis, context_window, request_kind)?;
+    fit_assembled_request(&mut request_bundle, &analysis, context_window)?;
     activate_request_frame(
         agent,
         event_tx,
@@ -495,7 +437,6 @@ async fn prepare_model_turn(
     )
     .await;
     Ok(ModelTurnPreparation::Ready(Box::new(ModelTurnState {
-        request_kind,
         request_guidance,
         guidance_names,
         request_bundle,
@@ -513,7 +454,6 @@ enum ModelAttemptOutcome {
         error: CerseiError,
         semantic_output: bool,
     },
-    RebuildForCutoff,
 }
 
 enum OpenAttemptOutcome {
@@ -540,9 +480,8 @@ pub(super) async fn stream_model_turn(
     tool_state: &mut ToolExecutionState,
     selection: &SelectedMode,
     execution: &ExecutionController,
-    request_kind: ModelRequestKind,
     graceful_cancel: &CancellationToken,
-) -> Result<(CompletionResponse, ModelRequestKind)> {
+) -> Result<CompletionResponse> {
     let mut state = match prepare_model_turn(
         agent,
         event_tx,
@@ -553,24 +492,20 @@ pub(super) async fn stream_model_turn(
         tool_state,
         selection,
         execution,
-        request_kind,
     )
     .await?
     {
         ModelTurnPreparation::Ready(state) => state,
-        ModelTurnPreparation::Complete(response, request_kind) => {
-            return Ok((*response, request_kind));
+        ModelTurnPreparation::Complete(response) => {
+            return Ok(*response);
         }
     };
 
     loop {
         if execution.snapshot().hard_deadline_reached {
-            return Ok((
-                request::deadline_response(request::cancelled_response(
-                    &state.request_bundle.model,
-                )),
-                state.request_kind,
-            ));
+            return Ok(request::deadline_response(request::cancelled_response(
+                &state.request_bundle.model,
+            )));
         }
         if let Some(response) = advance_model_turn(
             agent,
@@ -586,7 +521,7 @@ pub(super) async fn stream_model_turn(
         )
         .await?
         {
-            return Ok((response, state.request_kind));
+            return Ok(response);
         }
     }
 }
@@ -622,19 +557,6 @@ async fn advance_model_turn(
         ModelAttemptOutcome::Complete(mut response) => {
             attach_request_token_anchor(&mut response, &state.request_bundle, &state.analysis);
             Ok(Some(response))
-        }
-        ModelAttemptOutcome::RebuildForCutoff => {
-            retry::promote_to_finalization(
-                execution,
-                &mut state.request_kind,
-                &mut state.request_guidance,
-                &mut state.guidance_names,
-            );
-            rebuild_retry_request(
-                agent, event_tx, tool_state, turn, selection, execution, state,
-            )
-            .await?;
-            Ok(None)
         }
         ModelAttemptOutcome::Failed {
             error,
@@ -719,7 +641,7 @@ async fn open_model_attempt(
         run_cancel,
         graceful_cancel,
         execution,
-        execution.provider_grant(state.request_kind == ModelRequestKind::Finalization),
+        execution.grant(),
     )
     .await;
     match result {
@@ -751,9 +673,6 @@ async fn normalize_open_error(
             return Err(CerseiError::Cancelled);
         }
         request::ModelAttemptError::Boundary { boundary, response } => match boundary {
-            crate::execution::ExecutionBoundary::WorkCutoff => {
-                ModelAttemptOutcome::RebuildForCutoff
-            }
             crate::execution::ExecutionBoundary::HardDeadline => {
                 ModelAttemptOutcome::Complete(response.unwrap_or_else(|| {
                     request::deadline_response(request::cancelled_response(
@@ -792,7 +711,7 @@ async fn collect_model_attempt(
         rx,
         accumulator,
         request::StreamRequestContext {
-            grant: execution.provider_grant(state.request_kind == ModelRequestKind::Finalization),
+            grant: execution.grant(),
             event_tx,
             control_rx,
             turn,
@@ -840,13 +759,6 @@ async fn normalize_collection_error(
             response: None,
         } => Err(CerseiError::Cancelled),
         request::ModelAttemptError::Boundary { boundary, response } => match boundary {
-            crate::execution::ExecutionBoundary::WorkCutoff => Ok(ModelAttemptOutcome::Complete(
-                response.unwrap_or_else(|| {
-                    request::cutoff_response(request::cancelled_response(
-                        &state.request_bundle.model,
-                    ))
-                }),
-            )),
             crate::execution::ExecutionBoundary::HardDeadline => Ok(ModelAttemptOutcome::Complete(
                 response.unwrap_or_else(|| {
                     request::deadline_response(request::cancelled_response(
@@ -906,13 +818,10 @@ async fn recover_failed_attempt(
         state.retry_count,
         state.silent_attempt_retried,
     );
-    if let Some(reason) = retry_plan
-        .and_then(|plan| retry::retry_refusal_reason(execution, state.request_kind, &error, plan))
+    if let Some(reason) =
+        retry_plan.and_then(|plan| retry::retry_refusal_reason(execution, &error, plan))
     {
-        return handle_retry_refusal(
-            agent, event_tx, turn, tool_state, selection, execution, state, error, reason,
-        )
-        .await;
+        return handle_retry_refusal(agent, event_tx, state, error, reason).await;
     }
 
     perform_provider_retry(
@@ -959,7 +868,6 @@ async fn recover_context_overflow(
         tool_state,
         selection,
         execution,
-        &mut state.request_kind,
         &mut state.request_guidance,
         &mut state.guidance_names,
         before_request_tokens,
@@ -976,45 +884,17 @@ async fn recover_context_overflow(
     Ok(AttemptRecovery::Retry)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "retry refusal transitions one active request into finalization"
-)]
 async fn handle_retry_refusal(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    tool_state: &mut ToolExecutionState,
-    selection: &SelectedMode,
-    execution: &ExecutionController,
-    state: &mut ModelTurnState,
+    state: &ModelTurnState,
     error: CerseiError,
     reason: String,
 ) -> Result<AttemptRecovery> {
     emit_status(agent, event_tx, &reason).await;
-    let failed_response = request::provider_error_response(&state.request_bundle.model, &error);
-    if state.request_kind == ModelRequestKind::Finalization {
-        record_completed_model_turn(
-            agent,
-            event_tx,
-            turn,
-            &failed_response,
-            selection.session_mode(),
-        )
-        .await?;
-        return Err(error);
-    }
-    retry::enter_finalization(
-        &mut state.request_kind,
-        &mut state.request_guidance,
-        &mut state.guidance_names,
-        Some(reason),
-    );
-    rebuild_retry_request(
-        agent, event_tx, tool_state, turn, selection, execution, state,
-    )
-    .await?;
-    Ok(AttemptRecovery::Retry)
+    Ok(AttemptRecovery::Complete(Box::new(
+        request::provider_error_response(&state.request_bundle.model, &error),
+    )))
 }
 
 #[expect(
@@ -1079,19 +959,12 @@ async fn rebuild_retry_request(
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    retry::promote_to_finalization(
-        execution,
-        &mut state.request_kind,
-        &mut state.request_guidance,
-        &mut state.guidance_names,
-    );
     let (mut rebuilt, rebuilt_analysis, mut rebuilt_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &state.request_guidance,
             *selection,
             execution,
-            state.request_kind,
         )?;
     let context_window = agent.provider.context_window(&rebuilt.model);
     let input_tokens = request_input_tokens(&rebuilt, &rebuilt_analysis);
@@ -1100,7 +973,6 @@ async fn rebuild_retry_request(
             "Retry request exceeds the model context window".to_string(),
         ));
     }
-    clamp_finalization_output(&mut rebuilt, state.request_kind);
     activate_request_frame(
         agent,
         event_tx,
@@ -1146,28 +1018,4 @@ fn acceptance_pack_ids(guidance_names: &[String]) -> Vec<String> {
         .filter_map(|name| name.strip_prefix("acceptance_pack:"))
         .map(ToString::to_string)
         .collect()
-}
-
-pub(super) fn should_mark_response_deadline(
-    response: &CompletionResponse,
-    snapshot: &crate::ExecutionSnapshot,
-) -> bool {
-    snapshot.hard_deadline_reached && response.stop_reason != StopReason::Cancelled
-}
-pub(super) async fn record_cutoff_tool_results(
-    agent: &Agent,
-    response: &CompletionResponse,
-) -> Result<()> {
-    let results = super::tool_events::tool_use_blocks(&response.message)
-        .into_iter()
-        .map(|(id, name, _)| {
-            cersei_types::Message::tool_result(
-                id,
-                name,
-                "Tool execution skipped because the run entered its finalization reserve.",
-                true,
-            )
-        })
-        .collect();
-    history::append_messages_and_pending_file_contexts(agent, results).await
 }

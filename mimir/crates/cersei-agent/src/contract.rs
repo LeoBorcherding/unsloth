@@ -42,7 +42,6 @@ impl ContractBlock {
 pub enum RequestGuidance {
     RepeatedToolErrors,
     MaxTokenContinuation,
-    Finalization,
     StatusReminder,
     ToolOutcome(String),
 
@@ -61,8 +60,6 @@ impl RequestGuidance {
     pub fn trace_name(&self) -> &'static str {
         match self {
             Self::RepeatedToolErrors => "repeated_tool_errors",
-
-            Self::Finalization => "finalization",
             Self::MaxTokenContinuation => "max_token_continuation",
             Self::StatusReminder => "status_reminder",
             Self::ToolOutcome(_) => "tool_outcome",
@@ -84,8 +81,6 @@ impl RequestGuidance {
                     .to_string()
             }
             Self::MaxTokenContinuation => "Continue from exactly where you stopped.".to_string(),
-
-            Self::Finalization => "Finalize now in one concise response. Preserve the best result, state what was verified and what time pressure prevented, and do not start or continue ordinary work. In Plan mode, use only `submit` or `intermediate_answer` when a terminal tool is required.".to_string(),
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
@@ -360,19 +355,6 @@ fn build_request_local_prompt_blocks(
             &mut dynamic_blocks,
             "goal_orchestration",
             crate::goal::prompt::COORDINATOR_PROMPT,
-        );
-    }
-
-    if opts.goal
-        && opts
-            .request_guidance
-            .iter()
-            .any(|guidance| matches!(guidance, RequestGuidance::Finalization))
-    {
-        push_xml_block(
-            &mut dynamic_blocks,
-            "goal_finalization",
-            crate::goal::prompt::FINALIZATION_PROMPT,
         );
     }
 
@@ -1300,7 +1282,7 @@ mod tests {
             dynamic_context: vec![ContractBlock::new("runtime", "latest runtime fact")],
             request_guidance: vec![RequestGuidance::Custom("local guidance".to_string())],
             execution_state: Some(
-                "- Time: 2m elapsed; 8m remaining; phase explore\n- Progress: 2 model call(s); 7 tool call(s)"
+                "- Time: 2m elapsed; 8m remaining\n- Progress: 2 model call(s); 7 tool call(s)"
                     .to_string(),
             ),
             ..Default::default()
@@ -1325,7 +1307,7 @@ mod tests {
             .as_deref()
             .expect("execution state should render as request-local context");
         assert!(request_context.contains("<execution_state>"));
-        assert!(request_context.contains("2m elapsed; 8m remaining; phase explore"));
+        assert!(request_context.contains("2m elapsed; 8m remaining"));
         assert!(request_context.contains("2 model call(s); 7 tool call(s)"));
         assert!(request_context.contains("<response_format>"));
         assert!(!request_context.contains("runtime_awareness"));

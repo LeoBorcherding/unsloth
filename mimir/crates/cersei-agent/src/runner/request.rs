@@ -16,10 +16,7 @@ use crate::{
     contract::{AgentContractOptions, ContractBlock, RequestGuidance, render_agent_contract},
     events::{AgentControl, SessionEvent},
     plan_worker::{PlanPromptContext, PlanWorker},
-    turn_mode::{
-        SelectedMode,
-        tool_policy::{self as turn_tool_policy, ModelRequestKind},
-    },
+    turn_mode::{SelectedMode, tool_policy as turn_tool_policy},
 };
 
 #[cfg(test)]
@@ -91,14 +88,7 @@ pub(super) fn build_completion_request(
 ) -> CompletionRequestBundle {
     let request_guidance = merge_request_guidance(agent, guidance.drain());
     let execution = ExecutionController::new(None);
-    build_completion_request_with_guidance(
-        agent,
-        messages,
-        request_guidance,
-        selection,
-        &execution,
-        ModelRequestKind::Ordinary,
-    )
+    build_completion_request_with_guidance(agent, messages, request_guidance, selection, &execution)
 }
 
 pub(super) fn build_completion_request_with_guidance(
@@ -107,7 +97,6 @@ pub(super) fn build_completion_request_with_guidance(
     request_guidance: Vec<RequestGuidance>,
     selection: SelectedMode,
     execution: &ExecutionController,
-    request_kind: ModelRequestKind,
 ) -> CompletionRequestBundle {
     let model = agent
         .model
@@ -125,15 +114,7 @@ pub(super) fn build_completion_request_with_guidance(
     let visible_tools = agent
         .tools
         .iter()
-        .filter(|tool| {
-            model_visible_tool(
-                selection,
-                tool.as_ref(),
-                has_existing_plan,
-                request_kind,
-                active_goal,
-            )
-        })
+        .filter(|tool| model_visible_tool(selection, tool.as_ref(), has_existing_plan, active_goal))
         .collect::<Vec<_>>();
     let tool_contracts = visible_tools
         .iter()
@@ -181,17 +162,7 @@ pub(super) fn build_completion_request_with_guidance(
                 cache_affinity,
                 prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
                 local_cache_prompt: cache_policy.local_cache_prompt,
-                tool_choice: if active_goal && request_kind == ModelRequestKind::Finalization {
-                    cersei_provider::ToolChoice::Required
-                } else if selection.session_mode() == crate::SessionMode::Build
-                    && request_kind == ModelRequestKind::Finalization
-                {
-                    cersei_provider::ToolChoice::None
-                } else {
-                    cersei_provider::ToolChoice::Auto
-                },
-
-                forced_tool_finalization: active_goal,
+                tool_choice: cersei_provider::ToolChoice::Auto,
                 openai: agent.model.openai.clone(),
             },
         },
@@ -204,16 +175,9 @@ fn model_visible_tool(
     selection: SelectedMode,
     tool: &dyn cersei_tools::Tool,
     has_existing_plan: bool,
-    request_kind: ModelRequestKind,
     active_goal: bool,
 ) -> bool {
-    turn_tool_policy::model_visible_tool(
-        &selection,
-        tool,
-        has_existing_plan,
-        request_kind,
-        active_goal,
-    )
+    turn_tool_policy::model_visible_tool(&selection, tool, has_existing_plan, active_goal)
 }
 
 pub(super) async fn open_stream(
@@ -320,7 +284,7 @@ async fn wait_for_grant(
     match grant {
         Some(grant) => {
             tokio::time::sleep_until(grant.deadline).await;
-            grant.boundary
+            crate::execution::ExecutionBoundary::HardDeadline
         }
         None => std::future::pending().await,
     }
@@ -335,10 +299,6 @@ fn response_with_stop_reason(
         message.stop_reason = Some(stop_reason);
     }
     response
-}
-
-pub(super) fn cutoff_response(response: CompletionResponse) -> CompletionResponse {
-    response_with_stop_reason(response, StopReason::MaxTokens)
 }
 
 pub(super) fn deadline_response(response: CompletionResponse) -> CompletionResponse {
@@ -546,10 +506,7 @@ pub(super) async fn collect_stream_response(
                     })?;
                 return Err(ModelAttemptError::Boundary {
                     boundary,
-                    response: Some(match boundary {
-                        crate::execution::ExecutionBoundary::WorkCutoff => cutoff_response(response),
-                        crate::execution::ExecutionBoundary::HardDeadline => deadline_response(response),
-                    }),
+                    response: Some(deadline_response(response)),
                 });
             }
             event = rx.recv() => {
@@ -601,10 +558,7 @@ pub(super) async fn collect_stream_response(
                             })?;
                         return Err(ModelAttemptError::Boundary {
                             boundary,
-                            response: Some(match boundary {
-                                crate::execution::ExecutionBoundary::WorkCutoff => cutoff_response(response),
-                                crate::execution::ExecutionBoundary::HardDeadline => deadline_response(response),
-                            }),
+                            response: Some(deadline_response(response)),
                         });
                     }
                     Err(ModelAttemptError::Cancelled {
@@ -1241,7 +1195,6 @@ mod tests {
             Vec::new(),
             selection_for(TurnMode::Build(BuildSubmode::Code)),
             &ExecutionController::new(None),
-            ModelRequestKind::Ordinary,
         )
         .request;
 
@@ -1329,7 +1282,6 @@ mod tests {
                 Vec::new(),
                 selection,
                 &execution,
-                ModelRequestKind::Ordinary,
             )
             .request
         };
@@ -1350,7 +1302,9 @@ mod tests {
                 .request_local
                 .as_deref()
                 .is_some_and(|context| {
-                    context.contains("<execution_state>") && context.contains("phase explore")
+                    context.contains("<execution_state>")
+                        && context.contains("0s elapsed; 1m 40s remaining")
+                        && !context.contains("phase ")
                 })
         );
         assert!(
@@ -1359,7 +1313,7 @@ mod tests {
                 .request_local
                 .as_deref()
                 .is_some_and(|context| {
-                    context.contains("phase validate") && context.contains("35s remaining")
+                    context.contains("1m 5s elapsed; 35s remaining") && !context.contains("phase ")
                 })
         );
         assert!(
@@ -1404,7 +1358,6 @@ mod tests {
                 Vec::new(),
                 selection_for(mode),
                 &ExecutionController::new(None),
-                ModelRequestKind::Ordinary,
             )
             .request;
             let request_local = request
@@ -1522,30 +1475,28 @@ mod tests {
     }
 
     #[test]
-    fn finalization_uses_canonical_build_and_plan_tool_visibility() {
+    fn ordinary_requests_keep_canonical_build_and_plan_tool_visibility() {
         let agent = coding_planning_agent();
         let execution = ExecutionController::new(None);
         let build = build_completion_request_with_guidance(
             &agent,
-            vec![Message::user("finish")],
-            vec![RequestGuidance::Finalization],
+            vec![Message::user("continue")],
+            Vec::new(),
             selection_for(TurnMode::Build(BuildSubmode::Code)),
             &execution,
-            ModelRequestKind::Finalization,
         )
         .request;
         let plan = build_completion_request_with_guidance(
             &agent,
-            vec![Message::user("finish plan")],
-            vec![RequestGuidance::Finalization],
+            vec![Message::user("prepare a plan")],
+            Vec::new(),
             selection_for(TurnMode::Plan),
             &execution,
-            ModelRequestKind::Finalization,
         )
         .request;
 
         assert!(!build.tools.is_empty());
-        assert_eq!(build.options.tool_choice, cersei_provider::ToolChoice::None);
+        assert_eq!(build.options.tool_choice, cersei_provider::ToolChoice::Auto);
         let plan_tools = plan
             .tools
             .iter()
@@ -1554,7 +1505,12 @@ mod tests {
         assert_eq!(
             plan_tools,
             vec![
+                cersei_tools::tool_names::WEB_FETCH,
                 cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+                cersei_tools::tool_names::READ_FILE,
+                cersei_tools::tool_names::GREP,
+                cersei_tools::tool_names::GLOB,
+                cersei_tools::tool_names::SHELL,
                 cersei_tools::tool_names::SUBMIT,
             ]
         );
@@ -1567,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn goal_finalization_exposes_only_finish_goal_and_goal_guidance() {
+    fn goal_request_exposes_only_coordinator_tools_without_forced_finalization() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::finish_goal::FinishGoalTool)
@@ -1584,10 +1540,9 @@ mod tests {
         let request = build_completion_request_with_guidance(
             &agent,
             vec![Message::user("finish the goal")],
-            vec![RequestGuidance::Finalization],
+            Vec::new(),
             selection_for(TurnMode::Build(BuildSubmode::Code)),
             &ExecutionController::new(None),
-            ModelRequestKind::Finalization,
         )
         .request;
 
@@ -1595,17 +1550,15 @@ mod tests {
         assert_eq!(request.tools[0].name, cersei_tools::tool_names::FINISH_GOAL);
         assert_eq!(
             request.options.tool_choice,
-            cersei_provider::ToolChoice::Required
+            cersei_provider::ToolChoice::Auto
         );
-
-        assert!(request.options.forced_tool_finalization);
         assert!(
             request
                 .instructions
                 .request_local
                 .as_deref()
-                .is_some_and(|prompt| prompt.contains("<goal_finalization>")
-                    && prompt.contains("Call finish_goal now"))
+                .is_some_and(|prompt| prompt.contains("<goal_orchestration>")
+                    && !prompt.contains("<goal_finalization>"))
         );
     }
 
@@ -1632,7 +1585,6 @@ mod tests {
                 guidance,
                 selection,
                 &execution,
-                ModelRequestKind::Ordinary,
             )
             .request
         };

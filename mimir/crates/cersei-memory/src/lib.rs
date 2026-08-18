@@ -1,8 +1,10 @@
 //! `cersei-memory`: Session persistence for Mimir.
 
 mod append;
+
 #[doc(hidden)]
 pub mod contained_fs;
+mod delegation;
 pub mod instructions;
 mod jsonl;
 mod paths;
@@ -13,6 +15,9 @@ pub use append::{
     SessionAppendError, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
     SessionAppendResult, SessionRevisionAppendOutcome,
 };
+
+#[doc(inline)]
+pub use delegation::DelegationStore;
 #[doc(inline)]
 pub use jsonl::{
     JsonlSessionStore, SessionCheckpointError, SessionCheckpointOutcome, SessionCheckpointResult,

@@ -103,9 +103,6 @@ mod tests {
             message_count: 1,
             origin,
             mode_selection,
-
-            request_kind: crate::turn_mode::tool_policy::ModelRequestKind::Ordinary,
-
             invocation_deadline: None,
         }
     }
@@ -331,7 +328,7 @@ mod tests {
 
         assert_eq!(tokio::time::Instant::now(), deadline.instant());
         assert!(results.iter().all(|result| {
-            result.result.is_error && result.result.content.contains("work cutoff")
+            result.result.is_error && result.result.content.contains("run deadline")
         }));
     }
 
@@ -360,13 +357,13 @@ mod tests {
         let results = run_tools_parallel(&agent, &state.tool_ctx, &calls, metadata).await;
         tokio::task::yield_now().await;
 
-        assert!(results[0].result.content.contains("work cutoff"));
+        assert!(results[0].result.content.contains("run deadline"));
         assert!(observed.load(Ordering::SeqCst));
     }
 
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
-    async fn runner_preserves_shell_cutoff_metadata() {
+    async fn runner_preserves_shell_deadline_metadata() {
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(cersei_tools::shell::ShellTool)

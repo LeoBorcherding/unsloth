@@ -1133,7 +1133,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
         "call-agent",
         "agent",
         json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Inspect the project and return one sentence."},
             "description": "Inspect project",
             "run_in_background": false

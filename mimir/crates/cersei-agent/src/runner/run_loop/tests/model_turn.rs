@@ -1,30 +1,5 @@
-#[tokio::test(start_paused = true)]
-async fn finalization_transitions_remove_status_reminder_guidance() {
-    let mut request_kind = ModelRequestKind::Ordinary;
-    let mut guidance = vec![RequestGuidance::StatusReminder];
-    let mut names = guidance_trace_names(&guidance);
-
-    enter_finalization(&mut request_kind, &mut guidance, &mut names, None);
-    assert_eq!(guidance, vec![RequestGuidance::Finalization]);
-    assert_eq!(names, vec!["finalization"]);
-
-    let window = crate::ExecutionWindow::new(
-        Duration::from_secs(100),
-        crate::ExecutionBudgetSource::ConfiguredRoot,
-    );
-    let execution = ExecutionController::new(Some(&window));
-    tokio::time::advance(Duration::from_secs(95)).await;
-    assert!(execution.snapshot().work_cutoff_reached);
-    request_kind = ModelRequestKind::Ordinary;
-    guidance = vec![RequestGuidance::StatusReminder];
-    names = guidance_trace_names(&guidance);
-
-    promote_to_finalization(&execution, &mut request_kind, &mut guidance, &mut names);
-    assert_eq!(guidance, vec![RequestGuidance::Finalization]);
-    assert_eq!(names, vec!["finalization"]);
-}
 #[test]
-fn max_tokens_in_finalization_continues_only_for_goals() {
+fn max_tokens_uses_the_shared_retry_policy_for_goals() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([]))
         .build()
@@ -43,14 +18,18 @@ fn max_tokens_in_finalization_continues_only_for_goals() {
         active_code_selection(),
     );
 
-    assert_eq!(
-        handle_max_tokens_stop(&mut ordinary, ModelRequestKind::Finalization, false),
-        TurnAction::Break
-    );
-    assert_eq!(
-        handle_max_tokens_stop(&mut goal, ModelRequestKind::Finalization, true),
-        TurnAction::ContinueImmediately
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            handle_max_tokens_stop(&mut ordinary),
+            TurnAction::ContinueImmediately
+        );
+        assert_eq!(
+            handle_max_tokens_stop(&mut goal),
+            TurnAction::ContinueImmediately
+        );
+    }
+    assert_eq!(handle_max_tokens_stop(&mut ordinary), TurnAction::Break);
+    assert_eq!(handle_max_tokens_stop(&mut goal), TurnAction::Break);
 }
 
 
@@ -370,81 +349,6 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
     ));
 }
 
-#[tokio::test(start_paused = true)]
-async fn provider_cutoff_preempts_late_overflow_and_rebuilds_finalization() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
-    let provider = ContextOverflowCheckpointProvider::crossing_cutoff();
-    let messages = active_checkpoint_history();
-    persist_active_checkpoint_history(&memory, "overflow-checkpoint", &messages).await;
-    let agent = Agent::builder()
-        .provider(provider.clone())
-        .memory(memory.clone())
-        .session_id("overflow-checkpoint")
-        .model("model")
-        .with_messages(messages)
-        .build()
-        .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
-    let (_control_tx, mut control_rx) = mpsc::channel(1);
-    let run_cancel = CancellationToken::new();
-    let graceful_cancel = CancellationToken::new();
-    let mut guidance = GuidanceQueue::new();
-    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
-
-    let window = crate::ExecutionWindow::new(
-        Duration::from_secs(100),
-        crate::ExecutionBudgetSource::ConfiguredRoot,
-    );
-    let execution = ExecutionController::new(Some(&window));
-    let (response, request_kind) = stream_model_turn(
-        &agent,
-        &event_tx,
-        &mut control_rx,
-        &run_cancel,
-        1,
-        &mut guidance,
-        &mut tool_state,
-        &active_code_selection(),
-        &execution,
-        ModelRequestKind::Ordinary,
-        &graceful_cancel,
-    )
-    .await
-    .expect("checkpoint rebuild should recover provider overflow");
-
-    assert_eq!(response.stop_reason, StopReason::EndTurn);
-    assert_eq!(request_kind, ModelRequestKind::Finalization);
-    let requests = provider.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].tools, requests[1].tools);
-    assert_eq!(
-        requests[1].options.tool_choice,
-        cersei_provider::ToolChoice::None
-    );
-    assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
-    assert!(
-        requests[1]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|system| { system.contains("Finalize now in one concise response") })
-    );
-    assert_eq!(
-        requests[1].messages.len(),
-        requests[0].messages.len(),
-        "the work cutoff must preempt a provider failure that would arrive in reserve"
-    );
-    assert_eq!(
-        memory
-            .load_transcript("overflow-checkpoint")
-            .await
-            .expect("transcript should load")
-            .entries
-            .iter()
-            .filter(|entry| entry.compaction().is_some())
-            .count(),
-        0
-    );
-}
 
 #[tokio::test]
 async fn stream_context_overflow_after_output_is_not_replayed() {
@@ -488,7 +392,6 @@ async fn request_output_budget_is_clamped_to_remaining_context() {
         &mut tool_state,
         &selection,
         &ExecutionController::new(None),
-        ModelRequestKind::Ordinary,
         &graceful_cancel,
     )
     .await
@@ -700,66 +603,6 @@ async fn hard_deadline_preserves_complete_prose_and_reports_deadline() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn reserve_issues_one_tool_restricted_clamped_finalization_turn() {
-    let provider = AdvanceThenFinalizeProvider::default();
-    let captured = provider.clone();
-    let agent = Agent::builder()
-        .provider(provider)
-        .tool(FastTool)
-        .max_tokens(8_192)
-        .build()
-        .expect("agent should build");
-    let window = crate::ExecutionWindow::new(
-        Duration::from_secs(100),
-        crate::ExecutionBudgetSource::ConfiguredRoot,
-    );
-
-    let output = run_agent(
-        &agent,
-        RunInput::new("complete the task").with_execution_window(window),
-    )
-    .await
-    .expect("finalization should complete");
-
-    assert!(
-        output.tool_calls.is_empty(),
-        "the ordinary tool request must not execute after reserve begins"
-    );
-
-    let requests = captured.requests();
-    assert_eq!(requests.len(), 2, "only one finalization turn is allowed");
-    assert!(!requests[0].tools.is_empty());
-    assert_eq!(requests[0].tools, requests[1].tools);
-    assert_eq!(
-        requests[1].options.tool_choice,
-        cersei_provider::ToolChoice::None
-    );
-    assert!(
-        !requests[1].messages.iter().any(|message| message
-            .as_tool_result()
-            .is_some_and(|result| { result.tool_name == "FastTool" })),
-        "provider setup that crosses the cutoff must not admit its late tool call"
-    );
-    assert_eq!(requests[1].max_tokens, FINALIZATION_MAX_TOKENS);
-    assert!(
-        requests[1]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|system| { system.contains("Finalize now in one concise response") })
-    );
-    assert!(
-        requests[1]
-            .instructions.request_local
-            .as_deref()
-            .is_some_and(|context| {
-                context.contains("phase reserve") && context.contains("9s remaining")
-            })
-    );
-    assert_eq!(output.turns, 1);
-    assert_eq!(output.stop_reason, StopReason::EndTurn);
-    assert_eq!(output.message.display_text(), "finalized result");
-}
 
 #[tokio::test(start_paused = true)]
 async fn silent_model_stream_is_retried_once_then_terminates() {
@@ -850,7 +693,6 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
     }
     let grant = crate::execution::RunnerGrant {
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-        boundary: crate::execution::ExecutionBoundary::HardDeadline,
     };
 
     let result = request::collect_stream_response(
@@ -880,19 +722,18 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
     assert_eq!(response.message.display_text(), "kept prose");
     assert!(super::super::tool_events::tool_use_blocks(&response.message).is_empty());
 }
-#[tokio::test(start_paused = true)]
-async fn tool_use_boundaries_execute_only_admitted_calls_and_stop_finalization() {
+#[tokio::test]
+async fn admitted_tool_use_executes_and_continues() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .tool(FastTool)
         .build()
         .expect("agent should build");
-    let response = || CompletionResponse {
+    let response = CompletionResponse {
         message: Message::assistant_blocks(vec![cersei_types::ContentBlock::ToolCall {
             id: "boundary-tool".to_string(),
             name: "FastTool".to_string(),
             arguments: serde_json::json!({}),
-
             provider_data: serde_json::Value::Null,
             provider_metadata: cersei_types::ProviderMetadata::default(),
         }]),
@@ -900,100 +741,40 @@ async fn tool_use_boundaries_execute_only_admitted_calls_and_stop_finalization()
         stop_reason: StopReason::ToolUse,
     };
     let (event_tx, _event_rx) = mpsc::channel(64);
-
-    let ordinary_execution = ExecutionController::new(None);
-    let mut ordinary = StreamingRunState::new(
+    let execution = ExecutionController::new(None);
+    let mut state = StreamingRunState::new(
         &agent,
         &RunInput::new("ordinary tool use"),
         CancellationToken::new(),
         active_code_selection(),
     );
+
     assert_eq!(
-        handle_tool_use_stop(
-            &agent,
-            &event_tx,
-            &mut ordinary,
-            1,
-            &response(),
-            ModelRequestKind::Ordinary,
-            &ordinary_execution,
-        )
-        .await
-        .expect("ordinary tool use should execute"),
+        handle_tool_use_stop(&agent, &event_tx, &mut state, 1, &response, &execution)
+            .await
+            .expect("admitted tool use should execute"),
         TurnAction::ContinueImmediately
     );
-    assert_eq!(ordinary.tool_calls.len(), 1);
-
-    let mut finalization = StreamingRunState::new(
-        &agent,
-        &RunInput::new("finalization tool use"),
-        CancellationToken::new(),
-        active_code_selection(),
-    );
-    assert_eq!(
-        handle_tool_use_stop(
-            &agent,
-            &event_tx,
-            &mut finalization,
-            2,
-            &response(),
-            ModelRequestKind::Finalization,
-            &ordinary_execution,
-        )
-        .await
-        .expect("finalization tool use should execute before stopping"),
-        TurnAction::Break
-    );
-    assert_eq!(finalization.tool_calls.len(), 1);
-
-    let window = crate::ExecutionWindow::new(
-        Duration::from_secs(100),
-        crate::ExecutionBudgetSource::ConfiguredRoot,
-    );
-    let cutoff_execution = ExecutionController::new(Some(&window));
-    tokio::time::advance(Duration::from_secs(95)).await;
-    assert!(cutoff_execution.snapshot().work_cutoff_reached);
-    let mut cutoff = StreamingRunState::new(
-        &agent,
-        &RunInput::new("late tool use"),
-        CancellationToken::new(),
-        active_code_selection(),
-    );
-    assert_eq!(
-        handle_tool_use_stop(
-            &agent,
-            &event_tx,
-            &mut cutoff,
-            3,
-            &response(),
-            ModelRequestKind::Ordinary,
-            &cutoff_execution,
-        )
-        .await
-        .expect("cutoff tool use should be recorded without execution"),
-        TurnAction::ContinueImmediately
-    );
-    assert!(cutoff.tool_calls.is_empty());
+    assert_eq!(state.tool_calls.len(), 1);
 }
 
 
 
 #[tokio::test(start_paused = true)]
-async fn retry_refusal_reports_finalization_boundary() {
+async fn retry_refusal_reports_hard_deadline_boundary() {
     let window = crate::ExecutionWindow::new(
         Duration::from_secs(100),
         crate::ExecutionBudgetSource::ConfiguredRoot,
     );
     let execution = ExecutionController::new(Some(&window));
-    tokio::time::advance(Duration::from_secs(84)).await;
+    tokio::time::advance(Duration::from_secs(95)).await;
 
     let error = CerseiError::Provider("HTTP 503: overloaded".to_string());
     let plan = retry_plan(&error, false, 0, false).expect("provider error should be retryable");
-    let reason = retry_refusal_reason(&execution, ModelRequestKind::Ordinary, &error, plan)
-        .expect("retry should be refused");
+    let reason = retry_refusal_reason(&execution, &error, plan).expect("retry should be refused");
 
     assert!(reason.contains("Skipped provider retry 1"));
-    assert!(reason.contains("finalization reserve"));
+    assert!(reason.contains("hard deadline"));
 
     let silent_error = CerseiError::ProviderStream {
         failure: ProviderFailure::retryable("stream stalled", None),
@@ -1002,12 +783,7 @@ async fn retry_refusal_reports_finalization_boundary() {
         .expect("silent retry budget must be independent");
     assert!(matches!(silent_plan.request, RetryRequest::Unchanged));
     assert!(
-        retry_refusal_reason(
-            &execution,
-            ModelRequestKind::Ordinary,
-            &silent_error,
-            silent_plan,
-        )
+        retry_refusal_reason(&execution, &silent_error, silent_plan)
         .is_some(),
         "silent retries must still honor the execution boundary"
     );

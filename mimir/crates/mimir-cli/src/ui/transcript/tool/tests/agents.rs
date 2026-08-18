@@ -6,7 +6,7 @@ fn running_agent_renders_semantic_inline_progress() {
         "agent-call",
         "agent",
         &json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Inspect auth"},
             "description": "Find auth files"
         }),
@@ -57,7 +57,7 @@ fn running_agent_renders_compact_activity_when_widget_has_details() {
         "agent-call",
         "agent",
         &json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Inspect auth"},
             "description": "Find auth files"
         }),
@@ -89,7 +89,7 @@ fn background_agent_launch_uses_description_and_hides_control_acknowledgement() 
             )
             .with_preview(ToolPreviewPolicy::Compact),
         json!({
-            "agent": "explore",
+            "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Map the runtime contract surface"},
             "description": "Map runtime contracts",
             "run_in_background": true

@@ -22,14 +22,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::llm::connection::Connection;
 
+use super::assignment::{
+    AssignmentLedger, AttemptHandoff, DelegationOperation, DelegationRelations,
+};
 /// Default number of subagents that may run concurrently.
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
 /// Default autonomous child allocation: 30 minutes for substantial implementation work.
 pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
-
-/// Minimum ordinary-work time retained after a child deadline for parent integration.
-pub(crate) const PARENT_INTEGRATION_RESERVE: Duration = Duration::from_secs(10);
 
 /// Maximum completion preview retained in an automatic parent turn.
 pub(crate) const COMPLETION_PREVIEW_CHARS: usize = 4_000;
@@ -57,13 +57,13 @@ impl SubagentAllocation {
         let requested = Duration::from_secs(trusted_ceiling.get());
         let granted = if let Some(parent_deadline) = parent_deadline {
             let available = parent_deadline.remaining();
-            if available <= PARENT_INTEGRATION_RESERVE {
+            if available.is_zero() {
                 return Err(
                     "Not enough parent execution time remains to launch a useful subagent"
                         .to_string(),
                 );
             }
-            requested.min(available.saturating_sub(PARENT_INTEGRATION_RESERVE))
+            requested.min(available)
         } else {
             requested
         };
@@ -100,6 +100,9 @@ pub(crate) struct SubagentAttemptRequest {
     pub brief: cersei_types::SubagentBrief,
     pub parent_context: cersei_agent::DelegationContextSnapshot,
     pub description: String,
+
+    pub operation: DelegationOperation,
+    pub relations: DelegationRelations,
     pub run_in_background: bool,
     pub parent_invocation_deadline: Option<cersei_tools::InvocationDeadline>,
     pub parent_tool_call_id: Option<String>,
@@ -113,6 +116,10 @@ impl SubagentAttemptRequest {
         Ok(SubagentAttemptInput {
             brief: self.brief,
             parent_context: self.parent_context,
+
+            operation: self.operation,
+            relations: self.relations,
+            handoff: None,
             description: self.description,
             allocation: SubagentAllocation::new(timeout_ceiling, self.parent_invocation_deadline)?,
             run_in_background: self.run_in_background,
@@ -127,6 +134,10 @@ pub(crate) struct SubagentAttemptInput {
     pub brief: cersei_types::SubagentBrief,
     pub parent_context: cersei_agent::DelegationContextSnapshot,
     pub description: String,
+
+    pub operation: DelegationOperation,
+    pub relations: DelegationRelations,
+    pub handoff: Option<AttemptHandoff>,
     pub allocation: SubagentAllocation,
     pub run_in_background: bool,
     pub parent_tool_call_id: Option<String>,
@@ -170,13 +181,15 @@ pub(crate) enum SubagentStatus {
     Failed,
     Deadline,
     Stopped,
+
+    Interrupted,
 }
 
 impl SubagentStatus {
     pub(crate) const fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped
+            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped | Self::Interrupted
         )
     }
 
@@ -188,6 +201,8 @@ impl SubagentStatus {
             Self::Failed => "failed",
             Self::Deadline => "deadline",
             Self::Stopped => "stopped",
+
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -349,6 +364,7 @@ struct SubagentRunsInner {
     types: RwLock<Vec<SubagentType>>,
     catalog_warnings: RwLock<Vec<String>>,
     completion_sink: Arc<CompletionSink>,
+    journal: RwLock<Option<cersei_memory::DelegationStore>>,
 }
 
 struct RunsState {
@@ -360,6 +376,8 @@ struct RunsState {
     queued: VecDeque<String>,
     pending_completions: BTreeSet<String>,
     records: HashMap<String, RunRecord>,
+
+    assignments: AssignmentLedger,
 }
 
 struct RunRecord {
@@ -453,13 +471,128 @@ impl SubagentRuns {
                     queued: VecDeque::new(),
                     pending_completions: BTreeSet::new(),
                     records: HashMap::new(),
+
+                    assignments: AssignmentLedger::default(),
                 }),
                 builder: RwLock::new(None),
                 resolver: RwLock::new(None),
                 types: RwLock::new(Vec::new()),
                 catalog_warnings: RwLock::new(Vec::new()),
+                journal: RwLock::new(None),
+
                 completion_sink: Arc::new(completion_sink),
             }),
+        }
+    }
+
+    pub(crate) fn set_journal(&self, journal: cersei_memory::DelegationStore) {
+        *self
+            .inner
+            .journal
+            .write()
+            .expect("subagent journal lock poisoned") = Some(journal);
+    }
+
+    pub(crate) fn restore(&self, records: Vec<cersei_types::DelegationAttemptRecord>) {
+        let records = records
+            .into_iter()
+            .map(cersei_types::DelegationAttemptRecord::interrupt_after_restart)
+            .collect::<Vec<_>>();
+        let mut latest = HashMap::new();
+        for record in &records {
+            latest.insert(record.worker_id.clone(), record.clone());
+        }
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state.assignments.restore(records);
+        for record in latest.into_values() {
+            let (commands, _command_rx) = mpsc::unbounded_channel();
+            let (changes, _changes_rx) = watch::channel(());
+            let status = match record.status {
+                cersei_types::DelegationAttemptStatus::Completed => SubagentStatus::Completed,
+                cersei_types::DelegationAttemptStatus::Failed => SubagentStatus::Failed,
+                cersei_types::DelegationAttemptStatus::Deadline => SubagentStatus::Deadline,
+                cersei_types::DelegationAttemptStatus::Stopped => SubagentStatus::Stopped,
+                cersei_types::DelegationAttemptStatus::Interrupted
+                | cersei_types::DelegationAttemptStatus::Queued
+                | cersei_types::DelegationAttemptStatus::Running => SubagentStatus::Interrupted,
+            };
+            let ordinal = state.next_ordinal;
+            state.next_ordinal = state.next_ordinal.saturating_add(1);
+            let now = Instant::now();
+            let allocation = SubagentAllocation::new(
+                NonZeroU64::new(1).expect("one-second recovery display allocation"),
+                None,
+            )
+            .expect("recovery display allocation is valid");
+            state.records.insert(
+                record.worker_id.clone(),
+                RunRecord {
+                    snapshot: StoredSnapshot {
+                        ordinal,
+                        id: record.worker_id,
+                        agent: record.agent,
+                        description: record.brief.objective,
+                        continued: record.attempt > 1,
+                        status,
+                        background: false,
+                        parent_tool_call_id: None,
+                        goal_owner: None,
+                        turns: 0,
+                        allocation,
+                        remaining_after: Some(Duration::ZERO),
+                        phase: "recovered".to_string(),
+                        tool_uses: 0,
+                        tokens: record.usage.total_tokens,
+                        usage: record.usage,
+                        context_percent: 0.0,
+                        compactions: 0,
+                        queued_at: now,
+                        started_at: Some(now),
+                        finished_after: Some(Duration::ZERO),
+                        finished_at: Some(now),
+                        activity: status.label().to_string(),
+                    },
+                    result: record.result,
+                    error: record.error,
+                    changed_files: record.changed_files.into_iter().collect(),
+                    report: record.report,
+                    attempt_start_usage: cersei_types::Usage::default(),
+                    carried_usage: cersei_types::Usage::default(),
+                    completion_suppressed: true,
+                    retained: None,
+                    changes,
+                    commands,
+                    cancel: CancellationToken::new(),
+                    start: None,
+                },
+            );
+        }
+    }
+
+    fn persist_attempt(&self, run_id: &str) {
+        let record = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .assignments
+            .durable(run_id);
+        let journal = self
+            .inner
+            .journal
+            .read()
+            .expect("subagent journal lock poisoned")
+            .clone();
+        if let (Some(record), Some(journal)) = (record, journal) {
+            tokio::spawn(async move {
+                if let Err(error) = journal.append(&record).await {
+                    tracing::warn!(target: "mimir_cli", %error, "failed to persist delegation attempt");
+                }
+            });
         }
     }
 
@@ -558,6 +691,8 @@ impl SubagentRuns {
             record.cancel.cancel();
         }
         state.records.clear();
+
+        state.assignments.clear();
         state.queued.clear();
         state.pending_completions.clear();
         state.running = 0;
@@ -587,7 +722,7 @@ impl SubagentRuns {
             .expect("subagent builder lock poisoned") = None;
     }
 
-    pub(crate) fn launch(&self, launch: SubagentLaunch) -> Result<String, String> {
+    pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<String, String> {
         let builder = self
             .inner
             .builder
@@ -610,6 +745,15 @@ impl SubagentRuns {
             let generation = state.generation;
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
+
+            let handoff = state.assignments.begin(
+                &run_id,
+                &launch.agent,
+                &launch.attempt.brief,
+                launch.attempt.operation.clone(),
+                launch.attempt.relations.clone(),
+            )?;
+            launch.attempt.handoff = Some(handoff);
             state.records.insert(
                 run_id.clone(),
                 RunRecord {
@@ -665,6 +809,8 @@ impl SubagentRuns {
         };
         self.notify_completions(completions);
 
+        self.persist_attempt(&run_id);
+
         let runs = self.clone();
         let task_run_id = run_id.clone();
         tokio::spawn(async move {
@@ -692,6 +838,10 @@ impl SubagentRuns {
         run_id: &str,
         attempt: SubagentAttemptRequest,
     ) -> Result<String, String> {
+        let mut attempt = attempt;
+        attempt.operation = DelegationOperation::Continue {
+            worker: run_id.to_string(),
+        };
         let builder = self
             .inner
             .builder
@@ -699,6 +849,12 @@ impl SubagentRuns {
             .expect("subagent builder lock poisoned")
             .clone()
             .ok_or_else(|| "No subagent runtime is connected".to_string())?;
+        let resolver = self
+            .inner
+            .resolver
+            .read()
+            .expect("subagent resolver lock poisoned")
+            .clone();
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
@@ -711,22 +867,46 @@ impl SubagentRuns {
             let session_id = state.session_id.clone();
             let generation = state.generation;
             let pending_completion = state.pending_completions.remove(run_id);
+            let (mut launch, agent) = {
+                let record = state
+                    .records
+                    .get(run_id)
+                    .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
+                if !record.snapshot.status.is_terminal() {
+                    return Err(format!(
+                        "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
+                    ));
+                }
+                if let Some(retained) = record.retained.as_ref() {
+                    (
+                        retained.launch.clone(),
+                        retained.agent.as_ref().map(Arc::clone),
+                    )
+                } else {
+                    let resolver = resolver.as_ref().ok_or_else(|| {
+                        "No subagent catalog is connected for recovered continuation".to_string()
+                    })?;
+                    let request = SubagentRequest {
+                        agent: record.snapshot.agent.clone(),
+                        attempt: attempt.clone(),
+                        plan_mode: false,
+                    };
+                    (resolver(request)?, None)
+                }
+            };
+            launch.attempt = attempt.resolve(launch.timeout_ceiling)?;
+            let handoff = state.assignments.begin(
+                run_id,
+                &launch.agent,
+                &launch.attempt.brief,
+                launch.attempt.operation.clone(),
+                launch.attempt.relations.clone(),
+            )?;
+            launch.attempt.handoff = Some(handoff);
             let record = state
                 .records
                 .get_mut(run_id)
-                .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-            if !record.snapshot.status.is_terminal() {
-                return Err(format!(
-                    "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
-                ));
-            }
-            let retained = record
-                .retained
-                .as_ref()
-                .expect("launched subagent retains its resolved configuration");
-            let mut launch = retained.launch.clone();
-            launch.attempt = attempt.resolve(launch.timeout_ceiling)?;
-            let agent = retained.agent.as_ref().map(Arc::clone);
+                .expect("validated subagent remains present while locked");
             record.attempt_start_usage = agent
                 .as_ref()
                 .map_or_else(cersei_types::Usage::default, |agent| agent.usage());
@@ -738,7 +918,6 @@ impl SubagentRuns {
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
             record.snapshot.parent_tool_call_id = launch.attempt.parent_tool_call_id.clone();
-
             record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
             record.snapshot.allocation = launch.attempt.allocation.clone();
@@ -757,7 +936,6 @@ impl SubagentRuns {
             record.error = None;
             record.changed_files.clear();
             record.report = None;
-
             record.completion_suppressed = false;
             record.changes.send_replace(());
             record.commands = commands;
@@ -772,6 +950,8 @@ impl SubagentRuns {
             (session_id, generation, launch, agent, completions)
         };
         self.notify_completions(completions);
+
+        self.persist_attempt(run_id);
         let runs = self.clone();
         let continued_id = run_id.to_string();
         tokio::spawn(async move {
@@ -847,6 +1027,16 @@ impl SubagentRuns {
             .records
             .get(run_id)
             .map(|record| record.snapshot.snapshot())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assignment(&self, run_id: &str) -> Option<super::assignment::AssignmentRecord> {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .assignments
+            .assignment(run_id)
     }
 
     pub(crate) fn steer(&self, run_id: &str, message: impl Into<String>) -> Result<(), String> {
@@ -1405,8 +1595,11 @@ impl SubagentRuns {
             .mode_selection
             .single_mode()
             .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
-        let context =
-            super::prompt::assemble(&launch.attempt.brief, &launch.attempt.parent_context);
+        let context = super::prompt::assemble(
+            &launch.attempt.brief,
+            &launch.attempt.parent_context,
+            launch.attempt.handoff.as_ref(),
+        );
         let skills = super::roles::merge_skills(&context.skills, &launch.preloaded_skills);
         let input = if continuation {
             RunInput::continue_task(context.visible_prompt)
@@ -1599,17 +1792,15 @@ impl SubagentRuns {
                 record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
             }
 
-            SessionEvent::Run(
-                RunEvent::ExecutionStarted(snapshot) | RunEvent::ExecutionPhaseChanged(snapshot),
-            ) => {
-                record.snapshot.phase = format!("{:?}", snapshot.phase).to_lowercase();
-                record.snapshot.activity = format!("execution {:?}", snapshot.phase).to_lowercase();
+            SessionEvent::Run(RunEvent::ExecutionStarted(_)) => {
+                record.snapshot.remaining_after = None;
+                record.snapshot.activity = "execution started".to_string();
             }
             SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
                 record.snapshot.remaining_after = summary
                     .budget_limit_ms
                     .map(|limit| Duration::from_millis(limit.saturating_sub(summary.consumed_ms)));
-                record.snapshot.phase = format!("{:?}", summary.final_phase).to_lowercase();
+                record.snapshot.phase = "finished".to_string();
                 record.snapshot.activity =
                     format!("finished {:?}", summary.terminal_cause).to_lowercase();
             }
@@ -1748,6 +1939,23 @@ impl SubagentRuns {
         record.changes.send_replace(());
 
         let notify_parent = notify_parent && !record.completion_suppressed;
+
+        let assignment_status = record.snapshot.status;
+        let assignment_report = record.report.clone();
+
+        let assignment_result = record.result.clone();
+        let assignment_changed_files = record.changed_files.iter().cloned().collect();
+        let assignment_usage = record.snapshot.usage.clone();
+        let assignment_error = record.error.clone();
+        state.assignments.finish(
+            run_id,
+            assignment_status,
+            assignment_report,
+            assignment_result,
+            assignment_changed_files,
+            assignment_usage,
+            assignment_error,
+        );
         if occupied_slot {
             state.running = state.running.saturating_sub(1);
         }
@@ -1757,6 +1965,8 @@ impl SubagentRuns {
         state.queued.retain(|queued_id| queued_id != run_id);
         let completions = state.admit_queued();
         drop(state);
+
+        self.persist_attempt(run_id);
         if notify_parent {
             (self.inner.completion_sink)(SubagentCompletion {
                 session_id: session_id.to_string(),
@@ -1804,15 +2014,28 @@ impl RunsState {
                 {
                     completions.push(SubagentCompletion {
                         session_id: self.session_id.clone(),
-                        run_id,
+                        run_id: run_id.clone(),
                     });
                 }
+                self.assignments.finish(
+                    &run_id,
+                    record.snapshot.status,
+                    record.report.clone(),
+                    record.result.clone(),
+                    record.changed_files.iter().cloned().collect(),
+                    record.snapshot.usage.clone(),
+                    record.error.clone(),
+                );
+
                 continue;
             }
             let Some(start) = record.start.take() else {
                 continue;
             };
             record.snapshot.status = SubagentStatus::Running;
+
+            self.assignments
+                .set_status(&run_id, SubagentStatus::Running);
             record.snapshot.started_at = Some(Instant::now());
             record.snapshot.activity = "starting".to_string();
             self.running = self.running.saturating_add(1);
@@ -1836,7 +2059,8 @@ const fn status_rank(status: SubagentStatus) -> u8 {
         SubagentStatus::Completed
         | SubagentStatus::Failed
         | SubagentStatus::Deadline
-        | SubagentStatus::Stopped => 2,
+        | SubagentStatus::Stopped
+        | SubagentStatus::Interrupted => 2,
     }
 }
 
@@ -1860,7 +2084,8 @@ pub(crate) fn completion_context(
         SubagentStatus::Completed
         | SubagentStatus::Failed
         | SubagentStatus::Deadline
-        | SubagentStatus::Stopped => {}
+        | SubagentStatus::Stopped
+        | SubagentStatus::Interrupted => {}
         SubagentStatus::Queued | SubagentStatus::Running => return None,
     }
     let full = outcome
@@ -1950,6 +2175,8 @@ impl From<SubagentStatus> for SubagentRunStatus {
             SubagentStatus::Failed => Self::Failed,
             SubagentStatus::Deadline => Self::Deadline,
             SubagentStatus::Stopped => Self::Stopped,
+
+            SubagentStatus::Interrupted => Self::Stopped,
         }
     }
 }

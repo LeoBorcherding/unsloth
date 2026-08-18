@@ -31,7 +31,6 @@ async fn append_started_run(
         deadline_at: None,
         finished_at: None,
         terminal_cause: None,
-        final_phase: None,
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,

@@ -5,8 +5,7 @@ use crate::{
     SessionPromptCommand, SessionRunLifecycle,
 };
 use cersei_types::{
-    ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, PromptIntent, SelectedMode,
-    TaskIntent,
+    ExecutionBudgetSource, ExecutionTerminalCause, PromptIntent, SelectedMode, TaskIntent,
 };
 use serde_json::json;
 
@@ -52,7 +51,6 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
         deadline_at: None,
         finished_at: None,
         terminal_cause: None,
-        final_phase: None,
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,
@@ -62,7 +60,6 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
     completed_run.status = RunLifecycleStatus::Completed;
     completed_run.finished_at = Some("2026-06-24T12:00:05.000Z".to_string());
     completed_run.terminal_cause = Some(ExecutionTerminalCause::Completed);
-    completed_run.final_phase = Some(ExecutionPhase::Unbounded);
     completed_run.consumed_ms = 5_000;
     completed_run.model_calls = 1;
     completed_run.tool_calls = 1;

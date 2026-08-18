@@ -40,7 +40,6 @@ async fn manual_compression_runs_immediately_while_idle() {
                         finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
 
                         terminal_cause: Some(cersei_types::ExecutionTerminalCause::Completed),
-                        final_phase: Some(cersei_types::ExecutionPhase::Unbounded),
                         consumed_ms: 1_000,
                         model_calls: 1,
                         tool_calls: 0,

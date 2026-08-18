@@ -1,10 +1,8 @@
 use cersei_types::{Message, Result};
 
 use crate::{
-    Agent, ExecutionController,
-    context_analyzer::ContextAnalysis,
-    contract::RequestGuidance,
-    turn_mode::{SelectedMode, tool_policy::ModelRequestKind},
+    Agent, ExecutionController, context_analyzer::ContextAnalysis, contract::RequestGuidance,
+    turn_mode::SelectedMode,
 };
 
 use super::super::{context_events::request_context_analysis, request, tool_output};
@@ -35,7 +33,6 @@ impl<'a> ContextManager<'a> {
         request_guidance: &[RequestGuidance],
         selection: SelectedMode,
         execution: &ExecutionController,
-        request_kind: ModelRequestKind,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let (mut messages, outcome) =
@@ -52,7 +49,6 @@ impl<'a> ContextManager<'a> {
             request_guidance.to_vec(),
             selection,
             execution,
-            request_kind,
         );
         let analysis = request_context_analysis(&request_bundle.request);
 

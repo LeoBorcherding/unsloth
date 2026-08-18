@@ -11,7 +11,6 @@ use crate::{
     turn_mode::{
         ModeCandidates, ModeSelectionOrigin, SelectedMode, default_selection_for_session_mode,
         spec::{candidate_fallback, default_build_selection},
-        tool_policy::ModelRequestKind,
     },
 };
 use cersei_types::{PromptIntent, TaskIntent};
@@ -24,7 +23,7 @@ use super::{
     },
     guidance::GuidanceQueue,
     history,
-    model_turn::{record_cutoff_tool_results, should_mark_response_deadline, stream_model_turn},
+    model_turn::stream_model_turn,
     output::build_output,
     reference_context, request,
     run_lifecycle::{
@@ -278,12 +277,9 @@ async fn run_turn_loop(
     mut state: StreamingRunState,
     execution: &ExecutionController,
 ) -> Result<AgentOutput> {
-    let mut observed_phase = execution.snapshot().phase;
     loop {
-        let snapshot = execution.snapshot();
-        emit_phase_change(agent, event_tx, &mut observed_phase, &snapshot).await;
         apply_pending_steering(agent, event_tx, steering_rx).await?;
-        let Some((turn, request_kind)) = prepare_next_turn(
+        let Some(turn) = prepare_next_turn(
             agent,
             event_tx,
             control_rx,
@@ -297,7 +293,7 @@ async fn run_turn_loop(
             break;
         };
 
-        let (mut response, request_kind) = stream_model_turn(
+        let response = stream_model_turn(
             agent,
             event_tx,
             control_rx,
@@ -307,15 +303,9 @@ async fn run_turn_loop(
             &mut state.tool_state,
             &state.selection,
             execution,
-            request_kind,
             graceful_cancel,
         )
         .await?;
-        let snapshot = execution.snapshot();
-        if should_mark_response_deadline(&response, &snapshot) {
-            response = request::deadline_response(response);
-        }
-        emit_phase_change(agent, event_tx, &mut observed_phase, &snapshot).await;
 
         record_model_turn(
             agent,
@@ -325,20 +315,10 @@ async fn run_turn_loop(
             state.selection.session_mode(),
         )
         .await?;
-        if handle_stop_reason(
-            agent,
-            event_tx,
-            &mut state,
-            turn,
-            &response,
-            request_kind,
-            execution,
-        )
-        .await?
+        if handle_stop_reason(agent, event_tx, &mut state, turn, &response, execution).await?
             == TurnAction::Break
         {
-            if request_kind == ModelRequestKind::Ordinary
-                && !execution.snapshot().work_cutoff_reached
+            if !execution.snapshot().hard_deadline_reached
                 && apply_pending_steering(agent, event_tx, steering_rx).await?
             {
                 continue;
@@ -356,24 +336,6 @@ async fn run_turn_loop(
         state.tool_calls,
         execution.finish(terminal_cause),
     ))
-}
-
-async fn emit_phase_change(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    observed_phase: &mut crate::ExecutionPhase,
-    snapshot: &crate::ExecutionSnapshot,
-) {
-    if snapshot.phase == *observed_phase {
-        return;
-    }
-    *observed_phase = snapshot.phase;
-    emit_agent_event(
-        agent,
-        event_tx,
-        SessionEvent::Run(RunEvent::ExecutionPhaseChanged(snapshot.clone())),
-    )
-    .await;
 }
 
 async fn finish_streaming_run(
@@ -589,7 +551,6 @@ fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
                 &selection,
                 tool.as_ref(),
                 false,
-                ModelRequestKind::Ordinary,
                 agent
                     .runtime
                     .tool_extensions
@@ -718,7 +679,7 @@ async fn classify_mode(
 ) -> Result<crate::turn_mode::router::ModeRoutingResult> {
     request::admit_provider_call(
         execution,
-        execution.provider_grant(false),
+        execution.grant(),
         router.classify(input, messages, context, brainstorm_enabled),
     )
     .await
@@ -951,7 +912,7 @@ async fn prepare_next_turn(
     graceful_cancel: &CancellationToken,
     state: &mut StreamingRunState,
     execution: &ExecutionController,
-) -> Result<Option<(u32, ModelRequestKind)>> {
+) -> Result<Option<u32>> {
     match cancel::poll_cancellation(control_rx, run_cancel, graceful_cancel) {
         Some(cancel::CancellationKind::Graceful) => {
             agent
@@ -991,13 +952,7 @@ async fn prepare_next_turn(
     let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
     tool_hooks::run_turn_start_hooks(agent, turn, current_message_count(agent)).await;
-    let request_kind = if execution.snapshot().work_cutoff_reached {
-        ModelRequestKind::Finalization
-    } else {
-        ModelRequestKind::Ordinary
-    };
-    if request_kind == ModelRequestKind::Ordinary
-        && status_tool_available(agent, state.selection)
+    if status_tool_available(agent, state.selection)
         && state
             .status_reminder
             .should_attach(status_snapshot_kind(agent))
@@ -1005,7 +960,7 @@ async fn prepare_next_turn(
         state.guidance.push_status_reminder();
         state.status_reminder.reminded = true;
     }
-    Ok(Some((turn, request_kind)))
+    Ok(Some(turn))
 }
 
 #[expect(
@@ -1018,7 +973,6 @@ async fn handle_stop_reason(
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
-    request_kind: ModelRequestKind,
     execution: &ExecutionController,
 ) -> Result<TurnAction> {
     state.last_stop_reason = response.stop_reason.clone();
@@ -1035,26 +989,9 @@ async fn handle_stop_reason(
         }
         StopReason::EndTurn => Ok(stop_decision_action(StopPolicy::handle_end_turn())),
         StopReason::ToolUse => {
-            handle_tool_use_stop(
-                agent,
-                event_tx,
-                state,
-                turn,
-                response,
-                request_kind,
-                execution,
-            )
-            .await
+            handle_tool_use_stop(agent, event_tx, state, turn, response, execution).await
         }
-        StopReason::MaxTokens => Ok(handle_max_tokens_stop(
-            state,
-            request_kind,
-            agent
-                .runtime
-                .tool_extensions
-                .get::<cersei_types::GoalTask>()
-                .is_some(),
-        )),
+        StopReason::MaxTokens => Ok(handle_max_tokens_stop(state)),
         StopReason::StopSequence | StopReason::ContentFilter | StopReason::Error => {
             Ok(handle_terminal_stop())
         }
@@ -1072,14 +1009,9 @@ async fn handle_tool_use_stop(
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
-    request_kind: ModelRequestKind,
     execution: &ExecutionController,
 ) -> Result<TurnAction> {
     state.stop_policy.reset_max_tokens();
-    if request_kind == ModelRequestKind::Ordinary && execution.snapshot().work_cutoff_reached {
-        record_cutoff_tool_results(agent, response).await?;
-        return Ok(TurnAction::ContinueImmediately);
-    }
 
     let first_new_tool_call = state.tool_calls.len();
     tool_pipeline::execute_tool_calls(
@@ -1091,7 +1023,6 @@ async fn handle_tool_use_stop(
         tool_pipeline::ToolExecutionRunContext {
             turn,
             mode_selection: state.selection,
-            request_kind,
             execution,
         },
         &mut state.guidance,
@@ -1099,16 +1030,8 @@ async fn handle_tool_use_stop(
     .await?;
     record_tool_batch_status(state, first_new_tool_call);
 
-    let terminal_tool_seen =
-        StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
-            == StopDecision::Break;
-    let goal_finalization = request_kind == ModelRequestKind::Finalization
-        && agent
-            .runtime
-            .tool_extensions
-            .get::<cersei_types::GoalTask>()
-            .is_some();
-    if terminal_tool_seen || (request_kind == ModelRequestKind::Finalization && !goal_finalization)
+    if StopPolicy::handle_after_tool_use(&state.tool_calls, state.tool_state.terminal_tool_seen)
+        == StopDecision::Break
     {
         return Ok(TurnAction::Break);
     }
@@ -1132,18 +1055,7 @@ fn record_tool_batch_status(state: &mut StreamingRunState, first_new_tool_call: 
         .record_tool_batch(successful_status_update, successful_substantive_tool);
 }
 
-fn handle_max_tokens_stop(
-    state: &mut StreamingRunState,
-    request_kind: ModelRequestKind,
-    active_goal: bool,
-) -> TurnAction {
-    if request_kind == ModelRequestKind::Finalization {
-        if active_goal {
-            state.guidance.push_goal_continuation();
-            return TurnAction::ContinueImmediately;
-        }
-        return handle_terminal_stop();
-    }
+fn handle_max_tokens_stop(state: &mut StreamingRunState) -> TurnAction {
     if state.stop_policy.handle_max_tokens(&mut state.guidance) == StopDecision::Break {
         return handle_terminal_stop();
     }

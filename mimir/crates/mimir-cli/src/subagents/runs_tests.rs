@@ -55,7 +55,7 @@ async fn bounded_parent_allocation_preserves_a_meaningful_integration_turn() {
     )
     .expect("allocation should fit");
 
-    assert_eq!(allocation.timeout(), Duration::from_secs(90));
+    assert_eq!(allocation.timeout(), Duration::from_secs(100));
     assert_eq!(
         allocation.window().source(),
         cersei_agent::ExecutionBudgetSource::SubagentAllocation
@@ -76,8 +76,6 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
             cersei_agent::ExecutionSnapshot {
                 elapsed_ms: 1_000,
                 remaining_ms: Some(59_000),
-                phase: cersei_agent::ExecutionPhase::Explore,
-                work_cutoff_reached: false,
                 hard_deadline_reached: false,
                 model_calls: 0,
                 tool_calls: 0,
@@ -100,18 +98,18 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn exhausted_parent_allocation_is_rejected() {
+async fn short_parent_allocation_uses_all_remaining_time() {
     let deadline = cersei_tools::InvocationDeadline::new(
-        tokio::time::Instant::now() + PARENT_INTEGRATION_RESERVE,
+        tokio::time::Instant::now() + Duration::from_secs(10),
     );
 
-    let error = SubagentAllocation::new(
+    let allocation = SubagentAllocation::new(
         NonZeroU64::new(300).expect("positive timeout"),
         Some(deadline),
     )
-    .expect_err("the parent reserve leaves no child grant");
+    .expect("all remaining parent time should be available");
 
-    assert!(error.contains("Not enough parent execution time"));
+    assert_eq!(allocation.timeout(), Duration::from_secs(10));
 }
 
 #[tokio::test(start_paused = true)]
@@ -129,7 +127,7 @@ async fn unbounded_parent_uses_documented_default_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn continuation_uses_the_resolved_timeout_ceiling_after_a_short_parent_grant() {
+async fn continuation_uses_the_resolved_timeout_ceiling_after_full_parent_grant() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
     let mut initial = launch("short parent attempt", false, 300);
@@ -143,7 +141,7 @@ async fn continuation_uses_the_resolved_timeout_ceiling_after_a_short_parent_gra
     let run_id = runs.launch(initial).expect("initial launch");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Duration::from_secs(30)
+        Duration::from_secs(40)
     );
 
     let continuation = launch("full continuation", false, 300);
@@ -794,6 +792,10 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
                 parent_turn_mode: TurnMode::Build(BuildSubmode::Code),
             },
             description: description.to_string(),
+
+            operation: DelegationOperation::Launch,
+            relations: DelegationRelations::default(),
+            handoff: None,
             allocation: SubagentAllocation::new(
                 NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
                 None,
@@ -823,6 +825,11 @@ fn continuation_request(launch: SubagentLaunch) -> SubagentAttemptRequest {
         brief: attempt.brief,
         parent_context: attempt.parent_context,
         description: attempt.description,
+
+        operation: DelegationOperation::Continue {
+            worker: String::new(),
+        },
+        relations: attempt.relations,
         run_in_background: attempt.run_in_background,
         parent_invocation_deadline: None,
         parent_tool_call_id: attempt.parent_tool_call_id,
@@ -1647,6 +1654,66 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     assert!(second_text.contains("Complete inspect refreshed path"));
     assert!(second_text.contains("The first pass located the owning module"));
     assert!(second_text.contains("The parent changed the target to the restore path"));
+}
+
+#[tokio::test]
+async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() {
+    let runs = SubagentRuns::new("recovered-continuation-session", 1, |_| {});
+    runs.restore(vec![cersei_types::DelegationAttemptRecord {
+        assignment_id: "assignment-recovered".to_string(),
+        attempt: 1,
+        worker_id: "agent-recovered".to_string(),
+        agent: "general-purpose".to_string(),
+        brief: cersei_types::SubagentBrief {
+            objective: "Inspect original path".to_string(),
+            scope: None,
+            known_findings: Vec::new(),
+            constraints: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            verification: Vec::new(),
+        },
+        operation: cersei_types::DelegationOperationKind::Launch,
+        predecessor: None,
+        step: None,
+        reviews: None,
+        depends_on: Vec::new(),
+        status: cersei_types::DelegationAttemptStatus::Completed,
+        report: None,
+        result: Some("original result".to_string()),
+        changed_files: Vec::new(),
+        usage: Usage::default(),
+        error: None,
+    }]);
+    runs.set_resolver(|request| {
+        let mut resolved = launch(&request.attempt.description, false, 10);
+        resolved.agent = request.agent;
+        resolved.attempt = request.attempt.resolve(resolved.timeout_ceiling)?;
+        Ok(resolved)
+    });
+    runs.set_builder(|_| async {
+        build_test_agent(RepeatingTextProvider::new(
+            "continued after restart",
+            StopReason::EndTurn,
+        ))
+    });
+
+    let continued = runs
+        .continue_handle(
+            "agent-recovered",
+            continuation_request(launch("continue recovered path", false, 10)),
+        )
+        .expect("recovered terminal handle should rebuild");
+    assert_eq!(continued, "agent-recovered");
+    let outcome = wait_outcome(&runs, &continued).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
+    assert!(outcome.snapshot.continued);
+    assert_eq!(outcome.result.as_deref(), Some("continued after restart"));
+
+    let assignment = runs.assignment(&continued).expect("assignment lineage");
+    assert_eq!(assignment.id, "assignment-recovered");
+    assert_eq!(assignment.attempts.len(), 2);
+    assert_eq!(assignment.attempts[1].handoff.attempt, 2);
+    assert_eq!(assignment.attempts[1].worker, "agent-recovered");
 }
 
 #[tokio::test]

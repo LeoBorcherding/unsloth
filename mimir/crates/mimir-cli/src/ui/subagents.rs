@@ -332,7 +332,7 @@ fn terminal_summary_line(
         SubagentStatus::Completed => '✓',
         SubagentStatus::Failed => '✗',
         SubagentStatus::Deadline => '◷',
-        SubagentStatus::Stopped => '■',
+        SubagentStatus::Stopped | SubagentStatus::Interrupted => '■',
         SubagentStatus::Queued | SubagentStatus::Running => '•',
     };
     let prefix = format!("{connector} {symbol} ");

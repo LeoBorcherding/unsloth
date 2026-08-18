@@ -87,7 +87,6 @@ pub(crate) enum EventOutcome<'a> {
     ModelRetryScheduled(&'a ModelRetryScheduled),
 
     ExecutionStarted(&'a cersei_agent::ExecutionSnapshot),
-    ExecutionPhaseChanged(&'a cersei_agent::ExecutionSnapshot),
     ExecutionFinished(&'a cersei_agent::ExecutionSummary),
     RunError(&'a str),
     RunComplete(&'a AgentOutput),
@@ -309,7 +308,6 @@ impl<'a> EventOutcome<'a> {
             RunEvent::ModelRetryScheduled(retry) => Self::ModelRetryScheduled(retry),
 
             RunEvent::ExecutionStarted(snapshot) => Self::ExecutionStarted(snapshot),
-            RunEvent::ExecutionPhaseChanged(snapshot) => Self::ExecutionPhaseChanged(snapshot),
             RunEvent::ExecutionFinished(summary) => Self::ExecutionFinished(summary),
             RunEvent::Error(message) => Self::RunError(message),
             RunEvent::Complete(output) => Self::RunComplete(output),
@@ -348,7 +346,6 @@ impl<'a> EventOutcome<'a> {
             | Self::RunStatus(_)
             | Self::ModelRetryScheduled(_)
             | Self::ExecutionStarted(_)
-            | Self::ExecutionPhaseChanged(_)
             | Self::ExecutionFinished(_)
             | Self::RunError(_)
             | Self::CacheDecision(_)
@@ -534,7 +531,6 @@ impl EventRunState {
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::ExecutionStarted(_)
-            | EventOutcome::ExecutionPhaseChanged(_)
             | EventOutcome::Lifecycle(_) => {}
             EventOutcome::CacheDecision(_) => {}
         }
@@ -634,7 +630,6 @@ fn merge_execution_summary(
     current.model_calls = current.model_calls.saturating_add(incoming.model_calls);
     current.tool_calls = current.tool_calls.saturating_add(incoming.tool_calls);
     current.terminal_cause = incoming.terminal_cause;
-    current.final_phase = incoming.final_phase;
 }
 
 #[derive(Debug, Clone)]
@@ -723,7 +718,6 @@ impl EventRunStats {
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::ExecutionStarted(_)
-            | EventOutcome::ExecutionPhaseChanged(_)
             | EventOutcome::ExecutionFinished(_)
             | EventOutcome::RunError(_)
             | EventOutcome::Lifecycle(_) => {

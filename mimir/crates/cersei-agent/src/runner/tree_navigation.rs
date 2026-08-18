@@ -366,8 +366,8 @@ mod tests {
     };
     use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use cersei_types::{
-        ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause, Message, PromptIntent,
-        StopReason, StreamEvent as ProviderStreamEvent, TaskIntent, Usage,
+        ExecutionBudgetSource, ExecutionTerminalCause, Message, PromptIntent, StopReason,
+        StreamEvent as ProviderStreamEvent, TaskIntent, Usage,
     };
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
@@ -635,7 +635,6 @@ mod tests {
             deadline_at: None,
             finished_at: terminal.then(|| "2026-06-26T00:00:01.000Z".to_string()),
             terminal_cause: terminal.then_some(ExecutionTerminalCause::Completed),
-            final_phase: terminal.then_some(ExecutionPhase::Unbounded),
             consumed_ms: u64::from(terminal) * 1_000,
             model_calls: u32::from(terminal),
             tool_calls: 0,

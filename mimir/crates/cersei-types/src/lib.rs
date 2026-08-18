@@ -4,6 +4,8 @@
 //! results cannot be constructed without their required linkage fields.
 
 mod compaction;
+
+mod delegation;
 mod error;
 
 mod execution;
@@ -21,6 +23,11 @@ mod usage;
 
 #[doc(inline)]
 pub use compaction::ContextTokenBreakdown;
+
+#[doc(inline)]
+pub use delegation::{
+    DelegationAttemptRecord, DelegationAttemptStatus, DelegationOperationKind, DelegationStep,
+};
 #[doc(inline)]
 pub use error::{
     CerseiError, ProviderFailure, RETRYABLE_PROVIDER_STATUSES, Result,
@@ -29,7 +36,7 @@ pub use error::{
 };
 
 #[doc(inline)]
-pub use execution::{ExecutionBudgetSource, ExecutionPhase, ExecutionTerminalCause};
+pub use execution::{ExecutionBudgetSource, ExecutionTerminalCause};
 
 #[doc(inline)]
 pub use goal::{GoalDuration, GoalId, GoalTask};
