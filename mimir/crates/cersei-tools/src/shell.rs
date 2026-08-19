@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -39,6 +41,26 @@ const MAX_RUN_YIELD_MS: u64 = 30_000;
 const DEFAULT_INSPECT_YIELD_MS: u64 = 10_000;
 const MIN_INSPECT_YIELD_MS: u64 = 5_000;
 const MAX_INSPECT_YIELD_MS: u64 = 300_000;
+
+const NON_INTERACTIVE_ENV: &[(&str, &str)] = &[
+    ("NO_COLOR", "1"),
+    ("CI", "1"),
+    ("TERM", "dumb"),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_OPTIONAL_LOCKS", "0"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("PIP_NO_INPUT", "1"),
+    ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+    ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+    ("NPM_CONFIG_YES", "true"),
+];
+#[cfg(not(windows))]
+const NON_INTERACTIVE_ASKPASS_ENV: &[(&str, &str)] =
+    &[("GIT_ASKPASS", "/bin/false"), ("SSH_ASKPASS", "/bin/false")];
+#[cfg(windows)]
+const NON_INTERACTIVE_ASKPASS_ENV: &[(&str, &str)] = &[("GIT_ASKPASS", ""), ("SSH_ASKPASS", "")];
 
 #[derive(Debug, Clone, Copy)]
 enum ShellWaitKind {
@@ -157,7 +179,7 @@ impl Tool for ShellTool {
 }
 
 pub(crate) fn shell_contract_usage() -> String {
-    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
+    let mut usage = "Capability: runs commands through retained sessions. The shell remains brave-by-default, with no built-in command allowlist or mandatory confirmation round. Every launch receives a non-interactive environment and disconnected stdin; commands that may prompt must still use non-interactive flags. A run that finishes within its effective 250-30000 ms yield window returns its final result; otherwise it returns a short numeric session_id. Inspect atomically drains only unread output and waits for its effective 5000-300000 ms window while collecting new output, returning early only when the process exits or the call is cancelled. Responses report requested and effective waits, and always distinguish wait expiry from terminal process state. Treat every response's terminal status as authoritative. The model never manages byte cursors. Terminate stops the retained process tree. Total timeout_seconds remains independent of yield windows.".to_string();
     if cfg!(windows) {
         usage.push_str(" On Windows, prefer PowerShell cmdlets with -LiteralPath for user paths and verify absolute targets before recursive delete or move operations.");
     }
@@ -214,13 +236,8 @@ impl PreparedShellCommand {
     }
 
     #[must_use]
-    fn program(&self) -> String {
-        self.shell.path_display()
-    }
-
-    #[must_use]
-    fn args(&self) -> Vec<String> {
-        self.shell.command_args(&self.command)
+    fn frontend_program_and_args(&self) -> (String, Vec<String>) {
+        disconnected_frontend_command(&self.shell, &self.command)
     }
 
     #[must_use]
@@ -259,6 +276,39 @@ impl PreparedShellCommand {
 impl Drop for PreparedShellCommand {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.state_path);
+    }
+}
+fn disconnected_frontend_command(shell: &DetectedShell, command: &str) -> (String, Vec<String>) {
+    match shell.kind {
+        ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => (
+            shell.path_display(),
+            shell.command_args(&format!("exec </dev/null\n{command}")),
+        ),
+        ShellKind::Cmd => (
+            shell.path_display(),
+            shell.command_args(&format!("({command}) <NUL")),
+        ),
+        ShellKind::PowerShell => {
+            let encoded = STANDARD.encode(
+                command
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            );
+            let command_line = format!(
+                "\"{}\" -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded} <NUL",
+                shell.path_display()
+            );
+            (
+                std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()),
+                vec![
+                    "/D".to_string(),
+                    "/S".to_string(),
+                    "/C".to_string(),
+                    command_line,
+                ],
+            )
+        }
     }
 }
 
@@ -329,10 +379,11 @@ async fn start_frontend_command(
             "Failed to open retained log: {error}"
         )));
     }
+    let (program, args) = prepared.frontend_program_and_args();
     let launch = ShellProcessLaunch {
         session_id,
-        program: prepared.program(),
-        args: prepared.args(),
+        program,
+        args,
         cwd: prepared.cwd().to_path_buf(),
         env: prepared.env().to_vec(),
         output_byte_limit: MAX_TERMINAL_LOG_BYTES,
@@ -1184,11 +1235,21 @@ fn shell_state_snapshot(
     shell_state: &ShellState,
     ctx: &ToolContext,
 ) -> (PathBuf, HashMap<String, String>, Vec<String>) {
-    let state = shell_state;
+    let mut env_vars = shell_state.env_vars.clone();
+    apply_non_interactive_env(&mut env_vars);
+    let removed_env_vars = shell_state
+        .removed_env_vars
+        .iter()
+        .filter(|key| !is_non_interactive_env_key(key, cfg!(windows)))
+        .cloned()
+        .collect();
     (
-        state.cwd.clone().unwrap_or_else(|| ctx.working_dir.clone()),
-        state.env_vars.clone(),
-        state.removed_env_vars.iter().cloned().collect(),
+        shell_state
+            .cwd
+            .clone()
+            .unwrap_or_else(|| ctx.working_dir.clone()),
+        env_vars,
+        removed_env_vars,
     )
 }
 
@@ -1220,7 +1281,10 @@ fn persistent_env_overrides(
     payload
         .env
         .iter()
-        .filter(|(key, value)| lookup_env_value(&baseline, key, case_insensitive) != Some(value))
+        .filter(|(key, value)| {
+            !is_non_interactive_env_key(key, case_insensitive)
+                && lookup_env_value(&baseline, key, case_insensitive) != Some(value)
+        })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
@@ -1228,6 +1292,7 @@ fn persistent_env_overrides(
 fn persistent_env_removals(payload: &ShellStatePayload, case_insensitive: bool) -> HashSet<String> {
     std::env::vars()
         .map(|(key, _)| key)
+        .filter(|key| !is_non_interactive_env_key(key, case_insensitive))
         .filter(|key| {
             !payload.env.iter().any(|(candidate, _)| {
                 if case_insensitive {
@@ -1238,6 +1303,36 @@ fn persistent_env_removals(payload: &ShellStatePayload, case_insensitive: bool) 
             })
         })
         .collect()
+}
+
+fn apply_non_interactive_env(env: &mut HashMap<String, String>) {
+    for &(key, value) in NON_INTERACTIVE_ENV
+        .iter()
+        .chain(NON_INTERACTIVE_ASKPASS_ENV)
+    {
+        if cfg!(windows) {
+            env.retain(|candidate, _| !candidate.eq_ignore_ascii_case(key));
+        }
+        env.insert(key.to_string(), value.to_string());
+    }
+}
+
+fn is_non_interactive_env_key(key: &str, case_insensitive: bool) -> bool {
+    let matches = |candidate: &str| {
+        if case_insensitive {
+            candidate.eq_ignore_ascii_case(key)
+        } else {
+            candidate == key
+        }
+    };
+    if NON_INTERACTIVE_ENV
+        .iter()
+        .chain(NON_INTERACTIVE_ASKPASS_ENV)
+        .any(|(candidate, _)| matches(candidate))
+    {
+        return true;
+    }
+    false
 }
 
 fn lookup_env_value<'a>(
@@ -1343,6 +1438,117 @@ mod tests {
                 .get_mut(&session_id)
                 .ok_or_else(|| format!("Unknown test process: {session_id}"))?;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn frontend_shell_commands_disconnect_stdin_on_every_platform() {
+        let posix = DetectedShell::new(ShellKind::Bash, "/bin/bash");
+        let (program, args) = disconnected_frontend_command(&posix, "echo ready");
+        assert_eq!(program, "/bin/bash");
+        assert_eq!(args, ["-c", "exec </dev/null\necho ready"]);
+
+        let cmd = DetectedShell::new(ShellKind::Cmd, r"C:\Windows\System32\cmd.exe");
+        let (program, args) = disconnected_frontend_command(&cmd, "echo ready");
+        assert_eq!(program, r"C:\Windows\System32\cmd.exe");
+        assert_eq!(args, ["/V:ON", "/C", "(echo ready) <NUL"]);
+
+        let powershell = DetectedShell::new(
+            ShellKind::PowerShell,
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+        );
+        let (_, args) = disconnected_frontend_command(&powershell, "Write-Output ready");
+        assert_eq!(&args[..3], ["/D", "/S", "/C"]);
+        assert!(args[3].contains("-EncodedCommand"));
+        assert!(args[3].ends_with(" <NUL"));
+        assert!(!args[3].contains("Write-Output ready"));
+    }
+
+    #[test]
+    fn non_interactive_environment_is_transient_and_platform_aware() {
+        let ctx = test_ctx("non-interactive-env-policy");
+        let mut state = ShellState::default();
+        state.env_vars.insert("CI".to_string(), "0".to_string());
+        state.removed_env_vars.insert("TERM".to_string());
+        let (_, env, removed) = shell_state_snapshot(&state, &ctx);
+
+        for &(key, value) in NON_INTERACTIVE_ENV {
+            assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
+        }
+        assert!(!removed.iter().any(|key| key == "TERM"));
+        for &(key, value) in NON_INTERACTIVE_ASKPASS_ENV {
+            assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
+        }
+
+        let mut captured = NON_INTERACTIVE_ENV
+            .iter()
+            .chain(NON_INTERACTIVE_ASKPASS_ENV)
+            .map(|&(key, value)| (key.to_string(), value.to_string()))
+            .collect::<Vec<_>>();
+        captured.push(("MIMIR_SHELL_POLICY_TEST".to_string(), "ready".to_string()));
+        let payload =
+            ShellStatePayload::new(std::env::temp_dir().display().to_string(), captured, 0);
+        let persisted = shell_state_from_payload(&payload, cfg!(windows));
+        assert_eq!(
+            persisted
+                .env_vars
+                .get("MIMIR_SHELL_POLICY_TEST")
+                .map(String::as_str),
+            Some("ready")
+        );
+        assert!(
+            persisted
+                .env_vars
+                .keys()
+                .all(|key| !is_non_interactive_env_key(key, cfg!(windows)))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_and_frontend_shells_receive_policy_and_eof_stdin() {
+        let command = r#"printf '%s\n' "$NO_COLOR|$CI|$TERM|$PAGER|$GIT_PAGER|$GIT_TERMINAL_PROMPT|$GIT_OPTIONAL_LOCKS|$GIT_ASKPASS|$SSH_ASKPASS|$DEBIAN_FRONTEND|$PIP_NO_INPUT|$PIP_DISABLE_PIP_VERSION_CHECK|$HOMEBREW_NO_AUTO_UPDATE|$NPM_CONFIG_YES"; if IFS= read -r value; then printf 'stdin=open\n'; else printf 'stdin=eof\n'; fi"#;
+        let expected = "1|1|dumb|cat|cat|0|0|/bin/false|/bin/false|noninteractive|1|1|1|true";
+
+        let native_ctx = test_ctx("native-non-interactive-shell");
+        let native = ShellTool
+            .execute(serde_json::json!({"command": command}), &native_ctx)
+            .await;
+        assert!(!native.is_error, "{}", native.content);
+        assert!(native.content.contains(expected), "{}", native.content);
+        assert!(native.content.contains("stdin=eof"), "{}", native.content);
+        assert!(
+            native_ctx
+                .tool_runtime
+                .shell_state_snapshot()
+                .env_vars
+                .keys()
+                .all(|key| !is_non_interactive_env_key(key, false))
+        );
+
+        let frontend_ctx = test_ctx("frontend-non-interactive-shell");
+        let adapter = std::sync::Arc::new(LocalProcessAdapter::default());
+        let handle: crate::ShellProcessAdapterHandle = adapter.clone();
+        frontend_ctx.extensions.insert(handle);
+        let frontend = ShellTool
+            .execute(serde_json::json!({"command": command}), &frontend_ctx)
+            .await;
+        assert!(!frontend.is_error, "{}", frontend.content);
+        assert!(frontend.content.contains(expected), "{}", frontend.content);
+        assert!(
+            frontend.content.contains("stdin=eof"),
+            "{}",
+            frontend.content
+        );
+        let launches = adapter.launches.lock().expect("launches mutex");
+        let launch = launches.last().expect("frontend launch");
+        for &(key, value) in NON_INTERACTIVE_ENV {
+            assert!(
+                launch
+                    .env
+                    .iter()
+                    .any(|(name, actual)| name == key && actual == value)
+            );
         }
     }
 

@@ -20,9 +20,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.12"
+version = "0.2.0"
 edition = "2024"
-authors = ["Adib Mohsin"]
+authors = ["Wasim Said"]
 license = "MIT"
 description = "Mimir-owned Rust runtime crates for coding-agent sessions"
 keywords = ["ai", "agent", "coding", "llm", "tools"]
@@ -100,12 +100,12 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
-cersei-types = { path = "crates/cersei-types", version = "0.1.12" }
-cersei-provider = { path = "crates/cersei-provider", version = "0.1.12" }
-cersei-tools = { path = "crates/cersei-tools", version = "0.1.12" }
-cersei-agent = { path = "crates/cersei-agent", version = "0.1.12" }
-cersei-memory = { path = "crates/cersei-memory", version = "0.1.12" }
-cersei-hooks = { path = "crates/cersei-hooks", version = "0.1.12" }
+cersei-types = { path = "crates/cersei-types", version = "0.2.0" }
+cersei-provider = { path = "crates/cersei-provider", version = "0.2.0" }
+cersei-tools = { path = "crates/cersei-tools", version = "0.2.0" }
+cersei-agent = { path = "crates/cersei-agent", version = "0.2.0" }
+cersei-memory = { path = "crates/cersei-memory", version = "0.2.0" }
+cersei-hooks = { path = "crates/cersei-hooks", version = "0.2.0" }
 
 [profile.release]
 strip = true

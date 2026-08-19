@@ -2,7 +2,7 @@
 name = "mimir-cli"
 version.workspace = true
 description = "coding agent"
-authors = ["wasim"]
+authors = ["Wasim Said"]
 license = "MIT"
 edition.workspace = true
 

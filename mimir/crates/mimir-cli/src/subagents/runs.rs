@@ -28,7 +28,7 @@ use super::assignment::{
 /// Default number of subagents that may run concurrently.
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
-/// Internal safety ceiling for an otherwise-unbounded child after it occupies a run slot.
+/// Maximum silence tolerated from an otherwise-unbounded child after admission.
 pub(crate) const UNBOUNDED_WATCHDOG_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// Maximum completion preview retained in an automatic parent turn.
@@ -397,7 +397,7 @@ struct RunRecord {
     changes: watch::Sender<()>,
     commands: mpsc::UnboundedSender<RunCommand>,
     cancel: CancellationToken,
-    start: Option<oneshot::Sender<()>>,
+    start: Option<oneshot::Sender<Instant>>,
 }
 struct RetainedChild {
     launch: SubagentLaunch,
@@ -433,7 +433,10 @@ struct StoredSnapshot {
 }
 
 enum RunCommand {
-    Steer(String),
+    Steer {
+        message: String,
+        accepted_at: Instant,
+    },
 }
 
 struct RunExecution {
@@ -446,7 +449,7 @@ struct RunExecution {
     builder: Arc<AgentBuilder>,
     commands: mpsc::UnboundedReceiver<RunCommand>,
     cancel: CancellationToken,
-    start: oneshot::Receiver<()>,
+    start: oneshot::Receiver<Instant>,
 
     retained_agent: Option<Arc<Agent>>,
 }
@@ -1070,7 +1073,10 @@ impl SubagentRuns {
         }
         record
             .commands
-            .send(RunCommand::Steer(message))
+            .send(RunCommand::Steer {
+                message,
+                accepted_at: Instant::now(),
+            })
             .map_err(|_| format!("Subagent '{run_id}' is no longer accepting messages"))
     }
 
@@ -1389,13 +1395,13 @@ impl SubagentRuns {
             .execution_window
             .as_ref()
             .map(ExecutionWindow::deadline);
-        let admitted = tokio::select! {
+        let admitted_at = tokio::select! {
             biased;
-            () = sleep_until(semantic_deadline) => false,
-            result = start => result.is_ok(),
-            () = cancel.cancelled() => false,
+            () = sleep_until(semantic_deadline) => None,
+            result = start => result.ok(),
+            () = cancel.cancelled() => None,
         };
-        if !admitted {
+        let Some(admitted_at) = admitted_at else {
             if semantic_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
                 self.finish_expired(
                     generation,
@@ -1413,33 +1419,47 @@ impl SubagentRuns {
                 );
             }
             return;
-        }
+        };
 
-        let watchdog = semantic_deadline.is_none();
-        let supervision_deadline =
-            semantic_deadline.unwrap_or_else(|| Instant::now() + UNBOUNDED_WATCHDOG_TIMEOUT);
-        let role_context = tokio::select! {
-            biased;
-            () = tokio::time::sleep_until(supervision_deadline) => {
-                self.finish_limit_reached(
-                    generation,
-                    &run_id,
-                    launch.attempt.run_in_background,
-                    &session_id,
-                    watchdog,
-                    "while loading role context",
-                );
-                return;
-            }
-            result = super::roles::role_context(&launch.working_dir, launch.role) => result,
-            () = cancel.cancelled() => {
-                self.finish_stopped(
-                    generation,
-                    &run_id,
-                    launch.attempt.run_in_background,
-                    &session_id,
-                );
-                return;
+        let (mut supervision_deadline, watchdog) =
+            supervision_deadline(semantic_deadline, admitted_at);
+        let mut pending_steering = VecDeque::new();
+        let role_context = super::roles::role_context(&launch.working_dir, launch.role);
+        tokio::pin!(role_context);
+        let role_context = loop {
+            tokio::select! {
+                biased;
+                Some(command) = commands.recv() => {
+                    self.queue_setup_steering(
+                        generation,
+                        &run_id,
+                        command,
+                        &mut pending_steering,
+                        watchdog,
+                        &mut supervision_deadline,
+                    );
+                }
+                () = tokio::time::sleep_until(supervision_deadline) => {
+                    self.finish_limit_reached(
+                        generation,
+                        &run_id,
+                        launch.attempt.run_in_background,
+                        &session_id,
+                        watchdog,
+                        "while loading role context",
+                    );
+                    return;
+                }
+                result = &mut role_context => break result,
+                () = cancel.cancelled() => {
+                    self.finish_stopped(
+                        generation,
+                        &run_id,
+                        launch.attempt.run_in_background,
+                        &session_id,
+                    );
+                    return;
+                }
             }
         };
         launch.role_context = match role_context {
@@ -1455,6 +1475,7 @@ impl SubagentRuns {
                 return;
             }
         };
+
         self.update(generation, &run_id, |record| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
@@ -1464,31 +1485,45 @@ impl SubagentRuns {
         let agent = if let Some(agent) = retained_agent {
             agent
         } else {
-            let built = tokio::select! {
-                biased;
-                () = tokio::time::sleep_until(supervision_deadline) => {
-                    self.finish_limit_reached(
-                        generation,
-                        &run_id,
-                        launch.attempt.run_in_background,
-                        &session_id,
-                        watchdog,
-                        "while building",
-                    );
-                    return;
-                }
-                result = builder(SubagentBuildRequest {
-                    run_id: run_id.clone(),
-                    launch: launch.clone(),
-                }) => result,
-                () = cancel.cancelled() => {
-                    self.finish_stopped(
-                        generation,
-                        &run_id,
-                        launch.attempt.run_in_background,
-                        &session_id,
-                    );
-                    return;
+            let built = builder(SubagentBuildRequest {
+                run_id: run_id.clone(),
+                launch: launch.clone(),
+            });
+            tokio::pin!(built);
+            let built = loop {
+                tokio::select! {
+                    biased;
+                    Some(command) = commands.recv() => {
+                        self.queue_setup_steering(
+                            generation,
+                            &run_id,
+                            command,
+                            &mut pending_steering,
+                            watchdog,
+                            &mut supervision_deadline,
+                        );
+                    }
+                    () = tokio::time::sleep_until(supervision_deadline) => {
+                        self.finish_limit_reached(
+                            generation,
+                            &run_id,
+                            launch.attempt.run_in_background,
+                            &session_id,
+                            watchdog,
+                            "while building",
+                        );
+                        return;
+                    }
+                    result = &mut built => break result,
+                    () = cancel.cancelled() => {
+                        self.finish_stopped(
+                            generation,
+                            &run_id,
+                            launch.attempt.run_in_background,
+                            &session_id,
+                        );
+                        return;
+                    }
                 }
             };
             match built {
@@ -1524,6 +1559,7 @@ impl SubagentRuns {
                 &cancel,
                 supervision_deadline,
                 watchdog,
+                pending_steering,
             )
             .await;
         let attempt_start_usage = self
@@ -1619,6 +1655,23 @@ impl SubagentRuns {
         }
     }
 
+    fn queue_setup_steering(
+        &self,
+        generation: u64,
+        run_id: &str,
+        command: RunCommand,
+        pending: &mut VecDeque<RunCommand>,
+        watchdog: bool,
+        supervision_deadline: &mut Instant,
+    ) {
+        let RunCommand::Steer { accepted_at, .. } = &command;
+        refresh_inactivity_deadline(watchdog, supervision_deadline, *accepted_at);
+        pending.push_back(command);
+        self.update(generation, run_id, |record| {
+            record.snapshot.activity = "guidance queued".to_string();
+        });
+    }
+
     async fn drive_agent(
         &self,
         generation: u64,
@@ -1629,8 +1682,10 @@ impl SubagentRuns {
         continuation: bool,
         commands: &mut mpsc::UnboundedReceiver<RunCommand>,
         cancel: &CancellationToken,
-        supervision_deadline: Instant,
+        mut supervision_deadline: Instant,
         watchdog: bool,
+
+        mut pending_steering: VecDeque<RunCommand>,
     ) -> DriveResult {
         let task_intent = launch
             .mode_selection
@@ -1675,6 +1730,10 @@ impl SubagentRuns {
         let mut first_unstructured_response = None;
 
         let mut stream = agent.run_stream(input);
+
+        while let Some(RunCommand::Steer { message, .. }) = pending_steering.pop_front() {
+            let _accepted = stream.steer(message);
+        }
         loop {
             tokio::select! {
                 biased;
@@ -1686,7 +1745,7 @@ impl SubagentRuns {
                     stream.cancel();
                     return if watchdog {
                         DriveResult::Failed(
-                            "Subagent internal watchdog elapsed while running".to_string(),
+                            "Subagent stalled after 30 minutes without activity".to_string(),
                         )
                     } else {
                         DriveResult::Deadline(
@@ -1695,18 +1754,34 @@ impl SubagentRuns {
                     };
                 }
                 command = commands.recv() => {
-                    if let Some(RunCommand::Steer(message)) = command
-                        && stream.steer(message)
+                    if let Some(RunCommand::Steer {
+                        message,
+                        accepted_at,
+                    }) = command
                     {
+                        let _accepted = stream.steer(message);
                         self.update(generation, run_id, |record| {
                             record.snapshot.activity = "guidance queued".to_string();
                         });
+                        refresh_inactivity_deadline(
+                            watchdog,
+                            &mut supervision_deadline,
+                            accepted_at,
+                        );
                     }
                 }
                 event = stream.next() => {
                     let Some(event) = event else {
                         return DriveResult::Failed("Subagent stream ended without a result".to_string());
                     };
+
+                    if event_resets_watchdog(&event) {
+                        refresh_inactivity_deadline(
+                            watchdog,
+                            &mut supervision_deadline,
+                            Instant::now(),
+                        );
+                    }
                     self.observe_event(generation, run_id, &event);
                     match event {
                         SessionEvent::Run(RunEvent::Complete(output)) => {
@@ -1981,7 +2056,7 @@ impl SubagentRuns {
             self.finish_failed(
                 generation,
                 run_id,
-                format!("Subagent internal watchdog elapsed {stage}"),
+                format!("Subagent stalled after 30 minutes without activity {stage}"),
                 background,
                 session_id,
             );
@@ -2084,6 +2159,29 @@ impl SubagentRuns {
         }
     }
 }
+fn supervision_deadline(
+    semantic_deadline: Option<Instant>,
+    admitted_at: Instant,
+) -> (Instant, bool) {
+    semantic_deadline.map_or_else(
+        || (admitted_at + UNBOUNDED_WATCHDOG_TIMEOUT, true),
+        |deadline| (deadline, false),
+    )
+}
+
+fn refresh_inactivity_deadline(watchdog: bool, deadline: &mut Instant, activity_at: Instant) {
+    if watchdog {
+        *deadline = activity_at + UNBOUNDED_WATCHDOG_TIMEOUT;
+    }
+}
+
+fn event_resets_watchdog(event: &SessionEvent) -> bool {
+    !matches!(
+        event,
+        SessionEvent::Cache(_) | SessionEvent::Lifecycle(_) | SessionEvent::Usage(_)
+    )
+}
+
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -2195,10 +2293,11 @@ impl RunsState {
             record.snapshot.status = SubagentStatus::Running;
             self.assignments
                 .set_status(&run_id, SubagentStatus::Running);
-            record.snapshot.started_at = Some(Instant::now());
+            let admitted_at = Instant::now();
+            record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
             self.running = self.running.saturating_add(1);
-            let _ = start.send(());
+            let _ = start.send(admitted_at);
         }
         admission
     }

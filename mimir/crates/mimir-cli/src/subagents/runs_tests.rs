@@ -87,6 +87,21 @@ async fn exhausted_parent_deadline_rejects_child_timing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unbounded_supervision_deadline_is_anchored_to_admission() {
+    let admitted_at = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_mins(10)).await;
+
+    let (deadline, watchdog) = supervision_deadline(None, admitted_at);
+
+    assert!(watchdog);
+    assert_eq!(deadline, admitted_at + UNBOUNDED_WATCHDOG_TIMEOUT);
+    assert_eq!(
+        deadline.duration_since(tokio::time::Instant::now()),
+        Duration::from_mins(20)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
     let (runs, mut starts) = controlled_runs(1);
     let mut unbounded = launch("unbounded watchdog", false, 60);
@@ -96,19 +111,42 @@ async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
     let (_, _, release) = next_build_start(&mut starts).await;
 
     tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT).await;
-    tokio::task::yield_now().await;
     let outcome = wait_outcome(&runs, &run_id).await;
     assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
-    assert!(
-        outcome
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("internal watchdog elapsed while building"))
-    );
+    assert!(outcome.error.as_deref().is_some_and(|error| {
+        error.contains("stalled after 30 minutes without activity while building")
+    }));
     assert!(
         release.send(()).is_err(),
         "watchdog must drop the stuck builder"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepted_steering_refreshes_the_watchdog_while_building() {
+    let (runs, mut starts) = controlled_runs(1);
+    let mut unbounded = launch("steered setup", false, 60);
+    unbounded.attempt.execution_window = None;
+    unbounded.definition_timeout = None;
+    let run_id = runs.launch(unbounded).expect("unbounded launch");
+    let (_, _, release) = next_build_start(&mut starts).await;
+
+    tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT - Duration::from_mins(10)).await;
+    runs.steer(&run_id, "Keep building")
+        .expect("running child should accept guidance");
+    wait_for_snapshot(&runs, &run_id, |snapshot| {
+        snapshot.activity == "guidance queued"
+    })
+    .await;
+
+    tokio::time::advance(Duration::from_mins(20)).await;
+    assert_eq!(
+        runs.snapshot(&run_id).map(|snapshot| snapshot.status),
+        Some(SubagentStatus::Running)
+    );
+    release.send(()).expect("release steered builder");
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.error.as_deref(), Some("controlled builder failure"));
 }
 
 #[tokio::test(start_paused = true)]
