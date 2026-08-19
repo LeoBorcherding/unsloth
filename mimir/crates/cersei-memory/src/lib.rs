@@ -3,6 +3,9 @@
 mod append;
 
 #[doc(hidden)]
+pub mod atomic_file;
+
+#[doc(hidden)]
 pub mod contained_fs;
 mod delegation;
 pub mod instructions;

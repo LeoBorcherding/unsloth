@@ -86,6 +86,10 @@ impl GoalRuntime {
         input
     }
 
+    pub(crate) fn finish(&mut self) -> Option<GoalId> {
+        self.active.take().map(|active| active.task.id)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.active = None;
     }

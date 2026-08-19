@@ -1261,7 +1261,7 @@ fn failed_atomic_replacement_preserves_existing_cache() {
     let stale = r#"{"openai":{"name":"stale"}}"#;
     fs::write(&cache_path, stale).expect("cache should be written");
 
-    let result = super::models_dev::atomic_replace(&missing_source, &cache_path);
+    let result = cersei_memory::atomic_file::replace(&missing_source, &cache_path);
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(cache_path).unwrap(), stale);

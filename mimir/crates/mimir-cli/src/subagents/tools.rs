@@ -380,7 +380,7 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. Warm continue reuses the terminal worker conversation; recovered or build-failed continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. A cached continue reuses the terminal worker conversation; a retired, build-failed, or restarted continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point.\n\n{}",
             self.capability_catalog()
         );
         explicit_contract(
@@ -392,7 +392,7 @@ impl Tool for AgentTool {
                 r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
                 r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation","run_in_background":false}"#,
             ],
-            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction with useful retained context; replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. In Plan Mode choose a Plan-eligible definition.",
+            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction where retained evidence remains useful; conversation reuse is conditional on that handle still being cached. Replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. In Plan Mode choose a Plan-eligible definition.",
         )
     }
 
@@ -1076,8 +1076,8 @@ mod tests {
         let contract = tool.contract();
 
         for required in [
-            "Warm continue reuses the terminal worker conversation",
-            "recovered or build-failed continue rebuilds it",
+            "A cached continue reuses the terminal worker conversation",
+            "a retired, build-failed, or restarted continue rebuilds it",
             "bounded persisted prior-attempt facts",
             "workspace revalidation",
             "Replace uses a fresh conversation",
@@ -1091,7 +1091,8 @@ mod tests {
         for required in [
             "continue only the same terminal handle",
             "narrow same-scope correction",
-            "replace a terminal assignment",
+            "Replace a terminal assignment",
+            "conversation reuse is conditional",
             "Reviews are fresh launches",
             "unique exact handles",
         ] {

@@ -28,6 +28,15 @@ use super::assignment::{
 /// Default number of subagents that may run concurrently.
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
+const MIN_WARM_AGENTS: usize = 8;
+const MAX_WARM_AGENTS: usize = 16;
+
+fn warm_agent_limit(max_concurrent: usize) -> usize {
+    max_concurrent
+        .saturating_mul(2)
+        .clamp(MIN_WARM_AGENTS, MAX_WARM_AGENTS)
+}
+
 /// Maximum silence tolerated from an otherwise-unbounded child after admission.
 pub(crate) const UNBOUNDED_WATCHDOG_TIMEOUT: Duration = Duration::from_mins(30);
 
@@ -395,6 +404,7 @@ struct RunRecord {
     carried_usage: cersei_types::Usage,
 
     completion_suppressed: bool,
+    cache_retired: bool,
 
     retained: Option<RetainedChild>,
     changes: watch::Sender<()>,
@@ -506,8 +516,12 @@ impl SubagentRuns {
             .into_iter()
             .map(cersei_types::DelegationAttemptRecord::interrupt_after_restart)
             .collect::<Vec<_>>();
+        let mut worker_order = Vec::new();
         let mut latest = HashMap::new();
         for record in &records {
+            if !latest.contains_key(&record.worker_id) {
+                worker_order.push(record.worker_id.clone());
+            }
             latest.insert(record.worker_id.clone(), record.clone());
         }
         let mut state = self
@@ -516,7 +530,10 @@ impl SubagentRuns {
             .lock()
             .expect("subagent state lock poisoned");
         state.assignments.restore(records);
-        for record in latest.into_values() {
+        for worker in worker_order {
+            let record = latest
+                .remove(&worker)
+                .expect("first-seen worker remains in latest recovery map");
             let (commands, _command_rx) = mpsc::unbounded_channel();
             let (changes, _changes_rx) = watch::channel(());
             let status = match record.status {
@@ -571,6 +588,7 @@ impl SubagentRuns {
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
                     completion_suppressed: true,
+                    cache_retired: true,
                     retained: None,
                     changes,
                     commands,
@@ -680,6 +698,7 @@ impl SubagentRuns {
                 .lock()
                 .expect("subagent state lock poisoned");
             state.max_concurrent = max_concurrent;
+            state.prune_warm_agents();
             state.admit_queued()
         };
         self.complete_admission(admission);
@@ -736,6 +755,11 @@ impl SubagentRuns {
             .builder
             .write()
             .expect("subagent builder lock poisoned") = None;
+        *self
+            .inner
+            .journal
+            .write()
+            .expect("subagent journal lock poisoned") = None;
     }
 
     pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<String, String> {
@@ -786,6 +810,15 @@ impl SubagentRuns {
             )?;
             launch.attempt.handoff = Some(handoff);
 
+            if let DelegationOperation::Replace { worker } = &launch.attempt.operation
+                && let Some(predecessor) = state.records.get_mut(worker)
+            {
+                predecessor.cache_retired = true;
+                if let Some(retained) = &mut predecessor.retained {
+                    retained.agent = None;
+                }
+            }
+
             let review_target = state.assignments.review_target(&run_id);
             state.records.insert(
                 run_id.clone(),
@@ -830,6 +863,7 @@ impl SubagentRuns {
                     carried_usage: cersei_types::Usage::default(),
 
                     completion_suppressed: false,
+                    cache_retired: false,
 
                     retained: Some(RetainedChild {
                         launch: launch.clone(),
@@ -914,14 +948,13 @@ impl SubagentRuns {
                         "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
                     ));
                 }
-                if let Some(retained) = record.retained.as_ref() {
-                    (
-                        retained.launch.clone(),
-                        retained.agent.as_ref().map(Arc::clone),
-                    )
+                if let Some(retained) = record.retained.as_ref()
+                    && let Some(agent) = retained.agent.as_ref()
+                {
+                    (retained.launch.clone(), Some(Arc::clone(agent)))
                 } else {
                     let resolver = resolver.as_ref().ok_or_else(|| {
-                        "No subagent catalog is connected for recovered continuation".to_string()
+                        "No subagent catalog is connected for cold continuation".to_string()
                     })?;
                     let request = SubagentRequest {
                         agent: record.snapshot.agent.clone(),
@@ -993,6 +1026,7 @@ impl SubagentRuns {
             record.prior_attempt = prior_attempt;
             record.review_target = review_target;
             record.completion_suppressed = false;
+            record.cache_retired = false;
             record.changes.send_replace(());
             record.commands = commands;
             record.cancel = cancel.clone();
@@ -1185,6 +1219,11 @@ impl SubagentRuns {
                 .get_mut(run_id)
                 .expect("goal-owned subagent remains present while locked");
             record.completion_suppressed = true;
+            record.cache_retired = true;
+
+            if let Some(retained) = &mut record.retained {
+                retained.agent = None;
+            }
             if !record.snapshot.status.is_terminal() {
                 record.cancel.cancel();
                 stopped += 1;
@@ -1397,6 +1436,7 @@ impl SubagentRuns {
                 carried_usage: cersei_types::Usage::default(),
 
                 completion_suppressed: false,
+                cache_retired: false,
 
                 retained: None,
                 changes,
@@ -1598,7 +1638,9 @@ impl SubagentRuns {
         self.update(generation, &run_id, |record| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
-                retained.agent = Some(Arc::clone(&agent));
+                if !record.cache_retired {
+                    retained.agent = Some(Arc::clone(&agent));
+                }
             }
         });
 
@@ -1657,7 +1699,16 @@ impl SubagentRuns {
                 }
             }
         }
+        let cleanup_succeeded = cleanup_failure.is_none();
         let result = cleanup_failure.map_or(result, DriveResult::Failed);
+        if !cleanup_succeeded {
+            self.update(generation, &run_id, |record| {
+                record.cache_retired = true;
+                if let Some(retained) = &mut record.retained {
+                    retained.agent = None;
+                }
+            });
+        }
         self.finish_run(generation, &run_id, result, &launch, &session_id);
     }
 
@@ -2192,6 +2243,8 @@ impl SubagentRuns {
             state.pending_completions.insert(run_id.to_string());
         }
         state.queued.retain(|queued_id| queued_id != run_id);
+        state.prune_warm_agents();
+
         let mut admission = state.admit_queued();
         if notify_parent {
             admission.completions.insert(
@@ -2259,6 +2312,44 @@ fn goal_owner(task_intent: &TaskIntent) -> Option<cersei_types::GoalId> {
 }
 
 impl RunsState {
+    fn prune_warm_agents(&mut self) {
+        let limit = warm_agent_limit(self.max_concurrent);
+        let mut warm = self
+            .records
+            .iter()
+            .filter_map(|(run_id, record)| {
+                (record.snapshot.status.is_terminal()
+                    && record
+                        .retained
+                        .as_ref()
+                        .is_some_and(|retained| retained.agent.is_some()))
+                .then(|| {
+                    (
+                        record
+                            .snapshot
+                            .finished_at
+                            .unwrap_or(record.snapshot.queued_at),
+                        run_id.clone(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        if warm.len() <= limit {
+            return;
+        }
+        warm.sort_unstable();
+        let evict = warm.len() - limit;
+        for (_, run_id) in warm.into_iter().take(evict) {
+            if let Some(retained) = self
+                .records
+                .get_mut(&run_id)
+                .and_then(|record| record.retained.as_mut())
+            {
+                retained.agent = None;
+            }
+        }
+    }
+
     fn admit_queued(&mut self) -> Admission {
         let mut admission = Admission::default();
         let mut remaining = self.queued.len();
@@ -2421,6 +2512,7 @@ impl RunsState {
             });
         }
         admission.terminalized.push(run_id);
+        self.prune_warm_agents();
     }
 }
 

@@ -394,35 +394,45 @@ impl SessionRegistry {
             if let Some(actor) = &actor {
                 shutdown_actor(actor).await?;
             }
-            let Some(info) = cersei_memory::JsonlSessionStore::discover_session(
+            let info = cersei_memory::JsonlSessionStore::discover_session(
                 cersei_memory::sessions_root(),
                 &id,
                 None,
             )
             .await
-            .map_err(|error| internal(format!("failed to discover session: {error}")))?
-            else {
-                return Ok(DeleteSessionResponse::new());
-            };
-            let cwd = info
-                .cwd
-                .ok_or_else(|| invalid_request("persisted session has no working directory"))?;
-            let root = info
-                .path
-                .as_deref()
-                .and_then(Path::parent)
-                .ok_or_else(|| internal("persisted session has no transcript path"))?;
+            .map_err(|error| internal(format!("failed to discover session: {error}")))?;
 
-            PlanStore::for_cwd(&cwd)
-                .delete_for_session(&id)
-                .map_err(|error| internal(format!("failed to delete session plans: {error}")))?;
-            delete_tool_output_artifacts(root, &id).map_err(|error| {
-                internal(format!("failed to delete session tool artifacts: {error}"))
-            })?;
-            cersei_memory::JsonlSessionStore::with_cwd(root, &cwd)
-                .delete_session(&id)
+            if let Some(info) = info {
+                let cwd = info
+                    .cwd
+                    .ok_or_else(|| invalid_request("persisted session has no working directory"))?;
+                let root = info
+                    .path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .ok_or_else(|| internal("persisted session has no transcript path"))?;
+
+                PlanStore::for_cwd(&cwd)
+                    .delete_for_session(&id)
+                    .map_err(|error| {
+                        internal(format!("failed to delete session plans: {error}"))
+                    })?;
+                delete_tool_output_artifacts(root, &id).map_err(|error| {
+                    internal(format!("failed to delete session tool artifacts: {error}"))
+                })?;
+                cersei_memory::JsonlSessionStore::with_cwd(root, &cwd)
+                    .delete_session(&id)
+                    .await
+                    .map_err(|error| internal(format!("failed to delete session: {error}")))?;
+            }
+
+            cersei_memory::DelegationStore::delete_session(cersei_memory::sessions_root(), &id)
                 .await
-                .map_err(|error| internal(format!("failed to delete session: {error}")))?;
+                .map_err(|error| {
+                    internal(format!(
+                        "failed to delete session delegation journal: {error}"
+                    ))
+                })?;
             Ok(DeleteSessionResponse::new())
         }
         .await;

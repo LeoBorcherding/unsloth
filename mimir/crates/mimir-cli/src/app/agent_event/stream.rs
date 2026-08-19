@@ -10,6 +10,10 @@ use crate::state::{CumulativeUsage, InputMode, ToolStartedUpdate};
 impl App {
     pub(super) fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
         let stream_kind = stream_kind.unwrap_or(ActiveStreamKind::AgentTurn);
+
+        if stream_kind == ActiveStreamKind::AgentTurn {
+            self.settle_finished_goal();
+        }
         if stream_kind == ActiveStreamKind::AgentTurn && self.continue_stream_rewind_after_cancel()
         {
             return;

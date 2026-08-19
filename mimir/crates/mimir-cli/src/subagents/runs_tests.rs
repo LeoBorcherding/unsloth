@@ -222,9 +222,15 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn continuation_recomputes_timing_from_new_parent_and_retained_definition() {
+async fn cold_continuation_uses_current_definition_timing() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
+    runs.set_resolver(|request| {
+        let mut resolved = launch(&request.attempt.description, false, 120);
+        resolved.agent = request.agent;
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
+        Ok(resolved)
+    });
     let mut initial = launch("short parent attempt", false, 300);
     initial.attempt.execution_window = resolve_execution_window(
         initial.definition_timeout,
@@ -241,10 +247,10 @@ async fn continuation_recomputes_timing_from_new_parent_and_retained_definition(
 
     let continuation = launch("full continuation", false, 300);
     runs.continue_handle(&run_id, continuation_request(continuation))
-        .expect("continuation should use the retained definition timeout");
+        .expect("continuation should resolve through the current catalog");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Some(Duration::from_mins(5))
+        Some(Duration::from_mins(2))
     );
 }
 
@@ -1019,6 +1025,27 @@ async fn wait_outcome(runs: &SubagentRuns, run_id: &str) -> SubagentOutcome {
         .await
         .expect("timed out waiting for subagent outcome")
         .expect("subagent outcome should exist")
+}
+
+fn warm_handles(runs: &SubagentRuns) -> Vec<String> {
+    let state = runs
+        .inner
+        .state
+        .lock()
+        .expect("subagent state lock poisoned");
+    let mut handles = state
+        .records
+        .values()
+        .filter(|record| {
+            record
+                .retained
+                .as_ref()
+                .is_some_and(|retained| retained.agent.is_some())
+        })
+        .map(|record| (record.snapshot.ordinal, record.snapshot.id.clone()))
+        .collect::<Vec<_>>();
+    handles.sort_unstable();
+    handles.into_iter().map(|(_, handle)| handle).collect()
 }
 
 async fn wait_for_snapshot(
@@ -1930,6 +1957,11 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 #[tokio::test]
 async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
     let (runs, mut starts) = controlled_runs(1);
+
+    let journal_root = tempfile::tempdir().unwrap();
+    runs.set_journal(
+        cersei_memory::DelegationStore::new(journal_root.path(), "session-a").unwrap(),
+    );
     runs.set_types(vec![SubagentType {
         name: "general-purpose".to_string(),
         description: "Test agent".to_string(),
@@ -1953,6 +1985,14 @@ async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
     assert!(runs.snapshots().is_empty());
     assert!(runs.types().is_empty());
     assert!(runs.catalog_warnings().is_empty());
+
+    assert!(
+        runs.inner
+            .journal
+            .read()
+            .expect("subagent journal lock poisoned")
+            .is_none()
+    );
     assert!(!runs.has_background_work());
     assert!(runs.wait(&active_id).await.is_err());
     assert!(runs.wait(&queued_id).await.is_err());
@@ -2432,6 +2472,13 @@ async fn build_failed_handle_can_be_continued_with_the_same_identity() {
     runs.set_builder(move |_| {
         observed_builds.fetch_add(1, Ordering::SeqCst);
         async { Err("intentional build failure".to_string()) }
+    });
+
+    runs.set_resolver(|request| {
+        let mut resolved = launch(&request.attempt.description, false, 5);
+        resolved.agent = request.agent;
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
+        Ok(resolved)
     });
 
     let initial = launch("first failed build", false, 5);
@@ -2960,4 +3007,160 @@ async fn steering_remains_available_at_the_soft_boundary() {
     assert!(requests[1].messages.iter().any(|message| {
         message.role() == Role::User && message.display_text().contains("focus on boundary safety")
     }));
+}
+
+#[test]
+fn warm_agent_limit_is_derived_and_absolutely_bounded() {
+    assert_eq!(warm_agent_limit(1), 8);
+    assert_eq!(warm_agent_limit(4), 8);
+    assert_eq!(warm_agent_limit(8), 16);
+    assert_eq!(warm_agent_limit(16), 16);
+    assert_eq!(warm_agent_limit(usize::MAX), 16);
+}
+
+#[tokio::test]
+async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_recency() {
+    let runs = SubagentRuns::new("warm-retention", 1, |_| {});
+    let provider = RepeatingTextProvider::new("retained result", StopReason::EndTurn);
+    let observed_provider = provider.clone();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let observed_builds = Arc::clone(&builds);
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        observed_builds.fetch_add(1, Ordering::SeqCst);
+        async move { build_test_agent(provider) }
+    });
+
+    let resolver_calls = Arc::new(AtomicUsize::new(0));
+    let observed_resolver_calls = Arc::clone(&resolver_calls);
+    runs.set_resolver(move |request| {
+        observed_resolver_calls.fetch_add(1, Ordering::SeqCst);
+        let mut resolved = launch(&request.attempt.description, false, 10);
+        resolved.agent = request.agent;
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
+        Ok(resolved)
+    });
+
+    let mut handles = Vec::new();
+    for index in 0..9 {
+        let handle = runs
+            .launch(launch(&format!("warm attempt {index}"), false, 10))
+            .unwrap();
+        let outcome = wait_outcome(&runs, &handle).await;
+        assert_eq!(outcome.result.as_deref(), Some("retained result"));
+        handles.push(handle);
+    }
+    let warm = warm_handles(&runs);
+    assert_eq!(warm.len(), 8);
+    assert!(!warm.contains(&handles[0]));
+    assert!(warm.contains(&handles[8]));
+    assert_eq!(builds.load(Ordering::SeqCst), 9);
+    assert_eq!(runs.assignment(&handles[0]).unwrap().attempts.len(), 1);
+
+    runs.continue_handle(
+        &handles[0],
+        continuation_request(launch("cold correction", false, 10)),
+    )
+    .unwrap();
+    let continued = wait_outcome(&runs, &handles[0]).await;
+    assert!(continued.snapshot.continued);
+    assert_eq!(builds.load(Ordering::SeqCst), 10);
+
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(runs.assignment(&handles[0]).unwrap().attempts.len(), 2);
+    let warm = warm_handles(&runs);
+    assert_eq!(warm.len(), 8);
+    assert!(warm.contains(&handles[0]));
+    assert!(!warm.contains(&handles[1]));
+
+    let request_text = observed_provider
+        .requests()
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    assert!(request_text.contains("<prior_attempt>"));
+    assert!(request_text.contains("retained result"));
+    assert!(request_text.contains("revalidate these persisted facts"));
+}
+
+#[tokio::test]
+async fn replace_and_goal_settlement_retire_only_semantically_owned_conversations() {
+    let runs = SubagentRuns::new("semantic-retirement", 1, |_| {});
+    let provider = RepeatingTextProvider::new("done", StopReason::EndTurn);
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+
+    let predecessor = runs.launch(launch("replace me", false, 10)).unwrap();
+    wait_outcome(&runs, &predecessor).await;
+    let ordinary = runs.launch(launch("ordinary", false, 10)).unwrap();
+    wait_outcome(&runs, &ordinary).await;
+
+    let mut replacement = launch("replacement", false, 10);
+    replacement.attempt.operation = DelegationOperation::Replace {
+        worker: predecessor.clone(),
+    };
+    let replacement_id = runs.launch(replacement).unwrap();
+    assert!(!warm_handles(&runs).contains(&predecessor));
+    assert!(warm_handles(&runs).contains(&ordinary));
+    wait_outcome(&runs, &replacement_id).await;
+
+    let goal_id = cersei_types::GoalId::new("goal-retirement");
+    let mut owned = launch("goal owned", false, 10);
+    owned.attempt.parent_context.task_intent = TaskIntent::Goal {
+        goal: cersei_types::GoalTask::new(goal_id.clone(), None),
+    };
+    let owned_id = runs.launch(owned).unwrap();
+    wait_outcome(&runs, &owned_id).await;
+    assert!(warm_handles(&runs).contains(&owned_id));
+    assert_eq!(runs.settle_goal(&goal_id), 0);
+    assert!(!warm_handles(&runs).contains(&owned_id));
+    assert!(warm_handles(&runs).contains(&ordinary));
+    assert!(warm_handles(&runs).contains(&replacement_id));
+
+    runs.reset("next-session");
+    assert!(runs.snapshots().is_empty());
+    assert!(warm_handles(&runs).is_empty());
+}
+
+#[tokio::test]
+async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first() {
+    let runs = SubagentRuns::new("goal-build-race", 1, |_| {});
+    let provider = RepeatingTextProvider::new("done", StopReason::EndTurn);
+    let (started_tx, mut starts) = mpsc::unbounded_channel();
+    runs.set_builder(move |request| {
+        let provider = provider.clone();
+        let started_tx = started_tx.clone();
+        async move {
+            let (release_tx, release_rx) = oneshot::channel();
+            started_tx
+                .send((
+                    request.launch.attempt.description.clone(),
+                    request.launch.attempt.run_in_background,
+                    release_tx,
+                ))
+                .map_err(|_| "build-start receiver closed".to_string())?;
+            let _ = release_rx.await;
+            build_test_agent(provider)
+        }
+    });
+    let goal_id = cersei_types::GoalId::new("goal-build-race");
+    let mut owned = launch("goal build race", false, 10);
+    owned.attempt.parent_context.task_intent = TaskIntent::Goal {
+        goal: cersei_types::GoalTask::new(goal_id.clone(), None),
+    };
+    let run_id = runs.launch(owned).unwrap();
+    let (_, _, release) = next_build_start(&mut starts).await;
+
+    assert_eq!(runs.settle_goal(&goal_id), 1);
+    release.send(()).unwrap();
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+    assert!(!warm_handles(&runs).contains(&run_id));
 }

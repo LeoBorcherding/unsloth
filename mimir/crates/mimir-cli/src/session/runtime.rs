@@ -93,6 +93,8 @@ pub struct MimirSession {
     late_cancelled_follow_ups: VecDeque<QueuedFollowUp>,
 
     goal: crate::goal::GoalRuntime,
+
+    finished_goal: Option<cersei_types::GoalId>,
 }
 
 impl MimirSession {
@@ -113,6 +115,8 @@ impl MimirSession {
         self.last_prompt = None;
         self.pending_follow_ups.clear();
         self.goal.clear();
+
+        self.finished_goal = None;
     }
 
     pub const fn has_agent(&self) -> bool {
@@ -149,11 +153,20 @@ impl MimirSession {
     }
 
     pub(crate) fn commit_goal(&mut self, goal: crate::goal::PreparedGoal) {
+        self.finished_goal = None;
         self.goal.commit(goal);
     }
 
     pub(crate) const fn has_active_goal(&self) -> bool {
         self.goal.is_active()
+    }
+
+    pub(crate) fn active_goal_id(&self) -> Option<&cersei_types::GoalId> {
+        self.goal.active_id()
+    }
+
+    pub(crate) fn take_finished_goal(&mut self) -> Option<cersei_types::GoalId> {
+        self.finished_goal.take()
     }
 
     pub(crate) fn active_goal_remaining(&self) -> Option<std::time::Duration> {
@@ -434,7 +447,7 @@ impl MimirSession {
             _ => false,
         };
         if goal_is_terminal {
-            self.goal.clear();
+            self.finished_goal = self.goal.finish();
         }
         let stream_finished = matches!(
             (self.stream_kind, event),
@@ -554,6 +567,29 @@ mod tests {
         session.cancel();
 
         assert!(!session.is_streaming());
+    }
+
+    #[test]
+    fn terminal_error_and_eof_preserve_finished_goal_for_settlement() {
+        let mut session = MimirSession::new();
+        for event in [
+            Some(SessionEvent::Run(RunEvent::Error(
+                "provider failed".to_string(),
+            ))),
+            None,
+        ] {
+            let prepared = session
+                .goal
+                .prepare("deliver".to_string(), None, None)
+                .expect("goal should prepare");
+            session.commit_goal(prepared);
+            let goal_id = session.active_goal_id().cloned().unwrap();
+
+            session.clear_if_stream_finished(event.as_ref());
+
+            assert!(!session.has_active_goal());
+            assert_eq!(session.take_finished_goal(), Some(goal_id));
+        }
     }
 
     #[test]

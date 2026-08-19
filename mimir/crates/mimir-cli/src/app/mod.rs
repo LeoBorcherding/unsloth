@@ -752,6 +752,10 @@ impl App {
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;
 
+        if let Some(goal_id) = self.session.active_goal_id().cloned() {
+            self.subagents.settle_goal(&goal_id);
+        }
+
         self.subagents.stop_all();
         self.state.end_parent_agent_execution();
 
@@ -1236,6 +1240,10 @@ impl App {
     async fn handle_agent_turn_cancel_app_event(&mut self) {
         self.clear_stream_control();
         self.cancel_pending_follow_ups().await;
+
+        if let Some(goal_id) = self.session.active_goal_id().cloned() {
+            self.subagents.settle_goal(&goal_id);
+        }
 
         self.subagents.stop_all();
         self.session.hard_cancel();

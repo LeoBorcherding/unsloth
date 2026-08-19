@@ -25,6 +25,8 @@ impl App {
             return;
         }
 
+        self.settle_finished_goal();
+
         self.state.end_parent_agent_execution();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         if self.continue_stream_rewind_after_cancel() || self.finish_agent_turn_cancel() {
@@ -47,6 +49,7 @@ impl App {
     }
 
     async fn complete_agent_run(&mut self, output: &cersei_agent::AgentOutput) {
+        self.settle_finished_goal();
         if self.continue_stream_rewind_after_cancel() {
             return;
         }
@@ -91,6 +94,15 @@ impl App {
         if let Some(error) = overlay_error {
             self.restore_tree_overlay_after_operation(error);
         }
+    }
+
+    pub(super) fn settle_finished_goal(&mut self) {
+        let Some(goal_id) = self.session.take_finished_goal() else {
+            return;
+        };
+        self.subagents.settle_goal(&goal_id);
+        self.pending_subagent_completions
+            .retain(|run_id| self.subagents.completion_is_pending(run_id));
     }
 
     fn restore_plan_review_after_refinement_failure(&mut self) {
