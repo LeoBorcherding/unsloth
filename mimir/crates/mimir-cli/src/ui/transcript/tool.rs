@@ -182,10 +182,24 @@ pub(super) fn grouped_exploration_lines(
 
 pub(super) fn tool_is_groupable_subagent(tool: &ToolCall) -> bool {
     tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+        && tool.presentation.subagent.is_some()
         && matches!(
             tool.input.subagent,
             Some(crate::state::SubagentToolInput::Launch { .. })
         )
+}
+
+fn subagent_is_active(tool: &ToolCall) -> bool {
+    tool.presentation.subagent.as_ref().is_some_and(|run| {
+        matches!(
+            run.status,
+            cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running
+        )
+    })
+}
+
+fn widget_owns_active_subagent(tool: &ToolCall) -> bool {
+    tool.subagent_animation_owner() == SubagentAnimationOwner::Widget && subagent_is_active(tool)
 }
 
 pub(super) fn grouped_subagent_lines(
@@ -193,14 +207,7 @@ pub(super) fn grouped_subagent_lines(
     width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    let active = tools.iter().any(|tool| {
-        tool.presentation.subagent.as_ref().is_some_and(|run| {
-            matches!(
-                run.status,
-                cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running
-            )
-        })
-    });
+    let active = tools.iter().any(|tool| subagent_is_active(tool));
     let failed = tools.iter().any(|tool| {
         tool.presentation.subagent.as_ref().is_some_and(|run| {
             matches!(
@@ -216,49 +223,65 @@ pub(super) fn grouped_subagent_lines(
     } else {
         ToolStatus::Done
     };
-    let mut lines = tool_header_lines_for_status(status, &ToolHeading::plain("Agents"), width);
-
-    for (index, tool) in tools.iter().enumerate() {
-        let connector = if index + 1 == tools.len() {
+    let title = if tools.len() == 1 { "Agent" } else { "Agents" };
+    let mut lines = tool_header_lines_for_status(status, &ToolHeading::plain(title), width);
+    let (widget_owned, detailed): (Vec<_>, Vec<_>) = tools
+        .iter()
+        .copied()
+        .partition(|tool| widget_owns_active_subagent(tool));
+    let widget_owned = widget_owned.len();
+    let row_count = detailed.len() + usize::from(widget_owned > 0);
+    let mut row_index = 0usize;
+    if widget_owned > 0 {
+        row_index += 1;
+        let connector = if row_index == row_count {
             "└─"
         } else {
             "├─"
         };
-        let row = tool.presentation.subagent.as_ref().map_or_else(
-            || {
-                format!(
-                    "{connector} {} Agent",
-                    fallback_subagent_status_icon(tool.status)
-                )
-            },
-            |run| {
-                let description = run
-                    .description
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let continued = if run.continued { " · continued" } else { "" };
-                let background = if run.background && !run.status.is_terminal() {
-                    " · background"
-                } else {
-                    ""
-                };
-                let metrics = if run.status.is_terminal() {
-                    format!(" · {}", presentation_work_metrics(run))
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{connector} {} {} · {description}{continued}{background} · {}{metrics}",
-                    subagent_status_icon(tool, run),
-                    display_agent_name(&run.agent),
-                    run.status.as_str(),
-                )
-            },
+        let noun = if widget_owned == 1 { "agent" } else { "agents" };
+        lines.extend(tool_lead_lines(
+            &format!("{connector} ∗ {widget_owned} background {noun} active below"),
+            width,
+        ));
+    }
+
+    for tool in detailed {
+        row_index += 1;
+        let connector = if row_index == row_count {
+            "└─"
+        } else {
+            "├─"
+        };
+        let run = tool
+            .presentation
+            .subagent
+            .as_ref()
+            .expect("grouped subagent has a run presentation");
+        let description = run
+            .description
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let continued = if run.continued { " · continued" } else { "" };
+        let background = if run.background && !run.status.is_terminal() {
+            " · background"
+        } else {
+            ""
+        };
+        let metrics = if run.status.is_terminal() {
+            format!(" · {}", presentation_work_metrics(run))
+        } else {
+            String::new()
+        };
+        let row = format!(
+            "{connector} {} {} · {description}{continued}{background} · {}{metrics}",
+            subagent_status_icon(tool, run),
+            display_agent_name(&run.agent),
+            run.status.as_str(),
         );
         lines.extend(tool_lead_lines(&row, width));
-        if let Some(run) = tool.presentation.subagent.as_ref()
-            && !run.status.is_terminal()
+        if !run.status.is_terminal()
             && let Some(activity) = tool.output_full().and_then(|output| output.lines().last())
             && !activity.trim().is_empty()
         {
@@ -267,12 +290,10 @@ pub(super) fn grouped_subagent_lines(
         if let Some(notice) = tool.subagent_task_notice.as_ref() {
             let notice = match notice {
                 crate::state::SubagentTaskNotice::Steered => "steered".to_string(),
-                crate::state::SubagentTaskNotice::Error(error) => {
-                    format!(
-                        "control failed · {}",
-                        error.lines().next().unwrap_or_default()
-                    )
-                }
+                crate::state::SubagentTaskNotice::Error(error) => format!(
+                    "control failed · {}",
+                    error.lines().next().unwrap_or_default()
+                ),
             };
             lines.extend(tool_lead_lines(&format!("   └ {notice}"), width));
         }
@@ -297,14 +318,6 @@ fn subagent_status_icon(tool: &ToolCall, run: &cersei_types::SubagentRunPresenta
         cersei_types::SubagentRunStatus::Failed => '✗',
         cersei_types::SubagentRunStatus::Deadline => '◷',
         cersei_types::SubagentRunStatus::Stopped => '■',
-    }
-}
-
-const fn fallback_subagent_status_icon(status: ToolStatus) -> char {
-    match status {
-        ToolStatus::Preparing | ToolStatus::Running => '⠹',
-        ToolStatus::Done => '✓',
-        ToolStatus::Error | ToolStatus::Interrupted => '✗',
     }
 }
 

@@ -144,6 +144,64 @@ async fn slash_mcp_status_delivers_a_terminal_app_event() {
 }
 
 #[tokio::test]
+async fn selected_mentions_stay_closed_during_cursor_navigation() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.state.prompt.insert_str("before @code");
+    let first_token = app
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("first skill token should be active");
+    app.state.prompt.insert_skill_mention(
+        &first_token,
+        &cersei_tools::skills::SkillMeta {
+            name: "code-review".to_string(),
+            description: "Review code".to_string(),
+            path: None,
+
+            bundled: false,
+        },
+    );
+    app.state.prompt.insert_str("middle @play");
+    let second_token = app
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("second skill token should be active");
+    app.state.prompt.insert_skill_mention(
+        &second_token,
+        &cersei_tools::skills::SkillMeta {
+            name: "playwright-cli".to_string(),
+            description: "Automate browsers".to_string(),
+            path: None,
+
+            bundled: false,
+        },
+    );
+    app.state.mentions.close();
+
+    let prompt_len = app
+        .state
+        .prompt
+        .cursor_byte_offset()
+        .expect("prompt should have a cursor");
+    for expected in (0..prompt_len).rev() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(app.state.prompt.cursor_byte_offset(), Some(expected));
+        assert!(!app.state.mentions.is_active());
+    }
+    for expected in 1..=prompt_len {
+        app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(app.state.prompt.cursor_byte_offset(), Some(expected));
+        assert!(!app.state.mentions.is_active());
+    }
+}
+
+#[tokio::test]
 async fn inline_quit_command_uses_the_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");

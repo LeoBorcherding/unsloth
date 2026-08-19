@@ -104,6 +104,8 @@ pub(crate) struct AssignmentRecord {
     pub(crate) attempts: Vec<AttemptRecord>,
 }
 
+pub(super) const MAX_DEPENDENCIES: usize = 32;
+
 #[derive(Debug, Default)]
 pub(crate) struct AssignmentLedger {
     assignments: HashMap<String, AssignmentRecord>,
@@ -123,8 +125,17 @@ impl AssignmentLedger {
             .step
             .map(|step| DeliveryStep::new(step.index, step.title))
             .transpose()?;
+        if relations.depends_on.len() > MAX_DEPENDENCIES {
+            return Err(format!(
+                "An attempt may depend on at most {MAX_DEPENDENCIES} subagents"
+            ));
+        }
+
         for dependency in &relations.depends_on {
-            self.require_completed(dependency, "dependency")?;
+            if dependency == worker {
+                return Err("An attempt cannot depend on its own worker handle".to_string());
+            }
+            self.require_known_dependency(dependency)?;
         }
         if let Some(reviewed_worker) = relations.reviews.as_deref() {
             self.require_completed(reviewed_worker, "review target")?;
@@ -295,6 +306,11 @@ impl AssignmentLedger {
         }
     }
 
+    pub(crate) fn dependencies(&self, worker: &str) -> Vec<String> {
+        self.current_attempt(worker)
+            .map(|attempt| attempt.handoff.depends_on.clone())
+            .unwrap_or_default()
+    }
     #[cfg(test)]
 
     pub(crate) fn assignment(&self, worker: &str) -> Option<AssignmentRecord> {
@@ -308,13 +324,33 @@ impl AssignmentLedger {
         self.worker_assignments.clear();
     }
 
+    fn require_known_dependency(&self, worker: &str) -> Result<(), String> {
+        let attempt = self.relation_attempt(worker, "dependency")?;
+        if attempt.status.is_terminal() && attempt.status != SubagentStatus::Completed {
+            return Err(format!(
+                "Dependency subagent '{worker}' already ended {} and cannot gate a new attempt",
+                attempt.status.label()
+            ));
+        }
+        Ok(())
+    }
+
     fn require_completed(&self, worker: &str, relation: &str) -> Result<(), String> {
+        let attempt = self.relation_attempt(worker, relation)?;
+        if attempt.status != SubagentStatus::Completed {
+            return Err(format!(
+                "The {relation} subagent '{worker}' must complete successfully before this attempt can start"
+            ));
+        }
+        Ok(())
+    }
+
+    fn relation_attempt(&self, worker: &str, relation: &str) -> Result<&AttemptRecord, String> {
         let assignment_id = self
             .worker_assignments
             .get(worker)
             .ok_or_else(|| format!("Unknown {relation} subagent '{worker}'"))?;
-        let attempt = self
-            .assignments
+        self.assignments
             .get(assignment_id)
             .and_then(|assignment| {
                 assignment
@@ -323,13 +359,7 @@ impl AssignmentLedger {
                     .rev()
                     .find(|attempt| attempt.worker == worker)
             })
-            .ok_or_else(|| format!("Missing attempt state for {relation} subagent '{worker}'"))?;
-        if attempt.status != SubagentStatus::Completed {
-            return Err(format!(
-                "The {relation} subagent '{worker}' must complete successfully before this attempt can start"
-            ));
-        }
-        Ok(())
+            .ok_or_else(|| format!("Missing attempt state for {relation} subagent '{worker}'"))
     }
 
     fn current_attempt(&self, worker: &str) -> Option<&AttemptRecord> {

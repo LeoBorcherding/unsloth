@@ -201,7 +201,9 @@ impl App {
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
-                self.refresh_mention_picker();
+                if edit.mutation_kind().is_some() {
+                    self.refresh_mention_picker();
+                }
             }
         }
     }

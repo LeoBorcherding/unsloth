@@ -1231,6 +1231,255 @@ fn tool_call_stream(tool_name: &str) -> CompletionStream {
 }
 
 #[tokio::test]
+async fn three_way_fan_in_waits_without_blocking_independent_work() {
+    let (runs, mut starts) = controlled_runs(3);
+    let mut dependencies = Vec::new();
+    let mut dependency_releases = Vec::new();
+    for description in ["dependency one", "dependency two", "dependency three"] {
+        dependencies.push(
+            runs.launch(launch(description, true, 30))
+                .expect("dependency launch"),
+        );
+        let (started, _, release) = next_build_start(&mut starts).await;
+        assert_eq!(started, description);
+        dependency_releases.push(release);
+    }
+
+    let mut dependent = launch("dependent planner", false, 30);
+    dependent
+        .attempt
+        .relations
+        .depends_on
+        .clone_from(&dependencies);
+    let dependent_id = runs
+        .launch(dependent)
+        .expect("active dependencies are valid");
+    let independent_id = runs
+        .launch(launch("independent work", false, 30))
+        .expect("independent launch");
+    assert_eq!(
+        runs.snapshot(&dependent_id)
+            .expect("dependent snapshot")
+            .status,
+        SubagentStatus::Queued
+    );
+
+    runs.finish_completed(
+        0,
+        &dependencies[0],
+        "dependency one result".to_string(),
+        None,
+        true,
+        "session-a",
+    );
+    let (started, _, independent_release) = next_build_start(&mut starts).await;
+    assert_eq!(started, "independent work");
+    runs.finish_completed(
+        0,
+        &independent_id,
+        "independent result".to_string(),
+        None,
+        false,
+        "session-a",
+    );
+    assert_eq!(
+        runs.snapshot(&dependent_id)
+            .expect("dependent snapshot")
+            .status,
+        SubagentStatus::Queued
+    );
+
+    for (index, dependency) in dependencies.iter().enumerate().skip(1) {
+        runs.finish_completed(
+            0,
+            dependency,
+            format!("dependency {} result", index + 1),
+            None,
+            true,
+            "session-a",
+        );
+    }
+    let (started, _, dependent_release) = next_build_start(&mut starts).await;
+    assert_eq!(started, "dependent planner");
+    assert_eq!(
+        runs.snapshot(&dependent_id)
+            .expect("dependent snapshot")
+            .status,
+        SubagentStatus::Running
+    );
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
+            .await
+            .is_err(),
+        "dependent must start exactly once"
+    );
+    let assignment = runs.assignment(&dependent_id).expect("assignment lineage");
+    assert_eq!(assignment.attempts[0].handoff.depends_on, dependencies);
+
+    runs.finish_completed(
+        0,
+        &dependent_id,
+        "planner result".to_string(),
+        None,
+        false,
+        "session-a",
+    );
+    drop(dependency_releases);
+    drop(independent_release);
+    drop(dependent_release);
+}
+
+#[tokio::test]
+async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child() {
+    for status in [
+        SubagentStatus::Failed,
+        SubagentStatus::Deadline,
+        SubagentStatus::Stopped,
+        SubagentStatus::Interrupted,
+    ] {
+        let (runs, mut starts) = controlled_runs(1);
+        let dependency = runs
+            .launch(launch("fallible dependency", true, 30))
+            .expect("dependency launch");
+        let (_, _, dependency_release) = next_build_start(&mut starts).await;
+        let mut dependent = launch("must not start", false, 30);
+        dependent.attempt.relations.depends_on = vec![dependency.clone()];
+        let dependent_id = runs.launch(dependent).expect("active dependency is valid");
+
+        runs.finish(0, &dependency, false, "session-a", |record| {
+            record.snapshot.status = status;
+            record.snapshot.activity = status.label().to_string();
+            record.error = Some(format!("dependency {}", status.label()));
+        });
+        let outcome = wait_outcome(&runs, &dependent_id).await;
+        assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains(&dependency) && error.contains(status.label()))
+        );
+        assert!(
+            tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
+                .await
+                .is_err(),
+            "blocked child started after dependency {}",
+            status.label()
+        );
+        let assignment = runs.assignment(&dependent_id).expect("assignment lineage");
+        assert_eq!(assignment.attempts[0].status, SubagentStatus::Failed);
+        drop(dependency_release);
+    }
+}
+
+#[tokio::test]
+async fn already_failed_dependency_is_rejected_before_child_creation() {
+    let (runs, mut starts) = controlled_runs(1);
+    let dependency = runs
+        .launch(launch("already failed", true, 30))
+        .expect("dependency launch");
+    let (_, _, dependency_release) = next_build_start(&mut starts).await;
+    runs.finish(0, &dependency, false, "session-a", |record| {
+        record.snapshot.status = SubagentStatus::Failed;
+        record.snapshot.activity = "failed".to_string();
+        record.error = Some("dependency failed".to_string());
+    });
+
+    let mut dependent = launch("must remain unstarted", false, 30);
+    dependent.attempt.relations.depends_on = vec![dependency.clone()];
+    let error = runs
+        .launch(dependent)
+        .expect_err("terminal unsuccessful dependency must reject submission");
+    assert!(error.contains(&dependency));
+    assert!(error.contains("failed"));
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, starts.recv())
+            .await
+            .is_err(),
+        "rejected child must not start"
+    );
+    drop(dependency_release);
+}
+
+#[tokio::test]
+async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
+    let runs = SubagentRuns::new("dependency-results", 2, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed_provider = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let first = runs
+        .launch(launch("first evidence source", true, 30))
+        .expect("first dependency");
+    let second = runs
+        .launch(launch("second evidence source", true, 30))
+        .expect("second dependency");
+    while observed_provider.call_count() < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut dependent = launch("synthesize evidence", false, 30);
+    dependent.attempt.parent_context.current_request = "Parent synthesis request".to_string();
+    dependent.attempt.relations.depends_on = vec![second.clone(), first.clone()];
+    let dependent_id = runs.launch(dependent).expect("fan-in submission");
+    assert_eq!(
+        runs.snapshot(&dependent_id)
+            .expect("dependent snapshot")
+            .status,
+        SubagentStatus::Queued
+    );
+    runs.update(0, &second, |record| {
+        record.changed_files.insert("src/second.rs".to_string());
+    });
+    runs.finish_completed(
+        0,
+        &first,
+        "first final result".to_string(),
+        None,
+        true,
+        "dependency-results",
+    );
+    runs.finish_completed(
+        0,
+        &second,
+        "second final result".to_string(),
+        None,
+        true,
+        "dependency-results",
+    );
+    while observed_provider.call_count() < 3 {
+        tokio::task::yield_now().await;
+    }
+
+    let requests = observed_provider.requests();
+    let prompt = requests[2]
+        .messages
+        .iter()
+        .map(cersei_types::Message::model_text)
+        .collect::<String>();
+    let second_position = prompt.find(&format!("## {second}")).unwrap();
+    let first_position = prompt.find(&format!("## {first}")).unwrap();
+    assert!(
+        second_position < first_position,
+        "declared order must be preserved"
+    );
+    assert_eq!(prompt.matches("<dependency_results>").count(), 1);
+    assert_eq!(prompt.matches("first final result").count(), 1);
+    assert_eq!(prompt.matches("second final result").count(), 1);
+    assert!(prompt.contains("src/second.rs"));
+    assert!(prompt.contains("Complete synthesize evidence"));
+    assert!(prompt.contains("Parent synthesis request"));
+
+    observed_provider.release(3);
+    assert_eq!(
+        wait_outcome(&runs, &dependent_id).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+}
+
+#[tokio::test]
 async fn one_fifo_limit_orders_foreground_and_background_runs_together() {
     let (runs, mut starts) = controlled_runs(1);
     let first_id = runs

@@ -131,8 +131,8 @@ impl Tool for AskUserQuestionTool {
                                     "type": "object",
                                     "additionalProperties": false,
                                     "properties": {
-                                        "label": { "type": "string" },
-                                        "description": { "type": "string", "description": "Impact/trade-off. Architecture options may include a compact Mermaid diagram." }
+                                        "label": { "type": "string", "description": "Short 1-5 word label." },
+                                        "description": { "type": "string", "description": "One short sentence explaining the impact or trade-off. Architecture options may include a compact Mermaid diagram." }
                                     },
                                     "required": ["label", "description"]
                                 }
@@ -325,6 +325,21 @@ fn is_redundant_other_label(label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_requests_short_option_copy() {
+        let schema = AskUserQuestionTool.input_schema();
+        assert_eq!(
+            schema.pointer(
+                "/properties/questions/items/properties/options/items/properties/label/description"
+            ),
+            Some(&serde_json::json!("Short 1-5 word label."))
+        );
+        assert_eq!(
+            schema.pointer("/properties/questions/items/properties/options/items/properties/description/description"),
+            Some(&serde_json::json!("One short sentence explaining the impact or trade-off. Architecture options may include a compact Mermaid diagram."))
+        );
+    }
 
     #[tokio::test]
     async fn ask_user_waits_for_runtime_response() {

@@ -1314,13 +1314,16 @@ impl App {
                 shown_in_widget,
                 terminal_output,
             );
-            let animation_owner = if !snapshot.background
-                && snapshot.status == crate::subagents::runs::SubagentStatus::Running
-            {
-                crate::state::SubagentAnimationOwner::Inline
-            } else {
-                crate::state::SubagentAnimationOwner::None
-            };
+            let animation_owner =
+                if snapshot.status == crate::subagents::runs::SubagentStatus::Running {
+                    if shown_in_widget {
+                        crate::state::SubagentAnimationOwner::Widget
+                    } else {
+                        crate::state::SubagentAnimationOwner::Inline
+                    }
+                } else {
+                    crate::state::SubagentAnimationOwner::None
+                };
             self.state.update_live_subagent(
                 snapshot.parent_tool_call_id.as_deref(),
                 &output,

@@ -13,7 +13,7 @@ use super::definition::{
 };
 use super::runs::{SubagentRequest, SubagentRuns, SubagentStatus};
 
-use super::assignment::{DelegationOperation, DelegationRelations};
+use super::assignment::{DelegationOperation, DelegationRelations, MAX_DEPENDENCIES};
 
 const SUBAGENT_HANDLE_PREFIX: &str = "agent-";
 const SUBAGENT_HANDLE_PATTERN: &str = "^agent-.+$";
@@ -271,8 +271,10 @@ impl Tool for AgentTool {
                 },
                 "depends_on": {
                     "type": "array",
+
+                    "maxItems": MAX_DEPENDENCIES,
                     "items": {"type": "string", "pattern": SUBAGENT_HANDLE_PATTERN},
-                    "description": "Completed worker handles that must succeed before this attempt may start."
+                    "description": "Known prerequisite handles. Active prerequisites keep this attempt queued; it starts after all succeed and receives their completed results."
                 },
                 "reviews": {
                     "type": "string",
@@ -773,7 +775,10 @@ mod tests {
         let launch = AgentTool::new(runs.clone()).input_schema();
         let result = GetSubagentResultTool::new(runs.clone()).input_schema();
         let steering = SendSubagentMessageTool::new(runs).input_schema();
-
+        assert_eq!(
+            launch.pointer("/properties/depends_on/maxItems"),
+            Some(&json!(MAX_DEPENDENCIES))
+        );
         assert_eq!(
             launch.pointer("/properties/operation/oneOf/1/properties/handle/pattern"),
             Some(&json!(SUBAGENT_HANDLE_PATTERN))

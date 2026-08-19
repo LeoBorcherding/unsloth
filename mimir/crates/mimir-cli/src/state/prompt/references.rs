@@ -89,7 +89,7 @@ pub(super) fn active_reference_token(text: &str, cursor: usize) -> Option<Refere
         if character == '@'
             && is_reference_token_start(text, index)
             && let Some(token) = reference_token_at(text, index, cursor)
-            && token.start <= cursor
+            && token.start < cursor
             && cursor <= token.end
         {
             active = Some(token);

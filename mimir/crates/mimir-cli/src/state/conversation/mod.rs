@@ -212,6 +212,8 @@ pub(crate) enum SubagentAnimationOwner {
     #[default]
     None,
     Inline,
+
+    Widget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -131,11 +131,6 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
                 connector,
                 usize::from(area.width),
             ));
-            lines.push(activity_line(
-                snapshot,
-                has_following_item,
-                usize::from(area.width),
-            ));
         } else {
             lines.push(terminal_summary_line(
                 snapshot,
@@ -187,7 +182,7 @@ fn widget_height(snapshots: &[&SubagentSnapshot], terminal_height: u16) -> Optio
         return None;
     }
     let desired_rows = 1usize
-        .saturating_add(running.saturating_mul(2))
+        .saturating_add(running)
         .saturating_add(terminal)
         .saturating_add(usize::from(queued > 0));
     let available_height = terminal_height
@@ -214,17 +209,14 @@ fn visible_snapshots<'a>(
         .filter(|snapshot| snapshot.status != SubagentStatus::Queued)
         .collect::<Vec<_>>();
     let available_content_rows = usize::from(height.saturating_sub(1));
-    let required_rows = displayable
-        .iter()
-        .map(|snapshot| usize::from(snapshot.status == SubagentStatus::Running) + 1)
-        .sum::<usize>();
+    let required_rows = displayable.len();
     let needs_tail = queued > 0 || required_rows > available_content_rows;
     let content_capacity = available_content_rows.saturating_sub(usize::from(needs_tail));
     let mut used_rows = 0usize;
     displayable
         .into_iter()
-        .filter(|snapshot| {
-            let rows = usize::from(snapshot.status == SubagentStatus::Running) + 1;
+        .filter(|_| {
+            let rows = 1;
             if used_rows.saturating_add(rows) > content_capacity {
                 return false;
             }
@@ -503,41 +495,6 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
     spans
 }
 
-fn activity_line(
-    snapshot: &SubagentSnapshot,
-    has_following_item: bool,
-    width: usize,
-) -> Line<'static> {
-    let connector = if has_following_item {
-        "│    ⎿  "
-    } else {
-        "     ⎿  "
-    };
-    let activity = single_line(&snapshot.activity);
-    let activity = if activity.is_empty() {
-        "working".to_string()
-    } else {
-        activity.trim_end_matches(['.', '…']).to_string()
-    };
-    let connector_width = usize::from(connector.cell_width());
-    if connector_width >= width {
-        return Line::from(Span::styled(
-            truncate_to_width(connector, width),
-            Style::default().fg(accent_color()),
-        ));
-    }
-    Line::from(vec![
-        Span::styled(connector, Style::default().fg(accent_color())),
-        Span::styled(
-            truncate_to_width_with_ellipsis(
-                &format!("{activity}…"),
-                width.saturating_sub(connector_width),
-            ),
-            Style::default().fg(muted_color()),
-        ),
-    ])
-}
-
 fn tail_summary(hidden_running: usize, hidden_terminal: usize, queued: usize) -> String {
     let mut parts = Vec::new();
     if hidden_running > 0 {
@@ -753,8 +710,8 @@ mod tests {
         assert!(visibility.shows("running-0"));
         assert!(visibility.shows("running-1"));
         assert!(visibility.shows("running-2"));
-        assert!(!visibility.shows("running-3"));
-        assert!(!visibility.shows("running-4"));
+        assert!(visibility.shows("running-3"));
+        assert!(visibility.shows("running-4"));
         assert!(!visibility.shows("queued"));
         for snapshot in snapshots {
             let progress = inline_progress(&snapshot, visibility.shows(&snapshot.id));
@@ -827,7 +784,7 @@ mod tests {
         );
         run.compactions = 2;
         insert(&app, run);
-        assert_eq!(prepared_height(&app, 24), 3, "wide fixture height");
+        assert_eq!(prepared_height(&app, 24), 2, "wide fixture height");
         let width_cases = [
             (
                 "full metrics at 120 columns",
@@ -835,7 +792,6 @@ mod tests {
                 vec![
                     "● Agents",
                     "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
-                    "     ⎿  searching…",
                 ],
             ),
             (
@@ -844,12 +800,11 @@ mod tests {
                 vec![
                     "● Agents",
                     "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
-                    "     ⎿  searching…",
                 ],
             ),
         ];
         for (case, width, expected) in width_cases {
-            let actual = rendered_rows(&app, width, 3)
+            let actual = rendered_rows(&app, width, 2)
                 .into_iter()
                 .map(|row| row.trim_end().to_string())
                 .collect::<Vec<_>>();
@@ -879,7 +834,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for buffer in &buffers {
             for cell in buffer.content() {
-                if ["├", "└", "─", "│", "⎿"].contains(&cell.symbol()) {
+                if ["├", "└", "─"].contains(&cell.symbol()) {
                     assert_eq!(
                         cell.fg,
                         accent_color(),
@@ -892,7 +847,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            ["├", "└", "─", "│", "⎿"]
+            ["├", "└", "─"]
                 .into_iter()
                 .map(ToString::to_string)
                 .collect(),
@@ -922,7 +877,7 @@ mod tests {
             ),
         );
 
-        assert_eq!(prepared_height(&app, 24), 3);
+        assert_eq!(prepared_height(&app, 24), 2);
         let rendered = rendered_text(&app, 100, 3);
         assert!(rendered.contains("Background work"));
         assert!(!rendered.contains("Foreground inline work"));
@@ -950,8 +905,8 @@ mod tests {
             ),
         );
 
-        assert_eq!(prepared_height(&app, 24), 3);
-        let rendered = rendered_text(&app, 100, 3);
+        assert_eq!(prepared_height(&app, 24), 2);
+        let rendered = rendered_text(&app, 100, 2);
         assert!(rendered.contains("Background task"));
         assert!(!rendered.contains("Foreground inline task"));
     }
@@ -976,8 +931,8 @@ mod tests {
         failed.activity = "failed".to_string();
         insert(&app, failed);
 
-        assert_eq!(prepared_height(&app, 24), 4);
-        let rendered = rendered_text(&app, 100, 4);
+        assert_eq!(prepared_height(&app, 24), 3);
+        let rendered = rendered_text(&app, 100, 3);
         let running = rendered.find("Still running").expect("running row");
         let failed = rendered
             .find("Failed immediately")
@@ -1027,8 +982,8 @@ mod tests {
             );
         }
 
-        assert_eq!(prepared_height(&app, 24), 4);
-        let rendered = rendered_text(&app, 100, 4);
+        assert_eq!(prepared_height(&app, 24), 3);
+        let rendered = rendered_text(&app, 100, 3);
         assert_eq!(rendered.matches("Queued work").count(), 0);
         assert!(rendered.ends_with("└─ 3 queued"));
     }
@@ -1059,10 +1014,10 @@ mod tests {
             );
         }
 
-        assert_eq!(prepared_height(&app, 24), MAX_WIDGET_HEIGHT);
-        let rendered = rendered_text(&app, 100, MAX_WIDGET_HEIGHT);
-        assert_eq!(rendered.matches("Visible candidate").count(), 3);
-        assert!(rendered.ends_with("└─ 2 more running · 2 queued"));
+        assert_eq!(prepared_height(&app, 24), 7);
+        let rendered = rendered_text(&app, 100, 7);
+        assert_eq!(rendered.matches("Visible candidate").count(), 5);
+        assert!(rendered.ends_with("└─ 2 queued"));
     }
 
     #[test]
@@ -1091,7 +1046,7 @@ mod tests {
         assert!(rows[1].contains("91.0k"));
         assert!(!rows[1].contains("2m17s"));
         assert!(!rows[1].contains("must not displace"));
-        assert!(rows[2].contains("editing 2 files…"));
+        assert!(rows[2].trim().is_empty());
         assert!(
             rows.iter()
                 .all(|row| usize::from(row.as_str().cell_width()) == 54)
@@ -1115,7 +1070,7 @@ mod tests {
 
         assert!(!rows[1].contains("Explore  ."));
         assert!(!rows[1].contains('↻'));
-        assert!(rows[2].contains("searching"));
+        assert!(rows[2].trim().is_empty());
     }
 
     #[test]
@@ -1140,8 +1095,8 @@ mod tests {
             .map(|row| row.trim_end().to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(rendered.matches("Run ").count(), 0);
-        assert!(rendered.contains("└─ 5 more running"));
+        assert_eq!(rendered.matches("Run ").count(), 1);
+        assert!(rendered.contains("└─ 4 more running"));
     }
 
     #[test]
@@ -1186,6 +1141,6 @@ mod tests {
 
         assert_eq!(agents.top(), prepared.areas.messages.bottom() + 1);
         assert!(agents.bottom() <= prepared.areas.input.top());
-        assert_eq!(agents.height, 3);
+        assert_eq!(agents.height, 2);
     }
 }

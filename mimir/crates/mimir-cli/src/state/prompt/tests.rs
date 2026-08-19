@@ -29,6 +29,17 @@ fn select_byte_range(prompt: &mut PromptComposer, start: usize, end: usize, curs
 }
 
 #[test]
+fn mention_token_is_inactive_when_cursor_is_before_at_sign() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("@code-review");
+    move_cursor_to_byte_offset(&mut prompt, 0);
+
+    assert!(prompt.active_reference_token().is_none());
+    move_cursor_to_byte_offset(&mut prompt, 1);
+    assert!(prompt.active_reference_token().is_some());
+}
+
+#[test]
 fn submit_trims_and_records_history() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("  hello agent  ");

@@ -268,6 +268,12 @@ pub(crate) struct SubagentOutcome {
     pub report: Option<cersei_types::SubagentReport>,
 }
 
+#[derive(Default)]
+struct Admission {
+    completions: Vec<SubagentCompletion>,
+    terminalized: Vec<String>,
+}
+
 /// Completion signal delivered to the parent application.
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentCompletion {
@@ -386,6 +392,8 @@ struct RunRecord {
     error: Option<String>,
     changed_files: BTreeSet<String>,
     report: Option<cersei_types::SubagentReport>,
+
+    dependency_results: Vec<super::prompt::DependencyResult>,
     attempt_start_usage: cersei_types::Usage,
     carried_usage: cersei_types::Usage,
 
@@ -560,6 +568,8 @@ impl SubagentRuns {
                     error: record.error,
                     changed_files: record.changed_files.into_iter().collect(),
                     report: record.report,
+
+                    dependency_results: Vec::new(),
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
                     completion_suppressed: true,
@@ -657,7 +667,7 @@ impl SubagentRuns {
             return Err("Subagent concurrency must be greater than zero".to_string());
         }
 
-        let completions = {
+        let admission = {
             let mut state = self
                 .inner
                 .state
@@ -666,7 +676,7 @@ impl SubagentRuns {
             state.max_concurrent = max_concurrent;
             state.admit_queued()
         };
-        self.notify_completions(completions);
+        self.complete_admission(admission);
         Ok(())
     }
 
@@ -735,7 +745,7 @@ impl SubagentRuns {
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let (changes, _changes_rx) = watch::channel(());
-        let (session_id, generation, completions) = {
+        let (session_id, generation, admission) = {
             let mut state = self
                 .inner
                 .state
@@ -788,6 +798,8 @@ impl SubagentRuns {
                     error: None,
                     changed_files: BTreeSet::new(),
                     report: None,
+
+                    dependency_results: Vec::new(),
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
 
@@ -804,12 +816,11 @@ impl SubagentRuns {
                 },
             );
             state.queued.push_back(run_id.clone());
-            let completions = state.admit_queued();
-            (session_id, generation, completions)
+            let admission = state.admit_queued();
+            (session_id, generation, admission)
         };
-        self.notify_completions(completions);
-
         self.persist_attempt(&run_id);
+        self.complete_admission(admission);
 
         let runs = self.clone();
         let task_run_id = run_id.clone();
@@ -858,7 +869,7 @@ impl SubagentRuns {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
-        let (session_id, generation, launch, agent, completions) = {
+        let (session_id, generation, launch, agent, admission) = {
             let mut state = self
                 .inner
                 .state
@@ -936,6 +947,8 @@ impl SubagentRuns {
             record.error = None;
             record.changed_files.clear();
             record.report = None;
+
+            record.dependency_results.clear();
             record.completion_suppressed = false;
             record.changes.send_replace(());
             record.commands = commands;
@@ -946,12 +959,12 @@ impl SubagentRuns {
                 agent: agent.as_ref().map(Arc::clone),
             });
             state.queued.push_back(run_id.to_string());
-            let completions = state.admit_queued();
-            (session_id, generation, launch, agent, completions)
+            let admission = state.admit_queued();
+            (session_id, generation, launch, agent, admission)
         };
-        self.notify_completions(completions);
-
         self.persist_attempt(run_id);
+        self.complete_admission(admission);
+
         let runs = self.clone();
         let continued_id = run_id.to_string();
         tokio::spawn(async move {
@@ -1327,6 +1340,8 @@ impl SubagentRuns {
                 error: None,
                 changed_files: BTreeSet::new(),
                 report: None,
+
+                dependency_results: Vec::new(),
                 attempt_start_usage: cersei_types::Usage::default(),
                 carried_usage: cersei_types::Usage::default(),
 
@@ -1595,10 +1610,20 @@ impl SubagentRuns {
             .mode_selection
             .single_mode()
             .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
+        let dependency_results = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .records
+            .get(run_id)
+            .map(|record| record.dependency_results.clone())
+            .unwrap_or_default();
         let context = super::prompt::assemble(
             &launch.attempt.brief,
             &launch.attempt.parent_context,
             launch.attempt.handoff.as_ref(),
+            &dependency_results,
         );
         let skills = super::roles::merge_skills(&context.skills, &launch.preloaded_skills);
         let input = if continuation {
@@ -1963,17 +1988,27 @@ impl SubagentRuns {
             state.pending_completions.insert(run_id.to_string());
         }
         state.queued.retain(|queued_id| queued_id != run_id);
-        let completions = state.admit_queued();
+        let mut admission = state.admit_queued();
+        if notify_parent {
+            admission.completions.insert(
+                0,
+                SubagentCompletion {
+                    session_id: session_id.to_string(),
+                    run_id: run_id.to_string(),
+                },
+            );
+        }
         drop(state);
 
         self.persist_attempt(run_id);
-        if notify_parent {
-            (self.inner.completion_sink)(SubagentCompletion {
-                session_id: session_id.to_string(),
-                run_id: run_id.to_string(),
-            });
+        self.complete_admission(admission);
+    }
+
+    fn complete_admission(&self, admission: Admission) {
+        for run_id in admission.terminalized {
+            self.persist_attempt(&run_id);
         }
-        self.notify_completions(completions);
+        self.notify_completions(admission.completions);
     }
 
     fn notify_completions(&self, completions: Vec<SubagentCompletion>) {
@@ -1990,50 +2025,92 @@ fn goal_owner(task_intent: &TaskIntent) -> Option<cersei_types::GoalId> {
 }
 
 impl RunsState {
-    fn admit_queued(&mut self) -> Vec<SubagentCompletion> {
-        let mut completions = Vec::new();
-        while self.running < self.max_concurrent {
+    fn admit_queued(&mut self) -> Admission {
+        let mut admission = Admission::default();
+        let mut remaining = self.queued.len();
+        while self.running < self.max_concurrent && remaining > 0 {
+            remaining -= 1;
             let Some(run_id) = self.queued.pop_front() else {
                 break;
             };
-            let Some(record) = self.records.get_mut(&run_id) else {
+            let Some(record) = self.records.get(&run_id) else {
                 continue;
             };
             if record.snapshot.status != SubagentStatus::Queued {
                 continue;
             }
             if record.snapshot.allocation.window().remaining().is_zero() {
+                let record = self
+                    .records
+                    .get_mut(&run_id)
+                    .expect("queued subagent remains present while locked");
                 mark_expired(record, "while queued");
-                record.snapshot.finished_after = Some(record.snapshot.queued_at.elapsed());
-                record.snapshot.finished_at = Some(Instant::now());
-                record.start.take();
-                record.changes.send_replace(());
-                if record.snapshot.background
-                    && !record.completion_suppressed
-                    && self.pending_completions.insert(run_id.clone())
-                {
-                    completions.push(SubagentCompletion {
-                        session_id: self.session_id.clone(),
-                        run_id: run_id.clone(),
-                    });
-                }
-                self.assignments.finish(
-                    &run_id,
-                    record.snapshot.status,
-                    record.report.clone(),
-                    record.result.clone(),
-                    record.changed_files.iter().cloned().collect(),
-                    record.snapshot.usage.clone(),
-                    record.error.clone(),
-                );
-
+                self.terminalize_queued(run_id, &mut admission);
                 continue;
             }
+
+            let dependencies = self.assignments.dependencies(&run_id);
+            let blocked = dependencies.iter().find_map(|dependency| {
+                self.records.get(dependency).map_or_else(
+                    || Some((dependency.clone(), "is unavailable".to_string())),
+                    |record| {
+                        (record.snapshot.status.is_terminal()
+                            && record.snapshot.status != SubagentStatus::Completed)
+                            .then(|| {
+                                (
+                                    dependency.clone(),
+                                    format!("ended {}", record.snapshot.status.label()),
+                                )
+                            })
+                    },
+                )
+            });
+            if let Some((dependency, reason)) = blocked {
+                let error = format!(
+                    "Subagent {run_id} was blocked because dependency '{dependency}' {reason}"
+                );
+                let record = self
+                    .records
+                    .get_mut(&run_id)
+                    .expect("queued subagent remains present while locked");
+                record.snapshot.status = SubagentStatus::Failed;
+                record.snapshot.activity = "blocked by dependency".to_string();
+                record.snapshot.remaining_after =
+                    Some(record.snapshot.allocation.window().remaining());
+                record.error = Some(error);
+                self.terminalize_queued(run_id, &mut admission);
+                continue;
+            }
+            if dependencies.iter().any(|dependency| {
+                self.records
+                    .get(dependency)
+                    .is_some_and(|record| record.snapshot.status != SubagentStatus::Completed)
+            }) {
+                self.queued.push_back(run_id);
+                continue;
+            }
+
+            let dependency_results = dependencies
+                .iter()
+                .filter_map(|dependency| self.records.get(dependency))
+                .map(|record| super::prompt::DependencyResult {
+                    handle: record.snapshot.id.clone(),
+                    agent: record.snapshot.agent.clone(),
+                    description: record.snapshot.description.clone(),
+                    report: record.report.clone(),
+                    result: record.result.clone(),
+                    changed_files: record.changed_files.iter().cloned().collect(),
+                })
+                .collect();
+            let record = self
+                .records
+                .get_mut(&run_id)
+                .expect("queued subagent remains present while locked");
             let Some(start) = record.start.take() else {
                 continue;
             };
+            record.dependency_results = dependency_results;
             record.snapshot.status = SubagentStatus::Running;
-
             self.assignments
                 .set_status(&run_id, SubagentStatus::Running);
             record.snapshot.started_at = Some(Instant::now());
@@ -2041,7 +2118,50 @@ impl RunsState {
             self.running = self.running.saturating_add(1);
             let _ = start.send(());
         }
-        completions
+        admission
+    }
+}
+
+impl RunsState {
+    fn terminalize_queued(&mut self, run_id: String, admission: &mut Admission) {
+        let (
+            status,
+            report,
+            result,
+            changed_files,
+            usage,
+            error,
+            background,
+            completion_suppressed,
+        ) = {
+            let record = self
+                .records
+                .get_mut(&run_id)
+                .expect("queued subagent remains present while terminalizing");
+            record.snapshot.finished_after = Some(record.snapshot.queued_at.elapsed());
+            record.snapshot.finished_at = Some(Instant::now());
+            record.start.take();
+            record.changes.send_replace(());
+            (
+                record.snapshot.status,
+                record.report.clone(),
+                record.result.clone(),
+                record.changed_files.iter().cloned().collect(),
+                record.snapshot.usage.clone(),
+                record.error.clone(),
+                record.snapshot.background,
+                record.completion_suppressed,
+            )
+        };
+        self.assignments
+            .finish(&run_id, status, report, result, changed_files, usage, error);
+        if background && !completion_suppressed && self.pending_completions.insert(run_id.clone()) {
+            admission.completions.push(SubagentCompletion {
+                session_id: self.session_id.clone(),
+                run_id: run_id.clone(),
+            });
+        }
+        admission.terminalized.push(run_id);
     }
 }
 

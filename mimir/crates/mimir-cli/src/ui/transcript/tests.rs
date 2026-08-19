@@ -264,6 +264,52 @@ fn foreground_agent_grouping_requires_agent_tool_identity() {
 }
 
 #[test]
+fn rejected_agent_launch_without_a_run_is_not_grouped() {
+    let tool = ToolCall::running(
+        "rejected-agent",
+        "agent",
+        &serde_json::json!({
+            "operation": {"kind": "launch", "agent": "plan"},
+            "brief": {"objective": "Wait for researchers"},
+            "description": "Plan the fix",
+            "run_in_background": false
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    );
+
+    assert!(!tool_is_groupable_subagent(&tool));
+}
+
+#[test]
+fn widget_owned_agent_uses_one_compact_transcript_row() {
+    let mut tool = inline_agent_tool(
+        "background",
+        "Detailed work shown in the widget",
+        SubagentRunStatus::Running,
+    );
+    tool.presentation
+        .subagent
+        .as_mut()
+        .expect("subagent presentation")
+        .background = true;
+    tool.set_live_output("3 turns · 5 tools · 12.4k tokens\n⎿ model responding…".to_string());
+    assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget));
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(tool)],
+    };
+
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered,
+        ["◆︎ Agent", "  └─ ∗ 1 background agent active below"]
+    );
+}
+
+#[test]
 fn inline_agent_grouping_honors_persisted_round_boundaries() {
     let same_round = Turn {
         role: TurnRole::Assistant,
@@ -314,7 +360,7 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
     assert_eq!(
         rendered
             .iter()
-            .filter(|line| line.as_str() == "◆︎ Agents")
+            .filter(|line| line.as_str() == "◆︎ Agent")
             .count(),
         2
     );
@@ -347,7 +393,7 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
     assert_eq!(
         rendered
             .iter()
-            .filter(|line| line.as_str() == "◆︎ Agents")
+            .filter(|line| line.as_str() == "◆︎ Agent")
             .count(),
         2
     );
@@ -368,7 +414,7 @@ fn single_inline_agent_uses_the_agents_task_block() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Agents");
+    assert_eq!(rendered[0], "◆︎ Agent");
     assert!(rendered.iter().any(|line| line.contains("Inspect TUI")));
     assert_eq!(
         rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
@@ -397,7 +443,7 @@ fn continued_agent_stays_in_the_same_task_block() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Agents");
+    assert_eq!(rendered[0], "◆︎ Agent");
     assert!(rendered.iter().any(|line| line.contains("continued")));
     assert!(!rendered.join("\n").contains("attempt"));
     assert!(!rendered.join("\n").contains("agent-private"));
