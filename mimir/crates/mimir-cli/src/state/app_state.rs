@@ -212,8 +212,8 @@ impl AppState {
         }
     }
 
-    pub(crate) fn append_tool_output(&mut self, id: &str, text: &str) {
-        if self.transcript.append_tool_output(id, text) {
+    pub(crate) fn append_tool_output(&mut self, id: &str, bytes: &[u8]) {
+        if self.transcript.append_tool_output(id, bytes) {
             self.view.dirty = true;
         }
     }
@@ -502,6 +502,10 @@ impl AppState {
 
     pub fn active_thinking_animation_tick(&self) -> Option<u64> {
         self.transcript.active_thinking_animation_tick()
+    }
+
+    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.transcript.active_thinking_elapsed_secs()
     }
 
     pub fn toggle_thinking_expansion(&mut self) -> bool {

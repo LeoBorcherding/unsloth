@@ -626,6 +626,57 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
 }
 
 #[test]
+fn shimmer_frames_reuse_preceding_live_segments() {
+    let mut app = App::new();
+    stream_text(&mut app, 0, "before");
+    app.state.start_tool(started(
+        "shell-1",
+        cersei_tools::tool_names::SHELL,
+        &serde_json::json!({ "command": "printf '%s\\n' ok" }),
+        ToolPresentation::new(ToolDisplayKind::Shell),
+    ));
+    app.state.finish_tool(&finished(
+        "shell-1",
+        cersei_tools::tool_names::SHELL,
+        "ok",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Shell),
+    ));
+    stream_thinking(
+        &mut app,
+        2,
+        "checking the **expanded** reasoning body",
+        ThinkingKind::Summary,
+    );
+    assert!(app.state.toggle_thinking_expansion());
+
+    let mut cache = TranscriptRenderCache::default();
+    let first = all_viewport_lines(&app, 80, &mut cache);
+
+    assert!(rendered_text(&first).contains("expanded reasoning body"));
+    let elapsed_secs = app.state.active_thinking_elapsed_secs();
+    let stable_ptrs = cache.progressing_preview_segment_ptrs();
+    let render_count = cache.progressing_segment_render_count();
+
+    let wait_started = Instant::now();
+    let second = loop {
+        let frame = all_viewport_lines(&app, 80, &mut cache);
+        if frame != first || wait_started.elapsed() >= Duration::from_millis(500) {
+            break frame;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+
+    assert_ne!(first, second, "the thinking shimmer should still animate");
+    assert_eq!(cache.progressing_segment_render_count(), render_count);
+    assert_eq!(cache.progressing_preview_segment_ptrs(), stable_ptrs);
+    assert_eq!(app.state.active_thinking_elapsed_secs(), elapsed_secs);
+
+    assert!(rendered_text(&second).contains("expanded reasoning body"));
+    assert!(rendered_text(&second).contains("printf"));
+}
+
+#[test]
 fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
     let mut app = App::new();
     app.state.start_tool(ToolStartedUpdate::from_arguments(
@@ -764,10 +815,10 @@ fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
             .progressing_parts()
             .iter()
             .find_map(|part| match part {
-                TurnPart::Tool(tool) => tool.output_full(),
+                TurnPart::Tool(tool) => tool.output(),
                 _ => None,
             });
-    assert_eq!(latest_output, Some("batch 63 event 63"));
+    assert_eq!(latest_output, Some("batch 63 event 63".into()));
 }
 
 #[test]
@@ -1233,6 +1284,19 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         ThinkingState::Streaming,
         &mut cache,
     );
+
+    let (_, active_thinking_segment) = render_live_parts_segments_with_cache(
+        &[TurnPart::Thinking(ThinkingPart::streaming(
+            "stable body".to_string(),
+            ThinkingKind::Summary,
+            false,
+        ))],
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    assert_eq!(active_thinking_segment, Some(0));
     let live = render_live_parts_segments_with_cache(
         &final_parts,
         40,
@@ -1240,6 +1304,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         ThinkingState::Streaming,
         &mut cache,
     )
+    .0
     .into_iter()
     .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
     .collect::<Vec<_>>();
@@ -1759,7 +1824,7 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
 
     let mut failed = search_tool("search-error", "missing", "src");
     failed.status = crate::state::ToolStatus::Error;
-    failed.output_full = Some("command failed".to_string());
+    failed.set_complete_output("command failed");
     let failed_turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(failed)],
@@ -1782,7 +1847,7 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
 fn failed_exploration_item_does_not_fail_group_title() {
     let mut failed = search_tool("search-error", "missing", "src");
     failed.status = crate::state::ToolStatus::Error;
-    failed.output_full = Some("command failed".to_string());
+    failed.set_complete_output("command failed");
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -2262,7 +2327,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
         .map(|index| format!("line-{index}"))
         .collect::<Vec<_>>()
         .join("\n");
-    app.state.append_tool_output("tool-live", &first);
+    app.state.append_tool_output("tool-live", first.as_bytes());
     let first_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
     assert!(first_preview.contains("... +4 lines (ctrl + t to view transcript)"));
 
@@ -2271,7 +2336,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
         .collect::<Vec<_>>()
         .join("\n");
     app.state
-        .append_tool_output("tool-live", &format!("\n{growth}"));
+        .append_tool_output("tool-live", format!("\n{growth}").as_bytes());
     let grown_preview = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
     assert!(grown_preview.contains("... +11 lines (ctrl + t to view transcript)"));
     assert!(!grown_preview.contains("... +4 lines (ctrl + t to view transcript)"));
@@ -2656,6 +2721,49 @@ async fn full_session_streaming_reuses_committed_full_segments() {
         .position(|line| line.contains("ab"))
         .expect("live assistant text should render in full transcript");
     assert_eq!(rendered[live - 1], "");
+}
+
+#[test]
+#[ignore = "manual performance-profile shell streaming probe"]
+fn shell_streaming_profile() {
+    let mut app = App::new();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "profile-shell",
+        "shell",
+        &serde_json::json!({"command": "printf streaming"}),
+        ToolPresentation::new(ToolDisplayKind::Shell),
+    ));
+    stream_thinking(&mut app, 2, "checking output", ThinkingKind::Summary);
+
+    let mut cache = TranscriptRenderCache::default();
+    let chunk = "x".repeat(8 * 1024);
+    let mut append_total = Duration::ZERO;
+    let mut prepare_total = Duration::ZERO;
+
+    for _ in 0..128 {
+        let started = Instant::now();
+        assert!(
+            app.state
+                .transcript
+                .append_tool_output("profile-shell", chunk.as_bytes())
+        );
+        append_total += started.elapsed();
+
+        let started = Instant::now();
+        let _ = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24);
+        prepare_total += started.elapsed();
+
+        let renders = cache.progressing_segment_render_count();
+        let _ = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24);
+        assert_eq!(cache.progressing_segment_render_count(), renders);
+    }
+
+    eprintln!(
+        "chunks=128 append_us={} prepare_us={} stable_segment_renders={}",
+        append_total.as_micros(),
+        prepare_total.as_micros(),
+        cache.progressing_segment_render_count(),
+    );
 }
 
 #[test]

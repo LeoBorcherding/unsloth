@@ -2,16 +2,91 @@ use super::*;
 use cersei_types::{ThinkingKind, ToolResultContent};
 
 #[test]
-fn bounded_live_output_keeps_head_tail_and_reports_omission() {
-    let mut output = String::new();
-    let mut omitted = 0;
-    append_bounded_live_output(&mut output, &mut omitted, &"a".repeat(40 * 1024));
-    append_bounded_live_output(&mut output, &mut omitted, &"b".repeat(40 * 1024));
-    assert!(output.starts_with('a'));
-    assert!(output.ends_with('b'));
-    assert!(omitted > 0);
-    assert!(output.contains("bytes omitted"));
-    assert!(output.len() < 70 * 1024);
+fn live_output_is_exact_before_the_cap() {
+    let mut output = OutputState::live();
+    assert!(output.append_live(b"alpha"));
+    assert!(output.append_live(" βeta".as_bytes()));
+
+    assert_eq!(output.text().as_deref(), Some("alpha βeta"));
+    assert_eq!(output.live_details(), Some((11, 0)));
+}
+
+#[test]
+fn live_output_keeps_order_when_utf8_crosses_the_head_boundary() {
+    let prefix = "a".repeat(32 * 1024 - 1);
+    let mut output = OutputState::live();
+    output.append_live(prefix.as_bytes());
+    output.append_live("€".as_bytes());
+    output.append_live(b"b");
+
+    assert_eq!(
+        output.text().as_deref(),
+        Some(format!("{prefix}€b").as_str())
+    );
+    assert_eq!(output.live_details(), Some((32 * 1024 + 3, 0)));
+}
+
+#[test]
+fn live_output_repeated_post_cap_appends_keep_exact_head_tail_accounting() {
+    let mut output = OutputState::live();
+    output.append_live("a".repeat(32 * 1024).as_bytes());
+    output.append_live("b".repeat(32 * 1024).as_bytes());
+    output.append_live("c".repeat(8 * 1024).as_bytes());
+    output.append_live("d".repeat(8 * 1024).as_bytes());
+
+    let text = output.text().expect("live output");
+    assert!(text.starts_with(&"a".repeat(32 * 1024)));
+    assert!(text.ends_with(&"d".repeat(8 * 1024)));
+    assert!(text.contains("... 16384 bytes omitted ..."));
+    assert_eq!(output.live_details(), Some((64 * 1024, 16 * 1024)));
+}
+
+#[test]
+fn live_output_preserves_utf8_at_head_and_tail_boundaries() {
+    let mut output = OutputState::live();
+    output.append_live("a".repeat(32 * 1024 - 3).as_bytes());
+    output.append_live("€".as_bytes());
+    output.append_live("界".repeat(12 * 1024).as_bytes());
+
+    let text = output.text().expect("live output");
+    assert!(text.starts_with(&format!("{}€", "a".repeat(32 * 1024 - 3))));
+    assert!(text.contains('€'));
+    assert!(text.ends_with('界'));
+    assert!(
+        output
+            .live_details()
+            .is_some_and(|(retained, omitted)| retained <= 64 * 1024 && omitted > 0)
+    );
+}
+
+#[test]
+fn live_output_large_single_delta_has_exact_omission_count() {
+    let chunk = "€".repeat(40 * 1024);
+    let mut output = OutputState::live();
+    output.append_live(chunk.as_bytes());
+
+    let (retained, omitted) = output.live_details().expect("live details");
+    assert_eq!(retained + omitted, chunk.len());
+    assert!(retained <= 64 * 1024);
+    assert!(
+        output
+            .text()
+            .expect("live output")
+            .contains("bytes omitted")
+    );
+}
+
+#[test]
+fn live_output_reassembles_utf8_split_across_appends() {
+    let bytes = "a€界z".as_bytes();
+    let mut output = OutputState::live();
+
+    assert!(output.append_live(&bytes[..2]));
+    assert_eq!(output.text().as_deref(), Some("a"));
+    assert!(output.append_live(&bytes[2..5]));
+    assert_eq!(output.text().as_deref(), Some("a€"));
+    assert!(output.append_live(&bytes[5..]));
+    assert_eq!(output.text().as_deref(), Some("a€界z"));
 }
 
 fn tool_part(part: &TurnPart) -> &ToolCall {
@@ -77,7 +152,7 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
         turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     let shell = shell_part(&turns[0].parts[0]);
     assert_eq!(shell.command, "cargo test");
-    assert_eq!(shell.output, "rich shell output\n\nterminal metadata");
+    assert_eq!(shell.output(), "rich shell output\n\nterminal metadata");
     assert!(shell.is_error);
     assert_eq!(shell.duration_ms, Some(321));
 
@@ -85,14 +160,14 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     let turns =
         turns_from_messages_with_artifact_root(std::slice::from_ref(&message), Some(temp.path()));
     assert_eq!(
-        shell_part(&turns[0].parts[0]).output,
+        shell_part(&turns[0].parts[0]).output(),
         "bounded shell output\n\nterminal metadata"
     );
 
     std::fs::write(&full, "corrupt shell output").unwrap();
     let turns = turns_from_messages_with_artifact_root(&[message], Some(temp.path()));
     assert_eq!(
-        shell_part(&turns[0].parts[0]).output,
+        shell_part(&turns[0].parts[0]).output(),
         "bounded shell output\n\nterminal metadata"
     );
 }
@@ -116,7 +191,7 @@ fn direct_shell_restore_uses_canonical_text_only_after_typed_fallbacks_fail() {
         details,
     )]);
     let shell = shell_part(&turns[0].parts[0]);
-    assert_eq!(shell.output, "canonical model shell context");
+    assert_eq!(shell.output(), "canonical model shell context");
     assert_eq!(shell.duration_ms, Some(42));
 }
 
@@ -300,8 +375,8 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
     let tool = tool_part(&turns[0].parts[0]);
     assert_eq!(tool.status, ToolStatus::Interrupted);
     assert_eq!(
-        tool.output_full(),
-        Some("Tool interrupted before completion.")
+        tool.output(),
+        Some("Tool interrupted before completion.".into())
     );
 }
 
@@ -326,7 +401,7 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
 
     let tool = tool_part(&turns[0].parts[0]);
     assert_eq!(tool.status, ToolStatus::Error);
-    assert_eq!(tool.output_full(), Some("content"));
+    assert_eq!(tool.output(), Some("content".into()));
 }
 
 #[test]
@@ -483,7 +558,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
     let messages = projection_messages(details.clone(), "reduced model");
     let turns = turns_from_messages_with_artifact_root(&messages, Some(temp.path()));
     let tool = tool_part(&turns[0].parts[0]);
-    assert_eq!(tool.output_full(), Some(raw));
+    assert_eq!(tool.output(), Some(raw.into()));
     assert_eq!(
         tool.restored_display_source,
         Some(cersei_agent::RestoredToolDisplaySource::RawArtifact)
@@ -494,7 +569,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
     std::fs::remove_file(full).unwrap();
     let turns = turns_from_messages_with_artifact_root(&messages, Some(temp.path()));
     let tool = tool_part(&turns[0].parts[0]);
-    assert_eq!(tool.output_full(), Some("reduced model"));
+    assert_eq!(tool.output(), Some("reduced model".into()));
     assert_eq!(
         tool.restored_display_source,
         Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
@@ -553,7 +628,7 @@ fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
         None,
     );
     let tool = tool_part(&turns[0].parts[0]);
-    assert_eq!(tool.output_full(), Some("reduced model"));
+    assert_eq!(tool.output(), Some("reduced model".into()));
     assert_eq!(
         tool.restored_display_source,
         Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
@@ -608,7 +683,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
 
     let tool = tool_part(&turns[0].parts[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("src/lib.rs"));
+    assert_eq!(tool.output(), Some("src/lib.rs".into()));
     assert_eq!(tool.presentation, presentation);
     assert_eq!(tool.output_profile.as_ref(), Some(&profile));
     assert_eq!(tool.duration_ms, Some(37));
@@ -872,7 +947,7 @@ fn typed_completion_updates_the_existing_background_launch() {
     let launch_tool = tool_part(&turns[0].parts[0]);
     assert_eq!(launch_tool.status, ToolStatus::Done);
     assert_eq!(launch_tool.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(launch_tool.output_full(), Some("Found the call graph"));
+    assert_eq!(launch_tool.output(), Some("Found the call graph".into()));
 }
 
 #[test]
@@ -988,7 +1063,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
         .expect("continuation call should be restored");
 
     assert_eq!(fresh.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(fresh.output_full(), Some("Restore path verified"));
+    assert_eq!(fresh.output(), Some("Restore path verified".into()));
     assert_eq!(
         continuation.presentation.subagent.as_ref(),
         None,

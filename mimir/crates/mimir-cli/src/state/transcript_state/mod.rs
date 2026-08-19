@@ -15,9 +15,9 @@ use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
         SubagentAnimationOwner, SubagentTaskNotice, SubagentToolInput, ThinkingPart,
-        ToolFinishRestoration, ToolInput, ToolStartedUpdate, append_bounded_live_output,
-        decode_tool_finish_restoration, find_preparing_tool_mut, find_subagent_launch_mut,
-        find_subagent_task_mut, find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
+        ToolFinishRestoration, ToolInput, ToolStartedUpdate, decode_tool_finish_restoration,
+        find_preparing_tool_mut, find_subagent_launch_mut, find_subagent_task_mut,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
         turns_from_display_items_with_artifact_root, turns_from_messages,
     },
     scroll::TranscriptScroll,
@@ -54,7 +54,7 @@ fn update_live_subagent_tool(
     if presentation_changed {
         tool.presentation.subagent = Some(run.clone());
     }
-    let output_changed = tool.set_live_output(output.to_string());
+    let output_changed = tool.set_live_output(output);
     let animation_owner_changed = tool.set_subagent_animation_owner(animation_owner);
     presentation_changed || output_changed || animation_owner_changed
 }
@@ -74,7 +74,8 @@ fn subagent_control_outcome(tool: &ToolCall) -> Option<(String, SubagentTaskNoti
     };
     let notice = if tool.status == ToolStatus::Error {
         SubagentTaskNotice::Error(
-            tool.output_full()
+            tool.output()
+                .as_deref()
                 .unwrap_or("Agent control failed")
                 .to_string(),
         )
@@ -196,6 +197,10 @@ impl TranscriptState {
 
     pub fn active_thinking_animation_tick(&self) -> Option<u64> {
         self.progressing.active_thinking_animation_tick()
+    }
+
+    pub fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.progressing.active_thinking_elapsed_secs()
     }
 
     pub fn toggle_thinking_expansion(&mut self) -> bool {
@@ -503,22 +508,23 @@ impl TranscriptState {
     ) {
         self.push_turn(
             TurnRole::User,
-            vec![TurnPart::Shell(ShellTranscript {
-                command: command.into(),
-                output: output.into(),
+            vec![TurnPart::Shell(ShellTranscript::completed(
+                command,
+                output,
                 is_error,
                 duration_ms,
-
-                live_output_omitted_bytes: 0,
-            })],
+            ))],
         );
     }
 
     pub(crate) fn begin_live_shell(&mut self, command: &str) {
-        self.push_shell(command, String::new(), false, None);
+        self.push_turn(
+            TurnRole::User,
+            vec![TurnPart::Shell(ShellTranscript::live(command))],
+        );
     }
 
-    pub(crate) fn append_live_shell_output(&mut self, delta: &str) -> bool {
+    pub(crate) fn append_live_shell_output(&mut self, delta: &[u8]) -> bool {
         let Some(TurnPart::Shell(shell)) = self
             .turns
             .iter_mut()
@@ -528,11 +534,9 @@ impl TranscriptState {
         else {
             return false;
         };
-        append_bounded_live_output(
-            &mut shell.output,
-            &mut shell.live_output_omitted_bytes,
-            delta,
-        );
+        if !shell.append_output(delta) {
+            return false;
+        }
         self.mark_transcript_changed();
         true
     }
@@ -544,6 +548,7 @@ impl TranscriptState {
         is_error: bool,
         duration_ms: Option<u64>,
     ) {
+        let output = output.into();
         let Some(TurnPart::Shell(shell)) = self
             .turns
             .iter_mut()
@@ -554,11 +559,7 @@ impl TranscriptState {
             self.push_shell(command, output, is_error, duration_ms);
             return;
         };
-        shell.output = output.into();
-
-        shell.live_output_omitted_bytes = 0;
-        shell.is_error = is_error;
-        shell.duration_ms = duration_ms;
+        shell.finish(output, is_error, duration_ms);
         self.mark_transcript_changed();
     }
 
@@ -694,17 +695,17 @@ impl TranscriptState {
     pub(crate) fn update_tool_progress(&mut self, id: &str, text: &str) -> bool {
         let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
             .filter(|tool| tool.status == ToolStatus::Running)
-            .is_some_and(|tool| tool.set_live_output(text.to_string()));
+            .is_some_and(|tool| tool.set_live_output(text));
         if changed {
             self.mark_progressing_changed();
         }
         changed
     }
 
-    pub(crate) fn append_tool_output(&mut self, id: &str, text: &str) -> bool {
+    pub(crate) fn append_tool_output(&mut self, id: &str, bytes: &[u8]) -> bool {
         let changed = find_tool_by_id_mut(&mut self.progressing.parts, id)
             .filter(|tool| tool.status == ToolStatus::Running)
-            .is_some_and(|tool| tool.append_live_output(text));
+            .is_some_and(|tool| tool.append_live_output(bytes));
         if changed {
             self.mark_progressing_changed();
         }
@@ -1219,13 +1220,21 @@ impl ProgressingTranscript {
     }
 
     fn active_thinking_animation_tick(&self) -> Option<u64> {
+        self.active_thinking().map(ThinkingPart::animation_tick)
+    }
+
+    fn active_thinking_elapsed_secs(&self) -> Option<u64> {
+        self.active_thinking().map(ThinkingPart::elapsed_secs)
+    }
+
+    fn active_thinking(&self) -> Option<&ThinkingPart> {
         self.stream_blocks.values().find_map(|block| {
             matches!(block.kind, ProgressingBlockKind::Thinking)
                 .then_some(block.part_index)
                 .flatten()
                 .and_then(|part_index| self.parts.get(part_index))
                 .and_then(|part| match part {
-                    TurnPart::Thinking(thinking) => Some(thinking.animation_tick()),
+                    TurnPart::Thinking(thinking) => Some(thinking),
                     _ => None,
                 })
         })
@@ -1519,8 +1528,8 @@ impl ProgressingTranscript {
             });
             tool.finish_with_restoration(finished, restoration);
             tool.status = ToolStatus::Error;
-            tool.output_full = Some(
-                "Tool lifecycle error: received completion without a matching start".to_string(),
+            tool.set_complete_output(
+                "Tool lifecycle error: received completion without a matching start",
             );
             self.parts.push(TurnPart::Tool(tool));
             self.ids.complete(&finished.id);

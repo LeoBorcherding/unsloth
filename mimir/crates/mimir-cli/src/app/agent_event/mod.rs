@@ -75,7 +75,7 @@ impl App {
 
             EventOutcome::ToolOutputDelta(delta) => self
                 .state
-                .append_tool_output(&delta.tool_call_id, &String::from_utf8_lossy(&delta.bytes)),
+                .append_tool_output(&delta.tool_call_id, &delta.bytes),
             EventOutcome::ToolProgress { id, text } => self.state.update_tool_progress(id, text),
             EventOutcome::ToolResultCompacted(compaction) => {
                 self.state.apply_tool_result_compaction(compaction.clone());
@@ -558,7 +558,7 @@ mod tests {
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
-        assert_eq!(tool.output_full(), Some("done"));
+        assert_eq!(tool.output(), Some("done".into()));
     }
 
     #[test]
@@ -623,7 +623,7 @@ mod tests {
 
         let parts = app.state.transcript.progressing_parts();
         assert_eq!(tool_part(&parts[0]).status, ToolStatus::Done);
-        assert_eq!(tool_part(&parts[0]).output_full(), None);
+        assert_eq!(tool_part(&parts[0]).output(), None);
         assert_eq!(tool_part(&parts[1]).status, ToolStatus::Running);
         assert_eq!(app.state.stats.tool_count, 2);
 
@@ -638,7 +638,7 @@ mod tests {
 
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.status, ToolStatus::Done);
-        assert_eq!(tool.output_full(), Some("hydrated output"));
+        assert_eq!(tool.output(), Some("hydrated output".into()));
         assert_eq!(tool.duration_ms, Some(7));
         assert_eq!(app.state.stats.tool_count, 2);
     }
@@ -681,6 +681,6 @@ mod tests {
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.status, ToolStatus::Done);
         assert_eq!(tool.duration_ms, Some(12));
-        assert_eq!(tool.output_full(), Some("first"));
+        assert_eq!(tool.output(), Some("first".into()));
     }
 }

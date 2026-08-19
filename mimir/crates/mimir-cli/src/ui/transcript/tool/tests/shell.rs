@@ -335,6 +335,8 @@ fn non_exploring_shell_highlights_multiline_command() {
     );
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+
+    assert_eq!(tool_lines(&tool, 80, ToolOutputMode::Preview), lines);
     let second_command = lines
         .iter()
         .find(|line| line_text(line).contains("printf two"))

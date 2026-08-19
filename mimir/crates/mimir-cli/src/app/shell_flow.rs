@@ -57,11 +57,10 @@ impl App {
             let emitter_buffer = std::sync::Arc::clone(&output_buffer);
             let output_sender = sender.clone();
             let emitter = cersei_tools::ShellOutputEmitter::new(move |delta| {
-                let text = String::from_utf8_lossy(&delta.bytes);
                 if emitter_buffer
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(&text)
+                    .push(&delta.bytes)
                 {
                     let _ = output_sender.send(Event::App(AppEvent::ShellCommandOutput {
                         request_id,

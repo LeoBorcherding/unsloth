@@ -1,6 +1,6 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::{borrow::Cow, collections::HashMap};
 
 use cersei_agent::events::ToolResultCompaction;
 use cersei_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
@@ -20,7 +20,10 @@ use crate::plan::{PlanArtifactSnapshot, PlanDocument, PlanStore};
 
 use super::HistoryCheckpointNotice;
 
+mod live_output;
 mod tool_input;
+
+use live_output::OutputState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
@@ -128,11 +131,53 @@ pub enum TurnRole {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellTranscript {
     pub command: String,
-    pub output: String,
+    output: OutputState,
     pub is_error: bool,
     pub duration_ms: Option<u64>,
+}
 
-    pub(crate) live_output_omitted_bytes: usize,
+impl ShellTranscript {
+    pub(crate) fn completed(
+        command: impl Into<String>,
+        output: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            command: command.into(),
+            output: OutputState::complete(output),
+            is_error,
+            duration_ms,
+        }
+    }
+
+    pub(crate) fn live(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            output: OutputState::live(),
+            is_error: false,
+            duration_ms: None,
+        }
+    }
+
+    pub(crate) fn append_output(&mut self, delta: &[u8]) -> bool {
+        self.output.append_live(delta)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        output: impl Into<String>,
+        is_error: bool,
+        duration_ms: Option<u64>,
+    ) {
+        self.output.finish(output);
+        self.is_error = is_error;
+        self.duration_ms = duration_ms;
+    }
+
+    pub fn output(&self) -> Cow<'_, str> {
+        self.output.text().unwrap_or_default()
+    }
 }
 
 const DIRECT_SHELL_DETAILS_KEY: &str = "direct_shell";
@@ -229,7 +274,7 @@ pub struct ToolCall {
     pub input: ToolInput,
     pub status: ToolStatus,
     provisional_completion: bool,
-    pub output_full: Option<String>,
+    output: OutputState,
 
     subagent_animation_owner: SubagentAnimationOwner,
 
@@ -238,7 +283,6 @@ pub struct ToolCall {
 
     pub shell_execution: Option<ShellExecutionMetadata>,
 
-    live_output_omitted_bytes: usize,
     pub output_profile: Option<ToolOutputProfile>,
     pub presentation: ToolPresentation,
     pub ask_user_response: Option<AskUserResponse>,
@@ -447,14 +491,13 @@ impl ToolCall {
             input: ToolInput::default(),
             status: ToolStatus::Preparing,
             provisional_completion: false,
-            output_full: None,
+            output: OutputState::default(),
             subagent_animation_owner: SubagentAnimationOwner::None,
             subagent_task_notice: None,
             subagent_control_folded: false,
 
             shell_execution: None,
 
-            live_output_omitted_bytes: 0,
             output_profile: None,
             presentation,
             ask_user_response: None,
@@ -490,14 +533,13 @@ impl ToolCall {
             input: update.input,
             status: ToolStatus::Running,
             provisional_completion: false,
-            output_full: None,
+            output: OutputState::default(),
             subagent_animation_owner: SubagentAnimationOwner::None,
             subagent_task_notice: None,
             subagent_control_folded: false,
 
             shell_execution: None,
 
-            live_output_omitted_bytes: 0,
             output_profile: None,
             presentation: update.presentation,
             ask_user_response: None,
@@ -554,7 +596,8 @@ impl ToolCall {
     pub(crate) fn interrupt_before_completion(&mut self) {
         self.status = ToolStatus::Interrupted;
         self.provisional_completion = false;
-        self.output_full = Some("Tool interrupted before completion.".to_string());
+        self.output
+            .finish("Tool interrupted before completion.".to_string());
     }
 
     pub(crate) fn finish_with_restoration(
@@ -570,7 +613,7 @@ impl ToolCall {
             ToolStatus::Done
         };
         self.provisional_completion = false;
-        self.output_full = Some(restoration.output);
+        self.output.finish(restoration.output);
 
         self.shell_execution = ShellExecutionMetadata::from_details(&tool.details);
         if let Some(shell) = &self.shell_execution
@@ -579,7 +622,6 @@ impl ToolCall {
             self.input.command = Some(shell.command.clone());
         }
 
-        self.live_output_omitted_bytes = 0;
         self.output_profile = Some(tool.output_profile.clone());
         self.presentation.clone_from(&tool.presentation);
         if let Some(response) = restoration.ask_user_response {
@@ -599,7 +641,7 @@ impl ToolCall {
     pub(crate) fn finish_invalid(&mut self, tool: &FinishedTool) {
         self.status = ToolStatus::Error;
         self.provisional_completion = false;
-        self.output_full = Some(tool.result.clone());
+        self.output.finish(tool.result.clone());
     }
 
     #[cfg(test)]
@@ -632,74 +674,21 @@ impl ToolCall {
         self.ask_user_response = Some(response);
     }
 
-    pub(crate) fn set_live_output(&mut self, output: String) -> bool {
-        if self.output_full.as_ref() == Some(&output) {
-            return false;
-        }
-        self.output_full = Some(output);
-        true
+    pub(crate) fn set_live_output(&mut self, output: impl AsRef<str>) -> bool {
+        self.output.replace_live(output.as_ref())
     }
 
-    pub(crate) fn append_live_output(&mut self, delta: &str) -> bool {
-        if delta.is_empty() {
-            return false;
-        }
-        let output = self.output_full.get_or_insert_with(String::new);
-        append_bounded_live_output(output, &mut self.live_output_omitted_bytes, delta);
-        true
+    pub(crate) fn append_live_output(&mut self, delta: &[u8]) -> bool {
+        self.output.append_live(delta)
     }
 
-    pub fn output_full(&self) -> Option<&str> {
-        self.output_full.as_deref()
-    }
-}
-
-pub(crate) fn append_bounded_live_output(
-    output: &mut String,
-    omitted_bytes: &mut usize,
-    delta: &str,
-) {
-    const MAX_BYTES: usize = 64 * 1024;
-    const HEAD_BYTES: usize = MAX_BYTES / 2;
-    const TAIL_BYTES: usize = MAX_BYTES / 2;
-
-    if *omitted_bytes == 0 {
-        output.push_str(delta);
-        if output.len() <= MAX_BYTES {
-            return;
-        }
-        let mut head_end = HEAD_BYTES.min(output.len());
-        while !output.is_char_boundary(head_end) {
-            head_end -= 1;
-        }
-        let mut tail_start = output.len().saturating_sub(TAIL_BYTES);
-        while !output.is_char_boundary(tail_start) {
-            tail_start += 1;
-        }
-        *omitted_bytes = tail_start.saturating_sub(head_end);
-        let head = output[..head_end].to_string();
-        let tail = output[tail_start..].to_string();
-        *output = format!("{head}\n... {omitted_bytes} bytes omitted ...\n{tail}");
-        return;
+    pub(crate) fn set_complete_output(&mut self, output: impl Into<String>) {
+        self.output.finish(output);
     }
 
-    let marker = format!("\n... {omitted_bytes} bytes omitted ...\n");
-    let marker_start = output.find(&marker).unwrap_or(output.len());
-    let head = output[..marker_start].to_string();
-    let mut tail = output
-        .get(marker_start + marker.len()..)
-        .unwrap_or_default()
-        .to_string();
-    tail.push_str(delta);
-    if tail.len() > TAIL_BYTES {
-        let mut remove = tail.len() - TAIL_BYTES;
-        while !tail.is_char_boundary(remove) {
-            remove += 1;
-        }
-        tail.drain(..remove);
-        *omitted_bytes = omitted_bytes.saturating_add(remove);
+    pub fn output(&self) -> Option<Cow<'_, str>> {
+        self.output.text()
     }
-    *output = format!("{head}\n... {omitted_bytes} bytes omitted ...\n{tail}");
 }
 
 impl ToolStartedUpdate {
@@ -1143,7 +1132,7 @@ fn update_restored_subagent(
             continue;
         };
         tool.presentation.subagent = Some(completion.run.clone());
-        tool.output_full = Some(completion.result_preview.clone());
+        tool.set_complete_output(completion.result_preview.clone());
         tool.subagent_animation_owner = SubagentAnimationOwner::None;
         return;
     }
@@ -1242,14 +1231,12 @@ fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_roo
     };
     turns.push(Turn {
         role: TurnRole::User,
-        parts: vec![TurnPart::Shell(ShellTranscript {
-            command: details.command,
+        parts: vec![TurnPart::Shell(ShellTranscript::completed(
+            details.command,
             output,
-            is_error: details.is_error,
-            duration_ms: details.duration_ms,
-
-            live_output_omitted_bytes: 0,
-        })],
+            details.is_error,
+            details.duration_ms,
+        ))],
     });
 }
 
@@ -1332,12 +1319,12 @@ fn apply_tool_result_message(
 
     let Some(presentation) = ToolPresentation::from_details(&tool_result.details) else {
         tool.status = ToolStatus::Error;
-        tool.output_full = Some(message.display_text());
+        tool.set_complete_output(message.display_text());
         return;
     };
     let Some(output_profile) = ToolOutputProfile::from_details(&tool_result.details) else {
         tool.status = ToolStatus::Error;
-        tool.output_full = Some(message.display_text());
+        tool.set_complete_output(message.display_text());
         return;
     };
     if presentation.display_kind == ToolDisplayKind::Plan
@@ -1348,7 +1335,7 @@ fn apply_tool_result_message(
     let model_result = tool_result.display_content_text().clone();
     let Some(duration_ms) = duration_ms_from_details(&tool_result.details) else {
         tool.status = ToolStatus::Error;
-        tool.output_full = Some(message.display_text());
+        tool.set_complete_output(message.display_text());
         return;
     };
     let finished = FinishedTool {
@@ -1367,7 +1354,7 @@ fn apply_tool_result_message(
         tool.finish_with_restoration(&finished, restoration);
     } else {
         tool.status = ToolStatus::Error;
-        tool.output_full = Some(message.display_text());
+        tool.set_complete_output(message.display_text());
     }
 }
 
@@ -1382,7 +1369,7 @@ fn mark_interrupted_tools(turns: &mut [Turn]) {
         .filter(|tool| matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running))
     {
         tool.status = ToolStatus::Interrupted;
-        tool.output_full = Some("Tool interrupted before completion.".to_string());
+        tool.set_complete_output("Tool interrupted before completion.");
     }
 }
 

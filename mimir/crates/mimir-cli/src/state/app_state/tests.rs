@@ -129,7 +129,7 @@ fn tool_finish_matches_by_id() {
     let tool = tool_part(&state.transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(tool.duration_ms, Some(12));
-    assert_eq!(tool.output_full(), Some("done"));
+    assert_eq!(tool.output(), Some("done".into()));
 }
 
 #[test]

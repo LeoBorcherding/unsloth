@@ -295,7 +295,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
     )));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("ok"));
+    assert_eq!(tool.output(), Some("ok".into()));
 }
 
 #[test]
@@ -348,8 +348,8 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
     assert_eq!(
-        tool.output_full(),
-        Some("↻3≤30 · 2 tool uses\n⎿ searching…")
+        tool.output(),
+        Some("↻3≤30 · 2 tool uses\n⎿ searching…".into())
     );
     assert_eq!(
         tool.presentation
@@ -391,7 +391,7 @@ fn background_wait_progress_matches_the_preserved_run_id() {
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.presentation.subagent.as_ref(), Some(&run));
-    assert_eq!(tool.output_full(), Some("searching…"));
+    assert_eq!(tool.output(), Some("searching…".into()));
 
     run.elapsed_ms = 200;
     assert!(update_live_subagent(
@@ -407,7 +407,7 @@ fn background_wait_progress_matches_the_preserved_run_id() {
         .as_ref()
         .expect("presentation should remain available");
     assert_eq!(stored.elapsed_ms, 100, "clock-only fields stay stable");
-    assert_eq!(tool.output_full(), Some("testing…"));
+    assert_eq!(tool.output(), Some("testing…".into()));
 }
 
 #[test]
@@ -519,7 +519,10 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
 
     let tool = tool_part(&transcript.turns[0].parts[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("↻5≤30 · 4 tool uses\n⎿ testing…"));
+    assert_eq!(
+        tool.output(),
+        Some("↻5≤30 · 4 tool uses\n⎿ testing…".into())
+    );
     assert_ne!(transcript.turn_render_version(0), launch_version);
     assert_eq!(transcript.turn_render_version(1), stable_version);
 }
@@ -749,8 +752,8 @@ fn tool_progress_updates_only_the_matching_running_tool() {
     assert!(transcript.update_tool_progress("tool-1", "Building assets"));
     assert!(!transcript.update_tool_progress("other", "Wrong tool"));
     assert_eq!(
-        tool_part(&transcript.progressing_parts()[0]).output_full(),
-        Some("Building assets")
+        tool_part(&transcript.progressing_parts()[0]).output(),
+        Some("Building assets".into())
     );
 
     transcript.finish_tool(&finished(
@@ -762,8 +765,8 @@ fn tool_progress_updates_only_the_matching_running_tool() {
     ));
     assert!(!transcript.update_tool_progress("tool-1", "late progress"));
     assert_eq!(
-        tool_part(&transcript.progressing_parts()[0]).output_full(),
-        Some("complete")
+        tool_part(&transcript.progressing_parts()[0]).output(),
+        Some("complete".into())
     );
 }
 
@@ -795,7 +798,7 @@ fn duplicate_tool_finish_by_id_is_ignored() {
     assert_eq!(transcript.progressing_parts().len(), 1);
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("first"));
+    assert_eq!(tool.output(), Some("first".into()));
 }
 #[test]
 fn finish_without_start_records_lifecycle_error() {
@@ -812,12 +815,12 @@ fn finish_without_start_records_lifecycle_error() {
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Error);
     assert!(
-        tool.output_full()
+        tool.output()
             .is_some_and(|output| output.contains("without a matching start"))
     );
     assert!(
         !tool
-            .output_full()
+            .output()
             .unwrap_or_default()
             .contains("provider reported success")
     );
@@ -851,9 +854,9 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
     let first = tool_part(&transcript.progressing_parts()[0]);
     let second = tool_part(&transcript.progressing_parts()[1]);
     assert_eq!(first.status, ToolStatus::Done);
-    assert_eq!(first.output_full(), Some("first result"));
+    assert_eq!(first.output(), Some("first result".into()));
     assert_eq!(second.status, ToolStatus::Running);
-    assert!(second.output_full().is_none());
+    assert!(second.output().is_none());
 
     assert!(transcript.finish_tool(&finished(
         "",
@@ -866,9 +869,9 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
     let first = tool_part(&transcript.progressing_parts()[0]);
     let second = tool_part(&transcript.progressing_parts()[1]);
     assert_eq!(first.status, ToolStatus::Done);
-    assert_eq!(first.output_full(), Some("first result"));
+    assert_eq!(first.output(), Some("first result".into()));
     assert_eq!(second.status, ToolStatus::Done);
-    assert_eq!(second.output_full(), Some("second result"));
+    assert_eq!(second.output(), Some("second result".into()));
 }
 
 #[test]
@@ -895,7 +898,7 @@ fn provisional_completion_ignores_empty_id_and_canonical_finish_hydrates() {
     )));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("canonical result"));
+    assert_eq!(tool.output(), Some("canonical result".into()));
 }
 
 #[test]
@@ -915,8 +918,8 @@ fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
         let tool = tool_part(&transcript.turns[0].parts[0]);
         assert_eq!(tool.status, ToolStatus::Interrupted);
         assert_eq!(
-            tool.output_full(),
-            Some("Tool interrupted before completion.")
+            tool.output(),
+            Some("Tool interrupted before completion.".into())
         );
     }
 }
@@ -946,12 +949,12 @@ fn user_request_finish_without_start_records_lifecycle_error() {
     assert_eq!(tool.status, ToolStatus::Error);
     assert_eq!(tool.presentation.display_kind, ToolDisplayKind::UserRequest);
     assert!(
-        tool.output_full()
+        tool.output()
             .is_some_and(|output| output.contains("without a matching start"))
     );
     assert!(
         !tool
-            .output_full()
+            .output()
             .unwrap_or_default()
             .contains("provider reported success")
     );
@@ -994,12 +997,12 @@ fn duplicate_user_request_finish_records_lifecycle_error() {
     assert_eq!(tool.status, ToolStatus::Error);
     assert_eq!(tool.presentation.display_kind, ToolDisplayKind::UserRequest);
     assert!(
-        tool.output_full()
+        tool.output()
             .is_some_and(|output| output.contains("without a matching start"))
     );
     assert!(
         !tool
-            .output_full()
+            .output()
             .unwrap_or_default()
             .contains("duplicate provider success")
     );
@@ -1305,4 +1308,24 @@ fn duplicate_user_request_start_by_id_is_ignored() {
         Some("First?")
     );
     assert!(transcript.progressing_parts().is_empty());
+}
+
+#[test]
+fn direct_shell_stream_reassembles_split_utf8_and_completion_replaces_preview() {
+    let mut transcript = TranscriptState::default();
+    let bytes = "a€z".as_bytes();
+
+    transcript.begin_live_shell("printf");
+    assert!(transcript.append_live_shell_output(&bytes[..2]));
+    assert!(transcript.append_live_shell_output(&bytes[2..]));
+    let TurnPart::Shell(shell) = &transcript.turns.last().unwrap().parts[0] else {
+        panic!("expected direct shell transcript");
+    };
+    assert_eq!(shell.output(), "a€z");
+
+    transcript.finish_live_shell("printf", "authoritative", false, Some(1));
+    let TurnPart::Shell(shell) = &transcript.turns.last().unwrap().parts[0] else {
+        panic!("expected direct shell transcript");
+    };
+    assert_eq!(shell.output(), "authoritative");
 }

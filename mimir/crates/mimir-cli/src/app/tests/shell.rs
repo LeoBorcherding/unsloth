@@ -2,6 +2,21 @@ use super::super::*;
 
 use super::support::*;
 
+#[test]
+fn shell_output_buffer_preserves_all_pending_bytes() {
+    let first = vec![b'a'; 64 * 1024];
+    let second = vec![b'b'; 8 * 1024];
+    let mut buffer = crate::app::events::ShellOutputBuffer::default();
+
+    assert!(buffer.push(&first));
+    assert!(!buffer.push(&second));
+    let drained = buffer.drain();
+
+    assert_eq!(drained.len(), first.len() + second.len());
+    assert_eq!(&drained[..first.len()], first.as_slice());
+    assert_eq!(&drained[first.len()..], second.as_slice());
+}
+
 #[tokio::test]
 async fn empty_bang_enters_shell_and_empty_enter_returns_to_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -186,7 +201,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
         crate::state::TurnPart::Shell(shell) => shell,
         other => panic!("expected restored shell transcript, got {other:?}"),
     };
-    assert_eq!(shell.output, raw);
+    assert_eq!(shell.output(), raw);
     assert_eq!(shell.duration_ms, Some(77));
 
     std::fs::write(&artifact_path, "corrupt").unwrap();
@@ -195,7 +210,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
         crate::state::TurnPart::Shell(shell) => shell,
         other => panic!("expected restored shell transcript, got {other:?}"),
     };
-    assert_eq!(shell.output, bounded);
+    assert_eq!(shell.output(), bounded);
 }
 
 #[tokio::test]

@@ -282,7 +282,8 @@ pub(super) fn grouped_subagent_lines(
         );
         lines.extend(tool_lead_lines(&row, width));
         if !run.status.is_terminal()
-            && let Some(activity) = tool.output_full().and_then(|output| output.lines().last())
+            && let Some(output) = tool.output()
+            && let Some(activity) = output.lines().last()
             && !activity.trim().is_empty()
         {
             lines.extend(tool_lead_lines(&format!("   └ {}", activity.trim()), width));
@@ -616,8 +617,8 @@ fn web_search_preview_lines(
         return None;
     }
 
-    let output = tool.output_full()?;
-    let count = web_search_result_count(output);
+    let output = tool.output()?;
+    let count = web_search_result_count(&output);
     if count == 0 {
         return output
             .contains("No results found")

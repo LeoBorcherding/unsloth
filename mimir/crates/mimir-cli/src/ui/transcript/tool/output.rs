@@ -59,7 +59,7 @@ fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
     {
         return text;
     }
-    let output = tool.output_full().unwrap_or_default();
+    let output = tool.output().unwrap_or_default();
     if kind == ToolDisplayKind::FileChange
         && matches!(
             tool.output_profile.as_ref(),
@@ -180,10 +180,9 @@ fn shell_preview_line(line: &str) -> (String, bool) {
 fn status_update_text(tool: &ToolCall) -> Option<String> {
     if tool.status == ToolStatus::Error {
         return tool
-            .output_full()
-            .map(str::trim)
-            .filter(|output| !output.is_empty())
-            .map(ToOwned::to_owned);
+            .output()
+            .map(|output| output.trim().to_string())
+            .filter(|output| !output.is_empty());
     }
 
     let items = tool.input.status_items.as_deref()?;

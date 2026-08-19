@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -23,7 +24,10 @@ use super::{
     STARTUP_SPLASH_MESSAGE_GAP_ROWS, VISIBLE_OVERSCAN_ROWS,
     cell::ThinkingState,
     tool::ToolOutputMode,
-    turn::{LivePartsRenderCache, render_live_parts_segments_with_cache, turn_lines_with_mode},
+    turn::{
+        LivePartsRenderCache, render_active_thinking_segment,
+        render_live_parts_segments_with_cache, turn_lines_with_mode,
+    },
 };
 
 #[derive(Debug, Default)]
@@ -101,6 +105,8 @@ impl PreparedTranscriptViewport {
 struct CachedTranscriptSegments {
     key: TranscriptRenderKey,
     segments: Vec<Arc<[Line<'static>]>>,
+
+    active_thinking_segment: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
@@ -109,7 +115,7 @@ struct TranscriptRenderKey {
 
     width: u16,
     generation: u64,
-    thinking_animation_tick: Option<u64>,
+    thinking_elapsed_secs: Option<u64>,
     output_mode: ToolOutputMode,
 
     theme_revision: u64,
@@ -135,7 +141,7 @@ struct TranscriptLayoutKey {
     width: u16,
     transcript_generation: u64,
     progressing_generation: u64,
-    thinking_animation_tick: Option<u64>,
+    thinking_elapsed_secs: Option<u64>,
     has_live_parts: bool,
     splash_signature: u64,
 
@@ -205,6 +211,8 @@ struct TranscriptLayout {
     segments: Arc<[TranscriptLayoutSegment]>,
     selection_segments: Arc<[TranscriptSelectionSegment]>,
     total_height: usize,
+
+    active_thinking_range: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -222,10 +230,16 @@ impl TranscriptRenderCache {
         viewport_height: u16,
     ) -> PreparedTranscriptViewport {
         let layout = self.layout(app, width);
+        let active_thinking =
+            render_active_thinking_segment(app.state.transcript.progressing_parts(), width);
         PreparedTranscriptViewport {
             total_height: layout.total_height(),
             first_line: scroll_offset.min(layout.total_height()),
-            visible_lines: layout.visible_lines(scroll_offset, viewport_height),
+            visible_lines: layout.visible_lines(
+                scroll_offset,
+                viewport_height,
+                active_thinking.as_deref(),
+            ),
             inline_subagent_animation_visible: false,
             layout,
         }
@@ -376,7 +390,7 @@ impl TranscriptRenderCache {
             .expect("committed layout")
             .clone();
         let mut tail = Vec::new();
-        self.append_live_tail_segments(
+        let mut active_thinking_segment = self.append_live_tail_segments(
             &mut tail,
             app,
             width,
@@ -385,10 +399,14 @@ impl TranscriptRenderCache {
         );
         if !tail.is_empty() && !committed.content_present {
             tail.insert(0, self.blank_segment(STARTUP_SPLASH_MESSAGE_GAP_ROWS));
+            active_thinking_segment = active_thinking_segment.map(|index| index.saturating_add(1));
         }
         let layout = Arc::new(ChainedTranscriptLayout::new([
             committed.layout,
-            Arc::new(TranscriptLayout::from_line_segments(tail)),
+            Arc::new(TranscriptLayout::from_live_line_segments(
+                tail,
+                active_thinking_segment,
+            )),
         ]));
         self.normal_layout = Some(CachedTranscriptLayout {
             key,
@@ -412,8 +430,8 @@ impl TranscriptRenderCache {
         );
         prefix.push(self.blank_segment(1));
         let mut tail = Vec::new();
-        if app.state.transcript.has_live_parts() {
-            self.append_live_tail_segments(&mut tail, app, width, ToolOutputMode::Full, false);
+        let active_thinking_segment = if app.state.transcript.has_live_parts() {
+            self.append_live_tail_segments(&mut tail, app, width, ToolOutputMode::Full, false)
         } else {
             #[cfg(test)]
             self.note_committed_render_key(app, width, ToolOutputMode::Full);
@@ -421,10 +439,14 @@ impl TranscriptRenderCache {
                 self.latest_response_segment(app, width)
                     .unwrap_or_else(|| self.no_response_segment(width)),
             );
-        }
+            None
+        };
         let layout = Arc::new(ChainedTranscriptLayout::new([
             Arc::new(TranscriptLayout::from_line_segments(prefix)),
-            Arc::new(TranscriptLayout::from_line_segments(tail)),
+            Arc::new(TranscriptLayout::from_live_line_segments(
+                tail,
+                active_thinking_segment,
+            )),
         ]));
         self.latest_assistant_layout = Some(CachedTranscriptLayout {
             key,
@@ -470,7 +492,7 @@ impl TranscriptRenderCache {
             .expect("committed layout")
             .clone();
         let mut tail = Vec::new();
-        self.append_live_tail_segments(
+        let active_thinking_segment = self.append_live_tail_segments(
             &mut tail,
             app,
             width,
@@ -479,7 +501,10 @@ impl TranscriptRenderCache {
         );
         let layout = Arc::new(ChainedTranscriptLayout::new([
             committed.layout,
-            Arc::new(TranscriptLayout::from_line_segments(tail)),
+            Arc::new(TranscriptLayout::from_live_line_segments(
+                tail,
+                active_thinking_segment,
+            )),
         ]));
         self.full_session_layout = Some(CachedTranscriptLayout {
             key,
@@ -565,25 +590,33 @@ impl TranscriptRenderCache {
         width: u16,
         output_mode: ToolOutputMode,
         committed_has_lines: bool,
-    ) {
+    ) -> Option<usize> {
         let progressing = self.progressing_segments(app, width, output_mode);
         let optimistic = self.optimistic_segments(app, width, output_mode);
 
-        let has_progressing = progressing.iter().any(|segment| !segment.is_empty());
+        let has_progressing = progressing
+            .segments
+            .iter()
+            .any(|segment| !segment.is_empty());
         if !has_progressing && optimistic.is_empty() {
-            return;
+            return None;
         }
 
         if committed_has_lines {
             segments.push(self.blank_segment(1));
         }
+        let progressing_start = segments.len();
         if has_progressing {
-            segments.extend(progressing);
+            segments.extend(progressing.segments);
         }
+        let active_thinking_segment = progressing
+            .active_thinking_segment
+            .map(|index| progressing_start.saturating_add(index));
         if has_progressing && !optimistic.is_empty() {
             segments.push(self.blank_segment(1));
         }
         segments.extend(optimistic);
+        active_thinking_segment
     }
 
     fn optimistic_segments(
@@ -711,12 +744,12 @@ impl TranscriptRenderCache {
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Vec<Arc<[Line<'static>]>> {
+    ) -> CachedTranscriptSegments {
         let key = transcript_render_key(
             transcript_session_scope(app),
             width,
             app.state.progressing_generation(),
-            app.state.active_thinking_animation_tick(),
+            app.state.active_thinking_elapsed_secs(),
             output_mode,
         );
         let cached = match output_mode {
@@ -726,7 +759,7 @@ impl TranscriptRenderCache {
         if let Some(progressing) = cached
             && progressing.key == key
         {
-            return progressing.segments.clone();
+            return progressing.clone();
         }
         #[cfg(test)]
         {
@@ -738,8 +771,9 @@ impl TranscriptRenderCache {
             ToolOutputMode::Preview => &mut self.live_preview,
             ToolOutputMode::Full => &mut self.live_full,
         };
-        let segments = render_live_parts_segments_with_cache(
-            app.state.transcript.progressing_parts(),
+        let parts = app.state.transcript.progressing_parts();
+        let (segments, active_thinking_segment) = render_live_parts_segments_with_cache(
+            parts,
             width,
             output_mode,
             ThinkingState::Streaming,
@@ -747,13 +781,14 @@ impl TranscriptRenderCache {
         );
         let cached = CachedTranscriptSegments {
             key,
-            segments: segments.clone(),
+            active_thinking_segment,
+            segments,
         };
         match output_mode {
-            ToolOutputMode::Preview => self.progressing_preview = Some(cached),
-            ToolOutputMode::Full => self.progressing_full = Some(cached),
+            ToolOutputMode::Preview => self.progressing_preview = Some(cached.clone()),
+            ToolOutputMode::Full => self.progressing_full = Some(cached.clone()),
         }
-        segments
+        cached
     }
     #[cfg(test)]
     pub(super) fn segment_count(&self) -> usize {
@@ -773,6 +808,20 @@ impl TranscriptRenderCache {
     #[cfg(test)]
     pub(super) fn progressing_segment_render_count(&self) -> usize {
         self.progressing_segment_render_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn progressing_preview_segment_ptrs(&self) -> Vec<usize> {
+        self.progressing_preview
+            .as_ref()
+            .map(|cached| {
+                cached
+                    .segments
+                    .iter()
+                    .map(|segment| Arc::as_ptr(segment) as *const Line<'static> as usize)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -813,7 +862,12 @@ impl ChainedTranscriptLayout {
         self.total_height
     }
 
-    fn visible_lines(&self, scroll_offset: usize, viewport_height: u16) -> Vec<Line<'static>> {
+    fn visible_lines(
+        &self,
+        scroll_offset: usize,
+        viewport_height: u16,
+        active_thinking: Option<&[Line<'static>]>,
+    ) -> Vec<Line<'static>> {
         if viewport_height == 0 || self.total_height == 0 {
             return Vec::new();
         }
@@ -830,7 +884,27 @@ impl ChainedTranscriptLayout {
                 lines.extend(section.layout.line_range(local_start, local_end));
             }
         }
+
+        if let (Some(active_thinking), Some(range)) =
+            (active_thinking, self.active_thinking_range())
+            && !active_thinking.is_empty()
+        {
+            let replace_start = start.max(range.start);
+            let replace_end = end.min(range.start.saturating_add(active_thinking.len()));
+            for line_index in replace_start..replace_end {
+                lines[line_index.saturating_sub(start)] =
+                    active_thinking[line_index.saturating_sub(range.start)].clone();
+            }
+        }
         lines
+    }
+
+    fn active_thinking_range(&self) -> Option<Range<usize>> {
+        self.sections.iter().find_map(|section| {
+            section.layout.active_thinking_range.as_ref().map(|range| {
+                section.start.saturating_add(range.start)..section.start.saturating_add(range.end)
+            })
+        })
     }
 
     fn selection_sections(&self) -> Arc<[TranscriptSelectionSection]> {
@@ -840,19 +914,37 @@ impl ChainedTranscriptLayout {
 
 impl TranscriptLayout {
     fn from_line_segments(segments: Vec<Arc<[Line<'static>]>>) -> Self {
+        Self::build(segments, None)
+    }
+
+    fn from_live_line_segments(
+        segments: Vec<Arc<[Line<'static>]>>,
+        active_thinking_segment: Option<usize>,
+    ) -> Self {
+        Self::build(segments, active_thinking_segment)
+    }
+
+    fn build(
+        source_segments: Vec<Arc<[Line<'static>]>>,
+        active_thinking_segment: Option<usize>,
+    ) -> Self {
         let mut total_height = 0usize;
-        let segments = segments
-            .into_iter()
-            .filter(|lines| !lines.is_empty())
-            .map(|lines| {
-                let segment = TranscriptLayoutSegment {
-                    start: total_height,
-                    lines,
-                };
-                total_height = total_height.saturating_add(segment.lines.len());
-                segment
-            })
-            .collect::<Vec<_>>();
+        let mut active_thinking_range = None;
+        let mut segments = Vec::new();
+        for (source_index, lines) in source_segments.into_iter().enumerate() {
+            if lines.is_empty() {
+                continue;
+            }
+            let segment = TranscriptLayoutSegment {
+                start: total_height,
+                lines,
+            };
+            total_height = total_height.saturating_add(segment.lines.len());
+            if active_thinking_segment == Some(source_index) {
+                active_thinking_range = Some(segment.start..total_height);
+            }
+            segments.push(segment);
+        }
         let selection_segments = segments
             .iter()
             .map(|segment| TranscriptSelectionSegment::new(segment.start, segment.lines.clone()))
@@ -861,6 +953,7 @@ impl TranscriptLayout {
             segments: Arc::from(segments.into_boxed_slice()),
             selection_segments: Arc::from(selection_segments.into_boxed_slice()),
             total_height,
+            active_thinking_range,
         }
     }
 
@@ -919,14 +1012,14 @@ fn transcript_render_key(
     session_scope: u64,
     width: u16,
     generation: u64,
-    thinking_animation_tick: Option<u64>,
+    thinking_elapsed_secs: Option<u64>,
     output_mode: ToolOutputMode,
 ) -> TranscriptRenderKey {
     TranscriptRenderKey {
         session_scope,
         width,
         generation,
-        thinking_animation_tick,
+        thinking_elapsed_secs,
         output_mode,
 
         theme_revision: theme::theme_revision(),
@@ -940,7 +1033,7 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
         width,
         transcript_generation: app.state.transcript_generation(),
         progressing_generation: app.state.progressing_generation(),
-        thinking_animation_tick: app.state.active_thinking_animation_tick(),
+        thinking_elapsed_secs: app.state.active_thinking_elapsed_secs(),
         has_live_parts: app.state.transcript.has_live_parts(),
         splash_signature: startup_splash_signature(app),
 
@@ -950,7 +1043,7 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
 
 fn committed_layout_key(mut key: TranscriptLayoutKey) -> TranscriptLayoutKey {
     key.progressing_generation = 0;
-    key.thinking_animation_tick = None;
+    key.thinking_elapsed_secs = None;
     key.has_live_parts = false;
     key
 }

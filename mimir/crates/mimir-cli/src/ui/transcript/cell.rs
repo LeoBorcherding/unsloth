@@ -402,7 +402,8 @@ fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<
     }
 
     let mut lines = vec![Line::from(header).style(theme::body_style())];
-    let output = transcript.output.trim_end();
+    let output = transcript.output();
+    let output = output.trim_end();
     if !output.is_empty() {
         lines.extend(block_body_lines(output, width, |_| {
             if transcript.is_error {
@@ -439,6 +440,17 @@ fn thinking_lines(
         lines.extend(thinking_body_lines(content, width));
     }
     lines
+}
+
+pub(super) fn active_thinking_header_lines(
+    width: u16,
+    elapsed_secs: u64,
+    animation_tick: u64,
+) -> Vec<Line<'static>> {
+    thinking_header_lines(
+        &streaming_thinking_header(elapsed_secs, animation_tick),
+        width,
+    )
 }
 
 fn streaming_thinking_header(elapsed_secs: u64, animation_tick: u64) -> Line<'static> {

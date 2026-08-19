@@ -284,9 +284,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
                 _ => None,
             })
             .expect("foreground Agent tool should remain inline");
-        let output = tool
-            .output_full()
-            .expect("live Agent progress should render");
+        let output = tool.output().expect("live Agent progress should render");
         assert!(output.contains("searching…"));
         assert!(!output.contains("left"));
         assert_eq!(
@@ -332,10 +330,10 @@ fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activit
         .progressing_parts()
         .iter()
         .find_map(|part| match part {
-            crate::state::TurnPart::Tool(tool) => tool.output_full(),
+            crate::state::TurnPart::Tool(tool) => tool.output(),
             _ => None,
         });
-    assert_eq!(output, Some(result));
+    assert_eq!(output, Some(result.into()));
 }
 
 #[test]

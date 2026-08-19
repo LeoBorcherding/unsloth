@@ -218,7 +218,7 @@ fn interrupted_tool_never_renders_as_success() {
         RuntimeToolPresentation::new(ToolDisplayKind::Shell),
     );
     interrupted.status = ToolStatus::Interrupted;
-    interrupted.output_full = Some("Tool interrupted before completion.".to_string());
+    interrupted.set_complete_output("Tool interrupted before completion.");
     let interrupted_lines = tool_lines(&interrupted, 80, ToolOutputMode::Preview)
         .iter()
         .map(line_text)

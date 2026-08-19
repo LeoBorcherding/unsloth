@@ -52,28 +52,28 @@ impl HighlightCacheKey {
 
 #[derive(Debug, Default)]
 struct HighlightCache {
-    lines_by_key: HashMap<HighlightCacheKey, Vec<Line<'static>>>,
+    spans_by_key: HashMap<HighlightCacheKey, Vec<Vec<Span<'static>>>>,
     order: VecDeque<HighlightCacheKey>,
 }
 
 impl HighlightCache {
-    fn get(&self, key: &HighlightCacheKey) -> Option<Vec<Line<'static>>> {
-        self.lines_by_key.get(key).cloned()
+    fn get(&self, key: &HighlightCacheKey) -> Option<Vec<Vec<Span<'static>>>> {
+        self.spans_by_key.get(key).cloned()
     }
 
-    fn insert(&mut self, key: HighlightCacheKey, lines: Vec<Line<'static>>) {
-        if self.lines_by_key.contains_key(&key) {
+    fn insert(&mut self, key: HighlightCacheKey, spans: Vec<Vec<Span<'static>>>) {
+        if self.spans_by_key.contains_key(&key) {
             return;
         }
 
-        if self.lines_by_key.len() >= HIGHLIGHT_CACHE_LIMIT
+        if self.spans_by_key.len() >= HIGHLIGHT_CACHE_LIMIT
             && let Some(expired_key) = self.order.pop_front()
         {
-            self.lines_by_key.remove(&expired_key);
+            self.spans_by_key.remove(&expired_key);
         }
 
         self.order.push_back(key.clone());
-        self.lines_by_key.insert(key, lines);
+        self.spans_by_key.insert(key, spans);
     }
 }
 
@@ -85,27 +85,29 @@ fn highlight_cache() -> &'static Mutex<HighlightCache> {
     HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(HighlightCache::default()))
 }
 
-/// Highlights code into Ratatui lines.
+/// Highlights code into indented Ratatui lines.
 pub fn highlight_code_to_lines(code: &str, lang: &str) -> Vec<Line<'static>> {
-    let cache_key = HighlightCacheKey::new(code, lang);
-    if let Some(cache_key) = &cache_key
-        && let Some(lines) = cached_highlight(cache_key)
-    {
-        return lines;
-    }
-
-    let lines = highlight_code_to_styled_spans(code, lang).map_or_else(
+    highlight_code_to_styled_spans(code, lang).map_or_else(
         || plain_code_lines(code),
         |lines| lines.into_iter().map(indented_code_line).collect(),
-    );
-    if let Some(cache_key) = cache_key {
-        cache_highlight(cache_key, &lines);
+    )
+}
+/// Converts code into cached, unindented styled spans when highlighting is within guardrails.
+pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<Span<'static>>>> {
+    let cache_key = HighlightCacheKey::new(code, normalized_language(lang))?;
+    if let Some(spans) = cached_highlight(&cache_key) {
+        return Some(spans);
     }
-    lines
+
+    let spans = highlight_code_to_styled_spans_uncached(code, lang)?;
+    cache_highlight(cache_key, &spans);
+    Some(spans)
 }
 
-/// Converts code into styled spans when highlighting is within guardrails.
-pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<Span<'static>>>> {
+fn highlight_code_to_styled_spans_uncached(
+    code: &str,
+    lang: &str,
+) -> Option<Vec<Vec<Span<'static>>>> {
     if code.is_empty() {
         return None;
     }
@@ -140,14 +142,8 @@ pub fn highlight_code_to_styled_spans(code: &str, lang: &str) -> Option<Vec<Vec<
 
     Some(highlighted_lines)
 }
-
-fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
-    let lang = lang.trim();
-    if lang.is_empty() {
-        return None;
-    }
-
-    let normalized = match lang {
+fn normalized_language(lang: &str) -> &str {
+    match lang.trim() {
         "js" | "mjs" | "cjs" | "jsx" => "javascript",
         "ts" | "mts" | "cts" | "tsx" => "typescript",
         "rs" => "rust",
@@ -155,7 +151,14 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "sh" | "zsh" | "shell" => "bash",
         "yml" => "yaml",
         other => other,
-    };
+    }
+}
+
+fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
+    let normalized = normalized_language(lang);
+    if normalized.is_empty() {
+        return None;
+    }
 
     syntax_set()
         .find_syntax_by_token(normalized)
@@ -199,18 +202,18 @@ fn indented_code_line(mut spans: Vec<Span<'static>>) -> Line<'static> {
     Line::from(spans)
 }
 
-fn cached_highlight(key: &HighlightCacheKey) -> Option<Vec<Line<'static>>> {
+fn cached_highlight(key: &HighlightCacheKey) -> Option<Vec<Vec<Span<'static>>>> {
     let cache = highlight_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.get(key)
 }
 
-fn cache_highlight(key: HighlightCacheKey, lines: &[Line<'static>]) {
+fn cache_highlight(key: HighlightCacheKey, spans: &[Vec<Span<'static>>]) {
     let mut cache = highlight_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.insert(key, lines.to_vec());
+    cache.insert(key, spans.to_vec());
 }
 
 #[cfg(test)]
@@ -246,6 +249,24 @@ mod tests {
         let bash = highlight_code_to_styled_spans(code, "bash").unwrap();
 
         assert_eq!(shell, bash);
+    }
+
+    #[test]
+    fn shell_spans_reuse_theme_aware_cache() {
+        let code = "if [ -f unique-mimir-cache-probe ]; then\nprintf ok\nfi";
+        let key = HighlightCacheKey::new(code, "bash").expect("cacheable shell command");
+        let first = highlight_code_to_styled_spans(code, "bash").expect("highlighted shell");
+
+        assert_eq!(first.len(), 3);
+        assert!(first.iter().flatten().any(|span| span.style.fg.is_some()));
+        assert_eq!(cached_highlight(&key), Some(first.clone()));
+        assert_eq!(highlight_code_to_styled_spans(code, "shell"), Some(first));
+
+        let other_theme = HighlightCacheKey {
+            theme_revision: key.theme_revision.saturating_add(1),
+            ..key
+        };
+        assert!(cached_highlight(&other_theme).is_none());
     }
 
     #[test]

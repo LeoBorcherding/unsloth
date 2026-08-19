@@ -21,29 +21,23 @@ pub enum Event {
 
 #[derive(Debug, Default)]
 pub struct ShellOutputBuffer {
-    text: String,
+    bytes: Vec<u8>,
     event_queued: bool,
 }
 
 impl ShellOutputBuffer {
-    pub(crate) fn push(&mut self, delta: &str) -> bool {
-        const MAX_PENDING_BYTES: usize = 64 * 1024;
-        let available = MAX_PENDING_BYTES.saturating_sub(self.text.len());
-        let mut end = delta.len().min(available);
-        while end > 0 && !delta.is_char_boundary(end) {
-            end -= 1;
-        }
-        self.text.push_str(&delta[..end]);
-        if self.event_queued || self.text.is_empty() {
+    pub(crate) fn push(&mut self, delta: &[u8]) -> bool {
+        self.bytes.extend_from_slice(delta);
+        if self.event_queued || self.bytes.is_empty() {
             return false;
         }
         self.event_queued = true;
         true
     }
 
-    pub(crate) fn drain(&mut self) -> String {
+    pub(crate) fn drain(&mut self) -> Vec<u8> {
         self.event_queued = false;
-        std::mem::take(&mut self.text)
+        std::mem::take(&mut self.bytes)
     }
 }
 

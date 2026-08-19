@@ -349,7 +349,7 @@ fn nonterminal_agent_check_is_compact_but_errors_remain_visible() {
             .success("Agent result")
             .error("Agent result failed"),
     );
-    running.output_full = Some("Unknown subagent ID".to_string());
+    running.set_complete_output("Unknown subagent ID");
     let error_rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
         .iter()
         .map(line_text)

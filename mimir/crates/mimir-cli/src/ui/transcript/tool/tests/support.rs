@@ -96,7 +96,7 @@ pub(super) fn tool_with_input_presentation(
     let mut tool = ToolCall::running("tool-1", name, &input, presentation);
     tool.status = ToolStatus::Done;
     if let Some(output) = output {
-        tool.output_full = Some(output.to_string());
+        tool.set_complete_output(output);
     }
     tool
 }

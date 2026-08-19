@@ -1020,7 +1020,7 @@ impl App {
                 self.handle_clipboard_paste_finished(request_id, result);
             }
             AppEvent::ShellCommandOutput { request_id, buffer } => {
-                let text = buffer
+                let bytes = buffer
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .drain();
@@ -1028,9 +1028,9 @@ impl App {
                     .pending_shell_command
                     .as_ref()
                     .is_some_and(|pending| pending.request_id == request_id)
-                    && !text.is_empty()
+                    && !bytes.is_empty()
                 {
-                    self.state.transcript.append_live_shell_output(&text);
+                    self.state.transcript.append_live_shell_output(&bytes);
                     self.state.request_redraw();
                 }
             }

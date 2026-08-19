@@ -813,10 +813,10 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
         .progressing_parts()
         .iter()
         .find_map(|part| match part {
-            TurnPart::Tool(tool) => tool.output_full(),
+            TurnPart::Tool(tool) => tool.output(),
             _ => None,
         });
-    assert_eq!(live, Some("€ live"));
+    assert_eq!(live, Some("€ live".into()));
 
     app.handle_agent_event(events[1].clone().map(|event| *event));
     let tool = app
@@ -830,7 +830,7 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
         })
         .expect("shell tool should remain visible");
     assert_eq!(tool.status, crate::state::ToolStatus::Done);
-    assert_eq!(tool.output_full(), Some("final tail\nline two"));
+    assert_eq!(tool.output(), Some("final tail\nline two".into()));
 }
 
 #[test]

@@ -5,7 +5,9 @@ use ratatui::text::{Line, Span};
 
 use super::{
     super::theme,
-    cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
+    cell::{
+        StreamingAssistantMessageCache, ThinkingState, TranscriptCell, active_thinking_header_lines,
+    },
     compaction::compaction_lines,
     tool::{
         ToolOutputMode, grouped_exploration_lines, grouped_subagent_lines,
@@ -103,6 +105,7 @@ fn render_parts_without_live_cache(
     thinking_state: ThinkingState,
 ) -> Vec<Line<'static>> {
     render_part_segments(parts, width, output_mode, thinking_state, None)
+        .0
         .into_iter()
         .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
         .collect()
@@ -114,8 +117,24 @@ pub(super) fn render_live_parts_segments_with_cache(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
     live_cache: &mut LivePartsRenderCache,
-) -> Vec<Arc<[Line<'static>]>> {
+) -> (Vec<Arc<[Line<'static>]>>, Option<usize>) {
     render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
+}
+
+pub(super) fn render_active_thinking_segment(
+    parts: &[TurnPart],
+    width: u16,
+) -> Option<Arc<[Line<'static>]>> {
+    let TurnPart::Thinking(thinking) = parts.last()? else {
+        return None;
+    };
+    thinking.is_active().then(|| {
+        shared_lines(active_thinking_header_lines(
+            width,
+            thinking.duration_ms() / 1_000,
+            thinking.animation_tick(),
+        ))
+    })
 }
 
 fn render_part_segments(
@@ -124,8 +143,10 @@ fn render_part_segments(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
     mut live_cache: Option<&mut LivePartsRenderCache>,
-) -> Vec<Arc<[Line<'static>]>> {
+) -> (Vec<Arc<[Line<'static>]>>, Option<usize>) {
     let mut segments = Vec::new();
+
+    let mut active_thinking_segment = None;
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
@@ -168,22 +189,22 @@ fn render_part_segments(
             TurnPart::Text(content) => vec![shared_lines(
                 TranscriptCell::Assistant { content }.display_lines(width),
             )],
+            TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
+                &thinking.content,
+                thinking.is_expanded(),
+                thinking.duration_ms(),
+                thinking.animation_tick(),
+                width,
+            ),
             TurnPart::Thinking(thinking) => {
-                let duration_ms = thinking.duration_ms();
-                vec![shared_lines(
-                    TranscriptCell::Thinking {
-                        content: &thinking.content,
-                        state: if thinking.is_active() {
-                            ThinkingState::Streaming
-                        } else {
-                            ThinkingState::Complete
-                        },
-                        expanded: thinking.is_expanded(),
-                        elapsed_secs: duration_ms / 1_000,
-                        animation_tick: thinking.animation_tick(),
-                    }
-                    .display_lines(width),
-                )]
+                vec![shared_lines(thinking_lines(
+                    &thinking.content,
+                    thinking.is_active(),
+                    thinking.is_expanded(),
+                    thinking.duration_ms(),
+                    thinking.animation_tick(),
+                    width,
+                ))]
             }
             TurnPart::Tool(tool) => vec![shared_lines(
                 TranscriptCell::Tool { tool, output_mode }.display_lines(width),
@@ -199,14 +220,55 @@ fn render_part_segments(
         let rendered_active_thinking =
             render_active_thinking && part_segments_have_lines(&part_segments);
         if part_segments_have_lines(&part_segments) {
-            push_part_segments(&mut segments, &mut rendered_part, part_segments);
+            let part_start = push_part_segments(&mut segments, &mut rendered_part, part_segments);
+            if render_active_thinking {
+                active_thinking_segment = part_start;
+            }
         }
         if rendered_active_thinking {
             push_segment_gap_if_needed(&mut segments);
         }
         index = index.saturating_add(1);
     }
+    (segments, active_thinking_segment)
+}
+fn active_thinking_segments(
+    content: &str,
+    expanded: bool,
+    duration_ms: u64,
+    animation_tick: u64,
+    width: u16,
+) -> Vec<Arc<[Line<'static>]>> {
+    let header = active_thinking_header_lines(width, duration_ms / 1_000, animation_tick);
+    let mut lines = thinking_lines(content, true, expanded, duration_ms, animation_tick, width);
+    let body = lines.split_off(header.len().min(lines.len()));
+    let mut segments = vec![shared_lines(header)];
+    if !body.is_empty() {
+        segments.push(shared_lines(body));
+    }
     segments
+}
+
+fn thinking_lines(
+    content: &str,
+    is_active: bool,
+    expanded: bool,
+    duration_ms: u64,
+    animation_tick: u64,
+    width: u16,
+) -> Vec<Line<'static>> {
+    TranscriptCell::Thinking {
+        content,
+        state: if is_active {
+            ThinkingState::Streaming
+        } else {
+            ThinkingState::Complete
+        },
+        expanded,
+        elapsed_secs: duration_ms / 1_000,
+        animation_tick,
+    }
+    .display_lines(width)
 }
 
 fn push_rendered_part(
@@ -223,16 +285,21 @@ fn push_part_segments(
     segments: &mut Vec<Arc<[Line<'static>]>>,
     rendered_part: &mut bool,
     part_segments: Vec<Arc<[Line<'static>]>>,
-) {
+) -> Option<usize> {
     if *rendered_part {
         push_segment_gap_if_needed(segments);
     }
+    let start = segments.len();
     segments.extend(
         part_segments
             .into_iter()
             .filter(|segment| !segment.is_empty()),
     );
+    if segments.len() == start {
+        return None;
+    }
     *rendered_part = true;
+    Some(start)
 }
 
 fn push_segment_gap_if_needed(segments: &mut Vec<Arc<[Line<'static>]>>) {
