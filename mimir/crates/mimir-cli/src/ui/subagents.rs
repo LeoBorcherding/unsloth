@@ -462,8 +462,13 @@ pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
 }
 
 fn remaining_label(run: &SubagentRunPresentation) -> String {
-    let remaining = duration(std::time::Duration::from_millis(run.remaining_ms));
-    format!("{remaining} left")
+    if let Some(remaining_ms) = run.remaining_ms {
+        let remaining = duration(std::time::Duration::from_millis(remaining_ms));
+        format!("{remaining} left")
+    } else {
+        let elapsed = duration(std::time::Duration::from_millis(run.elapsed_ms));
+        format!("{elapsed} elapsed")
+    }
 }
 
 fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'static>> {
@@ -634,8 +639,8 @@ mod tests {
             background,
             parent_tool_call_id: Some(format!("tool-{id}")),
             turns: 3,
-            timeout: std::time::Duration::from_mins(30),
-            remaining: std::time::Duration::from_mins(15),
+            timeout: Some(std::time::Duration::from_mins(30)),
+            remaining: Some(std::time::Duration::from_mins(15)),
             phase: "implement".to_string(),
             tool_uses: 5,
             tokens: 12_400,

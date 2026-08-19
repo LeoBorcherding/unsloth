@@ -524,15 +524,20 @@ impl Tool for GetSubagentResultTool {
                 Ok(None) => {
                     let snapshot = self.runs.snapshot(&agent_id);
                     match snapshot {
-                        Some(snapshot) => ToolResult::success(format!(
-                            "Subagent {} is {}: {} ({}s remaining, phase {}, {} tool uses).",
-                            agent_id,
-                            snapshot.status.label(),
-                            snapshot.activity,
-                            snapshot.remaining.as_secs(),
-                            snapshot.phase,
-                            snapshot.tool_uses
-                        ))
+                        Some(snapshot) => {
+                            let timing = snapshot.remaining.map_or_else(
+                                || format!("{}s elapsed", snapshot.elapsed.as_secs()),
+                                |remaining| format!("{}s remaining", remaining.as_secs()),
+                            );
+                            ToolResult::success(format!(
+                                "Subagent {} is {}: {} ({timing}, phase {}, {} tool uses).",
+                                agent_id,
+                                snapshot.status.label(),
+                                snapshot.activity,
+                                snapshot.phase,
+                                snapshot.tool_uses
+                            ))
+                        }
                         .with_presentation(Self::status_presentation(&snapshot)),
                         None => contract_error(format!("Unknown subagent '{agent_id}'"))
                             .with_presentation(Self::result_presentation()),
@@ -1279,8 +1284,8 @@ mod tests {
                 background: true,
                 parent_tool_call_id: None,
                 turns: 3,
-                timeout: std::time::Duration::from_mins(30),
-                remaining: std::time::Duration::from_mins(15),
+                timeout: Some(std::time::Duration::from_mins(30)),
+                remaining: Some(std::time::Duration::from_mins(15)),
                 phase: "implement".to_string(),
                 tool_uses: 4,
                 tokens: 1_024,

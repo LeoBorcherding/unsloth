@@ -12,7 +12,7 @@ pub enum ExecutionBudgetSource {
     ConfiguredRoot,
     /// A duration supplied by an autonomous `/goal` request.
     Goal,
-    /// A timeout allocated to autonomous child work.
+    /// A child deadline inherited from its parent or set by its definition.
     SubagentAllocation,
 }
 

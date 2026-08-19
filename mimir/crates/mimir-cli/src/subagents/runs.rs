@@ -28,8 +28,8 @@ use super::assignment::{
 /// Default number of subagents that may run concurrently.
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
-/// Default autonomous child allocation: 30 minutes for substantial implementation work.
-pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 30 * 60;
+/// Internal safety ceiling for an otherwise-unbounded child after it occupies a run slot.
+pub(crate) const UNBOUNDED_WATCHDOG_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// Maximum completion preview retained in an automatic parent turn.
 pub(crate) const COMPLETION_PREVIEW_CHARS: usize = 4_000;
@@ -42,43 +42,30 @@ const CHANGED_FILE_LIMIT: usize = 32;
 const COMPLETION_CHANGED_FILE_LIMIT: usize = 8;
 const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
 
-/// Absolute child budget derived from a trusted ceiling and the parent invocation.
-
-#[derive(Debug, Clone)]
-pub(crate) struct SubagentAllocation {
-    window: ExecutionWindow,
-}
-
-impl SubagentAllocation {
-    pub(crate) fn new(
-        trusted_ceiling: NonZeroU64,
-        parent_deadline: Option<cersei_tools::InvocationDeadline>,
-    ) -> Result<Self, String> {
-        let requested = Duration::from_secs(trusted_ceiling.get());
-        let granted = if let Some(parent_deadline) = parent_deadline {
-            let available = parent_deadline.remaining();
-            if available.is_zero() {
-                return Err(
-                    "Not enough parent execution time remains to launch a useful subagent"
-                        .to_string(),
-                );
-            }
-            requested.min(available)
-        } else {
-            requested
-        };
-        Ok(Self {
-            window: ExecutionWindow::new(granted, ExecutionBudgetSource::SubagentAllocation),
+fn resolve_execution_window(
+    definition_timeout: Option<NonZeroU64>,
+    parent_deadline: Option<cersei_tools::InvocationDeadline>,
+) -> Result<Option<ExecutionWindow>, String> {
+    let now = Instant::now();
+    let parent_deadline = parent_deadline.map(cersei_tools::InvocationDeadline::instant);
+    if parent_deadline.is_some_and(|deadline| deadline <= now) {
+        return Err(
+            "Not enough parent execution time remains to launch a useful subagent".to_string(),
+        );
+    }
+    let definition_deadline =
+        definition_timeout.map(|seconds| now + Duration::from_secs(seconds.get()));
+    let deadline = match (parent_deadline, definition_deadline) {
+        (None, None) => return Ok(None),
+        (Some(parent), None) => parent,
+        (None, Some(definition)) => definition,
+        (Some(parent), Some(definition)) => parent.min(definition),
+    };
+    ExecutionWindow::ending_at(deadline, ExecutionBudgetSource::SubagentAllocation)
+        .map(Some)
+        .ok_or_else(|| {
+            "Not enough parent execution time remains to launch a useful subagent".to_string()
         })
-    }
-
-    pub(crate) fn window(&self) -> &ExecutionWindow {
-        &self.window
-    }
-
-    pub(crate) const fn timeout(&self) -> Duration {
-        self.window.total()
-    }
 }
 
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
@@ -111,7 +98,7 @@ pub(crate) struct SubagentAttemptRequest {
 impl SubagentAttemptRequest {
     pub(crate) fn resolve(
         self,
-        timeout_ceiling: NonZeroU64,
+        definition_timeout: Option<NonZeroU64>,
     ) -> Result<SubagentAttemptInput, String> {
         Ok(SubagentAttemptInput {
             brief: self.brief,
@@ -121,7 +108,10 @@ impl SubagentAttemptRequest {
             relations: self.relations,
             handoff: None,
             description: self.description,
-            allocation: SubagentAllocation::new(timeout_ceiling, self.parent_invocation_deadline)?,
+            execution_window: resolve_execution_window(
+                definition_timeout,
+                self.parent_invocation_deadline,
+            )?,
             run_in_background: self.run_in_background,
             parent_tool_call_id: self.parent_tool_call_id,
         })
@@ -138,7 +128,7 @@ pub(crate) struct SubagentAttemptInput {
     pub operation: DelegationOperation,
     pub relations: DelegationRelations,
     pub handoff: Option<AttemptHandoff>,
-    pub allocation: SubagentAllocation,
+    pub execution_window: Option<ExecutionWindow>,
     pub run_in_background: bool,
     pub parent_tool_call_id: Option<String>,
 }
@@ -162,7 +152,7 @@ pub(crate) struct SubagentLaunch {
     pub preloaded_skills: Vec<RunSkill>,
     pub reasoning_level: Option<String>,
 
-    pub timeout_ceiling: NonZeroU64,
+    pub definition_timeout: Option<NonZeroU64>,
 }
 
 /// Stable run identity paired with the resolved child launch inputs.
@@ -218,8 +208,8 @@ pub(crate) struct SubagentSnapshot {
     pub background: bool,
     pub parent_tool_call_id: Option<String>,
     pub turns: u32,
-    pub timeout: Duration,
-    pub remaining: Duration,
+    pub timeout: Option<Duration>,
+    pub remaining: Option<Duration>,
     pub phase: String,
     pub tool_uses: u32,
     pub tokens: u64,
@@ -244,8 +234,12 @@ impl SubagentSnapshot {
             continued: self.continued,
             background: self.background,
             turns: self.turns,
-            timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
-            remaining_ms: u64::try_from(self.remaining.as_millis()).unwrap_or(u64::MAX),
+            timeout_ms: self
+                .timeout
+                .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+            remaining_ms: self
+                .remaining
+                .map(|remaining| u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX)),
             phase: self.phase.clone(),
             tool_uses: self.tool_uses,
             tokens: self.tokens,
@@ -422,7 +416,7 @@ struct StoredSnapshot {
 
     goal_owner: Option<cersei_types::GoalId>,
     turns: u32,
-    allocation: SubagentAllocation,
+    execution_window: Option<ExecutionWindow>,
     remaining_after: Option<Duration>,
     phase: String,
     tool_uses: u32,
@@ -531,11 +525,6 @@ impl SubagentRuns {
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
             let now = Instant::now();
-            let allocation = SubagentAllocation::new(
-                NonZeroU64::new(1).expect("one-second recovery display allocation"),
-                None,
-            )
-            .expect("recovery display allocation is valid");
             state.records.insert(
                 record.worker_id.clone(),
                 RunRecord {
@@ -550,8 +539,8 @@ impl SubagentRuns {
                         parent_tool_call_id: None,
                         goal_owner: None,
                         turns: 0,
-                        allocation,
-                        remaining_after: Some(Duration::ZERO),
+                        execution_window: None,
+                        remaining_after: None,
                         phase: "recovered".to_string(),
                         tool_uses: 0,
                         tokens: record.usage.total_tokens,
@@ -779,7 +768,7 @@ impl SubagentRuns {
 
                         goal_owner: goal_owner(&launch.attempt.parent_context.task_intent),
                         turns: 0,
-                        allocation: launch.attempt.allocation.clone(),
+                        execution_window: launch.attempt.execution_window.clone(),
                         remaining_after: None,
                         phase: "queued".to_string(),
                         tool_uses: 0,
@@ -905,7 +894,7 @@ impl SubagentRuns {
                     (resolver(request)?, None)
                 }
             };
-            launch.attempt = attempt.resolve(launch.timeout_ceiling)?;
+            launch.attempt = attempt.resolve(launch.definition_timeout)?;
             let handoff = state.assignments.begin(
                 run_id,
                 &launch.agent,
@@ -931,7 +920,7 @@ impl SubagentRuns {
             record.snapshot.parent_tool_call_id = launch.attempt.parent_tool_call_id.clone();
             record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
-            record.snapshot.allocation = launch.attempt.allocation.clone();
+            record.snapshot.execution_window = launch.attempt.execution_window.clone();
             record.snapshot.remaining_after = None;
             record.snapshot.phase = "queued".to_string();
             record.snapshot.tool_uses = 0;
@@ -1069,7 +1058,12 @@ impl SubagentRuns {
         if record.snapshot.status != SubagentStatus::Running {
             return Err(format!("Subagent '{run_id}' is not running"));
         }
-        if record.snapshot.allocation.window().remaining().is_zero() {
+        if record
+            .snapshot
+            .execution_window
+            .as_ref()
+            .is_some_and(|window| window.remaining().is_zero())
+        {
             return Err(format!(
                 "Subagent '{run_id}' has exhausted its execution timeout"
             ));
@@ -1316,13 +1310,10 @@ impl SubagentRuns {
 
                     goal_owner: None,
                     turns: snapshot.turns,
-                    allocation: SubagentAllocation::new(
-                        NonZeroU64::new(snapshot.timeout.as_secs().max(1))
-                            .expect("test snapshot timeout is positive"),
-                        None,
-                    )
-                    .expect("test snapshot allocation should succeed"),
-                    remaining_after: Some(snapshot.remaining),
+                    execution_window: snapshot.timeout.map(|timeout| {
+                        ExecutionWindow::new(timeout, ExecutionBudgetSource::SubagentAllocation)
+                    }),
+                    remaining_after: snapshot.remaining,
                     phase: snapshot.phase,
                     tool_uses: snapshot.tool_uses,
                     tokens: snapshot.tokens,
@@ -1393,15 +1384,19 @@ impl SubagentRuns {
             start,
             retained_agent,
         } = execution;
-        let deadline = launch.attempt.allocation.window().deadline();
+        let semantic_deadline = launch
+            .attempt
+            .execution_window
+            .as_ref()
+            .map(ExecutionWindow::deadline);
         let admitted = tokio::select! {
             biased;
-            () = tokio::time::sleep_until(deadline) => false,
+            () = sleep_until(semantic_deadline) => false,
             result = start => result.is_ok(),
             () = cancel.cancelled() => false,
         };
         if !admitted {
-            if launch.attempt.allocation.window().remaining().is_zero() {
+            if semantic_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
                 self.finish_expired(
                     generation,
                     &run_id,
@@ -1420,20 +1415,46 @@ impl SubagentRuns {
             return;
         }
 
-        launch.role_context =
-            match super::roles::role_context(&launch.working_dir, launch.role).await {
-                Ok(context) => context,
-                Err(error) => {
-                    self.finish_failed(
-                        generation,
-                        &run_id,
-                        error,
-                        launch.attempt.run_in_background,
-                        &session_id,
-                    );
-                    return;
-                }
-            };
+        let watchdog = semantic_deadline.is_none();
+        let supervision_deadline =
+            semantic_deadline.unwrap_or_else(|| Instant::now() + UNBOUNDED_WATCHDOG_TIMEOUT);
+        let role_context = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(supervision_deadline) => {
+                self.finish_limit_reached(
+                    generation,
+                    &run_id,
+                    launch.attempt.run_in_background,
+                    &session_id,
+                    watchdog,
+                    "while loading role context",
+                );
+                return;
+            }
+            result = super::roles::role_context(&launch.working_dir, launch.role) => result,
+            () = cancel.cancelled() => {
+                self.finish_stopped(
+                    generation,
+                    &run_id,
+                    launch.attempt.run_in_background,
+                    &session_id,
+                );
+                return;
+            }
+        };
+        launch.role_context = match role_context {
+            Ok(context) => context,
+            Err(error) => {
+                self.finish_failed(
+                    generation,
+                    &run_id,
+                    error,
+                    launch.attempt.run_in_background,
+                    &session_id,
+                );
+                return;
+            }
+        };
         self.update(generation, &run_id, |record| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
@@ -1445,12 +1466,13 @@ impl SubagentRuns {
         } else {
             let built = tokio::select! {
                 biased;
-                () = tokio::time::sleep_until(deadline) => {
-                    self.finish_expired(
+                () = tokio::time::sleep_until(supervision_deadline) => {
+                    self.finish_limit_reached(
                         generation,
                         &run_id,
                         launch.attempt.run_in_background,
                         &session_id,
+                        watchdog,
                         "while building",
                     );
                     return;
@@ -1500,6 +1522,8 @@ impl SubagentRuns {
                 continuation,
                 &mut commands,
                 &cancel,
+                supervision_deadline,
+                watchdog,
             )
             .await;
         let attempt_start_usage = self
@@ -1605,6 +1629,8 @@ impl SubagentRuns {
         continuation: bool,
         commands: &mut mpsc::UnboundedReceiver<RunCommand>,
         cancel: &CancellationToken,
+        supervision_deadline: Instant,
+        watchdog: bool,
     ) -> DriveResult {
         let task_intent = launch
             .mode_selection
@@ -1633,8 +1659,12 @@ impl SubagentRuns {
         }
         .with_task_intent(task_intent)
         .with_references(context.references)
-        .with_skills(skills)
-        .with_execution_window(launch.attempt.allocation.window().clone());
+        .with_skills(skills);
+        let input = if let Some(window) = &launch.attempt.execution_window {
+            input.with_execution_window(window.clone())
+        } else {
+            input
+        };
         let input = if let Some(role_context) = &launch.role_context {
             input.with_subagent_role_context(role_context.clone())
         } else {
@@ -1645,7 +1675,6 @@ impl SubagentRuns {
         let mut first_unstructured_response = None;
 
         let mut stream = agent.run_stream(input);
-        let deadline = launch.attempt.allocation.window().deadline();
         loop {
             tokio::select! {
                 biased;
@@ -1653,11 +1682,17 @@ impl SubagentRuns {
                     stream.cancel();
                     return DriveResult::Stopped;
                 }
-                () = tokio::time::sleep_until(deadline) => {
+                () = tokio::time::sleep_until(supervision_deadline) => {
                     stream.cancel();
-                    return DriveResult::Deadline(
-                        "Subagent execution allocation reached its deadline".to_string(),
-                    );
+                    return if watchdog {
+                        DriveResult::Failed(
+                            "Subagent internal watchdog elapsed while running".to_string(),
+                        )
+                    } else {
+                        DriveResult::Deadline(
+                            "Subagent execution window reached its deadline".to_string(),
+                        )
+                    };
                 }
                 command = commands.recv() => {
                     if let Some(RunCommand::Steer(message)) = command
@@ -1691,9 +1726,15 @@ impl SubagentRuns {
                                 let partial = output.message.display_text();
                                 if first_unstructured_response.is_none() {
                                     first_unstructured_response = Some(partial);
-                                    stream = agent.run_stream(RunInput::continue_task(
+                                    let correction = RunInput::continue_task(
                                         "Your response did not submit the required typed report. Call report_subagent_result now with the complete role-specific report; do not return prose.",
-                                    ).with_execution_window(launch.attempt.allocation.window().clone()));
+                                    );
+                                    let correction = if let Some(window) = &launch.attempt.execution_window {
+                                        correction.with_execution_window(window.clone())
+                                    } else {
+                                        correction
+                                    };
+                                    stream = agent.run_stream(correction);
                                     continue;
                                 }
                                 let first = first_unstructured_response.as_deref().unwrap_or_default();
@@ -1726,7 +1767,7 @@ impl SubagentRuns {
                             }
                             if output.stop_reason == StopReason::Deadline {
                                 return DriveResult::Deadline(
-                                    "Subagent execution allocation reached its deadline".to_string(),
+                                    "Subagent execution window reached its deadline".to_string(),
                                 );
                             }
 
@@ -1927,6 +1968,28 @@ impl SubagentRuns {
         });
     }
 
+    fn finish_limit_reached(
+        &self,
+        generation: u64,
+        run_id: &str,
+        background: bool,
+        session_id: &str,
+        watchdog: bool,
+        stage: &str,
+    ) {
+        if watchdog {
+            self.finish_failed(
+                generation,
+                run_id,
+                format!("Subagent internal watchdog elapsed {stage}"),
+                background,
+                session_id,
+            );
+        } else {
+            self.finish_expired(generation, run_id, background, session_id, stage);
+        }
+    }
+
     fn finish(
         &self,
         generation: u64,
@@ -1955,7 +2018,11 @@ impl SubagentRuns {
             .started_at
             .unwrap_or(record.snapshot.queued_at)
             .elapsed();
-        record.snapshot.remaining_after = Some(record.snapshot.allocation.window().remaining());
+        record.snapshot.remaining_after = record
+            .snapshot
+            .execution_window
+            .as_ref()
+            .map(ExecutionWindow::remaining);
 
         update(record);
         record.snapshot.finished_after = Some(elapsed);
@@ -2017,6 +2084,13 @@ impl SubagentRuns {
         }
     }
 }
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 fn goal_owner(task_intent: &TaskIntent) -> Option<cersei_types::GoalId> {
     match task_intent {
         TaskIntent::Goal { goal } => Some(goal.id.clone()),
@@ -2039,7 +2113,12 @@ impl RunsState {
             if record.snapshot.status != SubagentStatus::Queued {
                 continue;
             }
-            if record.snapshot.allocation.window().remaining().is_zero() {
+            if record
+                .snapshot
+                .execution_window
+                .as_ref()
+                .is_some_and(|window| window.remaining().is_zero())
+            {
                 let record = self
                     .records
                     .get_mut(&run_id)
@@ -2075,8 +2154,11 @@ impl RunsState {
                     .expect("queued subagent remains present while locked");
                 record.snapshot.status = SubagentStatus::Failed;
                 record.snapshot.activity = "blocked by dependency".to_string();
-                record.snapshot.remaining_after =
-                    Some(record.snapshot.allocation.window().remaining());
+                record.snapshot.remaining_after = record
+                    .snapshot
+                    .execution_window
+                    .as_ref()
+                    .map(ExecutionWindow::remaining);
                 record.error = Some(error);
                 self.terminalize_queued(run_id, &mut admission);
                 continue;
@@ -2169,7 +2251,7 @@ fn mark_expired(record: &mut RunRecord, stage: &str) {
     record.snapshot.status = SubagentStatus::Deadline;
     record.snapshot.remaining_after = Some(Duration::ZERO);
     record.snapshot.activity = format!("deadline expired {stage}");
-    record.error = Some(format!("Subagent allocation expired {stage}"));
+    record.error = Some(format!("Subagent execution window expired {stage}"));
 }
 
 const fn status_rank(status: SubagentStatus) -> u8 {
@@ -2265,11 +2347,15 @@ impl StoredSnapshot {
             background: self.background,
             parent_tool_call_id: self.parent_tool_call_id.clone(),
             turns: self.turns,
-            timeout: self.allocation.timeout(),
-            remaining: display_duration(
-                self.remaining_after
-                    .unwrap_or_else(|| self.allocation.window().remaining()),
-            ),
+            timeout: self.execution_window.as_ref().map(ExecutionWindow::total),
+            remaining: self
+                .remaining_after
+                .or_else(|| {
+                    self.execution_window
+                        .as_ref()
+                        .map(ExecutionWindow::remaining)
+                })
+                .map(display_duration),
             phase: self.phase.clone(),
             tool_uses: self.tool_uses,
             tokens: self.tokens,

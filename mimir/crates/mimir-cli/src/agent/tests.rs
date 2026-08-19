@@ -341,11 +341,10 @@ fn build_summary_parent_and_child(
                     operation: crate::subagents::assignment::DelegationOperation::Launch,
                     relations: crate::subagents::assignment::DelegationRelations::default(),
                     handoff: None,
-                    allocation: crate::subagents::runs::SubagentAllocation::new(
-                        std::num::NonZeroU64::new(60).expect("positive timeout"),
-                        None,
-                    )
-                    .expect("test allocation"),
+                    execution_window: Some(cersei_agent::ExecutionWindow::new(
+                        std::time::Duration::from_secs(60),
+                        cersei_agent::ExecutionBudgetSource::SubagentAllocation,
+                    )),
                     run_in_background: false,
                     parent_tool_call_id: None,
                 },
@@ -359,7 +358,7 @@ fn build_summary_parent_and_child(
                 mcp_servers: crate::subagents::definition::McpServerScope::None,
                 preloaded_skills: Vec::new(),
                 reasoning_level: None,
-                timeout_ceiling: std::num::NonZeroU64::new(60).expect("positive timeout"),
+                definition_timeout: std::num::NonZeroU64::new(60),
             },
         })
         .expect("child agent should build");

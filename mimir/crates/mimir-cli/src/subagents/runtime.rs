@@ -271,10 +271,7 @@ impl CatalogRuntime {
         let reasoning_level = definition
             .reasoning_level
             .map(|effort| effort.as_str().to_string());
-        let trusted_ceiling = trusted_timeout_ceiling(
-            definition.timeout_seconds,
-            self.session.subagents.default_timeout_seconds,
-        )?;
+        let definition_timeout = definition.timeout_seconds;
         let effective_tools = definition
             .tools
             .effective(self.installed_tools.iter().map(String::as_str));
@@ -302,7 +299,7 @@ impl CatalogRuntime {
             report_sink: definition
                 .role
                 .map(|_| cersei_tools::subagent_report::SubagentReportSink::default()),
-            attempt: request.attempt.resolve(trusted_ceiling)?,
+            attempt: request.attempt.resolve(definition_timeout)?,
             role_context: None,
             working_dir: self.session.cwd.clone(),
             role_prompt: definition.instructions,
@@ -312,23 +309,9 @@ impl CatalogRuntime {
             mcp_servers: definition.mcp_servers,
             preloaded_skills,
             reasoning_level,
-            timeout_ceiling: trusted_ceiling,
+            definition_timeout,
         })
     }
-}
-
-fn trusted_timeout_ceiling(
-    definition_timeout: Option<std::num::NonZeroU64>,
-    user_default_seconds: u64,
-) -> Result<std::num::NonZeroU64, String> {
-    definition_timeout.map_or_else(
-        || {
-            std::num::NonZeroU64::new(user_default_seconds).ok_or_else(|| {
-                "subagents.defaultTimeoutSeconds must be greater than zero".to_string()
-            })
-        },
-        Ok,
-    )
 }
 
 fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
@@ -367,7 +350,6 @@ mod tests {
 
     use crate::llm::connection::ConnectionDraft;
     use crate::subagents::catalog::CatalogRoots;
-    use crate::subagents::runs::DEFAULT_TIMEOUT_SECONDS;
 
     fn test_connection(provider_id: &str, model: &str) -> Connection {
         let provider = ProviderSpec {
@@ -436,23 +418,6 @@ mod tests {
             },
             plan_mode,
         }
-    }
-
-    #[test]
-    fn definition_timeout_precedes_the_user_default() {
-        let pinned = std::num::NonZeroU64::new(120).expect("positive timeout");
-
-        assert_eq!(
-            trusted_timeout_ceiling(Some(pinned), DEFAULT_TIMEOUT_SECONDS)
-                .expect("definition timeout should resolve"),
-            pinned
-        );
-        assert_eq!(
-            trusted_timeout_ceiling(None, DEFAULT_TIMEOUT_SECONDS)
-                .expect("user default should resolve")
-                .get(),
-            DEFAULT_TIMEOUT_SECONDS
-        );
     }
 
     #[test]

@@ -170,10 +170,10 @@ pub struct SubagentRunPresentation {
     pub background: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub turns: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub timeout_ms: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub remaining_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub phase: String,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -205,8 +205,8 @@ impl SubagentRunPresentation {
             continued: false,
             background: false,
             turns: 0,
-            timeout_ms: 0,
-            remaining_ms: 0,
+            timeout_ms: None,
+            remaining_ms: None,
             phase: String::new(),
             tool_uses: 0,
             tokens: 0,

@@ -50,6 +50,33 @@ impl ExecutionWindow {
         }
     }
 
+    /// Creates a bounded execution window ending at an existing absolute deadline.
+    ///
+    /// Returns `None` when the deadline has already been reached.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `source` denotes unbounded execution.
+    #[must_use]
+    pub fn ending_at(deadline: Instant, source: ExecutionBudgetSource) -> Option<Self> {
+        assert_ne!(
+            source,
+            ExecutionBudgetSource::InteractiveUnbounded,
+            "bounded windows require a bounded budget source"
+        );
+        let started = Instant::now();
+        let total = deadline.checked_duration_since(started)?;
+        if total.is_zero() {
+            return None;
+        }
+        Some(Self {
+            started,
+            started_at: utc_now(),
+            total,
+            source,
+        })
+    }
+
     /// Returns the window's configured duration.
     #[must_use]
     pub const fn total(&self) -> Duration {

@@ -432,7 +432,7 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     );
     run.background = true;
     run.elapsed_ms = 100;
-    run.remaining_ms = 30_000;
+    run.remaining_ms = Some(30_000);
     assert!(update_live_subagent(
         &mut transcript,
         Some("wait-call"),
@@ -444,7 +444,7 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
     let mut boundary_work = Vec::new();
     for tick in 1..=10_000_u64 {
         run.elapsed_ms = tick * 100;
-        run.remaining_ms = 30_000_u64.saturating_sub(tick * 2);
+        run.remaining_ms = Some(30_000_u64.saturating_sub(tick * 2));
         let before = transcript.progressing_generation();
         let changed = update_live_subagent(
             &mut transcript,

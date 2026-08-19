@@ -186,7 +186,7 @@ fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
 
 fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
     let mut run = SubagentRunPresentation::new(id, "explore", description, status);
-    run.remaining_ms = 12_000;
+    run.remaining_ms = Some(12_000);
     run.elapsed_ms = 4_100;
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
         .with_preview(cersei_tools::ToolPreviewPolicy::Compact)

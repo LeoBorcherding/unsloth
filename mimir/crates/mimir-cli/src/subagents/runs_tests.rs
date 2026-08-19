@@ -45,22 +45,108 @@ fn context_percent_uses_the_complete_request_frame() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn bounded_parent_allocation_preserves_a_meaningful_integration_turn() {
-    let deadline = cersei_tools::InvocationDeadline::new(
-        tokio::time::Instant::now() + Duration::from_secs(100),
+async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines() {
+    assert!(
+        resolve_execution_window(None, None)
+            .expect("unbounded timing should resolve")
+            .is_none()
     );
-    let allocation = SubagentAllocation::new(
-        NonZeroU64::new(300).expect("positive timeout"),
-        Some(deadline),
-    )
-    .expect("allocation should fit");
 
-    assert_eq!(allocation.timeout(), Duration::from_secs(100));
+    let parent_deadline = tokio::time::Instant::now() + Duration::from_secs(100);
+    let parent = resolve_execution_window(
+        None,
+        Some(cersei_tools::InvocationDeadline::new(parent_deadline)),
+    )
+    .expect("parent deadline should resolve")
+    .expect("parent should bound child");
+    assert_eq!(parent.deadline(), parent_deadline);
     assert_eq!(
-        allocation.window().source(),
+        parent.source(),
         cersei_agent::ExecutionBudgetSource::SubagentAllocation
     );
+
+    let definition = resolve_execution_window(NonZeroU64::new(300), None)
+        .expect("definition timeout should resolve")
+        .expect("definition should bound child");
+    assert_eq!(definition.total(), Duration::from_mins(5));
+
+    let shorter_parent = tokio::time::Instant::now() + Duration::from_secs(40);
+    let capped = resolve_execution_window(
+        NonZeroU64::new(300),
+        Some(cersei_tools::InvocationDeadline::new(shorter_parent)),
+    )
+    .expect("combined timing should resolve")
+    .expect("combined timing should be bounded");
+    assert_eq!(capped.deadline(), shorter_parent);
 }
+
+#[tokio::test(start_paused = true)]
+async fn exhausted_parent_deadline_rejects_child_timing() {
+    let deadline = cersei_tools::InvocationDeadline::new(tokio::time::Instant::now());
+    assert!(resolve_execution_window(None, Some(deadline)).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_watchdog_starts_after_admission_and_fails_stuck_builds() {
+    let (runs, mut starts) = controlled_runs(1);
+    let mut unbounded = launch("unbounded watchdog", false, 60);
+    unbounded.attempt.execution_window = None;
+    unbounded.definition_timeout = None;
+    let run_id = runs.launch(unbounded).expect("unbounded launch");
+    let (_, _, release) = next_build_start(&mut starts).await;
+
+    tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT).await;
+    tokio::task::yield_now().await;
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("internal watchdog elapsed while building"))
+    );
+    assert!(
+        release.send(()).is_err(),
+        "watchdog must drop the stuck builder"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbounded_queue_wait_does_not_consume_the_watchdog() {
+    let (runs, mut starts) = controlled_runs(1);
+    let first_id = runs
+        .launch(launch("occupy slot", false, 3_600))
+        .expect("bounded occupant");
+    let (_, _, first_release) = next_build_start(&mut starts).await;
+
+    let mut unbounded = launch("wait without watchdog", false, 60);
+    unbounded.attempt.execution_window = None;
+    unbounded.definition_timeout = None;
+    let unbounded_id = runs.launch(unbounded).expect("unbounded queued launch");
+    tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT + Duration::from_secs(1)).await;
+    assert_eq!(
+        runs.snapshot(&unbounded_id)
+            .expect("queued snapshot")
+            .status,
+        SubagentStatus::Queued
+    );
+
+    first_release.send(()).expect("release bounded occupant");
+    let _ = wait_outcome(&runs, &first_id).await;
+    let (description, _, unbounded_release) = next_build_start(&mut starts).await;
+    assert_eq!(description, "wait without watchdog");
+    assert_eq!(
+        runs.snapshot(&unbounded_id)
+            .expect("admitted snapshot")
+            .status,
+        SubagentStatus::Running
+    );
+    unbounded_release
+        .send(())
+        .expect("release unbounded builder");
+    let _ = wait_outcome(&runs, &unbounded_id).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn active_execution_snapshot_keeps_remaining_time_live() {
     let (runs, mut starts) = controlled_runs(1);
@@ -98,41 +184,12 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn short_parent_allocation_uses_all_remaining_time() {
-    let deadline = cersei_tools::InvocationDeadline::new(
-        tokio::time::Instant::now() + Duration::from_secs(10),
-    );
-
-    let allocation = SubagentAllocation::new(
-        NonZeroU64::new(300).expect("positive timeout"),
-        Some(deadline),
-    )
-    .expect("all remaining parent time should be available");
-
-    assert_eq!(allocation.timeout(), Duration::from_secs(10));
-}
-
-#[tokio::test(start_paused = true)]
-async fn unbounded_parent_uses_documented_default_timeout() {
-    let allocation = SubagentAllocation::new(
-        NonZeroU64::new(DEFAULT_TIMEOUT_SECONDS).expect("default is positive"),
-        None,
-    )
-    .expect("default allocation should succeed");
-
-    assert_eq!(
-        allocation.timeout(),
-        Duration::from_secs(DEFAULT_TIMEOUT_SECONDS)
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn continuation_uses_the_resolved_timeout_ceiling_after_full_parent_grant() {
+async fn continuation_recomputes_timing_from_new_parent_and_retained_definition() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
     let mut initial = launch("short parent attempt", false, 300);
-    initial.attempt.allocation = SubagentAllocation::new(
-        initial.timeout_ceiling,
+    initial.attempt.execution_window = resolve_execution_window(
+        initial.definition_timeout,
         Some(cersei_tools::InvocationDeadline::new(
             tokio::time::Instant::now() + Duration::from_secs(40),
         )),
@@ -141,15 +198,15 @@ async fn continuation_uses_the_resolved_timeout_ceiling_after_full_parent_grant(
     let run_id = runs.launch(initial).expect("initial launch");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Duration::from_secs(40)
+        Some(Duration::from_secs(40))
     );
 
     let continuation = launch("full continuation", false, 300);
     runs.continue_handle(&run_id, continuation_request(continuation))
-        .expect("continuation should use the retained ceiling");
+        .expect("continuation should use the retained definition timeout");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Duration::from_mins(5)
+        Some(Duration::from_mins(5))
     );
 }
 
@@ -282,7 +339,7 @@ async fn running_child_deadline_is_terminal_even_while_provider_is_pending() {
         outcome
             .error
             .as_deref()
-            .is_some_and(|error| error.contains("execution allocation reached its deadline"))
+            .is_some_and(|error| error.contains("execution window reached its deadline"))
     );
 }
 
@@ -796,11 +853,11 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
             operation: DelegationOperation::Launch,
             relations: DelegationRelations::default(),
             handoff: None,
-            allocation: SubagentAllocation::new(
-                NonZeroU64::new(u64::from(timeout_seconds)).expect("test timeout is positive"),
+            execution_window: resolve_execution_window(
+                NonZeroU64::new(u64::from(timeout_seconds)),
                 None,
             )
-            .expect("test allocation should succeed"),
+            .expect("test execution window should resolve"),
             run_in_background: background,
             parent_tool_call_id: None,
         },
@@ -814,8 +871,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         mcp_servers: crate::subagents::definition::McpServerScope::None,
         preloaded_skills: Vec::new(),
         reasoning_level: None,
-        timeout_ceiling: NonZeroU64::new(u64::from(timeout_seconds))
-            .expect("test timeout is positive"),
+        definition_timeout: NonZeroU64::new(u64::from(timeout_seconds)),
     }
 }
 
@@ -847,8 +903,8 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         background,
         parent_tool_call_id: None,
         turns: 1,
-        timeout: Duration::from_mins(1),
-        remaining: Duration::from_mins(1),
+        timeout: Some(Duration::from_mins(1)),
+        remaining: Some(Duration::from_mins(1)),
         phase: "implement".to_string(),
         tool_uses: 0,
         tokens: 0,
@@ -1936,7 +1992,7 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
     runs.set_resolver(|request| {
         let mut resolved = launch(&request.attempt.description, false, 10);
         resolved.agent = request.agent;
-        resolved.attempt = request.attempt.resolve(resolved.timeout_ceiling)?;
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
         Ok(resolved)
     });
     runs.set_builder(|_| async {

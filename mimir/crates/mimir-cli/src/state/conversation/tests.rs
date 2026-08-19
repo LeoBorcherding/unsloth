@@ -832,8 +832,8 @@ fn typed_completion_updates_the_existing_background_launch() {
     );
     completed.background = true;
     completed.turns = 7;
-    completed.timeout_ms = 30_000;
-    completed.remaining_ms = 12_000;
+    completed.timeout_ms = Some(30_000);
+    completed.remaining_ms = Some(12_000);
     completed.phase = "validate".to_string();
     completed.tool_uses = 4;
     completed.tokens = 2_048;

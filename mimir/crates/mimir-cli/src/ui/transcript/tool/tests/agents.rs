@@ -121,8 +121,8 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
         SubagentRunStatus::Running,
     );
     run.background = true;
-    run.timeout_ms = 30_000;
-    run.remaining_ms = 12_000;
+    run.timeout_ms = Some(30_000);
+    run.remaining_ms = Some(12_000);
     run.phase = "validate".to_string();
     let tool = tool_with_input_presentation(
         "agent",

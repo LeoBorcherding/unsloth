@@ -152,13 +152,6 @@ impl App {
                     Err(error) => self.state.set_status(format!("Agents · {error}")),
                 }
             }
-            SubagentSetting::DefaultTimeout => {
-                let _ = self.reconfigure_subagents();
-                self.state.set_status(format!(
-                    "Agents · default timeout {}s for new runs",
-                    self.session_config.subagents.default_timeout_seconds
-                ));
-            }
         }
     }
 

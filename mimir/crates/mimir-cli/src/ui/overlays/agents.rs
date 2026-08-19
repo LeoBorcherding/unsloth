@@ -287,7 +287,6 @@ fn render_settings(agents: &AgentsOverlay, area: Rect, buffer: &mut Buffer) {
     let rows = [
         format!("Widget  < {} >", settings.widget_mode.as_str()),
         format!("Concurrent runs  < {} >", settings.max_concurrent),
-        format!("Default timeout  < {}s >", settings.default_timeout_seconds),
     ]
     .into_iter()
     .map(|row| owned_row(&row, row_width(area.width)))
@@ -395,8 +394,8 @@ mod tests {
             background: true,
             parent_tool_call_id: Some("call-1".to_string()),
             turns: 5,
-            timeout: Duration::from_mins(30),
-            remaining: Duration::from_mins(15),
+            timeout: Some(Duration::from_mins(30)),
+            remaining: Some(Duration::from_mins(15)),
             phase: "implement".to_string(),
             tool_uses: 4,
             tokens: 12_300,
@@ -459,7 +458,7 @@ mod tests {
         let text = buffer_text(&buffer);
         assert!(text.contains("Widget"));
         assert!(text.contains("Concurrent runs"));
-        assert!(text.contains("Default timeout"));
+        assert!(!text.contains("Default timeout"));
     }
 
     #[test]

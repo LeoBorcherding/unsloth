@@ -757,7 +757,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     attach_recording_agent(&mut app, Arc::clone(&request));
     let mut active = completed_subagent_snapshot("agent-live", "Inspect the router");
     active.status = crate::subagents::runs::SubagentStatus::Running;
-    active.remaining = Duration::from_mins(10);
+    active.remaining = None;
     app.subagents.insert_snapshot_for_test(active);
 
     app.start_agent_input(cersei_agent::RunInput::new("also inspect mode continuity"));
