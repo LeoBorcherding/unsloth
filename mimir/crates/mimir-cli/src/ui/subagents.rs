@@ -444,12 +444,16 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
 
 pub(crate) fn presentation_work_metrics(run: &SubagentRunPresentation) -> String {
     format!(
-        "{} turns · {} tools · {} token{}",
-        run.turns,
-        run.tool_uses,
-        compact_count(run.tokens),
-        if run.tokens == 1 { "" } else { "s" }
+        "{} · {} · {}",
+        work_count(u64::from(run.turns), "turn"),
+        work_count(u64::from(run.tool_uses), "tool"),
+        work_count(run.tokens, "token"),
     )
+}
+
+fn work_count(value: u64, noun: &str) -> String {
+    let suffix = if value == 1 { "" } else { "s" };
+    format!("{} {noun}{suffix}", compact_count(value))
 }
 
 pub(crate) fn time_progress_label(run: &SubagentRunPresentation) -> String {
@@ -542,7 +546,7 @@ pub(crate) fn inline_progress_with_terminal_output(
         )
 }
 
-fn single_line(value: &str) -> String {
+pub(crate) fn single_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -555,7 +559,7 @@ pub(crate) fn display_agent_name(name: &str) -> String {
     )
 }
 
-fn compact_count(value: u64) -> String {
+pub(crate) fn compact_count(value: u64) -> String {
     if value >= 1_000_000 {
         compact_decimal(value, 1_000_000, "m")
     } else if value >= 1_000 {

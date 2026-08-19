@@ -25,7 +25,10 @@ use super::{
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
     prepare_transcript_viewport, replace_inline_subagent_placeholders,
     tool::{ToolOutputMode, tool_is_groupable_subagent},
-    turn::{LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines},
+    turn::{
+        LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
+        turn_lines_with_mode,
+    },
 };
 
 fn all_viewport_lines(
@@ -184,8 +187,13 @@ fn with_transcript_group_id(mut tool: ToolCall, group_id: &str) -> ToolCall {
     tool
 }
 
-fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> ToolCall {
-    let mut run = SubagentRunPresentation::new(id, "explore", description, status);
+fn inline_agent_tool(
+    id: &str,
+    agent: &str,
+    description: &str,
+    status: SubagentRunStatus,
+) -> ToolCall {
+    let mut run = SubagentRunPresentation::new(id, agent, description, status);
     run.remaining_ms = Some(12_000);
     run.elapsed_ms = 4_100;
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
@@ -195,7 +203,7 @@ fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> 
         id,
         "agent",
         &serde_json::json!({
-            "agent": "explore",
+            "agent": agent,
             "brief": {"objective": description},
             "description": description,
             "run_in_background": false
@@ -205,44 +213,320 @@ fn inline_agent_tool(id: &str, description: &str, status: SubagentRunStatus) -> 
 }
 
 #[test]
-fn adjacent_inline_agents_render_as_one_mixed_state_group() {
+fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
+    let mut review = inline_agent_tool(
+        "agent-private-review",
+        "review",
+        "Review PR live proof",
+        SubagentRunStatus::Running,
+    );
+    let review_run = review.presentation.subagent.as_mut().expect("review run");
+    review_run.turns = 9;
+    review_run.tool_uses = 32;
+    review_run.tokens = 412_900;
+    review_run.phase = "validate".to_string();
+    review_run.context_percent = Some(41);
+    review_run.compactions = 2;
+    review.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model……".to_string());
+    assert!(review.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
+
+    let mut explore = inline_agent_tool(
+        "agent-private-explore",
+        "explore",
+        "Trace auth flow",
+        SubagentRunStatus::Running,
+    );
+    let explore_run = explore.presentation.subagent.as_mut().expect("explore run");
+    explore_run.turns = 3;
+    explore_run.tool_uses = 8;
+    explore_run.tokens = 54_100;
+    explore_run.phase = "inspect".to_string();
+    explore_run.context_percent = Some(18);
+    explore.set_live_output(
+        "3 turns · 8 tools · 54.1k tokens\n└─ searching call sites...".to_string(),
+    );
+
+    let queued = inline_agent_tool(
+        "agent-private-plan",
+        "plan",
+        "Draft fix",
+        SubagentRunStatus::Queued,
+    );
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Tool(inline_agent_tool(
-                "agent-private-a",
-                "Map runtime",
-                SubagentRunStatus::Completed,
-            )),
-            TurnPart::Tool(inline_agent_tool(
-                "agent-private-b",
-                "Inspect TUI",
-                SubagentRunStatus::Running,
-            )),
+            TurnPart::Tool(review),
+            TurnPart::Tool(explore),
+            TurnPart::Tool(queued),
         ],
     };
 
+    let preview = turn_lines(&turn, 120)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        preview,
+        [
+            "⠋ Waiting for 3 agents",
+            "  ├ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
+            "  ├ Trace auth flow · 3 turns · 8 tools · 54.1k tokens",
+            "  └ Draft fix · queued",
+        ]
+    );
+    assert!(preview.iter().skip(1).all(|line| {
+        !line.contains("Review ·")
+            && !line.contains("Explore ·")
+            && !line.contains("Plan ·")
+            && !line.contains("model")
+            && !line.contains("searching")
+    }));
+
+    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expanded,
+        [
+            "⠋ Waiting for 3 agents",
+            "  ├ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
+            "  │  ├ Review · waiting for model…",
+            "  │  └ validate · 12s left · 41% context · 2 compactions",
+            "  ├ Trace auth flow · 3 turns · 8 tools · 54.1k tokens",
+            "  │  ├ Explore · searching call sites…",
+            "  │  └ inspect · 12s left · 18% context",
+            "  └ Draft fix · queued",
+            "     └ Plan · queued · 12s left",
+        ]
+    );
+    assert_eq!(
+        expanded
+            .iter()
+            .filter(|line| line.contains("412.9k tokens"))
+            .count(),
+        1
+    );
+    assert!(!expanded.join("\n").contains("⎿"));
+    assert!(!expanded.join("\n").contains("agent-private"));
+    assert!(!expanded.join("\n").contains("◆︎ Agent"));
+}
+
+#[test]
+fn mixed_parallel_states_report_remaining_work_and_terminal_outcomes() {
+    let mut completed = inline_agent_tool(
+        "agent-private-completed",
+        "explore",
+        "Trace auth flow",
+        SubagentRunStatus::Completed,
+    );
+    let completed_run = completed
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("completed run");
+    completed_run.turns = 3;
+    completed_run.tool_uses = 8;
+    completed_run.tokens = 54_100;
+
+    let mut failed = inline_agent_tool(
+        "agent-private-failed",
+        "review",
+        "Check API contract",
+        SubagentRunStatus::Failed,
+    );
+    let failed_run = failed.presentation.subagent.as_mut().expect("failed run");
+    failed_run.turns = 2;
+    failed_run.tool_uses = 4;
+    failed_run.tokens = 21_000;
+
+    let mut running = inline_agent_tool(
+        "agent-private-running",
+        "review",
+        "Review PR live proof",
+        SubagentRunStatus::Running,
+    );
+    let running_run = running.presentation.subagent.as_mut().expect("running run");
+    running_run.turns = 9;
+    running_run.tool_uses = 32;
+    running_run.tokens = 412_900;
+    assert!(running.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
+
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![
+            TurnPart::Tool(completed),
+            TurnPart::Tool(failed),
+            TurnPart::Tool(running),
+        ],
+    };
+    let rendered = turn_lines(&turn, 120)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rendered,
+        [
+            "⠋ Waiting for 1 of 3 agents",
+            "  ├ ✓ Trace auth flow · completed · 3 turns · 8 tools · 54.1k tokens",
+            "  ├ ✗ Check API contract · failed · 2 turns · 4 tools · 21.0k tokens",
+            "  └ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
+        ]
+    );
+}
+
+#[test]
+fn mixed_foreground_and_background_runs_keep_distinct_semantics() {
+    let mut foreground = inline_agent_tool(
+        "agent-private-foreground",
+        "review",
+        "Review foreground",
+        SubagentRunStatus::Running,
+    );
+    assert!(foreground.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
+
+    let mut background = inline_agent_tool(
+        "agent-private-background",
+        "explore",
+        "Trace background",
+        SubagentRunStatus::Running,
+    );
+    background
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("background run")
+        .background = true;
+    assert!(background.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
+
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(foreground), TurnPart::Tool(background)],
+    };
     let rendered = turn_lines(&turn, 100)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Agents");
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("├─ ✓ Explore · Map runtime") && line.contains("completed"))
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|line| line.contains("└─ ∗ Explore · Inspect TUI") && line.contains("running"))
-    );
     assert_eq!(
-        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
-        1
+        rendered,
+        [
+            "⠋ Waiting for Review · Review foreground",
+            "  ├ working…",
+            "  └ 0 turns · 0 tools · 0 tokens",
+            "⠋ Explore running in background · Trace background",
+            "  ├ working…",
+            "  └ 0 turns · 0 tools · 0 tokens",
+        ]
     );
-    assert!(!rendered.join("\n").contains("agent-private"));
+}
+
+#[test]
+fn partial_background_group_reports_active_and_total_counts() {
+    let mut completed = inline_agent_tool(
+        "agent-private-completed-background",
+        "review",
+        "Completed background",
+        SubagentRunStatus::Completed,
+    );
+    completed
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("completed background run")
+        .background = true;
+
+    let mut running = inline_agent_tool(
+        "agent-private-running-background",
+        "explore",
+        "Running background",
+        SubagentRunStatus::Running,
+    );
+    running
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("running background run")
+        .background = true;
+    assert!(running.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
+
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(completed), TurnPart::Tool(running)],
+    };
+    let rendered = turn_lines(&turn, 100)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(rendered[0], "⠋ 1 of 2 agents running in background");
+    assert!(!rendered.join("\n").contains("Waiting for"));
+}
+
+#[test]
+fn parallel_terminal_output_stays_scoped_and_rows_obey_narrow_widths() {
+    let mut completed = inline_agent_tool(
+        "agent-private-completed-output",
+        "review",
+        "Review proof",
+        SubagentRunStatus::Completed,
+    );
+    let completed_run = completed
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("completed run");
+    completed_run.turns = 1;
+    completed_run.tool_uses = 2;
+    completed_run.tokens = 3_000;
+    completed.set_complete_output("Linux verified\nmacOS verified");
+
+    let mut failed = inline_agent_tool(
+        "agent-private-failed-output",
+        "explore",
+        "Check API",
+        SubagentRunStatus::Failed,
+    );
+    let failed_run = failed.presentation.subagent.as_mut().expect("failed run");
+    failed_run.turns = 2;
+    failed_run.tool_uses = 4;
+    failed_run.tokens = 21_000;
+    failed.set_complete_output("API rejected");
+
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(completed), TurnPart::Tool(failed)],
+    };
+    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expanded,
+        [
+            "✗ 2 agents finished · 1 failed",
+            "  ├ ✓ Review proof · completed · 1 turn · 2 tools · 3.0k tokens",
+            "  │  ├ Review · 4.1s elapsed",
+            "  │  └ Linux verified",
+            "  │    macOS verified",
+            "  └ ✗ Check API · failed · 2 turns · 4 tools · 21.0k tokens",
+            "     ├ Explore · 4.1s elapsed",
+            "     └ API rejected",
+        ]
+    );
+
+    for width in [16_u16, 24, 40] {
+        let rendered = turn_lines(&turn, width)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .all(|line| line.chars().count() <= usize::from(width))
+        );
+        assert!(!rendered.join("\n").contains("agent-private"));
+        assert!(!rendered.join("\n").contains("Review ·"));
+        assert!(!rendered.join("\n").contains("Explore ·"));
+    }
 }
 
 #[test]
@@ -259,7 +543,6 @@ fn foreground_agent_grouping_requires_agent_tool_identity() {
         &input,
         ToolPresentation::new(ToolDisplayKind::Generic),
     );
-
     assert!(!tool_is_groupable_subagent(&tool));
 }
 
@@ -276,37 +559,85 @@ fn rejected_agent_launch_without_a_run_is_not_grouped() {
         }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     );
-
     assert!(!tool_is_groupable_subagent(&tool));
 }
 
 #[test]
-fn widget_owned_agent_uses_one_compact_transcript_row() {
+fn widget_owned_agent_collapses_in_preview_and_expands_without_a_second_spinner() {
     let mut tool = inline_agent_tool(
-        "background",
-        "Detailed work shown in the widget",
+        "agent-private-background",
+        "review",
+        "Review PR live proof",
         SubagentRunStatus::Running,
     );
-    tool.presentation
+    let run = tool
+        .presentation
         .subagent
         .as_mut()
-        .expect("subagent presentation")
-        .background = true;
-    tool.set_live_output("3 turns · 5 tools · 12.4k tokens\n⎿ model responding…".to_string());
+        .expect("subagent presentation");
+    run.background = true;
+    run.turns = 9;
+    run.tool_uses = 32;
+    run.tokens = 412_900;
+    run.phase = "validate".to_string();
+    run.context_percent = Some(41);
+    run.compactions = 2;
+    tool.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model…".to_string());
     assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget));
-    let turn = Turn {
+    let mut turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(tool)],
     };
 
-    let rendered = turn_lines(&turn, 100)
+    let preview = turn_lines(&turn, 120)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(preview, ["↓ 1 agent running in background"]);
+
+    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     assert_eq!(
-        rendered,
-        ["◆︎ Agent", "  └─ ∗ 1 background agent active below"]
+        expanded,
+        [
+            "↓ 1 agent running in background",
+            "  └ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
+            "     ├ Review · waiting for model…",
+            "     └ validate · 12s left · 41% context · 2 compactions",
+        ]
     );
+    assert!(!expanded.iter().any(|line| line.starts_with('⠋')));
+    let TurnPart::Tool(tool) = &mut turn.parts[0] else {
+        panic!("expected widget-owned agent tool");
+    };
+    tool.subagent_task_notice = Some(crate::state::SubagentTaskNotice::Error(
+        "Subagent 'agent-private-background' is not running".to_string(),
+    ));
+    let failed_control = turn_lines(&turn, 120)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        failed_control,
+        [
+            "↓ 1 agent running in background",
+            "  └ control failed · Subagent is not running",
+        ]
+    );
+    let expanded_failure = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expanded_failure
+            .iter()
+            .filter(|line| line.contains("control failed"))
+            .count(),
+        1
+    );
+    assert!(!expanded_failure.join("\n").contains("agent-private"));
 }
 
 #[test]
@@ -315,11 +646,11 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(with_transcript_group_id(
-                inline_agent_tool("same-a", "First", SubagentRunStatus::Completed),
+                inline_agent_tool("same-a", "explore", "First", SubagentRunStatus::Completed),
                 "tool-round-4",
             )),
             TurnPart::Tool(with_transcript_group_id(
-                inline_agent_tool("same-b", "Second", SubagentRunStatus::Completed),
+                inline_agent_tool("same-b", "review", "Second", SubagentRunStatus::Completed),
                 "tool-round-4",
             )),
         ],
@@ -328,7 +659,7 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
         turn_lines(&same_round, 100)
             .iter()
             .map(line_text)
-            .filter(|line| line.starts_with("◆︎"))
+            .filter(|line| !line.is_empty() && !line.starts_with("  "))
             .count(),
         1
     );
@@ -337,95 +668,72 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
         role: TurnRole::Assistant,
         parts: vec![
             TurnPart::Tool(with_transcript_group_id(
-                inline_agent_tool("different-a", "First", SubagentRunStatus::Completed),
+                inline_agent_tool(
+                    "different-a",
+                    "explore",
+                    "First",
+                    SubagentRunStatus::Completed,
+                ),
                 "tool-round-4",
             )),
             TurnPart::Tool(with_transcript_group_id(
-                inline_agent_tool("different-b", "Second", SubagentRunStatus::Running),
+                inline_agent_tool(
+                    "different-b",
+                    "review",
+                    "Second",
+                    SubagentRunStatus::Running,
+                ),
                 "tool-round-5",
             )),
         ],
     };
-    let rendered = turn_lines(&different_rounds, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
     assert_eq!(
-        rendered
+        turn_lines(&different_rounds, 100)
             .iter()
-            .filter(|line| line.contains("First") || line.contains("Second"))
-            .count(),
-        2
-    );
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| line.as_str() == "◆︎ Agent")
-            .count(),
-        2
-    );
-
-    let persisted_then_live = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(with_transcript_group_id(
-                inline_agent_tool("persisted", "Earlier round", SubagentRunStatus::Completed),
-                "tool-round-4",
-            )),
-            TurnPart::Tool(inline_agent_tool(
-                "live",
-                "Later round",
-                SubagentRunStatus::Running,
-            )),
-        ],
-    };
-    let rendered = turn_lines(&persisted_then_live, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| line.contains("Earlier round") || line.contains("Later round"))
-            .count(),
-        2
-    );
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| line.as_str() == "◆︎ Agent")
+            .map(line_text)
+            .filter(|line| !line.is_empty() && !line.starts_with("  "))
             .count(),
         2
     );
 }
 
 #[test]
-fn single_inline_agent_uses_the_agents_task_block() {
+fn single_inline_agent_uses_waiting_activity_and_metric_rows() {
+    let mut tool = inline_agent_tool(
+        "single",
+        "review",
+        "Inspect TUI",
+        SubagentRunStatus::Running,
+    );
+    let run = tool.presentation.subagent.as_mut().expect("single run");
+    run.turns = 1;
+    run.tool_uses = 1;
+    run.tokens = 1;
+    tool.set_live_output("1 turn · 1 tool · 1 token\n⎿   model   responding......".to_string());
+    assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
     let turn = Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(inline_agent_tool(
-            "single",
-            "Inspect TUI",
-            SubagentRunStatus::Running,
-        ))],
+        parts: vec![TurnPart::Tool(tool)],
     };
     let rendered = turn_lines(&turn, 100)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-
-    assert_eq!(rendered[0], "◆︎ Agent");
-    assert!(rendered.iter().any(|line| line.contains("Inspect TUI")));
     assert_eq!(
-        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
-        1
+        rendered,
+        [
+            "⠋ Waiting for Review · Inspect TUI",
+            "  ├ model responding…",
+            "  └ 1 turn · 1 tool · 1 token",
+        ]
     );
 }
 
 #[test]
-fn continued_agent_stays_in_the_same_task_block() {
+fn continued_agent_keeps_private_identity_out_of_the_semantic_card() {
     let mut tool = inline_agent_tool(
         "agent-private",
+        "explore",
         "Verify restore path",
         SubagentRunStatus::Running,
     );
@@ -438,13 +746,14 @@ fn continued_agent_stays_in_the_same_task_block() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(tool)],
     };
-
     let rendered = turn_lines(&turn, 100)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Agent");
-    assert!(rendered.iter().any(|line| line.contains("continued")));
+    assert_eq!(
+        rendered[0],
+        "∗ Waiting for Explore · Verify restore path · continued"
+    );
     assert!(!rendered.join("\n").contains("attempt"));
     assert!(!rendered.join("\n").contains("agent-private"));
 }
@@ -508,11 +817,9 @@ fn agent_control_outcomes_render_on_the_existing_task_row() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(rendered.iter().any(|line| line.contains("steered")));
-    assert_eq!(
-        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
-        1
-    );
+    assert!(!rendered.iter().any(|line| line.contains("steered")));
+    assert!(rendered.iter().any(|line| line.contains("Inspect auth")));
+    assert!(!rendered.iter().any(|line| line.contains("◆︎ Agent")));
 
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "error-call",
@@ -542,10 +849,8 @@ fn agent_control_outcomes_render_on_the_existing_task_row() {
             .iter()
             .any(|line| line.contains("no longer running"))
     );
-    assert_eq!(
-        rendered.iter().filter(|line| line.starts_with("◆︎")).count(),
-        1
-    );
+    assert!(rendered.iter().any(|line| line.contains("Inspect auth")));
+    assert!(!rendered.iter().any(|line| line.contains("◆︎ Agent")));
 }
 
 fn standalone_request_tool(id: &str) -> ToolCall {

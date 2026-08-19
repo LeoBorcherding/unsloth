@@ -143,14 +143,29 @@ fn typed_agent_launch_uses_definition_name_without_exposing_run_id() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered, ["◆︎ Explore started: Map runtime contracts"]);
+    assert_eq!(
+        rendered,
+        [
+            "∗ Explore running in background · Map runtime contracts",
+            "  ├ working…",
+            "  └ 0 turns · 0 tools · 0 tokens",
+        ]
+    );
     let expanded = tool_lines(&tool, 100, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(expanded, rendered);
-    assert!(!rendered.join("\n").contains("chatgpt/gpt-5.5"));
-    assert!(!rendered.join("\n").contains("agent-2026-opaque"));
+    assert_eq!(
+        expanded,
+        [
+            "∗ Explore running in background · Map runtime contracts",
+            "  ├ working…",
+            "  ├ 0 turns · 0 tools · 0 tokens",
+            "  └ validate · 12s left",
+        ]
+    );
+    assert!(!expanded.join("\n").contains("chatgpt/gpt-5.5"));
+    assert!(!expanded.join("\n").contains("agent-2026-opaque"));
 }
 
 #[test]
@@ -185,8 +200,12 @@ fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
     crate::ui::transcript::replace_inline_subagent_placeholders(&mut rendered_running, '⠋');
     let running_lines = rendered_running.iter().map(line_text).collect::<Vec<_>>();
     assert_eq!(
-        running_lines[0],
-        "⠋ Explore: Map runtime contracts · 0 turns · 0 tools · 0 tokens"
+        running_lines,
+        [
+            "⠋ Waiting for Explore · Map runtime contracts",
+            "  ├ working…",
+            "  └ 0 turns · 0 tools · 0 tokens",
+        ]
     );
     let mut completed = SubagentRunPresentation::new(
         "agent-2026-opaque",
@@ -210,38 +229,44 @@ fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
         .collect::<Vec<_>>();
 
     assert_eq!(
-        completed_lines[0],
-        "◆︎ Explore completed: Map runtime contracts"
-    );
-    assert_eq!(
-        completed_lines[1..],
+        completed_lines,
         [
-            "  └ first finding",
-            "    second finding",
-            "    third finding",
-            "  └ ctrl+t to see the full output",
+            "✓ Explore completed · Map runtime contracts",
+            "  ├ first finding…",
+            "  └ 0 turns · 61 tools · 1.4m tokens",
         ]
     );
-    assert!(!completed_lines[0].contains("token"));
+    assert_eq!(
+        completed_lines
+            .iter()
+            .filter(|line| line.contains("token"))
+            .count(),
+        1
+    );
     let expanded = tool_lines(&completed_tool, 100, ToolOutputMode::Full)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(expanded.iter().any(|line| line.contains("fourth finding")));
-    assert!(
-        !expanded
-            .iter()
-            .any(|line| line.contains("see the full output"))
+    assert_eq!(
+        expanded,
+        [
+            "✓ Explore completed · Map runtime contracts",
+            "  ├ 0 turns · 61 tools · 1.4m tokens",
+            "  └ first finding",
+            "    second finding",
+            "    third finding",
+            "    fourth finding",
+        ]
     );
+    assert!(!expanded.join("\n").contains("see the full output"));
 }
-
 #[test]
 fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
-    for (status, label) in [
-        (SubagentRunStatus::Completed, "completed"),
-        (SubagentRunStatus::Failed, "failed"),
-        (SubagentRunStatus::Deadline, "deadline"),
-        (SubagentRunStatus::Stopped, "stopped"),
+    for (status, marker, label) in [
+        (SubagentRunStatus::Completed, '✓', "completed"),
+        (SubagentRunStatus::Failed, '✗', "failed"),
+        (SubagentRunStatus::Deadline, '◷', "timed out"),
+        (SubagentRunStatus::Stopped, '■', "stopped"),
     ] {
         let run = SubagentRunPresentation::new(
             "agent-2026-opaque",
@@ -268,7 +293,7 @@ fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
 
         assert_eq!(
             rendered[0],
-            format!("◆︎ Explore {label}: Map runtime contracts")
+            format!("{marker} Explore {label} · Map runtime contracts")
         );
         let expected_style = if status == SubagentRunStatus::Completed {
             theme::tool_name_style()

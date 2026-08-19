@@ -1505,10 +1505,13 @@ mod tests {
 
         assert!(!build.tools.is_empty());
         assert_eq!(build.options.tool_choice, cersei_provider::ToolChoice::Auto);
+        // Web search availability is environment-dependent and covered by cersei-tools.
+        // This assertion isolates the mode policy's deterministic tool set.
         let plan_tools = plan
             .tools
             .iter()
             .map(|tool| tool.name.as_str())
+            .filter(|name| *name != cersei_tools::tool_names::WEB_SEARCH)
             .collect::<Vec<_>>();
         assert_eq!(
             plan_tools,
