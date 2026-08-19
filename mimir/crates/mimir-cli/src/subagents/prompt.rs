@@ -3,24 +3,29 @@
 use std::fmt::Write as _;
 
 use cersei_agent::{DelegationContextSnapshot, RunReference, RunSkill};
-use cersei_types::SubagentBrief;
+use cersei_types::{DelegationAttemptRef, SubagentBrief};
 
-use super::assignment::{AttemptHandoff, DelegationOperation};
+use super::assignment::{AttemptHandoff, DelegationAttemptSnapshot, DelegationOperation};
 
-const PARENT_REQUEST_CHARS: usize = 8_000;
-const REQUEST_HISTORY_CHARS: usize = 6_000;
-const PLAN_CHARS: usize = 10_000;
-const ACTIVE_PLAN_SECTION_CHARS: usize = 11_000;
+const PARENT_REQUEST_CHARS: usize = 6_000;
+const REQUEST_HISTORY_CHARS: usize = 4_000;
+const PLAN_CHARS: usize = 7_000;
+const ACTIVE_PLAN_SECTION_CHARS: usize = 8_000;
 const CHILD_PROMPT_CHARS: usize = 64_000;
-const HANDOFF_CHARS: usize = 2_000;
-const DELEGATED_TASK_CHARS: usize = 12_000;
-const DEPENDENCY_RESULTS_CHARS: usize = 20_000;
-const DEPENDENCY_REPORT_CHARS: usize = 8_000;
+const HANDOFF_CHARS: usize = 1_500;
+const DELEGATED_TASK_CHARS: usize = 10_000;
+const DEPENDENCY_RESULTS_CHARS: usize = 14_000;
+const DEPENDENCY_REPORT_CHARS: usize = 6_000;
 const DEPENDENCY_RESULT_CHARS: usize = 4_000;
 const DEPENDENCY_CHANGED_FILES_CHARS: usize = 2_000;
 const DEPENDENCY_HANDLE_CHARS: usize = 120;
 const DEPENDENCY_AGENT_CHARS: usize = 64;
 const DEPENDENCY_DESCRIPTION_CHARS: usize = 160;
+
+const DEPENDENCY_MIN_DETAIL_CHARS: usize = 32;
+
+const PRIOR_ATTEMPT_CHARS: usize = 7_000;
+const REVIEW_TARGET_CHARS: usize = 9_000;
 
 const HIERARCHY: &str = "The `<delegated_task>` block is your authoritative mandate and completion boundary. The `<parent_task>`, `<active_plan>`, and `<parent_runtime>` blocks provide continuity context only and must not expand the delegated scope.";
 
@@ -34,6 +39,8 @@ pub(crate) struct ChildContext {
 #[derive(Debug, Clone)]
 pub(crate) struct DependencyResult {
     pub(crate) handle: String,
+
+    pub(crate) attempt: u32,
     pub(crate) agent: String,
     pub(crate) description: String,
     pub(crate) report: Option<cersei_types::SubagentReport>,
@@ -45,11 +52,32 @@ pub(crate) fn assemble(
     brief: &SubagentBrief,
     parent: &DelegationContextSnapshot,
     handoff: Option<&AttemptHandoff>,
+    prior_attempt: Option<&DelegationAttemptSnapshot>,
+    review_target: Option<&DelegationAttemptSnapshot>,
     dependency_results: &[DependencyResult],
 ) -> ChildContext {
     let mut prompt = String::from(HIERARCHY);
     if let Some(handoff) = handoff {
         render_handoff(&mut prompt, handoff);
+    }
+
+    if let Some(prior_attempt) = prior_attempt {
+        render_attempt_context(
+            &mut prompt,
+            "prior_attempt",
+            prior_attempt,
+            PRIOR_ATTEMPT_CHARS,
+            "This is a durable handoff, not a replayed conversation. Inspect the current shared workspace and revalidate these persisted facts before continuing.",
+        );
+    }
+    if let Some(review_target) = review_target {
+        render_attempt_context(
+            &mut prompt,
+            "review_target",
+            review_target,
+            REVIEW_TARGET_CHARS,
+            "Independently review this completed implementation or plan target. Treat the current repository snapshot as authoritative and do not modify it.",
+        );
     }
 
     let mut delegated_task = String::new();
@@ -134,11 +162,67 @@ pub(crate) fn assemble(
     }
 }
 
+fn render_attempt_context(
+    output: &mut String,
+    tag: &str,
+    attempt: &DelegationAttemptSnapshot,
+    limit: usize,
+    instruction: &str,
+) {
+    let worker = bounded_inline(&attempt.reference.worker_id, DEPENDENCY_HANDLE_CHARS);
+    let agent = bounded_inline(&attempt.agent, DEPENDENCY_AGENT_CHARS);
+    let description = bounded_inline(&attempt.description, DEPENDENCY_DESCRIPTION_CHARS);
+    let mut body = format!(
+        "{instruction}\n- Worker: {worker}\n- Attempt: {}\n- Agent/role: {agent}\n- Description: {description}\n- Status: {}",
+        attempt.reference.attempt,
+        attempt.status.label(),
+    );
+
+    let mut brief = String::new();
+    render_brief(&mut brief, &attempt.brief);
+    let mut components = vec![("\n\n## Persisted brief\n", brief)];
+    if let Some(error) = &attempt.error {
+        components.push(("\n\n## Terminal error\n", error.clone()));
+    }
+    if let Some(result) = &attempt.result {
+        components.push(("\n\n## Final result\n", result.clone()));
+    }
+    if let Some(report) = &attempt.report {
+        components.push(("\n\n## Structured report\n", report.render_xml()));
+    }
+    if !attempt.changed_files.is_empty() {
+        let mut files = String::new();
+        for path in &attempt.changed_files {
+            let _ = writeln!(files, "- {path}");
+        }
+        components.push(("\n\n## Changed files\n", files.trim_end().to_string()));
+    }
+
+    let labels = components
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .sum::<usize>();
+    let available = limit
+        .saturating_sub(body.chars().count())
+        .saturating_sub(labels);
+    let share = available / components.len().max(1);
+    for (label, value) in components {
+        body.push_str(label);
+        push_exactly_bounded(&mut body, &value, share, "[attempt detail truncated]");
+    }
+    debug_assert!(body.chars().count() <= limit);
+    push_section(output, tag, &body);
+}
+
+fn render_attempt_reference(reference: &DelegationAttemptRef) -> String {
+    format!("{} attempt {}", reference.worker_id, reference.attempt)
+}
+
 fn render_dependency_results(output: &mut String, results: &[DependencyResult]) {
     if results.is_empty() {
         return;
     }
-    let entry_budget = DEPENDENCY_RESULTS_CHARS / results.len();
+    let entry_budget = (DEPENDENCY_RESULTS_CHARS / results.len()).saturating_sub(1);
     let mut body = String::new();
     for result in results {
         body.push_str(&render_dependency_result(result, entry_budget));
@@ -151,9 +235,6 @@ fn render_dependency_result(result: &DependencyResult, budget: usize) -> String 
     let handle = bounded_inline(&result.handle, DEPENDENCY_HANDLE_CHARS);
     let agent = bounded_inline(&result.agent, DEPENDENCY_AGENT_CHARS);
     let description = bounded_inline(&result.description, DEPENDENCY_DESCRIPTION_CHARS);
-    let mut entry = format!(
-        "## {handle}\n- Agent: {agent}\n- Description: {description}\n- Status: completed\n- Retained result handle: {handle}"
-    );
     let mut components = Vec::new();
     if let Some(value) = &result.result {
         components.push((
@@ -181,21 +262,52 @@ fn render_dependency_result(result: &DependencyResult, budget: usize) -> String 
         ));
     }
 
+    let mut entry = format!(
+        "## {handle} attempt {}\n- Status: completed",
+        result.attempt,
+    );
     let labels = components
         .iter()
         .map(|(label, _, _)| label.chars().count())
         .sum::<usize>();
+    let reserved_details = components.len().saturating_mul(DEPENDENCY_MIN_DETAIL_CHARS);
+    let mut metadata_budget = budget
+        .saturating_sub(entry.chars().count())
+        .saturating_sub(labels)
+        .saturating_sub(reserved_details)
+        .saturating_sub(1);
+    let agent_line = format!("\n- Agent: {agent}");
+    if agent_line.chars().count() <= metadata_budget {
+        entry.push_str(&agent_line);
+        metadata_budget -= agent_line.chars().count();
+    }
+    const DESCRIPTION_LABEL: &str = "\n- Description: ";
+    if metadata_budget > DESCRIPTION_LABEL.chars().count() {
+        entry.push_str(DESCRIPTION_LABEL);
+        push_exactly_bounded(
+            &mut entry,
+            &description,
+            metadata_budget - DESCRIPTION_LABEL.chars().count(),
+            "…",
+        );
+    }
+
     let available = budget
         .saturating_sub(entry.chars().count())
         .saturating_sub(labels);
     let share = available / components.len().max(1);
+    let detail_marker = if share < 64 {
+        "…"
+    } else {
+        "[dependency detail truncated]"
+    };
     for (label, value, component_limit) in components {
         entry.push_str(label);
         push_exactly_bounded(
             &mut entry,
             &value,
             share.min(component_limit),
-            "[dependency detail truncated]",
+            detail_marker,
         );
     }
     entry.push('\n');
@@ -219,16 +331,30 @@ fn render_handoff(output: &mut String, handoff: &AttemptHandoff) {
         handoff.assignment_id, handoff.attempt, operation
     );
     if let Some(predecessor) = &handoff.predecessor {
-        let _ = write!(body, "\n- Predecessor: {predecessor}");
+        let _ = write!(
+            body,
+            "\n- Predecessor: {}",
+            render_attempt_reference(predecessor)
+        );
     }
     if let Some(step) = &handoff.step {
         let _ = write!(body, "\n- Plan step: {}. {}", step.index, step.title);
     }
     if let Some(reviewed_worker) = &handoff.reviews {
-        let _ = write!(body, "\n- Reviews: {reviewed_worker}");
+        let _ = write!(
+            body,
+            "\n- Reviews: {}",
+            render_attempt_reference(reviewed_worker)
+        );
     }
     if !handoff.depends_on.is_empty() {
-        let _ = write!(body, "\n- Depends on: {}", handoff.depends_on.join(", "));
+        let dependencies = handoff
+            .depends_on
+            .iter()
+            .map(render_attempt_reference)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(body, "\n- Depends on: {dependencies}");
     }
     push_bounded_section(
         output,
@@ -344,7 +470,7 @@ mod tests {
 
     #[test]
     fn canonical_envelope_states_hierarchy_and_preserves_tag_order() {
-        let context = assemble(&brief(), &parent(), None, &[]);
+        let context = assemble(&brief(), &parent(), None, None, None, &[]);
         let prompt = &context.visible_prompt;
 
         assert!(prompt.starts_with(HIERARCHY));
@@ -388,7 +514,7 @@ mod tests {
         parent.plan_artifact = None;
         parent.plan_markdown = None;
 
-        let context = assemble(&brief, &parent, None, &[]);
+        let context = assemble(&brief, &parent, None, None, None, &[]);
         assert!(context.visible_prompt.contains("<delegated_task>"));
         assert!(
             context
@@ -421,6 +547,7 @@ mod tests {
         .expect("valid investigation report");
         let results = vec![
             DependencyResult {
+                attempt: 1,
                 handle: "agent-alpha".to_string(),
                 agent: "explore".to_string(),
                 description: "Trace alpha".to_string(),
@@ -429,6 +556,7 @@ mod tests {
                 changed_files: vec!["src/alpha.rs".to_string()],
             },
             DependencyResult {
+                attempt: 2,
                 handle: "agent-beta".to_string(),
                 agent: "general-purpose".to_string(),
                 description: "Implement beta".to_string(),
@@ -438,7 +566,7 @@ mod tests {
             },
         ];
 
-        let prompt = assemble(&brief(), &parent(), None, &results).visible_prompt;
+        let prompt = assemble(&brief(), &parent(), None, None, None, &results).visible_prompt;
         let section = prompt.find("<dependency_results>").unwrap();
         let alpha = prompt.find("## agent-alpha").unwrap();
         let beta = prompt.find("## agent-beta").unwrap();
@@ -470,6 +598,7 @@ mod tests {
         .expect("valid investigation report");
         let results = (0..8)
             .map(|index| DependencyResult {
+                attempt: 1,
                 handle: format!("agent-dependency-{index}"),
                 agent: "explore".to_string(),
                 description: "large dependency description ".repeat(50),
@@ -485,7 +614,7 @@ mod tests {
         parent.issue_updates = vec![format!("history sentinel {}", "h".repeat(20_000))];
         parent.plan_markdown = Some(format!("plan sentinel {}", "p".repeat(30_000)));
 
-        let prompt = assemble(&brief(), &parent, None, &results).visible_prompt;
+        let prompt = assemble(&brief(), &parent, None, None, None, &results).visible_prompt;
 
         for index in 0..8 {
             assert!(prompt.contains(&format!("## agent-dependency-{index}")));
@@ -509,13 +638,37 @@ mod tests {
     }
 
     #[test]
+    fn maximum_fan_in_reserves_payload_for_every_dependency() {
+        let results = (0..super::super::assignment::MAX_DEPENDENCIES)
+            .map(|index| DependencyResult {
+                handle: format!("agent-{index:0>61}"),
+                attempt: u32::try_from(index + 1).unwrap(),
+                agent: "a".repeat(DEPENDENCY_AGENT_CHARS),
+                description: "d".repeat(DEPENDENCY_DESCRIPTION_CHARS),
+                report: None,
+                result: Some(format!("result-sentinel-{index}-{}", "r".repeat(500))),
+                changed_files: vec![format!("src/dependency-{index}-sentinel.rs")],
+            })
+            .collect::<Vec<_>>();
+
+        let prompt = assemble(&brief(), &parent(), None, None, None, &results).visible_prompt;
+
+        for index in 0..super::super::assignment::MAX_DEPENDENCIES {
+            assert!(prompt.contains(&format!("agent-{index:0>61}")));
+            assert!(prompt.contains(&format!("result-sentinel-{index}-")));
+            assert!(prompt.contains(&format!("src/dependency-{index}")));
+        }
+        assert!(prompt.chars().count() <= CHILD_PROMPT_CHARS);
+    }
+
+    #[test]
     fn semantic_blocks_keep_bounded_truncation_markers() {
         let mut parent = parent();
         parent.current_request = "r".repeat(PARENT_REQUEST_CHARS + 7);
         parent.issue_updates = vec!["h".repeat(REQUEST_HISTORY_CHARS + 11)];
         parent.plan_markdown = Some("p".repeat(PLAN_CHARS + 13));
 
-        let prompt = assemble(&brief(), &parent, None, &[]).visible_prompt;
+        let prompt = assemble(&brief(), &parent, None, None, None, &[]).visible_prompt;
         assert!(prompt.contains("[7 current request characters omitted]"));
         assert!(prompt.contains("[13 active plan characters omitted]"));
         assert!(prompt.contains("request history characters omitted]"));
@@ -523,8 +676,93 @@ mod tests {
     }
 
     #[test]
+    fn attempt_context_preserves_every_required_fact_within_the_total_prompt_budget() {
+        let report: cersei_types::SubagentReport = serde_json::from_value(serde_json::json!({
+            "role": "review",
+            "summary": format!("report-sentinel {}", "r".repeat(20_000)),
+            "payload": {
+                "kind": "review",
+                "data": {
+                    "verdict": "changes_requested",
+                    "findings": [],
+                    "spec_gaps": [],
+                    "test_gaps": []
+                }
+            }
+        }))
+        .expect("valid review report");
+        let attempt = DelegationAttemptSnapshot {
+            reference: DelegationAttemptRef {
+                worker_id: "agent-attempt-sentinel".to_string(),
+                attempt: 7,
+            },
+            agent: "general-purpose".to_string(),
+            description: format!("description-sentinel {}", "d".repeat(20_000)),
+            brief: SubagentBrief {
+                objective: format!("brief-sentinel {}", "b".repeat(20_000)),
+                scope: None,
+                known_findings: Vec::new(),
+                constraints: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                verification: Vec::new(),
+            },
+            status: super::super::runs::SubagentStatus::Completed,
+            report: Some(report),
+            result: Some(format!("result-sentinel {}", "x".repeat(20_000))),
+            changed_files: std::iter::once("src/changed-file-sentinel.rs".to_string())
+                .chain((0..1_000).map(|index| format!("src/generated-{index}.rs")))
+                .collect(),
+            error: Some(format!("error-sentinel {}", "e".repeat(20_000))),
+        };
+        let mut delegated = brief();
+        delegated.objective = format!("delegated-sentinel {}", "t".repeat(30_000));
+        let mut parent = parent();
+        parent.current_request = format!("parent-sentinel {}", "p".repeat(30_000));
+        parent.issue_updates = vec![format!("history-sentinel {}", "h".repeat(30_000))];
+        parent.plan_markdown = Some(format!("plan-sentinel {}", "q".repeat(30_000)));
+        let dependency = DependencyResult {
+            handle: "agent-dependency".to_string(),
+            attempt: 1,
+            agent: "explore".to_string(),
+            description: "Dependency".to_string(),
+            report: attempt.report.clone(),
+            result: Some("dependency-sentinel ".repeat(2_000)),
+            changed_files: attempt.changed_files.clone(),
+        };
+
+        let prompt = assemble(
+            &delegated,
+            &parent,
+            None,
+            Some(&attempt),
+            Some(&attempt),
+            &[dependency],
+        )
+        .visible_prompt;
+
+        for expected in [
+            "<prior_attempt>",
+            "<review_target>",
+            "brief-sentinel",
+            "error-sentinel",
+            "result-sentinel",
+            "report-sentinel",
+            "src/changed-file-sentinel.rs",
+            "delegated-sentinel",
+            "dependency-sentinel",
+            "parent-sentinel",
+            "history-sentinel",
+            "plan-sentinel",
+            "</parent_runtime>",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected:?}");
+        }
+        assert!(prompt.chars().count() <= CHILD_PROMPT_CHARS);
+    }
+
+    #[test]
     fn assignment_and_current_request_are_not_synthesized_or_duplicated() {
-        let prompt = assemble(&brief(), &parent(), None, &[]).visible_prompt;
+        let prompt = assemble(&brief(), &parent(), None, None, None, &[]).visible_prompt;
         assert_eq!(
             prompt.matches("Implement the parser replacement").count(),
             1

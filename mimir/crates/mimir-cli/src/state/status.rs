@@ -130,14 +130,19 @@ impl StatusState {
     }
 
     fn active_task_identity(&self) -> Option<ActiveTaskIdentity> {
-        self.items
+        let mut active = self
+            .items
             .iter()
             .enumerate()
-            .find(|(_, item)| item.status == StatusItemStatus::InProgress)
-            .map(|(index, item)| ActiveTaskIdentity {
-                task_index: index.saturating_add(1),
-                step: item.step.clone(),
-            })
+            .filter(|(_, item)| item.status == StatusItemStatus::InProgress);
+        let (index, item) = active.next()?;
+        if active.next().is_some() {
+            return None;
+        }
+        Some(ActiveTaskIdentity {
+            task_index: index.saturating_add(1),
+            step: item.step.clone(),
+        })
     }
 
     pub fn items(&self) -> &[StatusItem] {
@@ -322,6 +327,22 @@ mod tests {
         assert_eq!(metrics.elapsed, Duration::from_secs(2));
         assert_eq!(metrics.input_tokens, 3);
         assert_eq!(metrics.output_tokens, 5);
+    }
+
+    #[test]
+    fn concurrent_tasks_do_not_receive_aggregate_parent_metrics() {
+        let started_at = Instant::now();
+        let mut state = StatusState::from_items(vec![
+            item("Lane one", StatusItemStatus::InProgress),
+            item("Lane two", StatusItemStatus::InProgress),
+        ]);
+        state.begin_parent_execution_at(10, 20, started_at);
+
+        assert!(
+            state
+                .active_task_metrics_at(30, 40, started_at + Duration::from_secs(2))
+                .is_none()
+        );
     }
 
     #[test]

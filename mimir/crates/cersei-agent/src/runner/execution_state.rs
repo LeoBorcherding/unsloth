@@ -80,25 +80,33 @@ fn append_status_fact(text: &mut String, agent: &Agent) {
         count(StatusItemStatus::Failed),
         count(StatusItemStatus::Cancelled),
     );
-    if let Some(active) = snapshot
+    let active = snapshot
         .items
         .iter()
-        .find(|item| item.status == StatusItemStatus::InProgress)
-    {
-        let _ = write!(
-            text,
-            "; current: {}",
-            bounded_runtime_text(&active.active_form)
-        );
-        if !active.blocked_by.is_empty() {
-            let blockers = active
+        .enumerate()
+        .filter(|(_, item)| item.status == StatusItemStatus::InProgress)
+        .map(|(index, item)| format!("#{} {}", index + 1, bounded_runtime_text(&item.active_form)))
+        .collect::<Vec<_>>();
+    if !active.is_empty() {
+        let _ = write!(text, "; active: {}", active.join(" | "));
+    }
+    let blocked = snapshot
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !item.blocked_by.is_empty())
+        .map(|(index, item)| {
+            let blockers = item
                 .blocked_by
                 .iter()
-                .map(usize::to_string)
+                .map(|blocker| format!("#{blocker}"))
                 .collect::<Vec<_>>()
-                .join(", ");
-            let _ = write!(text, "; blocked by tasks {blockers}");
-        }
+                .join(",");
+            format!("#{}<-{blockers}", index + 1)
+        })
+        .collect::<Vec<_>>();
+    if !blocked.is_empty() {
+        let _ = write!(text, "; blocked: {}", blocked.join(" | "));
     }
     text.push('\n');
 }
@@ -574,13 +582,19 @@ mod tests {
                         step: "Implement cadence".to_string(),
                         active_form: "Implementing cadence".to_string(),
                         status: StatusItemStatus::InProgress,
-                        blocked_by: vec![1],
+                        blocked_by: vec![],
+                    },
+                    StatusItem {
+                        step: "Draft docs".to_string(),
+                        active_form: "Drafting docs".to_string(),
+                        status: StatusItemStatus::InProgress,
+                        blocked_by: vec![],
                     },
                     StatusItem {
                         step: "Run tests".to_string(),
                         active_form: "Running tests".to_string(),
                         status: StatusItemStatus::Pending,
-                        blocked_by: vec![2],
+                        blocked_by: vec![2, 3],
                     },
                 ],
                 next_step: Some("Patch the run loop".to_string()),
@@ -589,11 +603,11 @@ mod tests {
         let rendered = assemble(&agent, &ExecutionController::new(None), &[]);
 
         assert!(rendered.contains(
-            "Work status: active; 1 completed, 1 in progress, 1 pending, 0 failed, 0 cancelled"
+            "Work status: active; 1 completed, 2 in progress, 1 pending, 0 failed, 0 cancelled"
         ));
-        assert!(rendered.contains("current: Implementing cadence; blocked by tasks 1"));
+        assert!(rendered.contains("active: #2 Implementing cadence | #3 Drafting docs"));
+        assert!(rendered.contains("blocked: #4<-#2,#3"));
         assert!(!rendered.contains("current: Implement cadence"));
-        assert!(!rendered.contains("blocked by tasks 2"));
         assert!(!rendered.contains("Patch the run loop"));
         assert!(!rendered.contains("internal detail omitted"));
     }

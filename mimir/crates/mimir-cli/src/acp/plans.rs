@@ -97,7 +97,7 @@ mod tests {
             {"step":"implement","active_form":"implementing now","status":"in_progress","blocked_by":[]},
             {"step":"verify","active_form":"verifying","status":"failed","blocked_by":[]},
             {"step":"clean up","active_form":"cleaning","status":"cancelled","blocked_by":[]},
-            {"step":"ship","active_form":"shipping","status":"pending","blocked_by":[2, 4]}
+            {"step":"ship","active_form":"shipping","status":"pending","blocked_by":[2]}
         ]}))
         .unwrap();
         assert_eq!(plan.entries.len(), 5);
@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(plan.entries[3].status, PlanEntryStatus::Completed);
         assert_eq!(plan.entries[3].content, "Cancelled: clean up");
         assert_eq!(plan.entries[4].status, PlanEntryStatus::Pending);
-        assert_eq!(plan.entries[4].content, "ship (blocked by #2, #4)");
+        assert_eq!(plan.entries[4].content, "ship (blocked by #2)");
     }
 
     #[test]

@@ -40,7 +40,7 @@ use self::prompt::{
     render_composer_help, render_prompt_area_cached,
 };
 use self::status::{render_composer_status, render_header};
-use self::status_band::{MAX_STATUS_HEIGHT, render_compact_status, render_status_band};
+use self::status_band::{render_compact_status, render_status_band, status_band_height};
 use self::theme::{app_bg, text_color, text_selection_style};
 use self::transcript::{
     PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
@@ -390,7 +390,7 @@ fn work_status_height(app: &App) -> u16 {
     if app.state.plan.is_view_open() {
         0
     } else {
-        app.state.status.visible_height(MAX_STATUS_HEIGHT)
+        status_band_height(&app.state.status)
     }
 }
 

@@ -388,6 +388,9 @@ struct RunRecord {
     report: Option<cersei_types::SubagentReport>,
 
     dependency_results: Vec<super::prompt::DependencyResult>,
+
+    prior_attempt: Option<super::assignment::DelegationAttemptSnapshot>,
+    review_target: Option<super::assignment::DelegationAttemptSnapshot>,
     attempt_start_usage: cersei_types::Usage,
     carried_usage: cersei_types::Usage,
 
@@ -535,7 +538,7 @@ impl SubagentRuns {
                         ordinal,
                         id: record.worker_id,
                         agent: record.agent,
-                        description: record.brief.objective,
+                        description: record.description,
                         continued: record.attempt > 1,
                         status,
                         background: false,
@@ -562,6 +565,9 @@ impl SubagentRuns {
                     report: record.report,
 
                     dependency_results: Vec::new(),
+
+                    prior_attempt: None,
+                    review_target: None,
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
                     completion_suppressed: true,
@@ -636,6 +642,14 @@ impl SubagentRuns {
             .read()
             .expect("subagent types lock poisoned")
             .clone()
+    }
+
+    pub(crate) fn max_concurrent(&self) -> usize {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .max_concurrent
     }
 
     pub(crate) fn set_catalog_warnings(&self, warnings: Vec<String>) {
@@ -748,14 +762,31 @@ impl SubagentRuns {
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
 
+            let has_review_target = match &launch.attempt.operation {
+                DelegationOperation::Launch => launch.attempt.relations.reviews.is_some(),
+                DelegationOperation::Continue { worker }
+                | DelegationOperation::Replace { worker } => {
+                    state.assignments.review_target(worker).is_some()
+                }
+            };
+            if launch.role == Some(cersei_types::SubagentRole::Review) && !has_review_target {
+                return Err(
+                    "The built-in review agent requires `reviews` with a completed target handle"
+                        .to_string(),
+                );
+            }
+
             let handoff = state.assignments.begin(
                 &run_id,
                 &launch.agent,
+                &launch.attempt.description,
                 &launch.attempt.brief,
                 launch.attempt.operation.clone(),
                 launch.attempt.relations.clone(),
             )?;
             launch.attempt.handoff = Some(handoff);
+
+            let review_target = state.assignments.review_target(&run_id);
             state.records.insert(
                 run_id.clone(),
                 RunRecord {
@@ -792,6 +823,9 @@ impl SubagentRuns {
                     report: None,
 
                     dependency_results: Vec::new(),
+
+                    prior_attempt: None,
+                    review_target,
                     attempt_start_usage: cersei_types::Usage::default(),
                     carried_usage: cersei_types::Usage::default(),
 
@@ -898,9 +932,23 @@ impl SubagentRuns {
                 }
             };
             launch.attempt = attempt.resolve(launch.definition_timeout)?;
+
+            let prior_attempt = agent
+                .is_none()
+                .then(|| state.assignments.current_snapshot(run_id))
+                .flatten();
+
+            let review_target = state.assignments.review_target(run_id);
+            if launch.role == Some(cersei_types::SubagentRole::Review) && review_target.is_none() {
+                return Err(
+                    "The built-in review agent requires its original completed review target"
+                        .to_string(),
+                );
+            }
             let handoff = state.assignments.begin(
                 run_id,
                 &launch.agent,
+                &launch.attempt.description,
                 &launch.attempt.brief,
                 launch.attempt.operation.clone(),
                 launch.attempt.relations.clone(),
@@ -941,6 +989,9 @@ impl SubagentRuns {
             record.report = None;
 
             record.dependency_results.clear();
+
+            record.prior_attempt = prior_attempt;
+            record.review_target = review_target;
             record.completion_suppressed = false;
             record.changes.send_replace(());
             record.commands = commands;
@@ -1339,6 +1390,9 @@ impl SubagentRuns {
                 report: None,
 
                 dependency_results: Vec::new(),
+
+                prior_attempt: None,
+                review_target: None,
                 attempt_start_usage: cersei_types::Usage::default(),
                 carried_usage: cersei_types::Usage::default(),
 
@@ -1691,19 +1745,27 @@ impl SubagentRuns {
             .mode_selection
             .single_mode()
             .map_or(TaskIntent::CodeTask, |mode| TaskIntent::Mode { mode });
-        let dependency_results = self
+        let (dependency_results, prior_attempt, review_target) = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned")
             .records
             .get(run_id)
-            .map(|record| record.dependency_results.clone())
+            .map(|record| {
+                (
+                    record.dependency_results.clone(),
+                    record.prior_attempt.clone(),
+                    record.review_target.clone(),
+                )
+            })
             .unwrap_or_default();
         let context = super::prompt::assemble(
             &launch.attempt.brief,
             &launch.attempt.parent_context,
             launch.attempt.handoff.as_ref(),
+            prior_attempt.as_ref(),
+            review_target.as_ref(),
             &dependency_results,
         );
         let skills = super::roles::merge_skills(&context.skills, &launch.preloaded_skills);
@@ -2227,21 +2289,38 @@ impl RunsState {
             }
 
             let dependencies = self.assignments.dependencies(&run_id);
-            let blocked = dependencies.iter().find_map(|dependency| {
-                self.records.get(dependency).map_or_else(
-                    || Some((dependency.clone(), "is unavailable".to_string())),
-                    |record| {
-                        (record.snapshot.status.is_terminal()
-                            && record.snapshot.status != SubagentStatus::Completed)
-                            .then(|| {
-                                (
-                                    dependency.clone(),
-                                    format!("ended {}", record.snapshot.status.label()),
-                                )
-                            })
-                    },
-                )
+            let dependency_attempts = dependencies
+                .iter()
+                .filter_map(|dependency| self.assignments.relation(dependency))
+                .collect::<Vec<_>>();
+            let blocked = dependency_attempts.iter().find_map(|dependency| {
+                (dependency.status.is_terminal() && dependency.status != SubagentStatus::Completed)
+                    .then(|| {
+                        (
+                            dependency.reference.worker_id.clone(),
+                            format!("ended {}", dependency.status.label()),
+                        )
+                    })
             });
+            if dependency_attempts.len() != dependencies.len() {
+                let missing = dependencies
+                    .iter()
+                    .find(|dependency| self.assignments.relation(dependency).is_none())
+                    .expect("dependency count differs only when one is unavailable");
+                let error = format!(
+                    "Subagent {run_id} was blocked because dependency '{} attempt {}' is unavailable",
+                    missing.worker_id, missing.attempt
+                );
+                let record = self
+                    .records
+                    .get_mut(&run_id)
+                    .expect("queued subagent remains present while locked");
+                record.snapshot.status = SubagentStatus::Failed;
+                record.snapshot.activity = "blocked by dependency".to_string();
+                record.error = Some(error);
+                self.terminalize_queued(run_id, &mut admission);
+                continue;
+            }
             if let Some((dependency, reason)) = blocked {
                 let error = format!(
                     "Subagent {run_id} was blocked because dependency '{dependency}' {reason}"
@@ -2261,25 +2340,24 @@ impl RunsState {
                 self.terminalize_queued(run_id, &mut admission);
                 continue;
             }
-            if dependencies.iter().any(|dependency| {
-                self.records
-                    .get(dependency)
-                    .is_some_and(|record| record.snapshot.status != SubagentStatus::Completed)
-            }) {
+            if dependency_attempts
+                .iter()
+                .any(|dependency| dependency.status != SubagentStatus::Completed)
+            {
                 self.queued.push_back(run_id);
                 continue;
             }
 
-            let dependency_results = dependencies
-                .iter()
-                .filter_map(|dependency| self.records.get(dependency))
-                .map(|record| super::prompt::DependencyResult {
-                    handle: record.snapshot.id.clone(),
-                    agent: record.snapshot.agent.clone(),
-                    description: record.snapshot.description.clone(),
-                    report: record.report.clone(),
-                    result: record.result.clone(),
-                    changed_files: record.changed_files.iter().cloned().collect(),
+            let dependency_results = dependency_attempts
+                .into_iter()
+                .map(|attempt| super::prompt::DependencyResult {
+                    handle: attempt.reference.worker_id,
+                    attempt: attempt.reference.attempt,
+                    agent: attempt.agent,
+                    description: attempt.description,
+                    report: attempt.report,
+                    result: attempt.result,
+                    changed_files: attempt.changed_files,
                 })
                 .collect();
             let record = self

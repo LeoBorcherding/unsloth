@@ -143,7 +143,7 @@ impl Tool for StatusUpdateTool {
                 },
                 "items": {
                     "type": "array",
-                    "description": "The complete current status list. At most one item may be in_progress.",
+                    "description": "Complete status snapshot of the user-visible workflow, not a subagent ledger. One in_progress item is normal for direct work; use multiple only for workstreams actually running concurrently. Pending means queued or blocked.",
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
@@ -165,7 +165,7 @@ impl Tool for StatusUpdateTool {
                             },
                             "blocked_by": {
                                 "type": "array",
-                                "description": "Unique 1-based source-order indexes of tasks that block this task; never include this task's own index.",
+                                "description": "Unique 1-based status-item indexes that currently block this pending task; these are not subagent handles. Reference only unresolved nonterminal items and never this item itself.",
                                 "items": { "type": "integer", "minimum": 1 },
                                 "uniqueItems": true
                             }
@@ -185,7 +185,7 @@ impl Tool for StatusUpdateTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Publish the complete status snapshot for non-trivial multi-step work. Keep stable order, at most one in_progress item, and concise findings rather than a transcript or Plan Mode proposal.",
+            "Publish the complete status snapshot of the user-visible workflow for non-trivial work. Keep stable order and concise findings; one active item is normal, and multiple are only for actually concurrent workstreams. Pending items may use status indexes in blocked_by; do not mirror subagent handles or every tool call.",
         )
     }
 
@@ -266,15 +266,48 @@ fn validate_status(snapshot: &StatusSnapshot) -> std::result::Result<(), String>
                 ));
             }
         }
+        if !item.blocked_by.is_empty() && item.status != StatusItemStatus::Pending {
+            return Err(format!(
+                "update_status item {item_number} may use blocked_by only while pending"
+            ));
+        }
+        for &blocker in &item.blocked_by {
+            if snapshot.items[blocker - 1].status.is_terminal() {
+                return Err(format!(
+                    "update_status item {item_number} blocker {blocker} is already terminal"
+                ));
+            }
+        }
     }
 
-    let active = snapshot
+    let mut remaining_blockers = snapshot
         .items
         .iter()
-        .filter(|item| item.status == StatusItemStatus::InProgress)
-        .count();
-    if active > 1 {
-        return Err("update_status accepts at most one in_progress item".to_string());
+        .map(|item| item.blocked_by.len())
+        .collect::<Vec<_>>();
+    let mut dependents = vec![Vec::new(); snapshot.items.len()];
+    for (item_index, item) in snapshot.items.iter().enumerate() {
+        for &blocker in &item.blocked_by {
+            dependents[blocker - 1].push(item_index);
+        }
+    }
+    let mut ready = remaining_blockers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &count)| (count == 0).then_some(index))
+        .collect::<Vec<_>>();
+    let mut visited = 0usize;
+    while let Some(index) = ready.pop() {
+        visited += 1;
+        for &dependent in &dependents[index] {
+            remaining_blockers[dependent] -= 1;
+            if remaining_blockers[dependent] == 0 {
+                ready.push(dependent);
+            }
+        }
+    }
+    if visited != snapshot.items.len() {
+        return Err("update_status blocked_by contains a dependency cycle".to_string());
     }
 
     Ok(())
@@ -422,14 +455,19 @@ mod tests {
         assert!(status_description.contains("failed for unsuccessful terminal work"));
         assert!(status_description.contains("use blocked_by for task dependencies"));
         assert!(!status_description.contains("failed for blocked"));
-        assert!(contract.summary.contains("complete status snapshot"));
-        assert!(contract.summary.contains("stable order"));
-        assert!(contract.summary.contains("at most one in_progress item"));
         assert!(
             contract
                 .summary
-                .contains("transcript or Plan Mode proposal")
+                .contains("complete status snapshot of the user-visible workflow")
         );
+        assert!(contract.summary.contains("one active item is normal"));
+        assert!(
+            contract
+                .summary
+                .contains("multiple are only for actually concurrent")
+        );
+        assert!(contract.summary.contains("status indexes in blocked_by"));
+        assert!(contract.summary.contains("do not mirror subagent handles"));
         assert!(contract.usage.is_empty());
         assert!(contract.examples.is_empty());
         assert!(contract.recovery.is_empty());
@@ -577,7 +615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_multiple_active_items() {
+    async fn accepts_multiple_active_items_for_concurrent_work() {
         let ctx = test_ctx();
         clear_status(&ctx.tool_runtime);
         let result = StatusUpdateTool
@@ -592,8 +630,44 @@ mod tests {
             )
             .await;
 
-        assert!(result.is_error);
-        assert!(result.content.contains("at most one in_progress"));
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("1. [>] Inspecting code"));
+        assert!(result.content.contains("2. [>] Running tests"));
+    }
+
+    #[tokio::test]
+    async fn rejects_stale_cycles_and_blockers_on_nonpending_items() {
+        for (items, expected) in [
+            (
+                vec![
+                    item("Inspect", "Inspecting", "pending", &[]),
+                    item("Build", "Building", "in_progress", &[1]),
+                ],
+                "may use blocked_by only while pending",
+            ),
+            (
+                vec![
+                    item("Inspect", "Inspecting", "completed", &[]),
+                    item("Build", "Building", "pending", &[1]),
+                ],
+                "blocker 1 is already terminal",
+            ),
+            (
+                vec![
+                    item("Inspect", "Inspecting", "pending", &[2]),
+                    item("Build", "Building", "pending", &[1]),
+                ],
+                "blocked_by contains a dependency cycle",
+            ),
+        ] {
+            let ctx = test_ctx();
+            clear_status(&ctx.tool_runtime);
+            let result = StatusUpdateTool
+                .execute(serde_json::json!({ "items": items }), &ctx)
+                .await;
+            assert!(result.is_error);
+            assert!(result.content.contains(expected), "{}", result.content);
+        }
     }
 
     #[tokio::test]
@@ -605,7 +679,7 @@ mod tests {
                 serde_json::json!({
                     "items": [
                         item("Inspect code", "Inspecting code", "completed", &[]),
-                        item("Run tests", "Running tests", "failed", &[1]),
+                        item("Run tests", "Running tests", "failed", &[]),
                         item("Skip optional docs", "Skipping optional docs", "cancelled", &[])
                     ]
                 }),

@@ -27,11 +27,11 @@ const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
 
 [ACCEPTED_PLAN_EXECUTION_RULES]
 Treat the accepted plan file as the primary execution guide and reviewed design artifact.
-- Execute the `# Delivery Plan` stages strictly in order.
-- Do not skip, reorder, or parallelize stages unless the user explicitly changes the plan.
+- Execute the `# Delivery Plan` according to its declared ordering and dependencies.
+- Do not skip or reorder dependent stages. Run independent stages together only when the accepted plan or user authorizes concurrency and their ownership is safely isolated.
 - Do not edit the accepted plan file just to track implementation progress; `update_status` is the live work-status surface during implementation.
-- When `update_status` is available, initialize and refresh its complete snapshot from the accepted Delivery Plan stages: completed stages as `completed`, the current stage as `in_progress`, not-yet-started stages as `pending`, blocked unsuccessful stages as `failed`, and abandoned stages as `cancelled`.
-- Keep at most one item `in_progress`; before advancing, update the current stage to `completed` or `failed` and the next stage to `in_progress` in the same `update_status` snapshot.
+- When `update_status` is available, initialize and refresh its complete snapshot from the accepted Delivery Plan stages: completed stages as `completed`, work actually running as `in_progress`, not-yet-started or queued stages as `pending`, unsuccessful stages as `failed`, and abandoned stages as `cancelled`.
+- One `in_progress` item is normal for direct work. Use multiple only while independent stages are actually concurrent; before advancing a direct stage, mark it terminal and the next stage `in_progress` in the same snapshot.
 - Edit the accepted plan file only when the user explicitly asks to revise the plan itself; otherwise modify project files according to the plan.";
 
 pub(crate) fn render(

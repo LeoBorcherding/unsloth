@@ -84,7 +84,10 @@ impl DelegationStore {
 
 #[cfg(test)]
 mod tests {
-    use cersei_types::{DelegationAttemptStatus, DelegationOperationKind, SubagentBrief, Usage};
+    use cersei_types::{
+        DelegationAttemptRef, DelegationAttemptStatus, DelegationOperationKind, SubagentBrief,
+        Usage,
+    };
 
     use super::*;
 
@@ -94,6 +97,7 @@ mod tests {
             attempt: 1,
             worker_id: "agent-a".to_string(),
             agent: "general-purpose".to_string(),
+            description: "Implement parser fix".to_string(),
             brief: SubagentBrief {
                 objective: "Implement parser fix".to_string(),
                 scope: None,
@@ -103,10 +107,19 @@ mod tests {
                 verification: Vec::new(),
             },
             operation: DelegationOperationKind::Launch,
-            predecessor: None,
+            predecessor: Some(DelegationAttemptRef {
+                worker_id: "agent-predecessor".to_string(),
+                attempt: 3,
+            }),
             step: None,
-            reviews: None,
-            depends_on: Vec::new(),
+            reviews: Some(DelegationAttemptRef {
+                worker_id: "agent-reviewed".to_string(),
+                attempt: 4,
+            }),
+            depends_on: vec![DelegationAttemptRef {
+                worker_id: "agent-dependency".to_string(),
+                attempt: 5,
+            }],
             status,
             report: None,
 
@@ -133,6 +146,10 @@ mod tests {
         let loaded = store.load().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].status, DelegationAttemptStatus::Running);
+
+        assert_eq!(loaded[0].predecessor.as_ref().unwrap().attempt, 3);
+        assert_eq!(loaded[0].reviews.as_ref().unwrap().attempt, 4);
+        assert_eq!(loaded[0].depends_on[0].attempt, 5);
         assert_eq!(
             loaded[0].clone().interrupt_after_restart().status,
             DelegationAttemptStatus::Interrupted

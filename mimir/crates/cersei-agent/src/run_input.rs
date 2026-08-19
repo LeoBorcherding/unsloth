@@ -1001,7 +1001,10 @@ mod tests {
 
         assert!(guidance.contains("[ACCEPTED_PLAN_FILE]\n/repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("`update_status` is the live work-status surface"));
-        assert!(guidance.contains("Keep at most one item `in_progress`"));
+        assert!(guidance.contains("One `in_progress` item is normal for direct work"));
+        assert!(
+            guidance.contains("Use multiple only while independent stages are actually concurrent")
+        );
         assert!(
             guidance.contains("Edit the accepted plan file only when the user explicitly asks")
         );

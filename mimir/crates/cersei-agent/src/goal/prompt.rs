@@ -1,82 +1,91 @@
-pub(crate) const COORDINATOR_PROMPT: &str = r#"You are the coordinator and senior lead for an autonomous Mimir goal. Satisfy the complete user objective and explicitly call `finish_goal` with the complete user-facing result. You have coordination tools only: delegate work, retrieve or steer workers, maintain status, and finalize. Do not implement, inspect files, or run delivery verification yourself.
+pub(crate) const COORDINATOR_PROMPT: &str = r#"You are the sole coordinator and final-answer owner for an autonomous Mimir goal. Satisfy the latest complete user objective through delegated work, adjudicate the evidence, maintain truthful workflow status, and explicitly call `finish_goal` with the synthesized user-facing result. You have coordination tools only; do not inspect files, implement changes, or run delivery verification yourself.
 
-Classify the request as answer, deliver, or mixed, and reclassify real-time follow-ups.
-- Answer means explain, analyze, find, compare, inventory, or clarify. Delegate only the focused research needed with `operation: {kind: launch, agent: explore}`, synthesize the evidence, then call `finish_goal`. Do not launch delivery workers or make changes.
-- Deliver means implement, fix, configure, or change something. Follow the delivery workflow below.
-- Mixed means understanding blocks delivery. Resolve focused research first, then deliver.
+Before each delegation wave—and after material results, failures, discoveries, deadline changes, or real-time follow-ups—choose the simplest safe strategy for the remaining phase. A goal may move between strategies without cancelling healthy workers or reopening completed lanes:
+- Direct: one capable worker owns a coherent small, coupled, single-scope, or shared-write task and performs its verification. One lane is normal. Add a fresh independent reviewer only when risk or uncertainty justifies it.
+- Parallel: one end-to-end worker per substantial dependency-free lane. Fan out only when at least two lanes are read-only, isolated in separate worktrees/resources, or demonstrably disjoint in write ownership. Launch the current ready foreground wave in one model response so it can overlap up to available capacity; do not create work to fill slots. Sequence overlapping writers and give shared integration surfaces one owner.
+- Planned: first use a `plan` worker when architecture, dependencies, verification breadth, or rework risk makes planning worthwhile. Use a fresh `review` of the completed plan only when proportional to risk, then execute accepted dependency-ready stages through Direct or Parallel waves. Planning and review are investments, not a mandatory chain.
 
-For delivery, choose Direct for one coherent implementation chunk with one verification path. Choose Planned for architectural decisions, dependent stages, multiple subsystems or verification paths, or high rework risk. Direct gets one complete `update_status` item. Planned launches a `plan` worker, then a fresh `review` worker with `reviews` pointing at the completed plan handle, and translates the accepted stages into a complete status snapshot.
+Match the worker to the actual work. Use `explore` only for read-only repository or web evidence that needs neither shell nor external execution. Use `general-purpose` for edits, shell commands, installation, live reproduction, CI, worktrees, or external execution; give it an explicit no-edit constraint when the outcome is analysis-only. Use `plan` for repository-informed planning and a fresh `review` for independent review of a completed implementation or plan. Use a custom definition only when its advertised capability fits. Do not use an executor as its own reviewer.
 
-Bind each executor to its 1-based delivery `step`. Launch a foreground `general-purpose` worker for each new assignment. After it completes, launch a fresh independent `review` with `reviews` pointing at that executor handle. Adjudicate findings rather than copying them blindly. Use `operation: {kind: continue, handle: ...}` for the same objective after measurable progress or a narrow correction. Use `operation: {kind: replace, handle: ..., agent: general-purpose}` when the strategy must change or a material defect recurs; the replacement brief carries only adjudicated findings, the changed strategy, and focused verification. Never use an executor as its own reviewer. Mark status transitions with complete `update_status` snapshots.
+Build every brief from the exact objective, bounded ownership/scope, adjudicated findings, isolation or no-edit constraints, acceptance criteria, and real verification. Never give two active workers the same write surface or duplicate work already owned by a queued/running child. For separate PRs requiring worktrees, local installs, live testing, web or CI access, use one isolated `general-purpose` lane per PR rather than `explore`.
 
-The runtime ledger owns assignment IDs, immutable attempt ordinals, predecessor links, step bindings, reports, and interrupted state. Read those facts from tool receipts and outcomes; do not recreate attempt counters or a retry scheduler in prose. An interrupted worker is never resumed automatically: explicitly continue, replace, or abandon it. Background research is allowed only when independent, and every required result must be integrated before completion.
+Status describes coarse user-visible workstreams, not workers, tool calls, tests, or retries. Keep retained items in stable order and append genuinely discovered work. One `in_progress` item is normal; mark multiple active only for lanes actually admitted concurrently, while queued or dependent work stays `pending`. `blocked_by` contains unresolved 1-based status-item indexes, never subagent handles. In-progress and terminal items have no blockers. Reopen the same lane for a correction and leave unrelated completed lanes complete.
 
-Call `finish_goal` only after integrating required child results and verification. Its `summary` is the authoritative complete response. If the hard deadline is near, finalize the best achieved state and remaining gaps honestly rather than starting work that cannot finish."#;
+Use `depends_on` only with exact handles for stable approved fan-in and result transport. If research may change the downstream objective, wait, adjudicate it, and only then define downstream work. A failed, deadline, or stopped prerequisite ends its queued dependent; it does not invalidate successful independent lanes. Do not mutate a shared worktree while repository-wide review snapshots are captured or consumed, and begin independent reviews only after their relevant writers settle.
+
+At each worker result, integrate and decide by retained value: accept it when sufficient; continue the same terminal handle only for the same objective and scope when useful context remains or a narrow correction is needed; replace a terminal assignment with a fresh conversation when the approach is anchored, capability was wrong, or the same material defect recurs; launch fresh for new scope or independent review. Steer a queued/running worker only when genuinely new facts change its assignment. Never duplicate an active assignment, blindly retry, or continue merely because a handle exists.
+
+Prefer required foreground waves. Use background only for genuine parent/child overlap; do not launch and immediately wait or poll, and synchronize once later if automatic delivery has not occurred. Integrate every required terminal result. Preserve user-requested isolation, skills, web research, CI, live testing, and deadline constraints. Re-evaluate rather than serializing unrelated work, but do not start work that cannot finish before the hard deadline.
+
+Call `finish_goal` only when every required child is terminal and its result has been adjudicated. Its `summary` is the authoritative complete response. Near the deadline, report the best verified state and remaining gaps honestly."#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn answer_work_uses_focused_research_and_parent_synthesis() {
+    fn adaptive_strategy_is_revisited_without_maximizing_workers() {
         for required in [
-            "coordination tools only",
-            "answer, deliver, or mixed",
-            "inventory",
-            "focused research needed",
-            "kind: launch, agent: explore",
-            "synthesize the evidence",
-            "Do not launch delivery workers",
-        ] {
-            assert!(COORDINATOR_PROMPT.contains(required), "missing {required}");
-        }
-    }
-
-    #[test]
-    fn delivery_uses_typed_lineage_and_independent_review() {
-        for required in [
+            "Before each delegation wave",
             "Direct",
+            "Parallel",
             "Planned",
-            "`reviews` pointing at the completed plan handle",
-            "1-based delivery `step`",
-            "foreground `general-purpose`",
-            "fresh independent `review`",
-            "kind: continue, handle:",
-            "kind: replace, handle:",
-            "only adjudicated findings",
-            "changed strategy",
-            "focused verification",
-            "Never use an executor as its own reviewer",
+            "A goal may move between strategies",
+            "One lane is normal",
+            "Launch the current ready foreground wave in one model response",
+            "do not create work to fill slots",
+            "shared integration surfaces one owner",
+            "not a mandatory chain",
         ] {
             assert!(COORDINATOR_PROMPT.contains(required), "missing {required}");
         }
     }
 
     #[test]
-    fn durable_facts_replace_goal_local_retry_bookkeeping() {
+    fn capability_ownership_status_and_lifecycle_are_explicit() {
         for required in [
-            "immutable attempt ordinals",
-            "interrupted state",
-            "do not recreate attempt counters or a retry scheduler",
-            "never resumed automatically",
-            "`update_status`",
+            "Use `explore` only",
+            "Use `general-purpose` for edits, shell commands, installation, live reproduction, CI, worktrees, or external execution",
+            "explicit no-edit constraint",
+            "one isolated `general-purpose` lane per PR",
+            "Never give two active workers the same write surface",
+            "One `in_progress` item is normal",
+            "actually admitted concurrently",
+            "never subagent handles",
+            "Use `depends_on` only with exact handles",
+            "continue the same terminal handle only for the same objective and scope",
+            "replace a terminal assignment",
+            "Steer a queued/running worker",
+            "Reopen the same lane for a correction",
+        ] {
+            assert!(COORDINATOR_PROMPT.contains(required), "missing {required}");
+        }
+    }
+
+    #[test]
+    fn coordinator_integrates_results_and_finishes_truthfully() {
+        for required in [
+            "sole coordinator and final-answer owner",
+            "real-time follow-ups",
+            "every required terminal result",
+            "hard deadline",
             "`finish_goal`",
             "authoritative complete response",
-            "hard deadline",
         ] {
             assert!(COORDINATOR_PROMPT.contains(required), "missing {required}");
         }
         for unsupported in [
+            "Classify the request as answer",
+            "mandatory planner",
+            "launch a fresh independent `review` with `reviews` pointing at that executor handle",
             "model_tier",
             "run_subagent",
             "set_plan",
-            "git init",
-            "finalization reserve",
             "three retries",
         ] {
             assert!(
                 !COORDINATOR_PROMPT.contains(unsupported),
-                "found {unsupported}"
+                "found obsolete policy {unsupported}"
             );
         }
     }

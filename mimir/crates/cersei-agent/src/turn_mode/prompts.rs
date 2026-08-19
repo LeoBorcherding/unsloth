@@ -36,7 +36,7 @@ pub fn build_mode_contract(
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Subagents are strictly opt-in. Do not use one unless the user explicitly asks for a subagent or an active skill explicitly requires delegation. Tool availability, an agent description, task complexity, or possible parallelism is not authorization to delegate; otherwise perform the work directly.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Subagents are strictly opt-in. Do not use one unless the user explicitly asks or an active skill requires delegation; tool availability, task complexity, or possible parallelism is not authorization. Once authorized, choose the simplest safe shape: one worker is normal; use concurrent workers only for substantial independent scopes with safe ownership or isolation. Do not maximize worker count, duplicate queued/running ownership, or finish before integrating every required result.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -162,7 +162,7 @@ pub(super) fn code_workflow(context: BuildWorkflowContext<'_>) -> String {
         " Privately identify the necessary work steps to resolve <issue_description> as a private working outline, using both the recommended steps provided below and any requirements from <issue_description>."
     };
     let implementation_status = if context.update_status_available {
-        "\n    - Refresh the complete `update_status` snapshot only at a meaningful turning point: after finding the cause, confirming or rejecting a hypothesis, finishing a coherent chunk, or changing direction. Summarize the concrete outcome, then state the next action and why; in the same call, mark the previous active step terminal and the next step `in_progress`. Do not post routine progress such as ‘still looking’ or update after every tool call."
+        "\n    - Refresh the complete `update_status` snapshot only at a meaningful turning point: after finding the cause, completing a coherent chunk, or changing direction. Summarize the concrete outcome, then state the next action and why. For ordinary direct work, one item is normally `in_progress`; mark it terminal and start the next item in the same snapshot. Use multiple active items only while authorized independent workstreams are actually concurrent, and keep queued or blocked work pending. Do not mirror every subagent/tool call into status. Do not post routine progress such as ‘still looking’ or update after every tool call."
     } else {
         ""
     };
@@ -272,10 +272,11 @@ mod tests {
         let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
         assert!(investigate.contains("Subagents:"));
         assert!(investigate.contains("Subagents are strictly opt-in"));
-        assert!(investigate.contains("user explicitly asks for a subagent"));
-        assert!(investigate.contains("active skill explicitly requires delegation"));
-        assert!(investigate.contains("is not authorization to delegate"));
-        assert!(investigate.contains("otherwise perform the work directly"));
+        assert!(investigate.contains("user explicitly asks"));
+        assert!(investigate.contains("active skill requires delegation"));
+        assert!(investigate.contains("is not authorization"));
+        assert!(investigate.contains("one worker is normal"));
+        assert!(investigate.contains("substantial independent scopes"));
         assert!(!investigate.contains("clear leverage"));
         assert!(!investigate.contains("substantial independent parallel work"));
         assert!(code.contains("update_status"));

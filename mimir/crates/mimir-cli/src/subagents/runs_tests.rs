@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use cersei_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
 use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use cersei_tools::{
-    FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext, ToolDisplayKind,
-    ToolOutputProfile, ToolPresentation, ToolResult,
+    Extensions, FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext,
+    ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult, ToolRuntimeState,
 };
 use cersei_types::{
     BuildSubmode, ModeCandidates, Role, SessionMode, StopReason, StreamEvent, TurnMode, Usage,
@@ -736,6 +736,7 @@ struct ReleasingCaptureProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     calls: Arc<AtomicUsize>,
     release: Arc<Semaphore>,
+    submit_report: bool,
 }
 
 impl Default for ReleasingCaptureProvider {
@@ -744,11 +745,18 @@ impl Default for ReleasingCaptureProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(AtomicUsize::new(0)),
             release: Arc::new(Semaphore::new(0)),
+
+            submit_report: false,
         }
     }
 }
 
 impl ReleasingCaptureProvider {
+    fn with_report(mut self) -> Self {
+        self.submit_report = true;
+        self
+    }
+
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -794,7 +802,28 @@ impl Provider for ReleasingCaptureProvider {
             .await
             .expect("test release semaphore should remain open")
             .forget();
-        Ok(text_stream("captured child result", StopReason::EndTurn))
+        if self.submit_report {
+            Ok(tool_call_input_stream(
+                cersei_tools::tool_names::REPORT_SUBAGENT_RESULT,
+                &serde_json::json!({
+                    "role": "general-purpose",
+                    "summary": "completed parallel lane",
+                    "payload": {
+                        "kind": "implementation",
+                        "data": {
+                            "changes": [],
+                            "verification": [{
+                                "command_or_check": "provider barrier",
+                                "outcome": "passed"
+                            }],
+                            "remaining_concerns": []
+                        }
+                    }
+                }),
+            ))
+        } else {
+            Ok(text_stream("captured child result", StopReason::EndTurn))
+        }
     }
 }
 
@@ -1096,6 +1125,92 @@ fn live_queries_do_not_materialize_completed_history() {
         runs.outcome("completed-0")
             .expect("historical run should exist")
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
+    let temp = tempfile::tempdir().expect("temporary session root");
+    let mut session = SessionConfig::with_id(temp.path(), "agent-tool-parallel");
+    session.dir = temp.path().join("sessions");
+    let connection = test_connection();
+    let provider = ReleasingCaptureProvider::default().with_report();
+    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty())
+        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let _parent = builder
+        .build_parent(ParentAgentBuild {
+            connection: &connection,
+            classifier_connection: None,
+            mode: cersei_agent::SessionMode::Build,
+            trace_recorder: None,
+            interactive: false,
+            session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
+            subagents: None,
+        })
+        .expect("parent agent should claim its artifact root");
+    let runs = SubagentRuns::new(session.id.clone(), 2, |_| {});
+    crate::subagents::runtime::configure(&runs, &connection, &builder, &HashMap::new(), false);
+    let tool = crate::subagents::tools::AgentTool::new(runs);
+    let parent_context = launch("parallel tool parent", false, 2)
+        .attempt
+        .parent_context;
+    let context = |tool_call_id: &str| {
+        let extensions = Extensions::default();
+        extensions.insert(parent_context.clone());
+        ToolContext {
+            working_dir: temp.path().to_path_buf(),
+            session_id: session.id.clone(),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            tool_call_id: Some(tool_call_id.to_string()),
+            invocation_deadline: None,
+            session_mode: SessionMode::Build,
+            tool_runtime: ToolRuntimeState::new(),
+            extensions,
+        }
+    };
+    let input = |description: &str| {
+        serde_json::json!({
+            "operation": {"kind": "launch", "agent": "general-purpose"},
+            "brief": {"objective": format!("Complete {description}")},
+            "description": description,
+            "run_in_background": false
+        })
+    };
+    let first_context = context("call-first");
+    let second_context = context("call-second");
+    let first_input = input("First parallel lane");
+    let second_input = input("Second parallel lane");
+
+    let first_tool = tool.clone();
+    let first = tokio::spawn(async move { first_tool.execute(first_input, &first_context).await });
+    let second = tokio::spawn(async move { tool.execute(second_input, &second_context).await });
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while provider.call_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both foreground AgentTool calls should overlap behind the provider barrier");
+
+    provider.release(32);
+    let (first, second) = tokio::time::timeout(TEST_TIMEOUT, async { tokio::join!(first, second) })
+        .await
+        .expect("both foreground AgentTool calls should finish after the barrier opens");
+    let ordered = [
+        first.expect("first tool task should join"),
+        second.expect("second tool task should join"),
+    ];
+    assert!(
+        ordered.iter().all(|result| !result.is_error),
+        "foreground AgentTool results should succeed: {:?}",
+        ordered.map(|result| result.content)
+    );
+    assert_eq!(
+        ordered.map(|result| result
+            .presentation
+            .and_then(|presentation| presentation.summary)
+            .expect("foreground result should preserve its call summary")),
+        ["First parallel lane", "Second parallel lane"]
     );
 }
 
@@ -1408,7 +1523,15 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
         "dependent must start exactly once"
     );
     let assignment = runs.assignment(&dependent_id).expect("assignment lineage");
-    assert_eq!(assignment.attempts[0].handoff.depends_on, dependencies);
+    assert_eq!(
+        assignment.attempts[0]
+            .handoff
+            .depends_on
+            .iter()
+            .map(|reference| reference.worker_id.as_str())
+            .collect::<Vec<_>>(),
+        dependencies.iter().map(String::as_str).collect::<Vec<_>>()
+    );
 
     runs.finish_completed(
         0,
@@ -2007,6 +2130,8 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
         attempt: 1,
         worker_id: "agent-recovered".to_string(),
         agent: "general-purpose".to_string(),
+
+        description: "Inspect recovered path".to_string(),
         brief: cersei_types::SubagentBrief {
             objective: "Inspect original path".to_string(),
             scope: None,
@@ -2057,6 +2182,112 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
     assert_eq!(assignment.attempts.len(), 2);
     assert_eq!(assignment.attempts[1].handoff.attempt, 2);
     assert_eq!(assignment.attempts[1].worker, "agent-recovered");
+}
+
+#[tokio::test]
+async fn recovered_review_continuation_preserves_original_target() {
+    let runs = SubagentRuns::new("recovered-review-session", 1, |_| {});
+    runs.restore(vec![
+        cersei_types::DelegationAttemptRecord {
+            assignment_id: "assignment-target".to_string(),
+            attempt: 1,
+            worker_id: "agent-target".to_string(),
+            agent: "general-purpose".to_string(),
+            description: "Implement target".to_string(),
+            brief: cersei_types::SubagentBrief {
+                objective: "Implement target".to_string(),
+                scope: None,
+                known_findings: Vec::new(),
+                constraints: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                verification: Vec::new(),
+            },
+            operation: cersei_types::DelegationOperationKind::Launch,
+            predecessor: None,
+            step: None,
+            reviews: None,
+            depends_on: Vec::new(),
+            status: cersei_types::DelegationAttemptStatus::Completed,
+            report: None,
+            result: Some("immutable target result".to_string()),
+            changed_files: vec!["src/target.rs".to_string()],
+            usage: Usage::default(),
+            error: None,
+        },
+        cersei_types::DelegationAttemptRecord {
+            assignment_id: "assignment-review".to_string(),
+            attempt: 1,
+            worker_id: "agent-review".to_string(),
+            agent: "review".to_string(),
+            description: "Review target".to_string(),
+            brief: cersei_types::SubagentBrief {
+                objective: "Review target".to_string(),
+                scope: None,
+                known_findings: Vec::new(),
+                constraints: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                verification: Vec::new(),
+            },
+            operation: cersei_types::DelegationOperationKind::Launch,
+            predecessor: None,
+            step: None,
+            reviews: Some(cersei_types::DelegationAttemptRef {
+                worker_id: "agent-target".to_string(),
+                attempt: 1,
+            }),
+            depends_on: Vec::new(),
+            status: cersei_types::DelegationAttemptStatus::Failed,
+            report: None,
+            result: Some("review needs correction".to_string()),
+            changed_files: Vec::new(),
+            usage: Usage::default(),
+            error: Some("review failed".to_string()),
+        },
+    ]);
+    runs.set_resolver(|request| {
+        let mut resolved = launch(&request.attempt.description, false, 10);
+        resolved.agent = request.agent;
+        resolved.role = Some(cersei_types::SubagentRole::Review);
+        resolved.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
+        Ok(resolved)
+    });
+    runs.set_builder(|_| async { Err("controlled review rebuild failure".to_string()) });
+
+    let continued = runs
+        .continue_handle(
+            "agent-review",
+            continuation_request(launch("continue recovered review", false, 10)),
+        )
+        .expect("recovered reviewer should preserve and reuse its target");
+    let outcome = wait_outcome(&runs, &continued).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
+
+    let assignment = runs
+        .assignment(&continued)
+        .expect("review assignment lineage");
+    assert_eq!(assignment.attempts.len(), 2);
+    let inherited = assignment.attempts[1]
+        .handoff
+        .reviews
+        .as_ref()
+        .expect("continued review edge");
+    assert_eq!(inherited.worker_id, "agent-target");
+    assert_eq!(inherited.attempt, 1);
+
+    let state = runs
+        .inner
+        .state
+        .lock()
+        .expect("subagent state lock should remain available");
+    let target = state
+        .records
+        .get("agent-review")
+        .and_then(|record| record.review_target.as_ref())
+        .expect("continued reviewer should retain target prompt context");
+    assert_eq!(target.reference.worker_id, "agent-target");
+    assert_eq!(target.reference.attempt, 1);
+    assert_eq!(target.result.as_deref(), Some("immutable target result"));
 }
 
 #[tokio::test]
@@ -2369,6 +2600,19 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     assert!(system[guidelines..].contains("project guideline marker"));
     assert!(!system[guidelines..].contains("explore role marker"));
 }
+#[test]
+fn builtin_review_requires_a_completed_target_relation() {
+    let runs = SubagentRuns::new("review-target-required", 1, |_| {});
+    runs.set_builder(|_| async { Err("builder must not run".to_string()) });
+    let mut child = launch("review without target", false, 5);
+    child.role = Some(cersei_types::SubagentRole::Review);
+
+    assert_eq!(
+        runs.launch(child).unwrap_err(),
+        "The built-in review agent requires `reviews` with a completed target handle"
+    );
+}
+
 #[tokio::test]
 async fn review_provider_receives_originating_context_and_launch_time_git_snapshot() {
     let temp = tempfile::tempdir().expect("temporary review repository");
@@ -2398,6 +2642,33 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
         .expect("untracked file");
 
     let runs = SubagentRuns::new("review-context-session", 1, |_| {});
+
+    runs.restore(vec![cersei_types::DelegationAttemptRecord {
+        assignment_id: "assignment-review-target".to_string(),
+        attempt: 1,
+        worker_id: "agent-review-target".to_string(),
+        agent: "general-purpose".to_string(),
+        description: "Implement restore plan".to_string(),
+        brief: cersei_types::SubagentBrief {
+            objective: "Implement the accepted restore plan".to_string(),
+            scope: Some("Session restore".to_string()),
+            known_findings: Vec::new(),
+            constraints: Vec::new(),
+            acceptance_criteria: vec!["Session restore remains race-free".to_string()],
+            verification: Vec::new(),
+        },
+        operation: cersei_types::DelegationOperationKind::Launch,
+        predecessor: None,
+        step: None,
+        reviews: None,
+        depends_on: Vec::new(),
+        status: cersei_types::DelegationAttemptStatus::Completed,
+        report: None,
+        result: Some("completed review target result".to_string()),
+        changed_files: vec!["src/restore.rs".to_string()],
+        usage: Usage::default(),
+        error: None,
+    }]);
     let provider = RepeatingTextProvider::new("review prose", StopReason::EndTurn);
     let observed_provider = provider.clone();
     runs.set_builder(move |_| {
@@ -2409,6 +2680,8 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     child.working_dir = temp.path().to_path_buf();
     child.role = Some(cersei_types::SubagentRole::Review);
     child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+
+    child.attempt.relations.reviews = Some("agent-review-target".to_string());
     child.attempt.parent_context.current_request =
         "Implement the accepted restore plan without compatibility code".to_string();
     child.attempt.brief.acceptance_criteria = vec!["Session restore remains race-free".to_string()];
@@ -2425,6 +2698,10 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
         .collect::<String>();
     assert!(first_text.contains("Implement the accepted restore plan without compatibility code"));
     assert!(first_text.contains("Session restore remains race-free"));
+
+    assert!(first_text.contains("<review_target>"));
+    assert!(first_text.contains("completed review target result"));
+    assert!(first_text.contains("src/restore.rs"));
     assert!(first_text.contains("## Launch-time Git snapshot"));
     assert!(first_text.contains("### Staged diff"));
     assert!(first_text.contains("staged.rs"));

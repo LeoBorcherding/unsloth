@@ -85,6 +85,12 @@ struct MessageInput {
     message: String,
 }
 
+const CATALOG_MAX_DEFINITIONS: usize = 12;
+const CATALOG_DESCRIPTION_CHARS: usize = 140;
+const CATALOG_CHARS: usize = 2_500;
+const CATALOG_OMITTED: &str =
+    "- [additional definitions omitted; an explicit @agent mention remains authoritative]\n";
+
 impl AgentTool {
     pub(crate) fn new(runs: SubagentRuns) -> Self {
         Self { runs }
@@ -105,9 +111,67 @@ impl AgentTool {
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
+    fn capability_catalog(&self) -> String {
+        let definitions = self.runs.types();
+        let mut output = format!(
+            "Current concurrency limit: {}. Launchable definitions:\n",
+            self.runs.max_concurrent()
+        );
+        let row_limit = CATALOG_CHARS.saturating_sub(CATALOG_OMITTED.chars().count());
+        let mut shown = 0usize;
+        for definition in definitions.iter().take(CATALOG_MAX_DEFINITIONS) {
+            let description = cersei_types::text::truncate_end_with_marker(
+                &definition.description,
+                CATALOG_DESCRIPTION_CHARS,
+                "…",
+            );
+            let mut tags = vec![if definition.plan_eligible {
+                "read-only"
+            } else {
+                "write/execute"
+            }];
+            if definition
+                .effective_tools
+                .iter()
+                .any(|name| name == cersei_tools::tool_names::SHELL)
+            {
+                tags.push("shell");
+            }
+            if definition
+                .effective_tools
+                .iter()
+                .any(|name| name == crate::mcp::TOOL_NAME)
+            {
+                tags.push("MCP");
+            }
+            let row = format!(
+                "- {} [{}; Plan: {}]: {}\n",
+                definition.name,
+                tags.join(", "),
+                if definition.plan_eligible {
+                    "yes"
+                } else {
+                    "no"
+                },
+                description,
+            );
+            if output.chars().count() + row.chars().count() > row_limit {
+                break;
+            }
+            output.push_str(&row);
+            shown += 1;
+        }
+        if shown < definitions.len() {
+            output.push_str(CATALOG_OMITTED);
+        }
+        debug_assert!(output.chars().count() <= CATALOG_CHARS);
+
+        output.trim_end().to_string()
+    }
+
     fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically, so do not poll, sleep, or immediately call `get_subagent_result`. If the result was required before continuing, launch foreground instead. Continue independent work or end the turn; integrate and verify the result when completion is delivered."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically, so do not poll, sleep, or immediately retrieve. Continue independent work or end the turn. At a genuine later synchronization point, wait once only if the required completion has not been delivered."
         )
     }
 }
@@ -273,13 +337,15 @@ impl Tool for AgentTool {
                     "type": "array",
 
                     "maxItems": MAX_DEPENDENCIES,
+
+                    "uniqueItems": true,
                     "items": {"type": "string", "pattern": SUBAGENT_HANDLE_PATTERN},
                     "description": "Known prerequisite handles. Active prerequisites keep this attempt queued; it starts after all succeed and receives their completed results."
                 },
                 "reviews": {
                     "type": "string",
                     "pattern": SUBAGENT_HANDLE_PATTERN,
-                    "description": "Completed worker handle whose implementation this independent review checks."
+                    "description": "Completed worker handle whose implementation or plan this fresh independent review checks."
                 },
                 "brief": {
                     "type": "object",
@@ -313,18 +379,20 @@ impl Tool for AgentTool {
     }
 
     fn contract(&self) -> ToolContract {
+        let capability = format!(
+            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. Warm continue reuses the terminal worker conversation; recovered or build-failed continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point.\n\n{}",
+            self.capability_catalog()
+        );
         explicit_contract(
             self,
             "Launch or continue a Mimir subagent.",
-            "Capability: starts a session-scoped child in the same working tree. A fresh launch uses an exact definition name and a fresh conversation: it sees the structured brief and bounded parent context, not the old child transcript. A continuation reuses one terminal handle with its role, model, conversation, and report. Continue only when the objective and scope are unchanged, retained context remains useful, and the child made measurable progress or needs a narrow local correction. Launch fresh for independent work, an independent review, a materially different task, or recovery when the same material defect/no-progress pattern shows that the prior approach is anchored. For fresh recovery, use the shared working tree as implementation truth and distill only adjudicated facts into known_findings, require a meaningfully different strategy in objective or constraints, and request focused proof in acceptance_criteria or verification. Subagents are strictly opt-in: do not call this tool unless the user explicitly asks for a subagent, the active `/goal` orchestration requires delegation, or an active skill explicitly requires delegation; task complexity or possible parallelism is not authorization; otherwise work directly. With run_in_background=false, wait and return the result. With run_in_background=true, return immediately; while queued or running the child owns its assignment, so do not duplicate that work or finalize dependent work before incorporating its result.",
+            &capability,
             &[
                 r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
-                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"brief":{"objective":"Refactor auth validation","scope":"crates/auth/src/validation.rs","verification":["Run focused tests"]},"description":"Refactor auth validation","run_in_background":true}"#,
-                r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","known_findings":["The independent review found one missing invalid-token test"],"verification":["Add and run the invalid-token regression test"]},"description":"Correct auth tests","run_in_background":false}"#,
-                r#"{"operation":{"kind":"replace","handle":"agent-3f8b2c","agent":"general-purpose"},"brief":{"objective":"Replace the stalled auth parsing approach","scope":"crates/auth/src/validation.rs","known_findings":["Two reviewed attempts still parse escaped delimiters incorrectly","The shared worktree contains the incomplete prior patch"],"constraints":["Use the existing token scanner instead of extending delimiter splitting"],"acceptance_criteria":["Escaped delimiters parse through one canonical path"],"verification":["Run focused parser regressions"]},"description":"Recover auth parser","run_in_background":false}"#,
-                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the auth validation change independently","scope":"crates/auth/src/validation.rs","verification":["Report only concrete task or correctness defects"]},"description":"Review auth validation","run_in_background":false}"#,
+                r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation","run_in_background":false}"#,
             ],
-            "Use one tagged operation. Continue only the exact terminal handle for the same objective and scope after progress or for a narrow correction. Use replace for a fresh worker on the same assignment after an anchored approach; launch is for independent work. A replacement must carry validated failure facts without replaying the old transcript and must state the changed strategy and focused proof. Fresh reviews use launch plus reviews and require a completed target. Adjudicate reviewer findings before placing them in known_findings. Never continue and replace the same assignment concurrently. Unknown definitions and relation handles are rejected. A queued or running handle must be steered with send_subagent_message instead. Do not launch in background and immediately wait. In Plan Mode, choose a Plan-eligible definition.",
+            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction with useful retained context; replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. In Plan Mode choose a Plan-eligible definition.",
         )
     }
 
@@ -799,6 +867,53 @@ mod tests {
     }
 
     #[test]
+    fn capability_catalog_is_bounded_coarse_and_omits_internal_metadata() {
+        let runs = SubagentRuns::new("catalog-contract", 3, |_| {});
+        runs.set_types(
+            (0..14)
+                .map(|index| super::super::runs::SubagentType {
+                    name: format!("agent-{index}"),
+                    description: if index == 0 {
+                        "Read-only shell-backed evidence".to_string()
+                    } else if index == 1 {
+                        "Execute live validation".to_string()
+                    } else {
+                        format!("{} {index}", "bounded description".repeat(20))
+                    },
+                    plan_eligible: index == 0,
+                    built_in: index < 4,
+                    source: Some("internal source path".to_string()),
+                    effective_tools: if index == 0 {
+                        vec![cersei_tools::tool_names::SHELL.to_string()]
+                    } else if index == 1 {
+                        vec![
+                            cersei_tools::tool_names::SHELL.to_string(),
+                            crate::mcp::TOOL_NAME.to_string(),
+                            "secret_full_tool_name".to_string(),
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    warning: Some("internal catalog warning".to_string()),
+                })
+                .collect(),
+        );
+
+        let catalog = AgentTool::new(runs).capability_catalog();
+
+        assert!(catalog.contains("Current concurrency limit: 3"));
+        assert!(catalog.contains("agent-0 [read-only, shell; Plan: yes]"));
+        assert!(catalog.contains("agent-1 [write/execute, shell, MCP; Plan: no]"));
+        assert!(catalog.contains("additional definitions omitted"));
+        assert!(catalog.contains("explicit @agent mention remains authoritative"));
+        assert!(!catalog.contains("agent-13"));
+        assert!(!catalog.contains("secret_full_tool_name"));
+        assert!(!catalog.contains("internal source path"));
+        assert!(!catalog.contains("internal catalog warning"));
+        assert!(catalog.chars().count() <= CATALOG_CHARS);
+    }
+
+    #[test]
     fn agent_input_rejects_launch_owned_configuration() {
         for (field, value) in [
             ("model", json!("sonnet")),
@@ -890,17 +1005,14 @@ mod tests {
                 &launch.usage,
                 &[
                     "fresh conversation",
-                    "same working tree",
-                    "Subagents are strictly opt-in",
-                    "do not call this tool unless the user explicitly asks",
-                    "active `/goal` orchestration requires delegation",
-                    "active skill explicitly requires delegation",
-                    "is not authorization; otherwise work directly",
-                    "not the old child transcript",
-                    "run_in_background=false",
-                    "run_in_background=true",
-                    "do not duplicate that work",
-                    "finalize dependent work before incorporating its result",
+                    "shared working tree",
+                    "Delegation must already be authorized",
+                    "One coherent worker is normal",
+                    "substantial independent scopes",
+                    "concurrently up to the limit",
+                    "exclusively child-owned",
+                    "integrate required results",
+                    "never launch then immediately wait or poll",
                 ],
             ),
             ("launch recovery", &launch.recovery, &["In Plan Mode"]),
@@ -964,16 +1076,12 @@ mod tests {
         let contract = tool.contract();
 
         for required in [
-            "objective and scope are unchanged",
-            "measurable progress",
-            "narrow local correction",
-            "independent review",
-            "same material defect/no-progress pattern",
-            "prior approach is anchored",
-            "shared working tree as implementation truth",
-            "adjudicated facts into known_findings",
-            "meaningfully different strategy",
-            "focused proof",
+            "Warm continue reuses the terminal worker conversation",
+            "recovered or build-failed continue rebuilds it",
+            "bounded persisted prior-attempt facts",
+            "workspace revalidation",
+            "Replace uses a fresh conversation",
+            "anchored approach",
         ] {
             assert!(
                 contract.usage.contains(required),
@@ -981,14 +1089,11 @@ mod tests {
             );
         }
         for required in [
-            "exact terminal handle",
-            "same objective and scope",
-            "Use replace for a fresh worker on the same assignment",
-            "launch is for independent work",
-            "Fresh reviews use launch plus reviews",
-            "without replaying the old transcript",
-            "Adjudicate reviewer findings",
-            "Never continue and replace the same assignment concurrently",
+            "continue only the same terminal handle",
+            "narrow same-scope correction",
+            "replace a terminal assignment",
+            "Reviews are fresh launches",
+            "unique exact handles",
         ] {
             assert!(
                 contract.recovery.contains(required),
@@ -1006,16 +1111,6 @@ mod tests {
             .find(|example| example["operation"]["kind"] == "continue")
             .expect("continuation example");
         assert_eq!(continuation["operation"]["handle"], "agent-3f8b2c");
-        assert!(continuation["brief"]["known_findings"].is_array());
-
-        let recovery = examples
-            .iter()
-            .find(|example| example["operation"]["kind"] == "replace")
-            .expect("fresh recovery example");
-        assert_eq!(recovery["operation"]["agent"], "general-purpose");
-        assert_eq!(recovery["operation"]["handle"], "agent-3f8b2c");
-        assert!(recovery["brief"]["constraints"].is_array());
-
         let review = examples
             .iter()
             .find(|example| example["operation"]["agent"] == "review")
@@ -1026,10 +1121,9 @@ mod tests {
         assert!(schema.pointer("/properties/operation").is_some());
         assert!(schema.pointer("/properties/agent").is_none());
         assert!(schema.pointer("/properties/handle").is_none());
-        assert!(
-            schema
-                .pointer("/properties/brief/properties/known_findings")
-                .is_some()
+        assert_eq!(
+            schema.pointer("/properties/depends_on/uniqueItems"),
+            Some(&Value::Bool(true))
         );
     }
 
@@ -1073,9 +1167,9 @@ mod tests {
         assert!(receipt.contains("owns its assignment"));
         assert!(receipt.contains("do not duplicate that work"));
         assert!(receipt.contains("Completion arrives automatically"));
-        assert!(receipt.contains("do not poll, sleep, or immediately call"));
-        assert!(receipt.contains("launch foreground instead"));
-        assert!(receipt.contains("integrate and verify the result"));
+        assert!(receipt.contains("do not poll, sleep, or immediately retrieve"));
+        assert!(receipt.contains("wait once only"));
+        assert!(receipt.contains("genuine later synchronization point"));
 
         assert!(receipt.contains("Continue independent work or end the turn"));
         assert!(!receipt.contains("background mode was the wrong choice"));

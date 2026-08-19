@@ -20,6 +20,16 @@ use super::{
     },
 };
 
+pub(super) fn status_band_height(state: &StatusState) -> u16 {
+    let active_rows = state
+        .items()
+        .iter()
+        .filter(|item| item.status == StatusItemStatus::InProgress)
+        .count();
+    let active_height = u16::try_from(active_rows.saturating_add(1)).unwrap_or(u16::MAX);
+    state.visible_height(MAX_STATUS_HEIGHT.max(active_height))
+}
+
 pub(super) const MAX_STATUS_HEIGHT: u16 = 6;
 const SPINNER_FRAME_DURATION: Duration = Duration::from_millis(500);
 
@@ -227,7 +237,11 @@ fn task_spans(
                 .add_modifier(Modifier::DIM),
         ),
     };
-    let label = active.map_or(item.step.as_str(), |_| item.active_form.as_str());
+    let label = if item.status == StatusItemStatus::InProgress {
+        item.active_form.as_str()
+    } else {
+        item.step.as_str()
+    };
     let mut spans = Vec::new();
     if indent {
         spans.push(Span::styled("  ", Style::default().bg(app_bg())));
@@ -363,6 +377,38 @@ fn visible_rows(items: &[StatusItem], row_capacity: usize) -> Vec<StatusRow<'_>>
             .iter()
             .enumerate()
             .map(|(index, item)| StatusRow::Item(index.saturating_add(1), item))
+            .collect();
+    }
+
+    let mut active_indices = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| (item.status == StatusItemStatus::InProgress).then_some(index))
+        .collect::<Vec<_>>();
+    if active_indices.len() > 1 {
+        let mut candidates = (0..items.len())
+            .filter(|index| !active_indices.contains(index))
+            .map(|index| {
+                let distance = active_indices
+                    .iter()
+                    .map(|active| active.abs_diff(index))
+                    .min()
+                    .unwrap_or(usize::MAX);
+                (distance, index)
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        active_indices.extend(
+            candidates
+                .into_iter()
+                .map(|(_, index)| index)
+                .take(row_capacity.saturating_sub(active_indices.len())),
+        );
+        active_indices.sort_unstable();
+        active_indices.truncate(row_capacity);
+        return active_indices
+            .into_iter()
+            .map(|index| StatusRow::Item(index.saturating_add(1), &items[index]))
             .collect();
     }
 
@@ -547,7 +593,7 @@ mod tests {
             vec![
                 "5 tasks (1 done, 1 in progress, 1 open, 1 failed, 1 cancelled)",
                 "✓ #1 Design the flux capacitor",
-                "▪ #2 Acquire plutonium",
+                "▪ #2 Acquiring plutonium…",
                 "▫ #3 Summarize findings › blocked by #1, #2",
                 "✖ #4 Failed validation",
                 "⊘ #5 Cancelled launch",
@@ -674,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_or_absent_metrics_keep_idle_step() {
+    fn mismatched_or_absent_metrics_keep_active_form_without_fake_metrics() {
         let state = StatusState::from_items(vec![status(
             "Stable step",
             "Starting stable step",
@@ -683,9 +729,12 @@ mod tests {
         let wrong = metrics(2, "Stable step", Duration::from_secs(8));
         assert_eq!(
             rendered_rows(&state, Some(&wrong), 80, 2)[1],
-            "▪ #1 Stable step"
+            "▪ #1 Starting stable step"
         );
-        assert_eq!(rendered_rows(&state, None, 80, 2)[1], "▪ #1 Stable step");
+        assert_eq!(
+            rendered_rows(&state, None, 80, 2)[1],
+            "▪ #1 Starting stable step"
+        );
     }
 
     #[test]
@@ -739,11 +788,67 @@ mod tests {
                 "9 tasks (0 done, 1 in progress, 8 open)",
                 "… 3 earlier",
                 "▫ #4 Task 3",
-                "▪ #5 Task 4",
+                "▪ #5 Doing task 4",
                 "▫ #6 Task 5",
                 "… 3 more",
             ]
         );
+    }
+
+    #[test]
+    fn capped_rows_keep_separated_concurrent_lanes_visible() {
+        let state = StatusState::from_items(
+            (0..8)
+                .map(|index| {
+                    status(
+                        &format!("Task {index}"),
+                        &format!("Running lane {index}"),
+                        if matches!(index, 1 | 6) {
+                            StatusItemStatus::InProgress
+                        } else {
+                            StatusItemStatus::Pending
+                        },
+                    )
+                })
+                .collect(),
+        );
+
+        assert_eq!(
+            rendered_rows(&state, None, 80, 4),
+            vec![
+                "8 tasks (0 done, 2 in progress, 6 open)",
+                "▫ #1 Task 0",
+                "▪ #2 Running lane 1",
+                "▪ #7 Running lane 6",
+            ]
+        );
+    }
+
+    #[test]
+    fn allocated_height_keeps_every_concurrent_lane_visible() {
+        let state = StatusState::from_items(
+            (0..8)
+                .map(|index| {
+                    status(
+                        &format!("Task {index}"),
+                        &format!("Running lane {index}"),
+                        StatusItemStatus::InProgress,
+                    )
+                })
+                .collect(),
+        );
+
+        let height = status_band_height(&state);
+        assert_eq!(height, 9);
+        let rows = rendered_rows(&state, None, 80, height);
+        assert_eq!(rows.len(), 9);
+        for index in 0..8 {
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains(&format!("Running lane {index}"))),
+                "lane {index} was hidden in {rows:?}"
+            );
+        }
     }
 
     #[test]

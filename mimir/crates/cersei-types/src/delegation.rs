@@ -21,6 +21,14 @@ pub struct DelegationStep {
     pub title: String,
 }
 
+/// Immutable reference to one exact worker attempt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DelegationAttemptRef {
+    pub worker_id: String,
+    pub attempt: u32,
+}
+
 /// Durable lifecycle status of one delegation attempt.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -52,12 +60,13 @@ pub struct DelegationAttemptRecord {
     pub attempt: u32,
     pub worker_id: String,
     pub agent: String,
+    pub description: String,
     pub brief: SubagentBrief,
     pub operation: DelegationOperationKind,
-    pub predecessor: Option<String>,
+    pub predecessor: Option<DelegationAttemptRef>,
     pub step: Option<DelegationStep>,
-    pub reviews: Option<String>,
-    pub depends_on: Vec<String>,
+    pub reviews: Option<DelegationAttemptRef>,
+    pub depends_on: Vec<DelegationAttemptRef>,
     pub status: DelegationAttemptStatus,
     pub report: Option<SubagentReport>,
 
