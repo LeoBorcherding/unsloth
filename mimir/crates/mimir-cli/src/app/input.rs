@@ -5,7 +5,7 @@ mod transcript;
 mod user_request;
 
 use crate::state::{
-    InputSurface, SelectionPoint, SelectionScrollDirection, TranscriptPoint,
+    InputMode, InputSurface, SelectionPoint, SelectionScrollDirection, TranscriptPoint,
     normalize_paste_newlines,
 };
 use crate::ui::{clipboard, plan_tab_at};
@@ -328,6 +328,14 @@ impl App {
         }
     }
 
+    fn continue_inline_command(&mut self, text: &str, cursor: usize) {
+        if self.state.is_shell_mode() {
+            self.set_input_mode(InputMode::Chat);
+        }
+        self.close_overlay();
+        self.state.restore_prompt_text(text);
+        self.state.prompt.move_cursor_to_byte_offset(cursor);
+    }
     pub(super) fn handle_paste(&mut self, text: &str) {
         self.disarm_quit();
         if self.state.transcript.transcript_expansion_is_open() {
@@ -337,7 +345,13 @@ impl App {
         if self.state.view.overlay.is_open() {
             let text = normalize_paste_newlines(text);
             if self.state.view.overlay.insert_paste_text(text.as_ref()) {
-                self.state.view.dirty = true;
+                if let crate::state::Overlay::CommandMenu(commands) = &self.state.view.overlay
+                    && let Some((text, cursor)) = commands.prompt_handoff()
+                {
+                    self.continue_inline_command(&text, cursor);
+                } else {
+                    self.state.view.dirty = true;
+                }
             }
             return;
         }

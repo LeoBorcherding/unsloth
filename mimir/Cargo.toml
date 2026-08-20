@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 authors = ["Wasim Said"]
 license = "MIT"
@@ -100,12 +100,12 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
-cersei-types = { path = "crates/cersei-types", version = "0.2.0" }
-cersei-provider = { path = "crates/cersei-provider", version = "0.2.0" }
-cersei-tools = { path = "crates/cersei-tools", version = "0.2.0" }
-cersei-agent = { path = "crates/cersei-agent", version = "0.2.0" }
-cersei-memory = { path = "crates/cersei-memory", version = "0.2.0" }
-cersei-hooks = { path = "crates/cersei-hooks", version = "0.2.0" }
+cersei-types = { path = "crates/cersei-types", version = "0.2.1" }
+cersei-provider = { path = "crates/cersei-provider", version = "0.2.1" }
+cersei-tools = { path = "crates/cersei-tools", version = "0.2.1" }
+cersei-agent = { path = "crates/cersei-agent", version = "0.2.1" }
+cersei-memory = { path = "crates/cersei-memory", version = "0.2.1" }
+cersei-hooks = { path = "crates/cersei-hooks", version = "0.2.1" }
 
 [profile.release]
 strip = true

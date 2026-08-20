@@ -41,6 +41,11 @@ pub(crate) enum OverlayEffect {
     ConnectModelChoice(ModelChoice),
     ToggleModelVisibility(ModelChoice),
 
+    ContinueInlineCommand {
+        text: String,
+        cursor: usize,
+    },
+
     ExecuteCommand(TuiCommand),
     RejectCommand(String),
     SetWebSearchProvider(WebSearchProvider),
@@ -132,16 +137,24 @@ fn handle_command_menu_key(
             commands.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => prompt_effect_from_filter(commands).unwrap_or_else(|| {
-            dispatch_command(commands.selected_command().map(|command| command.id))
-        }),
+        OverlayInputAction::Activate => inline_command_handoff(commands)
+            .or_else(|| prompt_effect_from_filter(commands))
+            .unwrap_or_else(|| {
+                dispatch_command(commands.selected_command().map(|command| command.id))
+            }),
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
-            OverlayEffect::None
+            inline_command_handoff(commands).unwrap_or(OverlayEffect::None)
         }
         _ => OverlayEffect::None,
     }
+}
+
+fn inline_command_handoff(commands: &CommandPalette) -> Option<OverlayEffect> {
+    commands
+        .prompt_handoff()
+        .map(|(text, cursor)| OverlayEffect::ContinueInlineCommand { text, cursor })
 }
 
 fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
@@ -687,35 +700,28 @@ mod tests {
     }
 
     #[test]
-    fn command_menu_submits_plan_prompt_from_inline_filter() {
-        let mut commands = CommandPalette::inline();
-        commands.filter.insert_str("plan refactor input");
-        let mut overlay = Overlay::CommandMenu(Box::new(commands));
+    fn command_menu_hands_argument_commands_to_prompt_editor() {
+        for (prefix, final_character, expected) in [
+            ("ini", 't', "/init"),
+            ("pla", 'n', "/plan"),
+            ("goa", 'l', "/goal"),
+        ] {
+            let mut commands = CommandPalette::inline();
+            commands.filter.insert_str(prefix);
+            let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+            let effect = overlay.handle_input(OverlayInputAction::EditText(TextEdit::plain_char(
+                final_character,
+            )));
 
-        assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Plan {
-                task: Some("refactor input".to_string()),
-            }))
-        );
-    }
-
-    #[test]
-    fn command_menu_submits_init_prompt_from_inline_filter() {
-        let mut commands = CommandPalette::inline();
-        commands.filter.insert_str("init api docs");
-        let mut overlay = Overlay::CommandMenu(Box::new(commands));
-
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
-
-        assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Init {
-                focus: Some("api docs".to_string()),
-            }))
-        );
+            assert_eq!(
+                effect,
+                OverlayEffect::ContinueInlineCommand {
+                    text: expected.to_string(),
+                    cursor: expected.len(),
+                }
+            );
+        }
     }
 
     #[test]

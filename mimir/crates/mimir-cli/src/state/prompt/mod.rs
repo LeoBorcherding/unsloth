@@ -696,7 +696,7 @@ impl PromptComposer {
             .sort_unstable_by_key(|payload| payload.range.start);
     }
 
-    fn move_cursor_to_byte_offset(&mut self, offset: usize) {
+    pub(crate) fn move_cursor_to_byte_offset(&mut self, offset: usize) {
         self.editor.move_cursor_to_byte_offset(offset);
 
         self.bump_revision();

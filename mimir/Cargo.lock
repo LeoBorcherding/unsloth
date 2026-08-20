@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-agent"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-hooks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "cersei-types",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-memory"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-provider"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-tools"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "cersei-types"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "agent-client-protocol",
  "arboard",

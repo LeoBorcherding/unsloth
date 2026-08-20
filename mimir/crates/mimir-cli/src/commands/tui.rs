@@ -1,8 +1,8 @@
 use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index};
 
 use super::core::{
-    SESSION_COMMAND_SPECS, SessionCommand, SessionCommandId, SessionCommandSpec,
-    parse_session_command,
+    SESSION_COMMAND_SPECS, SessionCommand, SessionCommandArgument, SessionCommandId,
+    SessionCommandSpec, parse_session_command,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +240,19 @@ impl CommandPalette {
     pub fn is_bare_slash(&self) -> bool {
         self.filter.text() == "/"
     }
+
+    pub fn prompt_handoff(&self) -> Option<(String, usize)> {
+        let text = self.filter.text();
+        let cursor = self.filter.cursor_byte_offset()?;
+        let name = text.strip_prefix('/')?.split_whitespace().next()?;
+        SESSION_COMMAND_SPECS
+            .iter()
+            .any(|spec| {
+                spec.name == name
+                    && matches!(spec.argument, SessionCommandArgument::Optional { .. })
+            })
+            .then_some((text, cursor))
+    }
     pub fn filtered_commands(&self) -> Vec<CommandItem> {
         filtered_commands(&self.filter_text())
     }
@@ -366,6 +379,23 @@ mod tests {
         assert_eq!(filtered_commands("plan")[0].id, CommandId::Plan);
         assert_eq!(filtered_commands("exit")[0].id, CommandId::Quit);
     }
+    #[test]
+    fn prompt_handoff_uses_session_command_argument_metadata() {
+        for text in ["/init", "/plan task", "/goal 30m objective"] {
+            let mut palette = CommandPalette::inline();
+            palette.filter.insert_str(text.trim_start_matches('/'));
+            assert_eq!(
+                palette.prompt_handoff(),
+                Some((text.to_string(), text.len()))
+            );
+        }
+        for text in ["/pla", "/planx", "/compress", "/effort high"] {
+            let mut palette = CommandPalette::inline();
+            palette.filter.insert_str(text.trim_start_matches('/'));
+            assert_eq!(palette.prompt_handoff(), None, "{text}");
+        }
+    }
+
     #[test]
     fn aliases_are_tui_only_and_inline_parsing_is_typed() {
         assert_eq!(parse_inline_command("/exit"), Some(Ok(TuiCommand::Quit)));

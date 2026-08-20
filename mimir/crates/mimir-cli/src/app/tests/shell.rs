@@ -346,6 +346,8 @@ async fn inline_init_command_from_shell_mode_returns_to_chat() {
         .await
         .unwrap();
 
+    handle_next_app_event(&mut app).await;
+
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert!(

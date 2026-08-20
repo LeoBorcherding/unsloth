@@ -369,6 +369,11 @@ pub(super) fn complete_agent_turn(app: &mut App) {
     )))));
 }
 
+pub(super) async fn handle_next_app_event(app: &mut App) {
+    let event = app.events.next().await.unwrap();
+    app.handle_event(event).await.unwrap();
+}
+
 pub(super) async fn open_sessions_and_wait(app: &mut App) {
     app.open_sessions();
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())

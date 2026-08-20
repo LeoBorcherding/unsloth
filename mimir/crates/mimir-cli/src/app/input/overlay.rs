@@ -33,6 +33,10 @@ impl App {
                     self.close_overlay();
                 }
             }
+
+            OverlayEffect::ContinueInlineCommand { text, cursor } => {
+                self.continue_inline_command(&text, cursor);
+            }
             OverlayEffect::OpenModel => {
                 let command_palette_return = self.current_command_palette_return();
                 self.open_model_settings();

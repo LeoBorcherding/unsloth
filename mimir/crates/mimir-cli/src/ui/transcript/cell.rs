@@ -173,11 +173,14 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
         return vec![Line::from(Span::styled(">", theme::user_marker_style()))];
     };
-
-    let lines = markdown::render_markdown(content, usize_to_u16_saturating(content_width));
-    if lines.is_empty() {
-        return vec![Line::from(Span::styled(">", theme::user_marker_style()))];
-    }
+    let options = WrapOptions::new(content_width).preserve_break_spaces();
+    let lines = content
+        .split('\n')
+        .flat_map(|text| {
+            let line = Line::from(Span::styled(text.to_string(), theme::body_style()));
+            wrap::adaptive_wrap_line(&style_image_placeholders(line), &options)
+        })
+        .collect::<Vec<_>>();
 
     lines
         .into_iter()
@@ -188,7 +191,7 @@ fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             } else {
                 Span::raw("  ")
             };
-            prefixed_line(prefix, style_reference_mentions(line))
+            prefixed_line(prefix, line)
         })
         .collect()
 }
@@ -225,13 +228,13 @@ fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
     Line::from(spans).style(theme::prompt_style())
 }
 
-fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
+fn style_image_placeholders(mut line: Line<'static>) -> Line<'static> {
     let text = line
         .spans
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
-    let ranges = inline_reference_ranges(&text);
+    let ranges = image_placeholder_ranges(&text);
     if ranges.is_empty() {
         return line;
     }
@@ -266,49 +269,6 @@ fn style_reference_mentions(mut line: Line<'static>) -> Line<'static> {
     }
     line.spans = spans;
     line
-}
-
-fn inline_reference_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = reference_mention_ranges(text, None);
-    ranges.extend(image_placeholder_ranges(text));
-    ranges.sort_unstable_by_key(|range| range.start);
-    ranges.into_iter().fold(Vec::new(), |mut merged, range| {
-        if let Some(previous) = merged.last_mut()
-            && range.start <= previous.end
-        {
-            previous.end = previous.end.max(range.end);
-        } else {
-            merged.push(range);
-        }
-        merged
-    })
-}
-
-fn reference_mention_ranges(text: &str, previous: Option<char>) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = None;
-    let mut previous_char = previous;
-    for (index, character) in text.char_indices() {
-        if let Some(start_index) = start {
-            if character.is_whitespace() {
-                ranges.push(start_index..index);
-                start = None;
-            }
-        } else if character == '@'
-            && previous_char.is_none_or(char::is_whitespace)
-            && text[index + character.len_utf8()..]
-                .chars()
-                .next()
-                .is_some_and(|next| !next.is_whitespace())
-        {
-            start = Some(index);
-        }
-        previous_char = Some(character);
-    }
-    if let Some(start_index) = start {
-        ranges.push(start_index..text.len());
-    }
-    ranges
 }
 
 fn image_placeholder_ranges(text: &str) -> Vec<Range<usize>> {
@@ -660,24 +620,45 @@ mod tests {
     }
 
     #[test]
-    fn user_message_styles_file_reference_mentions() {
+    fn user_message_renders_markdown_and_at_text_literally() {
         let lines = user_message_lines(
-            "@docs/content/docs/api-types.mdx whats this file is about?",
+            "# Heading\n\n- **item** with [docs](https://example.com)\n@missing",
             100,
         );
+        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-        let mention = lines[0]
+        assert_eq!(
+            rendered,
+            [
+                "> # Heading",
+                "  ",
+                "  - **item** with [docs](https://example.com)",
+                "  @missing",
+            ]
+        );
+        let missing = lines[3]
             .spans
             .iter()
-            .find(|span| span.content.as_ref() == "@docs/content/docs/api-types.mdx")
-            .expect("reference mention span");
-        assert_eq!(mention.style.fg, Some(theme::link_color()));
+            .find(|span| span.content.contains("@missing"))
+            .expect("literal at text span");
+        assert_ne!(missing.style.fg, Some(theme::link_color()));
         assert!(
-            mention
+            !missing
                 .style
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         );
+    }
+
+    #[test]
+    fn user_message_plain_text_wraps_to_available_width() {
+        const WIDTH: u16 = 8;
+        let lines = user_message_lines("abcdefghijkl", WIDTH);
+
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| line.width() <= usize::from(WIDTH)));
+        assert_eq!(line_text(&lines[0]), "> abcdef");
+        assert_eq!(line_text(&lines[1]), "  ghijkl");
     }
 
     #[test]
@@ -691,15 +672,16 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<String>();
         assert_eq!(placeholder, "[Image #1]");
+        let placeholder_span = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "[Image #1]")
+            .expect("image placeholder span");
         assert!(
-            lines[0]
-                .spans
-                .iter()
-                .filter(|span| { ["[", "Image #1", "]"].contains(&span.content.as_ref()) })
-                .all(|span| span
-                    .style
-                    .add_modifier
-                    .contains(ratatui::style::Modifier::ITALIC))
+            placeholder_span
+                .style
+                .add_modifier
+                .contains(ratatui::style::Modifier::ITALIC)
         );
         let prompt = lines[0]
             .spans

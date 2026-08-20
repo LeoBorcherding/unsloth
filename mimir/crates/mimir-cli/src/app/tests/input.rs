@@ -742,13 +742,85 @@ async fn inline_command_menu_filters_live() {
 }
 
 #[tokio::test]
-async fn inline_command_menu_keeps_space_as_filter_text() {
+async fn inline_argument_commands_handoff_to_prompt_mentions() {
+    for command in ["/init", "/plan", "/goal"] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+
+        app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        for character in command.trim_start_matches('/').chars() {
+            app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+
+        assert!(matches!(app.state.view.overlay, Overlay::None), "{command}");
+        assert_eq!(app.state.prompt.text(), command);
+
+        for character in [' ', '@'] {
+            app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+        assert!(app.state.mentions.is_active(), "{command}");
+        assert_eq!(app.state.prompt.text(), format!("{command} @"));
+    }
+}
+
+#[tokio::test]
+async fn inline_argument_command_handoff_preserves_cursor() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
         .await
         .unwrap();
-    for character in ['p', 'l', 'a', 'n', ' ', 'r'] {
+    for character in "pan".chars() {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    let Overlay::CommandMenu(commands) = &mut app.state.view.overlay else {
+        panic!("expected inline command menu");
+    };
+    for _ in 0..2 {
+        commands.filter.apply_edit(crate::state::TextEdit::new(
+            crate::state::TextEditKey::Left,
+            crate::state::TextEditModifiers::new(false, false, false),
+        ));
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "/plan");
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "/plxan");
+}
+
+#[test]
+fn pasted_inline_argument_command_handoffs_to_prompt() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.open_command_menu();
+
+    app.handle_paste("plan @src");
+
+    assert!(matches!(app.state.view.overlay, Overlay::None));
+    assert_eq!(app.state.prompt.text(), "/plan @src");
+}
+
+#[tokio::test]
+async fn inline_non_argument_command_stays_in_menu() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    for character in "compress".chars() {
         app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
             .await
             .unwrap();
@@ -757,7 +829,7 @@ async fn inline_command_menu_keeps_space_as_filter_text() {
     let Overlay::CommandMenu(commands) = &app.state.view.overlay else {
         panic!("expected inline command menu");
     };
-    assert_eq!(commands.filter.text(), "/plan r");
+    assert_eq!(commands.filter.text(), "/compress");
 }
 
 #[tokio::test]
@@ -775,6 +847,8 @@ async fn inline_init_command_submits_expanded_prompt() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
+
+    handle_next_app_event(&mut app).await;
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.view.status, "No agent attached");
