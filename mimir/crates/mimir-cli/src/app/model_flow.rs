@@ -213,6 +213,9 @@ impl App {
         let drafts = registry
             .available_providers(&auth)
             .into_iter()
+            .filter(|provider| {
+                connection::model_provider_is_enabled(&provider.id, &self.provider_credentials)
+            })
             .filter(|provider| connection::supports_live_model_listing(provider.api_format))
             .filter(|provider| force || self.config_store.provider_discovery_is_stale(provider))
             .map(|provider| {

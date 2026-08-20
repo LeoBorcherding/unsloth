@@ -125,6 +125,18 @@ pub fn registry_for_session(session_config: &crate::session::SessionConfig) -> P
     ProviderRegistry::with_configured(session_config.custom_providers.values().cloned())
 }
 
+const PERPLEXITY_PROVIDER_ID: &str = "perplexity";
+
+pub(crate) fn model_provider_is_enabled<S: BuildHasher>(
+    provider_id: &str,
+    credentials: &HashMap<String, ProviderCredential, S>,
+) -> bool {
+    provider_id != PERPLEXITY_PROVIDER_ID
+        || credentials
+            .get(provider_id)
+            .is_some_and(ProviderCredential::has_auth_material)
+}
+
 pub fn environment_default_connection_for_session(
     session_config: &crate::session::SessionConfig,
 ) -> Result<Connection, String> {
@@ -146,6 +158,7 @@ fn environment_default_connection_with_auth(
     let available = registry
         .available_providers(auth)
         .into_iter()
+        .filter(|entry| entry.id != PERPLEXITY_PROVIDER_ID)
         .filter(|entry| environment_default_model(entry).is_some())
         .collect::<Vec<_>>();
     let entry = available
@@ -220,6 +233,8 @@ pub fn first_available_connection<S: BuildHasher>(
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
     let mut rows = registry.available_model_rows(&auth);
+
+    rows.retain(|row| model_provider_is_enabled(&row.provider_id, credentials));
     rows.sort_by_key(|row| {
         (
             !row.is_default,
@@ -264,7 +279,11 @@ pub fn selectable_model_rows<SAuth: BuildHasher>(
 ) -> Vec<ModelRow> {
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
-    registry.available_model_rows(&auth)
+    registry
+        .available_model_rows(&auth)
+        .into_iter()
+        .filter(|row| model_provider_is_enabled(&row.provider_id, credentials))
+        .collect()
 }
 pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     store: &crate::config::ConfigStore,
@@ -802,6 +821,39 @@ mod tests {
         assert!(rows.iter().any(|row| row.provider_id == "openai"
             && row.model_id == "custom-default"
             && row.is_default));
+    }
+
+    #[test]
+    fn ambient_perplexity_provider_is_hidden_without_explicit_model_credential() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let mut config = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let mut provider = openai_proxy_provider();
+        provider.id = "perplexity".to_string();
+        provider.name = "Perplexity".to_string();
+        provider.auth = AuthRequirement::Required;
+        provider.env_keys = vec!["HOME".to_string()];
+        config
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+
+        let mut credentials = HashMap::<String, ProviderCredential>::new();
+        assert!(
+            selectable_model_rows(&config, &credentials)
+                .iter()
+                .all(|row| row.provider_id != "perplexity"),
+            "a web-search credential must not expose Perplexity models"
+        );
+        assert!(first_available_connection(&config, &credentials).is_none());
+
+        credentials.insert(
+            "perplexity".to_string(),
+            ProviderCredential::api_key("explicit-model-key"),
+        );
+        assert!(
+            selectable_model_rows(&config, &credentials)
+                .iter()
+                .any(|row| row.provider_id == "perplexity")
+        );
     }
 
     #[test]
