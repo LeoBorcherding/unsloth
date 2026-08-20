@@ -1,19 +1,29 @@
-use std::{collections::HashMap, hash::BuildHasher};
+use std::{collections::HashMap, hash::BuildHasher, time::Duration};
 
 use mimir_provider::{
     Provider,
     registry::{
-        ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderCredential, ProviderRegistry,
-        ProviderSpec, ResolvedModel,
+        ApiFormat, AuthStore, ModelRow, ProviderCredential, ProviderRegistry, ProviderSpec,
+        ResolvedModel,
     },
 };
 use mimir_types::MimirError;
+
+use tokio_util::sync::CancellationToken;
+
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionDraft {
     provider: ProviderSpec,
     auth: AuthStore,
-    accept_listed_models: bool,
+    refresh_live_models: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedModels {
+    pub models: Vec<String>,
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,13 +36,21 @@ impl ConnectionDraft {
         Self {
             provider,
             auth,
-            accept_listed_models: false,
+            refresh_live_models: true,
         }
     }
 
-    pub fn accept_listed_models(mut self) -> Self {
-        self.accept_listed_models = true;
+    pub fn use_cached_models(mut self) -> Self {
+        self.refresh_live_models = false;
         self
+    }
+
+    pub fn with_provider(&self, provider: ProviderSpec) -> Self {
+        Self {
+            provider,
+            auth: self.auth.clone(),
+            refresh_live_models: self.refresh_live_models,
+        }
     }
 
     pub fn provider_id(&self) -> &str {
@@ -248,6 +266,86 @@ pub fn selectable_model_rows<SAuth: BuildHasher>(
     let auth = AuthStore::with_credentials(credentials);
     registry.available_model_rows(&auth)
 }
+pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
+    store: &crate::config::ConfigStore,
+    session_config: &mut crate::session::SessionConfig,
+    credentials: &HashMap<String, ProviderCredential, S>,
+    cancellation: &CancellationToken,
+) -> Result<(Option<Connection>, Vec<String>), String> {
+    let has_saved_default =
+        session_config.default_provider.is_some() && session_config.default_model.is_some();
+    if has_saved_default {
+        if let Ok(Some(connection)) = saved_default_connection(session_config, credentials) {
+            return Ok((Some(connection), Vec::new()));
+        }
+    } else if let Some(connection) = first_available_connection(session_config, credentials) {
+        return Ok((Some(connection), Vec::new()));
+    }
+
+    let (settings, mut warnings) = match store.refresh_models_dev_catalog(cancellation).await {
+        Ok(Some(snapshot)) => store.load_settings_with_snapshot(
+            &session_config.cwd,
+            session_config.project_trusted,
+            &snapshot,
+        ),
+        Ok(None) => {
+            store.load_settings_with_project(&session_config.cwd, session_config.project_trusted)
+        }
+        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Err(error) => {
+            let (settings, mut warnings) = store
+                .load_settings_with_project(&session_config.cwd, session_config.project_trusted);
+            warnings.push(format!("models.dev refresh failed: {error}"));
+            (settings, warnings)
+        }
+    };
+    session_config.apply_settings(settings);
+    if has_saved_default {
+        if let Ok(Some(connection)) = saved_default_connection(session_config, credentials) {
+            return Ok((Some(connection), warnings));
+        }
+    } else {
+        return Ok((
+            first_available_connection(session_config, credentials),
+            warnings,
+        ));
+    }
+
+    let resolution_error = saved_default_connection(session_config, credentials)
+        .and_then(|connection| {
+            connection.ok_or_else(|| "saved provider and model must both be configured".to_string())
+        })
+        .expect_err("saved default was checked before provider discovery");
+    let provider_id = session_config
+        .default_provider
+        .as_deref()
+        .expect("saved provider presence was checked");
+    let registry = registry_for_session(session_config);
+    let provider = registry
+        .provider(provider_id)
+        .cloned()
+        .ok_or_else(|| resolution_error.clone())?;
+    if !supports_live_model_listing(provider.api_format) {
+        return Err(resolution_error);
+    }
+
+    let draft = ConnectionDraft::new(provider.clone(), AuthStore::with_credentials(credentials));
+    let models = fetch_listed_models_cancellable(draft, cancellation)
+        .await
+        .map_err(|error| format!("{resolution_error}; model discovery failed: {error}"))?;
+    store
+        .replace_discovered_provider_models(&provider, models)
+        .map_err(|error| format!("failed to cache models discovered for {provider_id}: {error}"))?;
+    let (settings, refresh_warnings) =
+        store.load_settings_with_project(&session_config.cwd, session_config.project_trusted);
+    session_config.apply_settings(settings);
+    warnings.extend(refresh_warnings);
+    saved_default_connection(session_config, credentials)
+        .and_then(|connection| {
+            connection.ok_or_else(|| "saved provider and model must both be configured".to_string())
+        })
+        .map(|connection| (Some(connection), warnings))
+}
 
 #[cfg(test)]
 pub fn registry_model_ids(provider_id: &str) -> Result<Vec<String>, String> {
@@ -284,15 +382,11 @@ fn no_environment_default_message(registry: &ProviderRegistry) -> String {
     )
 }
 
-pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
-    if supports_live_model_listing(draft.provider.api_format) {
-        match list_provider_models(&draft).await {
-            Ok(models) => {
-                if !models.is_empty() {
-                    return Ok(models);
-                }
-            }
-            Err(error) if blocks_model_fallback(&draft.provider, &error) => {
+pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedModels, String> {
+    if draft.refresh_live_models && supports_live_model_listing(draft.provider.api_format) {
+        match bounded_list_provider_models(&draft, &CancellationToken::new()).await {
+            Ok(models) => return Ok(FetchedModels { models, live: true }),
+            Err(error) if is_auth_error(&error) => {
                 return Err(format!(
                     "Could not authenticate with {} while fetching models: {error}",
                     draft.provider.name
@@ -306,27 +400,41 @@ pub async fn fetch_models(draft: ConnectionDraft) -> Result<Vec<String>, String>
     if models.is_empty() {
         Err(format!("No models registered for {}", draft.provider.name))
     } else {
-        Ok(models)
+        Ok(FetchedModels {
+            models,
+            live: false,
+        })
     }
 }
 
 pub async fn fetch_listed_models(draft: ConnectionDraft) -> Result<Vec<String>, String> {
+    fetch_listed_models_cancellable(draft, &CancellationToken::new()).await
+}
+
+pub async fn fetch_listed_models_cancellable(
+    draft: ConnectionDraft,
+    cancellation: &CancellationToken,
+) -> Result<Vec<String>, String> {
     if !supports_live_model_listing(draft.provider.api_format) {
         return Err(format!(
             "{} does not expose an OpenAI-compatible model listing",
             draft.provider.name
         ));
     }
-    let models = list_provider_models(&draft)
+    bounded_list_provider_models(&draft, cancellation)
         .await
-        .map_err(|error| error.to_string())?;
-    if models.is_empty() {
-        Err(format!(
-            "{} returned an empty model listing",
-            draft.provider.name
-        ))
-    } else {
-        Ok(models)
+        .map_err(|error| error.to_string())
+}
+
+async fn bounded_list_provider_models(
+    draft: &ConnectionDraft,
+    cancellation: &CancellationToken,
+) -> mimir_types::Result<Vec<String>> {
+    tokio::select! {
+        () = cancellation.cancelled() => Err(MimirError::Cancelled),
+        result = tokio::time::timeout(MODEL_LIST_TIMEOUT, list_provider_models(draft)) => {
+            result.map_err(|_| MimirError::Config("provider model listing timed out".to_string()))?
+        }
     }
 }
 
@@ -334,10 +442,7 @@ async fn list_provider_models(draft: &ConnectionDraft) -> mimir_types::Result<Ve
     let mut provider = draft.provider.clone();
     provider.api_format = ApiFormat::OpenAiChatCompletions;
     let listing = ProviderRegistry::build_provider_for_listing(&provider, &draft.auth)?;
-    listing
-        .list_models()
-        .await
-        .map(|models| listed_model_rows(draft, models))
+    listing.list_models().await.map(normalize_models)
 }
 
 pub(crate) const fn supports_live_model_listing(api_format: ApiFormat) -> bool {
@@ -351,27 +456,6 @@ fn registry_model_rows(provider: &ProviderSpec) -> Vec<String> {
     normalize_models(provider.models.iter().map(|model| model.id.clone()))
 }
 
-fn listed_model_rows(
-    draft: &ConnectionDraft,
-    models: impl IntoIterator<Item = String>,
-) -> Vec<String> {
-    if draft.accept_listed_models {
-        normalize_models(models)
-    } else {
-        filter_registered_models(&draft.provider, models)
-    }
-}
-
-fn filter_registered_models(
-    provider: &ProviderSpec,
-    models: impl IntoIterator<Item = String>,
-) -> Vec<String> {
-    normalize_models(models)
-        .into_iter()
-        .filter(|model| provider.model(model).is_some())
-        .collect()
-}
-
 fn normalize_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut models = models
         .into_iter()
@@ -381,10 +465,6 @@ fn normalize_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
     models.sort();
     models.dedup();
     models
-}
-
-fn blocks_model_fallback(provider: &ProviderSpec, error: &MimirError) -> bool {
-    provider.auth == AuthRequirement::Required && is_auth_error(error)
 }
 
 fn is_auth_error(error: &MimirError) -> bool {
@@ -401,8 +481,45 @@ fn is_auth_error(error: &MimirError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_provider::registry::ModelSpec;
+    use mimir_provider::registry::{AuthRequirement, ModelSpec};
 
+    async fn model_list_server(
+        status: &str,
+        body: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test server should bind");
+        let address = listener
+            .local_addr()
+            .expect("test server address should be available");
+        let status = status.to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .expect("test server should accept one request");
+            let mut request = [0_u8; 2048];
+            let _ = stream
+                .read(&mut request)
+                .await
+                .expect("request should be readable");
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("response should be written");
+        });
+        (address, server)
+    }
     fn openai_proxy_provider() -> ProviderSpec {
         ProviderSpec {
             id: "openai".to_string(),
@@ -419,51 +536,6 @@ mod tests {
             default_model: "custom-default".to_string(),
             models: vec![ModelSpec::new("custom-default")],
         }
-    }
-
-    #[test]
-    fn discovered_models_are_filtered_to_catalog_rows() {
-        let provider = openai_proxy_provider();
-
-        let models = filter_registered_models(
-            &provider,
-            [
-                "custom-default".to_string(),
-                "custom-default".to_string(),
-                " custom-default ".to_string(),
-                "unknown-live-model".to_string(),
-            ],
-        );
-
-        assert_eq!(models, ["custom-default"]);
-    }
-
-    #[test]
-    fn listed_models_require_draft_opt_in() {
-        let mut provider = openai_proxy_provider();
-        provider.default_model.clear();
-        provider.models.clear();
-        let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
-
-        let filtered = listed_model_rows(
-            &draft,
-            [
-                "live-b".to_string(),
-                " live-a ".to_string(),
-                "live-b".to_string(),
-            ],
-        );
-        let accepted = listed_model_rows(
-            &draft.accept_listed_models(),
-            [
-                "live-b".to_string(),
-                " live-a ".to_string(),
-                "live-b".to_string(),
-            ],
-        );
-
-        assert!(filtered.is_empty());
-        assert_eq!(accepted, ["live-a", "live-b"]);
     }
 
     #[tokio::test]
@@ -506,15 +578,179 @@ mod tests {
         provider.api_format = ApiFormat::OpenAiResponses;
         provider.default_model.clear();
         provider.models.clear();
-        let draft =
-            ConnectionDraft::new(provider, AuthStore::no_credentials()).accept_listed_models();
+        let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
 
-        let models = fetch_models(draft)
+        let models = fetch_models_detailed(draft)
             .await
-            .expect("live model listing should be used");
+            .expect("live model listing should be used")
+            .models;
 
         assert_eq!(models, ["live-a", "live-b"]);
         server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn optional_auth_failure_with_credential_blocks_registered_fallback() {
+        let (address, server) =
+            model_list_server("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#).await;
+        let mut provider = openai_proxy_provider();
+        provider.base_url = format!("http://{address}/v1");
+        provider.auth = AuthRequirement::Optional;
+        let mut auth = AuthStore::no_credentials();
+        auth.insert_provider_key(&provider.id, "bad-key");
+
+        let error = fetch_models_detailed(ConnectionDraft::new(provider, auth))
+            .await
+            .expect_err("an authentication failure must not use registered rows");
+
+        assert!(error.contains("Could not authenticate"), "{error}");
+        server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn successful_empty_live_listing_is_authoritative() {
+        let (address, server) = model_list_server("200 OK", r#"{"data":[]}"#).await;
+        let mut provider = openai_proxy_provider();
+        provider.base_url = format!("http://{address}/v1");
+
+        let models =
+            fetch_listed_models(ConnectionDraft::new(provider, AuthStore::no_credentials()))
+                .await
+                .expect("an empty successful listing should replace stale discovery");
+
+        assert!(models.is_empty());
+        server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn missing_saved_default_refreshes_catalog_before_fallback() {
+        use std::fs;
+
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = crate::config::ConfigStore::from_agent_dir(tempdir.path());
+        fs::create_dir_all(store.models_dev_cache_path().parent().unwrap()).unwrap();
+        fs::write(
+            store.models_dev_cache_path(),
+            r#"{"providers":{"fresh-provider":{"id":"fresh-provider","name":"Fresh Provider","env":["FRESH_API_KEY"],"api":"https://example.test/v1","npm":"@ai-sdk/openai-compatible","models":{"fresh-model":{"name":"Fresh Model","tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":100000,"output":1000}}}}},"models":{}}"#,
+        )
+        .expect("combined catalog should be written");
+        let mut session = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        let credentials = HashMap::from([(
+            "fresh-provider".to_string(),
+            ProviderCredential::api_key("test-key"),
+        )]);
+
+        let (connection, warnings) = saved_default_connection_with_discovery(
+            &store,
+            &mut session,
+            &credentials,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("catalog fallback should resolve");
+        let connection = connection.expect("catalog fallback should select a model");
+
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(connection.provider_id(), "fresh-provider");
+        assert_eq!(connection.model(), "fresh-model");
+    }
+
+    #[tokio::test]
+    async fn saved_default_discovers_alibaba_model_from_live_listing_and_canonical_catalog() {
+        use std::fs;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test server should bind");
+        let addr = listener.local_addr().expect("test server address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("listing request");
+            let mut request = [0_u8; 2048];
+            let read = stream
+                .read(&mut request)
+                .await
+                .expect("request should read");
+            let request = String::from_utf8_lossy(&request[..read]);
+            assert!(request.starts_with("GET /v1/models "));
+            let body = r#"{"data":[{"id":"deepseek-v4-pro"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("response should write");
+        });
+
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = crate::config::ConfigStore::from_agent_dir(tempdir.path());
+        fs::create_dir_all(store.models_dev_cache_path().parent().unwrap()).unwrap();
+        fs::write(
+            store.models_dev_cache_path(),
+            format!(
+                r#"{{"providers":{{"alibaba":{{"id":"alibaba","name":"Alibaba","env":["DASHSCOPE_API_KEY"],"api":"http://{addr}/v1","npm":"@ai-sdk/openai-compatible","models":{{"deepseek-v4-flash-0731":{{"name":"Flash","tool_call":true,"modalities":{{"input":["text"],"output":["text"]}}}}}}}}}},"models":{{"deepseek/deepseek-v4-pro":{{"name":"DeepSeek V4 Pro","reasoning":true,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":1000000,"output":384000}}}}}}}}"#
+            ),
+        )
+        .expect("combined catalog should be written");
+        store
+            .save_global_default_model("alibaba", "deepseek-v4-pro")
+            .expect("default should save");
+        let (settings, warnings) = store.load_global_settings();
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let alibaba = settings.custom_providers["alibaba"].clone();
+        store
+            .replace_discovered_provider_models(&alibaba, ["older-live-model".to_string()])
+            .expect("fresh prior discovery should be cached");
+        let mut session = crate::session::SessionConfig::with_id(tempdir.path(), "session-a");
+        session.apply_settings(settings);
+        let mut credentials = HashMap::new();
+        credentials.insert(
+            "alibaba".to_string(),
+            ProviderCredential::api_key("secret-test-key"),
+        );
+
+        let (connection, warnings) = saved_default_connection_with_discovery(
+            &store,
+            &mut session,
+            &credentials,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("live saved default should resolve");
+        let connection = connection.expect("saved default should be present");
+
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(connection.provider_id(), "alibaba");
+        assert_eq!(connection.model(), "deepseek-v4-pro");
+        assert_eq!(connection.context_window(), 1_000_000);
+        assert_eq!(connection.max_output_tokens(), Some(384_000));
+        assert!(connection.model_supports_thinking());
+        assert!(!store.models_path().exists());
+        let discovery = fs::read_to_string(store.provider_discovery_cache_path()).unwrap();
+        assert!(discovery.contains("deepseek-v4-pro"));
+        assert!(!discovery.contains("secret-test-key"));
+        server.await.expect("test server should finish");
+    }
+
+    #[tokio::test]
+    async fn cancelled_live_listing_returns_without_mutating_discovery_state() {
+        let mut provider = openai_proxy_provider();
+        provider.base_url = "http://127.0.0.1:9/v1".to_string();
+        let draft = ConnectionDraft::new(provider, AuthStore::no_credentials());
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let error = fetch_listed_models_cancellable(draft, &cancellation)
+            .await
+            .expect_err("cancelled listing should fail");
+
+        assert_eq!(error, "Cancelled");
     }
 
     #[test]
@@ -725,26 +961,22 @@ mod tests {
     }
 
     #[test]
-    fn keyed_auth_errors_block_model_fallback() {
-        let registry = ProviderRegistry::builtin();
-        let entry = registry.provider("openrouter").unwrap();
+    fn auth_errors_are_detected() {
         let error = MimirError::ProviderStatus {
             status: 401,
             message: "missing auth".to_string(),
         };
 
-        assert!(blocks_model_fallback(entry, &error));
+        assert!(is_auth_error(&error));
     }
 
     #[test]
-    fn keyed_non_auth_errors_allow_model_fallback() {
-        let registry = ProviderRegistry::builtin();
-        let entry = registry.provider("openrouter").unwrap();
+    fn non_auth_errors_are_not_detected_as_authentication_failures() {
         let error = MimirError::ProviderStatus {
             status: 503,
             message: "try later".to_string(),
         };
 
-        assert!(!blocks_model_fallback(entry, &error));
+        assert!(!is_auth_error(&error));
     }
 }

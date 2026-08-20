@@ -34,7 +34,7 @@ pub(super) fn seed_openrouter_catalog(store: &crate::config::ConfigStore, model:
     std::fs::write(
         cache_path,
         format!(
-            r#"{{"openrouter":{{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"api":"https://openrouter.ai/api/v1","models":{{"{model}":{{"name":"OpenRouter Test","reasoning":false,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":128000,"output":8192}}}}}}}}}}"#
+            r#"{{"providers":{{"openrouter":{{"id":"openrouter","name":"OpenRouter","env":["OPENROUTER_API_KEY"],"api":"https://openrouter.ai/api/v1","models":{{"{model}":{{"name":"OpenRouter Test","reasoning":false,"tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":128000,"output":8192}}}}}}}}}},"models":{{}}}}"#
         ),
     )
     .expect("openrouter catalog should be written");

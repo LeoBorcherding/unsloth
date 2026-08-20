@@ -575,7 +575,7 @@ fn models_dev_empty_reasoning_options_do_not_invent_request_controls() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "acme": {
                 "id": "acme",
@@ -612,7 +612,7 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "sarvam": {
                 "id": "sarvam",
@@ -660,7 +660,7 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
 fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "openai": {
                 "id": "openai",
@@ -801,7 +801,7 @@ fn models_dev_providers_with_implicit_urls_are_normalized() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "vercel": {
                 "id": "vercel",
@@ -874,7 +874,7 @@ fn models_dev_unknown_transport_provider_is_silently_skipped() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
 
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "future-provider": {
                 "name": "Future Provider",
@@ -895,7 +895,7 @@ fn models_dev_unknown_transport_provider_is_silently_skipped() {
 fn models_dev_catalog_projects_experimental_modes_as_models() {
     let mut settings = MimirSettings::default();
     let mut warnings = Vec::new();
-    super::provider_models::apply_models_dev_value(
+    super::provider_models::apply_models_dev_provider_fixture(
         &serde_json::json!({
             "acme": {
                 "id": "acme",
@@ -992,7 +992,7 @@ fn local_models_json_overrides_catalog_model_metadata() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_dev_cache_path(),
-        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}}"#,
+        r#"{"providers":{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}},"models":{}}"#,
     )
     .expect("models.dev cache should be written");
     fs::write(
@@ -1065,7 +1065,7 @@ fn local_models_json_reasoning_override_preserves_catalog_effort_map() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_dev_cache_path(),
-        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high","xhigh"]}],"tool_call":true,"modalities":{"input":["text","image","pdf"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}"#,
+        r#"{"providers":{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":true,"reasoning_options":[{"type":"effort","values":["none","low","medium","high","xhigh"]}],"tool_call":true,"modalities":{"input":["text","image","pdf"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}},"models":{}}"#,
     )
     .expect("models.dev cache should be written");
     fs::write(
@@ -1112,7 +1112,7 @@ fn local_models_json_limit_override_preserves_unspecified_catalog_fields() {
     let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
     fs::write(
         ConfigStore::from_env().models_dev_cache_path(),
-        r#"{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}}"#,
+        r#"{"providers":{"openai":{"id":"openai","name":"OpenAI","env":["OPENAI_API_KEY"],"api":null,"models":{"gpt-5.5":{"name":"GPT 5.5","reasoning":false,"tool_call":false,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":128000,"output":8192}}}}},"models":{}}"#,
     )
     .expect("models.dev cache should be written");
     fs::write(
@@ -1172,8 +1172,12 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
 #[test]
 fn models_dev_local_load_accepts_valid_stale_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
-    fs::write(&cache_path, r#"{"openai":{"name":"cached"}}"#).expect("cache should be written");
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
+    fs::write(
+        &cache_path,
+        r#"{"providers":{"openai":{"name":"cached"}},"models":{}}"#,
+    )
+    .expect("cache should be written");
     let options =
         super::models_dev::ModelsDevOptions::for_test(cache_path).with_ttl(Duration::ZERO);
     let mut warnings = Vec::new();
@@ -1182,14 +1186,14 @@ fn models_dev_local_load_accepts_valid_stale_cache() {
         .expect("valid stale cache should load synchronously");
 
     assert!(warnings.is_empty());
-    assert_eq!(value["openai"]["name"], "cached");
+    assert_eq!(value.providers()["openai"]["name"], "cached");
 }
 
 #[test]
 fn models_dev_local_load_rejects_malformed_and_absent_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let malformed_path = tempdir.path().join("malformed.json");
-    fs::write(&malformed_path, "[not-an-object]").expect("cache should be written");
+    fs::write(&malformed_path, r#"{"openai":{"name":"legacy"}}"#).expect("cache should be written");
     let mut malformed_warnings = Vec::new();
 
     let malformed = super::models_dev::load_local_catalog(
@@ -1209,17 +1213,21 @@ fn models_dev_local_load_rejects_malformed_and_absent_cache() {
 #[tokio::test]
 async fn models_dev_refresh_atomically_replaces_stale_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
-    fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
+    fs::write(
+        &cache_path,
+        r#"{"providers":{"openai":{"name":"stale"}},"models":{}}"#,
+    )
+    .expect("cache should be written");
     let options = super::models_dev::ModelsDevOptions::for_test(cache_path.clone())
-        .with_url("https://models.example.test/api.json")
+        .with_url("https://models.example.test/catalog.json")
         .with_ttl(Duration::ZERO);
     let cancellation = tokio_util::sync::CancellationToken::new();
 
     let snapshot =
         super::models_dev::refresh_models_dev_catalog_with_fetch(&options, &cancellation, |url| {
-            assert_eq!(url, "https://models.example.test/api.json");
-            async { Ok(r#"{"openai":{"name":"fresh"}}"#.to_string()) }
+            assert_eq!(url, "https://models.example.test/catalog.json");
+            async { Ok(r#"{"providers":{"openai":{"name":"fresh"}},"models":{}}"#.to_string()) }
         })
         .await
         .expect("refresh should succeed");
@@ -1238,16 +1246,22 @@ async fn models_dev_refresh_atomically_replaces_stale_cache() {
 #[test]
 fn models_dev_post_commit_sync_failure_reports_warning_and_keeps_new_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
-    fs::write(&cache_path, r#"{"openai":{"name":"stale"}}"#).expect("cache should be written");
-    let value = serde_json::json!({"openai": {"name": "fresh"}});
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
+    fs::write(
+        &cache_path,
+        r#"{"providers":{"openai":{"name":"stale"}},"models":{}}"#,
+    )
+    .expect("cache should be written");
+    let value = serde_json::json!({
+        "providers": {"openai": {"name": "fresh"}},
+        "models": {}
+    });
 
-    let warning =
-        super::models_dev::atomic_write_cache_with_parent_sync(&cache_path, &value, |_| {
-            Err(std::io::Error::other("injected directory sync failure"))
-        })
-        .expect("committed replacement should still succeed")
-        .expect("directory sync failure should be reported");
+    let warning = super::json_io::atomic_write_json_with_parent_sync(&cache_path, &value, |_| {
+        Err(std::io::Error::other("injected directory sync failure"))
+    })
+    .expect("committed replacement should still succeed")
+    .expect("directory sync failure should be reported");
 
     assert!(warning.contains("injected directory sync failure"));
     assert!(fs::read_to_string(&cache_path).unwrap().contains("fresh"));
@@ -1256,9 +1270,9 @@ fn models_dev_post_commit_sync_failure_reports_warning_and_keeps_new_cache() {
 #[test]
 fn failed_atomic_replacement_preserves_existing_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
     let missing_source = tempdir.path().join("missing.tmp");
-    let stale = r#"{"openai":{"name":"stale"}}"#;
+    let stale = r#"{"providers":{"openai":{"name":"stale"}},"models":{}}"#;
     fs::write(&cache_path, stale).expect("cache should be written");
 
     let result = mimir_memory::atomic_file::replace(&missing_source, &cache_path);
@@ -1270,7 +1284,7 @@ fn failed_atomic_replacement_preserves_existing_cache() {
 #[tokio::test]
 async fn models_dev_refresh_cancels_while_waiting_for_cache_lock() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
     let lock_path = cache_path.with_extension("json.lock");
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -1305,8 +1319,8 @@ async fn models_dev_refresh_cancels_while_waiting_for_cache_lock() {
 #[tokio::test]
 async fn failed_and_timed_out_refreshes_preserve_stale_cache() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let cache_path = tempdir.path().join("models.dev.json");
-    let stale = r#"{"openai":{"name":"stale"}}"#;
+    let cache_path = tempdir.path().join("models.dev.catalog.json");
+    let stale = r#"{"providers":{"openai":{"name":"stale"}},"models":{}}"#;
     fs::write(&cache_path, stale).expect("cache should be written");
     let cancellation = tokio_util::sync::CancellationToken::new();
     let failed_options =
@@ -1339,7 +1353,7 @@ async fn failed_and_timed_out_refreshes_preserve_stale_cache() {
 async fn models_dev_fetch_disabled_never_calls_fetcher() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let options = super::models_dev::ModelsDevOptions::for_test(
-        tempdir.path().join("missing-models.dev.json"),
+        tempdir.path().join("missing-models.dev.catalog.json"),
     )
     .with_disable_fetch(true);
     let cancellation = tokio_util::sync::CancellationToken::new();
@@ -1610,36 +1624,127 @@ fn save_custom_provider_writes_models_without_api_key() {
 }
 
 #[test]
-fn discovered_models_merge_without_replacing_provider_or_model_overrides() {
+fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models() {
+    let models = serde_json::json!({
+        "deepseek/deepseek-v4-pro": {
+            "name": "DeepSeek V4 Pro",
+            "reasoning": true,
+            "tool_call": true,
+            "modalities": { "input": ["text"], "output": ["text"] },
+            "limit": { "context": 1_000_000, "output": 384_000 }
+        },
+        "acme/embed": {
+            "name": "Embed",
+            "tool_call": false,
+            "modalities": { "input": ["text"], "output": ["embedding"] }
+        }
+    });
+    let models = models.as_object().expect("fixture must be an object");
+
+    let model = super::provider_models::portable_model_from_canonical(models, "deepseek-v4-pro")
+        .expect("unique suffix should match");
+
+    assert_eq!(model.id, "deepseek-v4-pro");
+    assert_eq!(model.name.as_deref(), Some("DeepSeek V4 Pro"));
+    assert_eq!(model.context_window, Some(1_000_000));
+    assert_eq!(model.max_output_tokens, Some(384_000));
+    assert!(model.capabilities.thinking);
+    assert!(model.capabilities.tool_use);
+    assert!(model.thinking_level_map.is_none());
+    assert!(!model.thinking_toggle);
+    assert!(
+        super::provider_models::portable_model_from_canonical(models, "embed").is_none(),
+        "non-text/tool models must not be materialized"
+    );
+
+    let ambiguous = serde_json::json!({
+        "one/shared": {
+            "tool_call": true,
+            "modalities": { "output": ["text"] }
+        },
+        "two/shared": {
+            "tool_call": true,
+            "modalities": { "output": ["text"] }
+        }
+    });
+    assert!(
+        super::provider_models::portable_model_from_canonical(
+            ambiguous.as_object().unwrap(),
+            "shared"
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn provider_discovery_materializes_safe_canonical_models_and_replaces_listings() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let store = ConfigStore::from_agent_dir(tempdir.path());
+    fs::create_dir_all(store.models_dev_cache_path().parent().unwrap()).unwrap();
+    fs::write(
+        store.models_dev_cache_path(),
+        r#"{"providers":{"alibaba":{"id":"alibaba","name":"Alibaba","env":["DASHSCOPE_API_KEY"],"api":"https://dashscope-intl.aliyuncs.com/compatible-mode/v1","npm":"@ai-sdk/openai-compatible","models":{"deepseek-v4-flash-0731":{"name":"Flash","tool_call":true,"modalities":{"input":["text"],"output":["text"]}}}}},"models":{"deepseek/deepseek-v4-pro":{"name":"DeepSeek V4 Pro","reasoning":true,"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":384000}},"acme/embed":{"name":"Embed","tool_call":false,"modalities":{"input":["text"],"output":["embedding"]}}}}"#,
+    )
+    .expect("catalog should be written");
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let provider = settings.custom_providers["alibaba"].clone();
+
+    store
+        .replace_discovered_provider_models(
+            &provider,
+            ["deepseek-v4-pro".to_string(), "embed".to_string()],
+        )
+        .expect("listing should be cached");
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let provider = &settings.custom_providers["alibaba"];
+    let discovered = provider
+        .model("deepseek-v4-pro")
+        .expect("safe canonical model should materialize");
+    assert_eq!(discovered.context_window, Some(1_000_000));
+    assert!(provider.model("embed").is_none());
+    assert!(
+        !store.models_path().exists(),
+        "discovery must not mutate models.json"
+    );
+
+    store
+        .replace_discovered_provider_models(provider, Vec::new())
+        .expect("successful empty listing should replace the cached set");
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(
+        settings.custom_providers["alibaba"]
+            .model("deepseek-v4-pro")
+            .is_none()
+    );
+}
+
+#[test]
+fn local_model_metadata_remains_final_over_canonical_fallback() {
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    fs::create_dir_all(store.models_dev_cache_path().parent().unwrap()).unwrap();
+    fs::write(
+        store.models_dev_cache_path(),
+        r#"{"providers":{"alibaba":{"id":"alibaba","name":"Alibaba","env":[],"api":"https://example.test/v1","npm":"@ai-sdk/openai-compatible","models":{"old":{"tool_call":true,"modalities":{"output":["text"]}}}}},"models":{"deepseek/deepseek-v4-pro":{"name":"DeepSeek V4 Pro","reasoning":true,"tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":1000000,"output":384000}}}}"#,
+    )
+    .unwrap();
     fs::write(
         store.models_path(),
-        r#"{"providers":{"custom-key":{"name":"key","baseUrl":"https://example.test/v1","api":"openai-responses","auth":"required","defaultModel":"gpt-old","models":{"gpt-old":{"limit":{"context":372000}}}}}}"#,
+        r#"{"providers":{"alibaba":{"models":{"deepseek-v4-pro":{"limit":{"context":372000}}}}}}"#,
     )
-    .expect("models file should be written");
+    .unwrap();
 
-    let added = store
-        .merge_discovered_provider_models(
-            "custom-key",
-            &[
-                "gpt-old".to_string(),
-                " gpt-new ".to_string(),
-                "gpt-new".to_string(),
-            ],
-        )
-        .expect("discovered models should merge");
-    let saved: Value = serde_json::from_str(
-        &fs::read_to_string(store.models_path()).expect("models file should be readable"),
-    )
-    .expect("models file should remain valid JSON");
-
-    assert_eq!(added, 1);
-    let provider = &saved["providers"]["custom-key"];
-    assert_eq!(provider["api"], "openai-responses");
-    assert_eq!(provider["defaultModel"], "gpt-old");
-    assert_eq!(provider["models"]["gpt-old"]["limit"]["context"], 372_000);
-    assert_eq!(provider["models"]["gpt-new"], json!({}));
+    let (settings, warnings) = store.load_global_settings();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = settings.custom_providers["alibaba"]
+        .model("deepseek-v4-pro")
+        .expect("local row should inherit canonical metadata");
+    assert_eq!(model.name.as_deref(), Some("DeepSeek V4 Pro"));
+    assert_eq!(model.context_window, Some(372_000));
+    assert_eq!(model.max_output_tokens, Some(384_000));
 }
 
 #[test]

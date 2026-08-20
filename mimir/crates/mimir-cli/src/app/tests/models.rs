@@ -312,17 +312,18 @@ async fn model_selector_uses_models_json_and_persists_default() {
 }
 
 #[test]
-fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
+fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     std::fs::create_dir_all(app.config_store.agent_dir())
         .expect("agent config dir should be created");
     std::fs::write(
         app.config_store.models_path(),
-        r#"{"providers":{"gateway-test":{"name":"Gateway","baseUrl":"https://gateway.test/v1","api":"openai-responses","auth":"required","models":{"model-old":{}}}}}"#,
+        r#"{"providers":{"custom-gateway-test":{"name":"Gateway","baseUrl":"https://gateway.test/v1","api":"openai-responses","auth":"required","models":{"model-old":{}}}}}"#,
     )
     .expect("models config should be written");
+    let original_models = std::fs::read_to_string(app.config_store.models_path()).unwrap();
     app.config_store
-        .save_provider_api_key("gateway-test", "sk-test")
+        .save_provider_api_key("custom-gateway-test", "sk-test")
         .expect("provider key should be saved");
     app.open_model_settings();
     let request_id = 42;
@@ -332,15 +333,20 @@ fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
     assert!(matches!(
         overlay.selected_action(),
         crate::state::ModelOverlayAction::SelectModel(choice)
-            if choice.provider_id == "gateway-test" && choice.model == "model-old"
+            if choice.provider_id == "custom-gateway-test" && choice.model == "model-old"
     ));
 
     overlay.begin_provider_refresh(request_id, 1);
 
+    let queried_provider = crate::llm::connection::registry_for_session(&app.session_config)
+        .provider("custom-gateway-test")
+        .expect("provider should be configured")
+        .clone();
+
     app.handle_provider_models_refreshed(
         request_id,
         vec![(
-            "gateway-test".to_string(),
+            queried_provider.clone(),
             Ok(vec!["model-old".to_string(), "model-new".to_string()]),
         )],
     );
@@ -351,28 +357,82 @@ fn provider_model_refresh_persists_new_rows_and_updates_the_open_selector() {
     assert!(matches!(
         overlay.selected_action(),
         crate::state::ModelOverlayAction::SelectModel(choice)
-            if choice.provider_id == "gateway-test" && choice.model == "model-old"
+            if choice.provider_id == "custom-gateway-test" && choice.model == "model-old"
     ));
 
-    assert!(
-        overlay
-            .choices
-            .iter()
-            .any(|choice| { choice.provider_id == "gateway-test" && choice.model == "model-new" })
-    );
+    assert!(overlay.choices.iter().any(|choice| {
+        choice.provider_id == "custom-gateway-test" && choice.model == "model-new"
+    }));
     assert_eq!(
         overlay.message.as_deref(),
-        Some("Added 1 provider models (1 refreshed)")
+        Some("Provider models updated (1 refreshed)")
     );
-    let saved: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(app.config_store.models_path())
-            .expect("models file should be readable"),
-    )
-    .expect("models file should remain valid JSON");
     assert_eq!(
-        saved["providers"]["gateway-test"]["models"]["model-new"],
-        serde_json::json!({})
+        std::fs::read_to_string(app.config_store.models_path()).unwrap(),
+        original_models,
+        "managed discovery must not write generated rows to models.json"
     );
+    let discovery = std::fs::read_to_string(app.config_store.provider_discovery_cache_path())
+        .expect("discovery cache should be readable");
+    assert!(discovery.contains("model-new"));
+    assert!(!discovery.contains("sk-test"));
+
+    app.session_config
+        .custom_providers
+        .get_mut("custom-gateway-test")
+        .expect("provider should remain configured")
+        .base_url = "https://changed-gateway.test/v1".to_string();
+    app.handle_provider_models_refreshed(
+        request_id + 1,
+        vec![(
+            queried_provider,
+            Ok(vec!["stale-endpoint-model".to_string()]),
+        )],
+    );
+    let discovery = std::fs::read_to_string(app.config_store.provider_discovery_cache_path())
+        .expect("discovery cache should remain readable");
+    assert!(!discovery.contains("stale-endpoint-model"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_refresh_task_runs_hourly_and_cancels_cleanly() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.schedule_models_dev_refresh();
+
+    let first = app
+        .events
+        .next()
+        .await
+        .expect("initial catalog refresh should publish an event");
+    assert!(matches!(
+        first,
+        crate::app::events::Event::App(
+            crate::app::events::AppEvent::ModelsDevCatalogRefreshed { .. }
+        )
+    ));
+
+    tokio::time::advance(Duration::from_hours(1)).await;
+    tokio::task::yield_now().await;
+    let second = app
+        .events
+        .next()
+        .await
+        .expect("hourly catalog refresh should publish another event");
+    assert!(matches!(
+        second,
+        crate::app::events::Event::App(
+            crate::app::events::AppEvent::ModelsDevCatalogRefreshed { .. }
+        )
+    ));
+
+    let task = app
+        .catalog_refresh
+        .take()
+        .expect("catalog refresh task should remain active");
+    task.cancellation.cancel();
+    task.handle
+        .await
+        .expect("catalog refresh task should stop without panicking");
 }
 
 #[tokio::test]
@@ -428,7 +488,13 @@ fn stale_login_model_fetch_result_after_reopen_is_ignored() {
         login.begin_validating(fresh_request_id, draft);
     }
 
-    app.handle_login_models_fetched(stale_request_id, Ok(vec!["stale-model".to_string()]));
+    app.handle_login_models_fetched(
+        stale_request_id,
+        Ok(crate::llm::connection::FetchedModels {
+            models: vec!["stale-model".to_string()],
+            live: false,
+        }),
+    );
 
     let Overlay::Login(login) = &app.state.view.overlay else {
         panic!("login overlay should remain open");
@@ -501,9 +567,10 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
         .pending_connection
         .clone()
         .expect("ChatGPT validation should have a connection draft");
-    let models = crate::llm::connection::fetch_models(draft)
+    let models = crate::llm::connection::fetch_models_detailed(draft)
         .await
-        .expect("ChatGPT should use its projected catalog models");
+        .expect("ChatGPT should use its projected catalog models")
+        .models;
     assert_eq!(
         models,
         vec![
@@ -523,7 +590,13 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
             && row.model_name.as_deref() == Some("GPT-5.6 Sol")
     }));
 
-    app.handle_login_models_fetched(validation_request_id, Ok(models));
+    app.handle_login_models_fetched(
+        validation_request_id,
+        Ok(crate::llm::connection::FetchedModels {
+            models,
+            live: false,
+        }),
+    );
     let Overlay::Login(login) = &app.state.view.overlay else {
         panic!("provider connector should remain open");
     };

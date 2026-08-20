@@ -1,17 +1,17 @@
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     future::Future,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{ConfigStore, MimirSettings, provider_models::apply_models_dev_value};
+use super::{ConfigStore, MimirSettings, json_io, provider_models::apply_models_dev_providers};
 
-const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/api.json";
+const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/catalog.json";
 const MODELS_DEV_URL_ENV: &str = "MIMIR_MODELS_URL";
 const MODELS_DEV_PATH_ENV: &str = "MIMIR_MODELS_PATH";
 const DISABLE_MODELS_FETCH_ENV: &str = "MIMIR_DISABLE_MODELS_FETCH";
@@ -19,29 +19,71 @@ const CACHE_TTL: Duration = Duration::from_mins(5);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
-pub(super) fn apply_models_dev_catalog(
-    store: &ConfigStore,
-    settings: &mut MimirSettings,
-    warnings: &mut Vec<String>,
-) {
-    let options = ModelsDevOptions::from_env(store.models_dev_cache_path());
-    if let Some(value) = load_local_catalog(&options, warnings) {
-        apply_models_dev_value(&value, "models.dev cache", settings, warnings);
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ModelsDevCatalog {
+    value: Value,
+}
+
+impl ModelsDevCatalog {
+    fn parse(value: Value) -> Result<Self, String> {
+        let root = value
+            .as_object()
+            .ok_or_else(|| "catalog root must be an object".to_string())?;
+        if !root.get("providers").is_some_and(Value::is_object) {
+            return Err("catalog.providers must be an object".to_string());
+        }
+        if !root.get("models").is_some_and(Value::is_object) {
+            return Err("catalog.models must be an object".to_string());
+        }
+        Ok(Self { value })
     }
+
+    pub(super) fn providers(&self) -> &Map<String, Value> {
+        self.value["providers"]
+            .as_object()
+            .expect("validated catalog providers must remain an object")
+    }
+
+    pub(super) fn models(&self) -> &Map<String, Value> {
+        self.value["models"]
+            .as_object()
+            .expect("validated catalog models must remain an object")
+    }
+
+    pub(super) fn apply(
+        &self,
+        settings: &mut MimirSettings,
+        warnings: &mut Vec<String>,
+        label: &str,
+    ) {
+        apply_models_dev_providers(self.providers(), label, settings, warnings);
+    }
+}
+
+pub(super) fn load_models_dev_catalog(
+    store: &ConfigStore,
+    warnings: &mut Vec<String>,
+) -> Option<ModelsDevCatalog> {
+    let options = ModelsDevOptions::from_env(store.models_dev_cache_path());
+    load_local_catalog(&options, warnings)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelsDevCatalogSnapshot {
-    value: Value,
+    catalog: ModelsDevCatalog,
     durability_warning: Option<String>,
 }
 
 impl ModelsDevCatalogSnapshot {
     pub(crate) fn apply(&self, settings: &mut MimirSettings, warnings: &mut Vec<String>) {
-        apply_models_dev_value(&self.value, "models.dev refresh", settings, warnings);
+        self.catalog.apply(settings, warnings, "models.dev refresh");
         if let Some(warning) = &self.durability_warning {
             warnings.push(warning.clone());
         }
+    }
+
+    pub(crate) const fn catalog(&self) -> &ModelsDevCatalog {
+        &self.catalog
     }
 }
 
@@ -58,7 +100,7 @@ impl ModelsDevOptions {
     fn from_env(default_cache_path: PathBuf) -> Self {
         let url = std::env::var(MODELS_DEV_URL_ENV).ok().map_or_else(
             || DEFAULT_MODELS_DEV_URL.to_string(),
-            |url| models_dev_api_url(&url),
+            |url| models_dev_catalog_url(&url),
         );
         let cache_path =
             std::env::var_os(MODELS_DEV_PATH_ENV).map_or(default_cache_path, PathBuf::from);
@@ -114,7 +156,7 @@ pub(crate) async fn refresh_models_dev_catalog(
     let options = ModelsDevOptions::from_env(store.models_dev_cache_path());
     refresh_models_dev_catalog_with_fetch(&options, cancellation, |url| {
         let url = url.to_string();
-        async move { fetch_models_dev_api(&url).await }
+        async move { fetch_models_dev_catalog(&url).await }
     })
     .await
 }
@@ -122,8 +164,8 @@ pub(crate) async fn refresh_models_dev_catalog(
 pub(super) fn load_local_catalog(
     options: &ModelsDevOptions,
     warnings: &mut Vec<String>,
-) -> Option<Value> {
-    read_cached_json(&options.cache_path, warnings)
+) -> Option<ModelsDevCatalog> {
+    read_cached_catalog(&options.cache_path, warnings)
 }
 
 pub(super) async fn refresh_models_dev_catalog_with_fetch<F, Fut>(
@@ -138,23 +180,22 @@ where
     if options.disable_fetch || cache_is_fresh(&options.cache_path, options.ttl) {
         return Ok(None);
     }
-
     let refresh = async {
         let _lock = acquire_cache_lock(&options.cache_path, cancellation).await?;
         if cache_is_fresh(&options.cache_path, options.ttl) {
             return Ok(None);
         }
         let text = fetch(&options.url).await?;
-        let value = parse_catalog_text(&text)?;
-        let durability_warning =
-            atomic_write_cache(&options.cache_path, &value).map_err(|error| {
+        let catalog = parse_catalog_text(&text)?;
+        let durability_warning = json_io::atomic_write_json(&options.cache_path, &catalog.value)
+            .map_err(|error| {
                 format!(
                     "failed to write models.dev cache {}: {error}",
                     options.cache_path.display()
                 )
             })?;
         Ok(Some(ModelsDevCatalogSnapshot {
-            value,
+            catalog,
             durability_warning,
         }))
     };
@@ -167,7 +208,7 @@ where
     }
 }
 
-fn models_dev_api_url(source: &str) -> String {
+fn models_dev_catalog_url(source: &str) -> String {
     let source = source.trim();
     if Path::new(source)
         .extension()
@@ -175,7 +216,7 @@ fn models_dev_api_url(source: &str) -> String {
     {
         source.to_string()
     } else {
-        format!("{}/api.json", source.trim_end_matches('/'))
+        format!("{}/catalog.json", source.trim_end_matches('/'))
     }
 }
 
@@ -200,7 +241,7 @@ fn cache_is_fresh(path: &Path, ttl: Duration) -> bool {
         .is_ok_and(|age| age < ttl)
 }
 
-fn read_cached_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
+fn read_cached_catalog(path: &Path, warnings: &mut Vec<String>) -> Option<ModelsDevCatalog> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
@@ -213,7 +254,7 @@ fn read_cached_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
         }
     };
     match parse_catalog_text(&text) {
-        Ok(value) => Some(value),
+        Ok(catalog) => Some(catalog),
         Err(error) => {
             warnings.push(format!(
                 "failed to parse models.dev cache {}: {error}",
@@ -224,12 +265,9 @@ fn read_cached_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
     }
 }
 
-fn parse_catalog_text(text: &str) -> Result<Value, String> {
+fn parse_catalog_text(text: &str) -> Result<ModelsDevCatalog, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    if !value.is_object() {
-        return Err("catalog root must be an object".to_string());
-    }
-    Ok(value)
+    ModelsDevCatalog::parse(value)
 }
 
 async fn acquire_cache_lock(
@@ -263,48 +301,7 @@ async fn acquire_cache_lock(
     }
 }
 
-fn atomic_write_cache(path: &Path, value: &Value) -> io::Result<Option<String>> {
-    atomic_write_cache_with_parent_sync(path, value, mimir_memory::atomic_file::sync_parent)
-}
-
-pub(super) fn atomic_write_cache_with_parent_sync(
-    path: &Path,
-    value: &Value,
-    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<Option<String>> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("models.dev.json");
-    let temp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
-    let commit_result = (|| {
-        let mut temp = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)?;
-        serde_json::to_writer_pretty(&mut temp, value)?;
-        temp.write_all(b"\n")?;
-        temp.sync_all()?;
-        mimir_memory::atomic_file::replace(&temp_path, path)
-    })();
-    if let Err(error) = commit_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
-
-    // The replacement is already committed; directory sync only strengthens crash durability.
-    Ok(sync_parent(parent).err().map(|error| {
-        format!(
-            "models.dev cache was updated, but failed to sync directory {}: {error}",
-            parent.display()
-        )
-    }))
-}
-
-async fn fetch_models_dev_api(url: &str) -> Result<String, String> {
+async fn fetch_models_dev_catalog(url: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(REFRESH_TIMEOUT)
         .user_agent("mimir/models.dev")

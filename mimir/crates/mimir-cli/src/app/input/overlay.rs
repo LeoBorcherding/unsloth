@@ -42,7 +42,7 @@ impl App {
                 self.open_model_settings();
                 self.state.view.command_palette_return = command_palette_return;
             }
-            OverlayEffect::RefreshProviderModels => self.refresh_custom_provider_models(),
+            OverlayEffect::RefreshProviderModels => self.force_refresh_provider_models(),
             OverlayEffect::OpenSettings => {
                 let command_palette_return = self.current_command_palette_return();
                 self.open_settings();

@@ -152,8 +152,7 @@ impl LoginOverlay {
                 models: Vec::new(),
             },
             auth_store,
-        )
-        .accept_listed_models())
+        ))
     }
 
     pub fn custom_provider_name(&self) -> Result<String, String> {
@@ -455,6 +454,14 @@ impl LoginOverlay {
             .as_ref()
             .ok_or_else(|| "No connection is pending".to_string())
             .and_then(|draft| draft.with_model(model))
+    }
+
+    pub fn pending_connection(&self) -> Option<&ConnectionDraft> {
+        self.pending_connection.as_ref()
+    }
+
+    pub fn replace_pending_connection(&mut self, draft: ConnectionDraft) {
+        self.pending_connection = Some(draft);
     }
 
     pub(super) fn insert_paste_text(&mut self, text: &str) -> bool {

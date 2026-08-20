@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 pub(super) fn read_optional_json(path: &Path, warnings: &mut Vec<String>) -> Option<Value> {
@@ -58,6 +59,51 @@ pub(super) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     write_bytes(path, &json)
 }
 
+pub(super) fn atomic_write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> io::Result<Option<String>> {
+    atomic_write_json_with_parent_sync(path, value, mimir_memory::atomic_file::sync_parent)
+}
+
+pub(super) fn atomic_write_json_with_parent_sync<T: Serialize>(
+    path: &Path,
+    value: &T,
+    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<Option<String>> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("cache.json");
+    let temp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let commit_result = (|| {
+        let mut temp = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temp_path)?;
+        serde_json::to_writer_pretty(&mut temp, value)?;
+        temp.write_all(b"\n")?;
+        temp.sync_all()?;
+        mimir_memory::atomic_file::replace(&temp_path, path)
+    })();
+    if let Err(error) = commit_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    // The replacement is committed; directory sync only strengthens crash durability.
+    Ok(sync_parent(parent).err().map(|error| {
+        format!(
+            "cache {} was updated, but failed to sync directory {}: {error}",
+            path.display(),
+            parent.display()
+        )
+    }))
+}
+
 pub(super) fn write_private_json(path: &Path, value: &Value) -> io::Result<()> {
     let json = json_bytes(value)?;
     if let Some(parent) = path.parent() {
@@ -81,7 +127,7 @@ pub(super) fn write_private_json(path: &Path, value: &Value) -> io::Result<()> {
     Ok(())
 }
 
-fn json_bytes(value: &Value) -> io::Result<Vec<u8>> {
+fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     json.push(b'\n');
     Ok(json)

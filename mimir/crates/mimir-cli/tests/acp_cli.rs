@@ -253,7 +253,10 @@ impl AcpProcess {
             .env_clear()
             .env("HOME", sandbox.path())
             .env("MIMIR_CODING_AGENT_DIR", &agent_dir)
-            .env("MIMIR_MODELS_PATH", sandbox.path().join("models.dev.json"))
+            .env(
+                "MIMIR_MODELS_PATH",
+                sandbox.path().join("models.dev.catalog.json"),
+            )
             .env("MIMIR_DISABLE_MODELS_FETCH", "1")
             .env("MIMIR_HYPERLINKS", "0")
             .env("NO_COLOR", "1")

@@ -19,7 +19,9 @@ use self::json_io::{
     object_field, read_json_object_for_update, read_optional_json, write_json, write_private_json,
 };
 pub(crate) use self::models_dev::ModelsDevCatalogSnapshot;
-use self::models_dev::{apply_models_dev_catalog, refresh_models_dev_catalog};
+
+use self::models_dev::{load_models_dev_catalog, refresh_models_dev_catalog};
+pub(crate) use self::provider_discovery::same_provider_endpoint;
 use self::provider_models::apply_models_file;
 use self::settings::apply_settings_file;
 
@@ -28,6 +30,8 @@ mod hooks;
 mod json_io;
 mod models_dev;
 mod provider_models;
+
+mod provider_discovery;
 mod settings;
 
 const AGENT_DIR_ENV: &str = "MIMIR_CODING_AGENT_DIR";
@@ -158,7 +162,32 @@ impl ConfigStore {
     }
 
     pub fn models_dev_cache_path(&self) -> PathBuf {
-        self.agent_dir.join("cache").join("models.dev.json")
+        self.agent_dir.join("cache").join("models.dev.catalog.json")
+    }
+
+    pub fn provider_discovery_cache_path(&self) -> PathBuf {
+        self.agent_dir.join("cache").join("provider-models.json")
+    }
+
+    pub(crate) fn provider_discovery_is_stale(&self, provider: &ProviderSpec) -> bool {
+        provider_discovery::discovery_is_stale(
+            &self.provider_discovery_cache_path(),
+            provider,
+            std::time::SystemTime::now(),
+        )
+    }
+
+    pub(crate) fn replace_discovered_provider_models(
+        &self,
+        provider: &ProviderSpec,
+        models: impl IntoIterator<Item = String>,
+    ) -> io::Result<()> {
+        provider_discovery::replace_provider_models(
+            &self.provider_discovery_cache_path(),
+            provider,
+            models,
+            std::time::SystemTime::now(),
+        )
     }
 
     pub(crate) async fn refresh_models_dev_catalog(
@@ -198,12 +227,30 @@ impl ConfigStore {
         if include_project {
             Self::apply_project_settings(cwd, &mut settings, &mut warnings);
         }
-        if let Some(snapshot) = snapshot {
+        let cached_catalog;
+        let catalog = if let Some(snapshot) = snapshot {
             snapshot.apply(&mut settings, &mut warnings);
+            Some(snapshot.catalog())
         } else {
-            apply_models_dev_catalog(self, &mut settings, &mut warnings);
-        }
-        apply_models_file(&self.models_path(), &mut settings, &mut warnings);
+            cached_catalog = load_models_dev_catalog(self, &mut warnings);
+            if let Some(catalog) = &cached_catalog {
+                catalog.apply(&mut settings, &mut warnings, "models.dev cache");
+            }
+            cached_catalog.as_ref()
+        };
+        apply_models_file(
+            &self.models_path(),
+            &mut settings,
+            &mut warnings,
+            catalog.map(models_dev::ModelsDevCatalog::models),
+        );
+
+        provider_discovery::apply_cached_provider_discovery(
+            &self.provider_discovery_cache_path(),
+            &mut settings,
+            catalog,
+            &mut warnings,
+        );
 
         (settings, warnings)
     }
@@ -409,55 +456,6 @@ impl ConfigStore {
         provider.insert("models".to_string(), Value::Object(model_specs));
         provider.remove("apiKey");
         write_json(&path, &Value::Object(root))
-    }
-
-    pub fn merge_discovered_provider_models(
-        &self,
-        provider_id: &str,
-        models: &[String],
-    ) -> io::Result<usize> {
-        let path = self.models_path();
-        let mut root = read_json_object_for_update(&path)?;
-        let provider = root
-            .get_mut("providers")
-            .and_then(Value::as_object_mut)
-            .and_then(|providers| providers.get_mut(provider_id))
-            .and_then(Value::as_object_mut)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("provider '{provider_id}' is not configured"),
-                )
-            })?;
-        let model_specs = provider
-            .entry("models")
-            .or_insert_with(|| Value::Object(Map::new()))
-            .as_object_mut()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("provider '{provider_id}' models must be an object"),
-                )
-            })?;
-        let mut discovered = models
-            .iter()
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .collect::<Vec<_>>();
-        discovered.sort_unstable();
-        discovered.dedup();
-        let mut added = 0;
-        for model in discovered {
-            if !model_specs.contains_key(model) {
-                model_specs.insert(model.to_string(), Value::Object(Map::new()));
-                added += 1;
-            }
-        }
-        if added > 0 {
-            write_json(&path, &Value::Object(root))?;
-        }
-        Ok(added)
     }
 
     fn update_global_settings(

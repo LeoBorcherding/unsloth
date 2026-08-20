@@ -102,11 +102,14 @@ pub enum AppEvent {
     },
     LoginModelsFetched {
         request_id: u64,
-        result: Result<Vec<String>, String>,
+        result: Result<crate::llm::connection::FetchedModels, String>,
     },
     ProviderModelsRefreshed {
         request_id: u64,
-        results: Vec<(String, Result<Vec<String>, String>)>,
+        results: Vec<(
+            mimir_provider::registry::ProviderSpec,
+            Result<Vec<String>, String>,
+        )>,
     },
 
     ModelsDevCatalogRefreshed {

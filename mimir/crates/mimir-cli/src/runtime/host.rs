@@ -457,24 +457,20 @@ async fn resolve_default_connection(
     session: &mut SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
 ) -> Result<(Connection, Vec<String>)> {
-    if let Ok(connection) = resolve_connection(session, credentials) {
-        return Ok((connection, Vec::new()));
-    }
-
     let cancellation = tokio_util::sync::CancellationToken::new();
-    if let Some(snapshot) = store
-        .refresh_models_dev_catalog(&cancellation)
-        .await
-        .map_err(|error| eyre!(error))?
-    {
-        let (settings, warnings) =
-            store.load_settings_with_snapshot(&session.cwd, session.project_trusted, &snapshot);
-        session.apply_settings(settings);
-        let connection = resolve_connection(session, credentials).map_err(|error| eyre!(error))?;
+    let (saved, warnings) = connection::saved_default_connection_with_discovery(
+        store,
+        session,
+        credentials,
+        &cancellation,
+    )
+    .await
+    .map_err(|error| eyre!(error))?;
+    if let Some(connection) = saved {
         return Ok((connection, warnings));
     }
     resolve_connection(session, credentials)
-        .map(|connection| (connection, Vec::new()))
+        .map(|connection| (connection, warnings))
         .map_err(|error| eyre!(error))
 }
 
@@ -520,5 +516,76 @@ mod shutdown_outcome_tests {
         ] {
             assert!(!outcome.completed());
         }
+    }
+
+    #[tokio::test]
+    async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test server should bind");
+        let address = listener.local_addr().expect("test server address");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("listing request");
+            let mut request = [0_u8; 2048];
+            let read = stream
+                .read(&mut request)
+                .await
+                .expect("request should be readable");
+            assert!(String::from_utf8_lossy(&request[..read]).starts_with("GET /v1/models "));
+            let body = r#"{"data":[{"id":"live-explicit"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("response should be written");
+        });
+
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let store = ConfigStore::from_agent_dir(tempdir.path());
+        std::fs::create_dir_all(store.models_dev_cache_path().parent().unwrap())
+            .expect("cache directory should be created");
+        std::fs::write(
+            store.models_dev_cache_path(),
+            format!(
+                r#"{{"providers":{{"host-provider":{{"id":"host-provider","name":"Host Provider","env":["HOST_PROVIDER_KEY"],"api":"http://{address}/v1","npm":"@ai-sdk/openai-compatible","models":{{"catalog-only":{{"name":"Catalog Only","tool_call":true,"modalities":{{"input":["text"],"output":["text"]}}}}}}}}}},"models":{{"vendor/live-explicit":{{"name":"Live Explicit","tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":131072,"output":8192}}}}}}}}"#
+            ),
+        )
+        .expect("combined catalog should be written");
+        store
+            .save_global_default_model("host-provider", "live-explicit")
+            .expect("saved default should be written");
+        let (settings, warnings) = store.load_global_settings();
+        assert!(
+            warnings.is_empty(),
+            "unexpected settings warnings: {warnings:?}"
+        );
+        let mut session = SessionConfig::with_id(tempdir.path(), "shared-host-resolution");
+        session.apply_settings(settings);
+        let credentials = HashMap::from([(
+            "host-provider".to_string(),
+            ProviderCredential::api_key("test-key"),
+        )]);
+
+        let (connection, warnings) = resolve_default_connection(&store, &mut session, &credentials)
+            .await
+            .expect("shared host resolver should discover the explicit default");
+
+        assert!(
+            warnings.is_empty(),
+            "unexpected resolution warnings: {warnings:?}"
+        );
+        assert_eq!(connection.provider_id(), "host-provider");
+        assert_eq!(connection.model(), "live-explicit");
+        assert_eq!(connection.context_window(), 131_072);
+        assert_eq!(connection.max_output_tokens(), Some(8192));
+        server.await.expect("test server should finish");
     }
 }

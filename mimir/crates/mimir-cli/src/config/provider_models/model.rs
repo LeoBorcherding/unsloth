@@ -302,6 +302,64 @@ fn default_catalog_model(model_id: &str) -> ModelSpec {
     model
 }
 
+pub(crate) fn portable_model_from_canonical(
+    canonical_models: &Map<String, Value>,
+    model_id: &str,
+) -> Option<ModelSpec> {
+    let model_id = model_id.trim();
+    if model_id.is_empty() {
+        return None;
+    }
+    let value = canonical_models.get(model_id).or_else(|| {
+        let mut matches = canonical_models
+            .iter()
+            .filter(|(canonical_id, _)| canonical_id.rsplit('/').next() == Some(model_id));
+        let (_, value) = matches.next()?;
+        matches.next().is_none().then_some(value)
+    })?;
+    let model = value.as_object()?;
+    let outputs_text = model
+        .get("modalities")
+        .and_then(Value::as_object)
+        .and_then(|modalities| modalities.get("output"))
+        .and_then(Value::as_array)
+        .is_some_and(|modalities| {
+            modalities
+                .iter()
+                .any(|value| value.as_str() == Some("text"))
+        });
+    if !outputs_text || model.get("tool_call").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+
+    let mut spec = default_catalog_model(model_id);
+    spec.name = optional_string(model.get("name"));
+    apply_model_limits(&mut spec, model).ok()?;
+    let vision = model
+        .get("modalities")
+        .and_then(Value::as_object)
+        .and_then(|modalities| modalities.get("input"))
+        .map(|input| input_supports_images(input, CatalogSource::ModelsDev))
+        .transpose()
+        .ok()?
+        .unwrap_or(false);
+    spec.capabilities = ProviderCapabilities {
+        streaming: true,
+        tool_use: true,
+        vision,
+        thinking: model
+            .get("reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        system_prompt: true,
+        caching: false,
+    };
+    // Canonical metadata is portable; provider-specific request controls are not.
+    spec.thinking_level_map = None;
+    spec.thinking_toggle = false;
+    Some(spec)
+}
+
 fn parse_models_dev_modes(
     model_id: &str,
     value: &Value,

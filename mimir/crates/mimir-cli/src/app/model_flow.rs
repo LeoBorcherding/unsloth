@@ -1,4 +1,6 @@
 use color_eyre::eyre::{Result, eyre};
+
+use futures::StreamExt;
 use mimir_provider::registry::{AuthStore, OAuthCredential, ProviderCredential};
 use std::process::{Command, Stdio};
 
@@ -58,10 +60,22 @@ impl App {
         let store = self.config_store.clone();
         let sender = self.events.sender();
         let handle = tokio::spawn(async move {
-            let result = store.refresh_models_dev_catalog(&task_cancellation).await;
-            let _ = sender.send(crate::app::events::Event::App(
-                crate::app::events::AppEvent::ModelsDevCatalogRefreshed { result },
-            ));
+            loop {
+                let result = store.refresh_models_dev_catalog(&task_cancellation).await;
+                if task_cancellation.is_cancelled()
+                    || sender
+                        .send(crate::app::events::Event::App(
+                            crate::app::events::AppEvent::ModelsDevCatalogRefreshed { result },
+                        ))
+                        .is_err()
+                {
+                    break;
+                }
+                tokio::select! {
+                    () = task_cancellation.cancelled() => break,
+                    () = tokio::time::sleep(std::time::Duration::from_hours(1)) => {}
+                }
+            }
         });
         self.catalog_refresh = Some(CatalogRefreshTask {
             cancellation,
@@ -73,9 +87,6 @@ impl App {
         &mut self,
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     ) {
-        if let Some(task) = self.catalog_refresh.take() {
-            let _ = task.handle.await;
-        }
         let snapshot = match result {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => return,
@@ -124,21 +135,36 @@ impl App {
     }
 
     pub(crate) async fn attach_saved_default_model(&mut self) {
-        let saved =
-            connection::saved_default_connection(&self.session_config, &self.provider_credentials);
-        let saved_error = saved.as_ref().err().map(ToString::to_string);
-        let connection = saved.ok().flatten().or_else(|| {
-            connection::first_available_connection(&self.session_config, &self.provider_credentials)
-        });
-
-        let Some(connection) = connection else {
-            if let Some(error) = saved_error {
+        let cancellation = CancellationToken::new();
+        let resolved = connection::saved_default_connection_with_discovery(
+            &self.config_store,
+            &mut self.session_config,
+            &self.provider_credentials,
+            &cancellation,
+        )
+        .await;
+        let connection = match resolved {
+            Ok((Some(connection), warnings)) => {
+                if let Some(warning) = warnings.first() {
+                    self.state
+                        .set_status(format!("Model catalog warning: {warning}"));
+                }
+                Some(connection)
+            }
+            Ok((None, _)) => connection::first_available_connection(
+                &self.session_config,
+                &self.provider_credentials,
+            ),
+            Err(error) => {
                 self.state
                     .set_status(format!("Saved model unavailable: {error}"));
+                return;
             }
-            return;
         };
 
+        let Some(connection) = connection else {
+            return;
+        };
         let connection = match self.refreshed_connection_for_attach(connection).await {
             Ok(connection) => connection,
             Err(error) => {
@@ -174,29 +200,39 @@ impl App {
         }
         self.state.view.overlay = Overlay::Model(Box::new(overlay));
         self.state.set_status("Select model");
+        self.refresh_provider_models(false);
     }
 
-    pub(super) fn refresh_custom_provider_models(&mut self) {
+    pub(super) fn force_refresh_provider_models(&mut self) {
+        self.refresh_provider_models(true);
+    }
+
+    fn refresh_provider_models(&mut self, force: bool) {
         let auth = AuthStore::with_credentials(&self.provider_credentials);
-        let drafts = self
-            .session_config
-            .custom_providers
-            .values()
-            .filter(|provider| provider.id.starts_with("custom-"))
+        let registry = connection::registry_for_session(&self.session_config);
+        let drafts = registry
+            .available_providers(&auth)
+            .into_iter()
             .filter(|provider| connection::supports_live_model_listing(provider.api_format))
+            .filter(|provider| force || self.config_store.provider_discovery_is_stale(provider))
             .map(|provider| {
                 (
-                    provider.id.clone(),
-                    connection::ConnectionDraft::new(provider.clone(), auth.clone())
-                        .accept_listed_models(),
+                    provider.clone(),
+                    connection::ConnectionDraft::new(provider.clone(), auth.clone()),
                 )
             })
             .collect::<Vec<_>>();
         if drafts.is_empty() {
-            if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-                overlay.message = Some("No refreshable configured providers".to_string());
+            if force {
+                if let Overlay::Model(overlay) = &mut self.state.view.overlay {
+                    overlay.message = Some("No refreshable configured providers".to_string());
+                }
+                self.state.request_redraw();
             }
-            self.state.request_redraw();
+            return;
+        }
+
+        if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
 
@@ -208,30 +244,15 @@ impl App {
         let sender = self.events.sender();
         tokio::spawn(async move {
             const MAX_CONCURRENT_REFRESHES: usize = 4;
-            let permits =
-                std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_REFRESHES));
-            let mut tasks = tokio::task::JoinSet::new();
-            for (provider_id, draft) in drafts {
-                let permits = std::sync::Arc::clone(&permits);
-                tasks.spawn(async move {
-                    let result = match permits.acquire_owned().await {
-                        Ok(_permit) => connection::fetch_listed_models(draft).await,
-                        Err(error) => Err(format!("model refresh cancelled: {error}")),
-                    };
-                    (provider_id, result)
-                });
-            }
-            let mut results = Vec::new();
-            while let Some(result) = tasks.join_next().await {
-                match result {
-                    Ok(result) => results.push(result),
-                    Err(error) => results.push((
-                        "provider refresh".to_string(),
-                        Err(format!("model refresh task failed: {error}")),
-                    )),
-                }
-            }
-            results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+            let mut results = futures::stream::iter(drafts)
+                .map(|(provider, draft)| async move {
+                    let result = connection::fetch_listed_models(draft).await;
+                    (provider, result)
+                })
+                .buffer_unordered(MAX_CONCURRENT_REFRESHES)
+                .collect::<Vec<_>>()
+                .await;
+            results.sort_unstable_by(|left, right| left.0.id.cmp(&right.0.id));
             let _ = sender.send(crate::app::events::Event::App(
                 crate::app::events::AppEvent::ProviderModelsRefreshed {
                     request_id,
@@ -244,23 +265,43 @@ impl App {
     pub(super) fn handle_provider_models_refreshed(
         &mut self,
         request_id: u64,
-        results: Vec<(String, Result<Vec<String>, String>)>,
+        results: Vec<(
+            mimir_provider::registry::ProviderSpec,
+            Result<Vec<String>, String>,
+        )>,
     ) {
-        let mut added = 0;
         let mut refreshed = 0;
         let mut errors = Vec::new();
-        for (provider_id, result) in results {
+        for (queried_provider, result) in results {
+            let provider_id = queried_provider.id.clone();
             match result {
-                Ok(models) => match self
-                    .config_store
-                    .merge_discovered_provider_models(&provider_id, &models)
-                {
-                    Ok(count) => {
-                        added += count;
-                        refreshed += 1;
+                Ok(models) => {
+                    let provider = connection::registry_for_session(&self.session_config)
+                        .provider(&provider_id)
+                        .cloned();
+                    match provider {
+                        Some(provider)
+                            if crate::config::same_provider_endpoint(
+                                &queried_provider,
+                                &provider,
+                            ) =>
+                        {
+                            match self
+                                .config_store
+                                .replace_discovered_provider_models(&provider, models)
+                            {
+                                Ok(()) => refreshed += 1,
+                                Err(error) => errors.push(format!("{provider_id}: {error}")),
+                            }
+                        }
+                        Some(_) => errors.push(format!(
+                            "{provider_id}: provider endpoint changed during refresh"
+                        )),
+                        None => {
+                            errors.push(format!("{provider_id}: provider is no longer configured"));
+                        }
                     }
-                    Err(error) => errors.push(format!("{provider_id}: {error}")),
-                },
+                }
                 Err(error) => errors.push(format!("{provider_id}: {error}")),
             }
         }
@@ -269,11 +310,7 @@ impl App {
         errors.append(&mut warnings);
         let choices = self.selectable_model_choices();
         let hidden_models = self.session_config.hidden_models.clone();
-        let message = if added == 0 {
-            format!("Provider models are up to date ({refreshed} refreshed)")
-        } else {
-            format!("Added {added} provider models ({refreshed} refreshed)")
-        };
+        let message = format!("Provider models updated ({refreshed} refreshed)");
         let error_count = errors.len();
         if let Overlay::Model(overlay) = &mut self.state.view.overlay
             && overlay.accepts_provider_refresh(request_id)
@@ -410,15 +447,15 @@ impl App {
             Overlay::Login(login) => login.stage,
             _ => return,
         };
-        let custom = match stage {
-            crate::state::LoginStage::ProviderList => false,
+        let (custom, force_live) = match stage {
+            crate::state::LoginStage::ProviderList => (false, false),
             crate::state::LoginStage::ProviderApiKey => {
                 if self.save_entered_provider_key().is_err() {
                     return;
                 }
-                false
+                (false, true)
             }
-            crate::state::LoginStage::CustomCredentials => true,
+            crate::state::LoginStage::CustomCredentials => (true, true),
             _ => return,
         };
         let draft = match &mut self.state.view.overlay {
@@ -439,6 +476,15 @@ impl App {
             }
             _ => return,
         };
+        let draft = if force_live
+            || self
+                .config_store
+                .provider_discovery_is_stale(draft.provider())
+        {
+            draft
+        } else {
+            draft.use_cached_models()
+        };
 
         let request_id = self.next_background_request_id();
         if let Overlay::Login(login) = &mut self.state.view.overlay {
@@ -449,7 +495,7 @@ impl App {
         self.state.request_redraw();
         let sender = self.events.sender();
         tokio::spawn(async move {
-            let result = connection::fetch_models(draft).await;
+            let result = connection::fetch_models_detailed(draft).await;
             let _ = sender.send(crate::app::events::Event::App(
                 crate::app::events::AppEvent::LoginModelsFetched { request_id, result },
             ));
@@ -459,21 +505,56 @@ impl App {
     pub(super) fn handle_login_models_fetched(
         &mut self,
         request_id: u64,
-        result: std::result::Result<Vec<String>, String>,
+        result: std::result::Result<connection::FetchedModels, String>,
     ) {
-        let Overlay::Login(login) = &mut self.state.view.overlay else {
-            return;
+        let draft = match &self.state.view.overlay {
+            Overlay::Login(login)
+                if login.request_id == request_id
+                    && login.stage == crate::state::LoginStage::Validating =>
+            {
+                login.pending_connection().cloned()
+            }
+            _ => return,
         };
-        if login.request_id != request_id || login.stage != crate::state::LoginStage::Validating {
-            return;
-        }
         match result {
-            Ok(models) => {
-                login.show_models(models);
+            Ok(mut fetched) => {
+                if fetched.live
+                    && let Some(draft) = draft
+                {
+                    if let Err(error) = self.config_store.replace_discovered_provider_models(
+                        draft.provider(),
+                        fetched.models.clone(),
+                    ) {
+                        if let Overlay::Login(login) = &mut self.state.view.overlay {
+                            login.show_error(error.to_string());
+                        }
+                        self.state.set_status("Provider cache error");
+                        return;
+                    }
+                    self.reload_model_config();
+                    if let Some(provider) = connection::registry_for_session(&self.session_config)
+                        .provider(draft.provider_id())
+                        .cloned()
+                    {
+                        if !provider.id.starts_with("custom-") {
+                            fetched
+                                .models
+                                .retain(|model| provider.model(model).is_some());
+                        }
+                        if let Overlay::Login(login) = &mut self.state.view.overlay {
+                            login.replace_pending_connection(draft.with_provider(provider));
+                        }
+                    }
+                }
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_models(fetched.models);
+                }
                 self.state.set_status("Select model");
             }
             Err(error) => {
-                login.show_error(error);
+                if let Overlay::Login(login) = &mut self.state.view.overlay {
+                    login.show_error(error);
+                }
                 self.state.set_status("Provider error");
             }
         }

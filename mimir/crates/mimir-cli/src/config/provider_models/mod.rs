@@ -11,6 +11,8 @@ use serde_json::{Map, Value};
 use super::{MimirSettings, json_io::read_optional_json};
 use provider::parse_provider_spec;
 
+pub(super) use model::portable_model_from_canonical;
+
 mod model;
 mod provider;
 
@@ -24,39 +26,62 @@ pub(super) fn apply_models_file(
     path: &Path,
     settings: &mut MimirSettings,
     warnings: &mut Vec<String>,
+    canonical_models: Option<&Map<String, Value>>,
 ) {
     let Some(value) = read_optional_json(path, warnings) else {
         return;
     };
-    apply_catalog_value(
-        &value,
+    let Some(providers) = value.pointer("/providers").and_then(Value::as_object) else {
+        warnings.push(format!("{} is missing a providers object", path.display()));
+        return;
+    };
+    apply_provider_entries(
+        providers,
         CatalogSource::LocalModelsJson,
         &path.display().to_string(),
         settings,
         warnings,
+        canonical_models,
     );
 }
 
-pub(super) fn apply_models_dev_value(
+pub(super) fn apply_models_dev_providers(
+    providers: &Map<String, Value>,
+    label: &str,
+    settings: &mut MimirSettings,
+    warnings: &mut Vec<String>,
+) {
+    apply_provider_entries(
+        providers,
+        CatalogSource::ModelsDev,
+        label,
+        settings,
+        warnings,
+        None,
+    );
+}
+
+#[cfg(test)]
+pub(super) fn apply_models_dev_provider_fixture(
     value: &Value,
     label: &str,
     settings: &mut MimirSettings,
     warnings: &mut Vec<String>,
 ) {
-    apply_catalog_value(value, CatalogSource::ModelsDev, label, settings, warnings);
+    let providers = value
+        .as_object()
+        .expect("models.dev provider fixture must be an object");
+    apply_models_dev_providers(providers, label, settings, warnings);
 }
 
-fn apply_catalog_value(
-    value: &Value,
+fn apply_provider_entries(
+    providers: &Map<String, Value>,
     source: CatalogSource,
     label: &str,
     settings: &mut MimirSettings,
     warnings: &mut Vec<String>,
+    canonical_models: Option<&Map<String, Value>>,
 ) {
-    let Some(providers) = providers_object(value, source) else {
-        warnings.push(format!("{label} is missing a providers object"));
-        return;
-    };
     let builtin = ProviderRegistry::builtin();
 
     for (provider_id, provider) in providers {
@@ -70,7 +95,8 @@ fn apply_catalog_value(
             .get(provider_id)
             .cloned()
             .or_else(|| builtin.provider(builtin_id).cloned());
-        let catalog_fallbacks = catalog_model_fallbacks(provider_id, provider, source, settings);
+        let catalog_fallbacks =
+            catalog_model_fallbacks(provider_id, provider, source, settings, canonical_models);
         match parse_provider_spec(
             provider_id,
             provider,
@@ -92,18 +118,12 @@ fn apply_catalog_value(
     }
 }
 
-fn providers_object(value: &Value, source: CatalogSource) -> Option<&Map<String, Value>> {
-    match source {
-        CatalogSource::LocalModelsJson => value.pointer("/providers").and_then(Value::as_object),
-        CatalogSource::ModelsDev => value.as_object(),
-    }
-}
-
 fn catalog_model_fallbacks(
     provider_id: &str,
     provider: &Value,
     source: CatalogSource,
     settings: &MimirSettings,
+    canonical_models: Option<&Map<String, Value>>,
 ) -> Vec<ModelSpec> {
     if source != CatalogSource::LocalModelsJson {
         return Vec::new();
@@ -126,6 +146,11 @@ fn catalog_model_fallbacks(
                 model_id.trim(),
                 settings,
             )
+            .or_else(|| {
+                canonical_models.and_then(|models| {
+                    model::portable_model_from_canonical(models, model_id.trim())
+                })
+            })
         })
         .collect()
 }

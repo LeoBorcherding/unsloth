@@ -15,7 +15,7 @@ Usage:
 fn run_mimir(args: &[&str], stdin: Option<&str>) -> Output {
     let sandbox = tempfile::tempdir().expect("test sandbox should be created");
     let agent_dir = sandbox.path().join("agent");
-    let models_cache = sandbox.path().join("models.dev.json");
+    let models_cache = sandbox.path().join("models.dev.catalog.json");
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimir"));
     command
         .args(args)
