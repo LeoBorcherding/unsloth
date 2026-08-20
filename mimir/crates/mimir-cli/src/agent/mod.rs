@@ -14,12 +14,12 @@ use crate::subagents::{
     runs::{SubagentBuildRequest, SubagentRuns},
 };
 
-use cersei_agent::{
+use mimir_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use cersei_memory::JsonlSessionStore;
-use cersei_provider::ProviderCapabilities;
+use mimir_memory::JsonlSessionStore;
+use mimir_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
 use self::tools::{mimir_toolset, model_visible_tool_names};
@@ -30,12 +30,12 @@ pub(crate) struct MimirAgentBuilder {
 
     explicit_summary_connection: Option<Connection>,
 
-    summary_provider: Arc<std::sync::OnceLock<Arc<dyn cersei_provider::Provider>>>,
+    summary_provider: Arc<std::sync::OnceLock<Arc<dyn mimir_provider::Provider>>>,
     mcp: McpRuntime,
 
-    tool_extensions: cersei_tools::Extensions,
+    tool_extensions: mimir_tools::Extensions,
     #[cfg(test)]
-    provider_overrides: std::collections::HashMap<String, Arc<dyn cersei_provider::Provider>>,
+    provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
 }
 
 impl std::fmt::Debug for MimirAgentBuilder {
@@ -51,7 +51,7 @@ impl MimirAgentBuilder {
     pub(crate) fn new(session: SessionConfig, mcp: McpRuntime) -> Self {
         let artifact_sessions = session.dir.join("artifacts").join("sessions");
         if let Err(error) =
-            cersei_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
+            mimir_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
         {
             tracing::warn!(
                 target: "mimir_cli",
@@ -67,18 +67,18 @@ impl MimirAgentBuilder {
             summary_provider: Arc::new(std::sync::OnceLock::new()),
             mcp,
 
-            tool_extensions: cersei_tools::Extensions::default(),
+            tool_extensions: mimir_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
         }
     }
 
-    pub(crate) fn with_tool_extensions(mut self, extensions: cersei_tools::Extensions) -> Self {
+    pub(crate) fn with_tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
         self.tool_extensions = extensions;
         self
     }
 
-    fn agent_tool_extensions(&self) -> cersei_tools::Extensions {
+    fn agent_tool_extensions(&self) -> mimir_tools::Extensions {
         self.tool_extensions.fork()
     }
 
@@ -87,7 +87,7 @@ impl MimirAgentBuilder {
         mcp: McpRuntime,
         credentials: &std::collections::HashMap<
             String,
-            cersei_provider::registry::ProviderCredential,
+            mimir_provider::registry::ProviderCredential,
         >,
     ) -> (Self, Option<String>) {
         let (explicit_summary_connection, warning) =
@@ -100,7 +100,7 @@ impl MimirAgentBuilder {
     pub(crate) fn with_provider_override(
         mut self,
         provider_id: impl Into<String>,
-        provider: Arc<dyn cersei_provider::Provider>,
+        provider: Arc<dyn mimir_provider::Provider>,
     ) -> Self {
         self.provider_overrides.insert(provider_id.into(), provider);
         self
@@ -117,7 +117,7 @@ impl MimirAgentBuilder {
     pub(crate) fn build_parent(
         &self,
         request: ParentAgentBuild<'_>,
-    ) -> color_eyre::Result<cersei_agent::Agent> {
+    ) -> color_eyre::Result<mimir_agent::Agent> {
         self.build(AgentBuild {
             connection: request.connection,
             classifier_connection: request.classifier_connection,
@@ -143,7 +143,7 @@ impl MimirAgentBuilder {
     pub(crate) fn build_subagent(
         &self,
         request: SubagentBuildRequest,
-    ) -> color_eyre::Result<cersei_agent::Agent> {
+    ) -> color_eyre::Result<mimir_agent::Agent> {
         let SubagentBuildRequest { run_id, launch } = request;
         let artifact_dir = self.session.subagent_tool_output_artifact_dir(&run_id)?;
 
@@ -225,8 +225,8 @@ struct AgentBuild<'a> {
     mcp_tool: Option<McpTool>,
     role_prompt: Option<&'a str>,
 
-    report_role: Option<cersei_types::SubagentRole>,
-    report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
+    report_role: Option<mimir_types::SubagentRole>,
+    report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     thinking_effort: Option<crate::session::ThinkingEffort>,
     artifact_dir: std::path::PathBuf,
 
@@ -238,7 +238,7 @@ impl MimirAgentBuilder {
     fn shared_summary_provider(
         &self,
         connection: &Connection,
-    ) -> Arc<dyn cersei_provider::Provider> {
+    ) -> Arc<dyn mimir_provider::Provider> {
         if let Some(provider) = self.summary_provider.get() {
             return Arc::clone(provider);
         }
@@ -251,7 +251,7 @@ impl MimirAgentBuilder {
         clippy::too_many_lines,
         reason = "one composition root keeps provider, tools, cache, and hooks auditable"
     )]
-    fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<cersei_agent::Agent> {
+    fn build(&self, request: AgentBuild<'_>) -> color_eyre::Result<mimir_agent::Agent> {
         let AgentBuild {
             connection,
             classifier_connection,
@@ -280,7 +280,7 @@ impl MimirAgentBuilder {
             .cloned()
             .unwrap_or_else(|| Arc::from(connection.build_provider()));
         #[cfg(not(test))]
-        let provider: Arc<dyn cersei_provider::Provider> = Arc::from(connection.build_provider());
+        let provider: Arc<dyn mimir_provider::Provider> = Arc::from(connection.build_provider());
         let summary_connection = self
             .explicit_summary_connection
             .as_ref()
@@ -336,7 +336,7 @@ impl MimirAgentBuilder {
         );
         if let Some(role) = report_role {
             toolset.tools.push(Box::new(
-                cersei_tools::subagent_report::ReportSubagentResultTool::new(role),
+                mimir_tools::subagent_report::ReportSubagentResultTool::new(role),
             ));
             toolset.installed_tool_names = self::tools::installed_tool_names(&toolset.tools);
         }
@@ -345,7 +345,7 @@ impl MimirAgentBuilder {
         let available_skills = crate::skills::skill_summaries_for_session(session);
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
-        let mut builder = cersei_agent::Agent::builder()
+        let mut builder = mimir_agent::Agent::builder()
             .shared_provider(provider)
             .execution_provider_id(connection.provider_id())
             .shared_summary_provider(
@@ -419,12 +419,12 @@ fn subagent_role_prompt(instructions: &str, built_in: bool, selection: &ModeCand
 }
 
 fn with_reasoning_limits(
-    mut builder: cersei_agent::AgentBuilder,
+    mut builder: mimir_agent::AgentBuilder,
     session: &SessionConfig,
     connection: &Connection,
     capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,
-) -> cersei_agent::AgentBuilder {
+) -> mimir_agent::AgentBuilder {
     let options = reasoning_options_for_connection(
         connection,
         capabilities,
@@ -443,30 +443,30 @@ fn reasoning_options_for_connection(
     connection: &Connection,
     capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,
-) -> cersei_provider::ProviderOptions {
+) -> mimir_provider::ProviderOptions {
     let Some(requested_effort) = requested_effort else {
-        return cersei_provider::ProviderOptions::default();
+        return mimir_provider::ProviderOptions::default();
     };
     let thinking_effort = requested_effort.clamp_for_model(
         capabilities.thinking,
         connection.resolved().model.thinking_level_map.as_ref(),
     );
-    cersei_provider::ProviderOptions {
+    mimir_provider::ProviderOptions {
         thinking_budget: thinking_effort.thinking_budget_tokens(),
         reasoning_effort: capabilities
             .thinking
             .then_some(thinking_effort.reasoning_effort()),
-        ..cersei_provider::ProviderOptions::default()
+        ..mimir_provider::ProviderOptions::default()
     }
 }
 
 fn with_hooks_and_trace(
-    mut builder: cersei_agent::AgentBuilder,
+    mut builder: mimir_agent::AgentBuilder,
     session: &SessionConfig,
     trace_recorder: Option<AgentTraceRecorder>,
     installed_tools: &[String],
     available_tools: &[String],
-) -> cersei_agent::AgentBuilder {
+) -> mimir_agent::AgentBuilder {
     let (configured_hooks, hook_warnings) =
         ConfigStore::from_env().load_configured_hooks(&session.cwd, session.project_trusted);
     for warning in hook_warnings {
@@ -485,6 +485,6 @@ fn with_hooks_and_trace(
 }
 
 pub(crate) fn guideline_context(cwd: &Path) -> String {
-    let files = cersei_memory::instructions::load_all_instruction_files(cwd);
-    cersei_memory::instructions::build_instruction_prompt(&files)
+    let files = mimir_memory::instructions::load_all_instruction_files(cwd);
+    mimir_memory::instructions::build_instruction_prompt(&files)
 }

@@ -1,8 +1,8 @@
-use cersei_agent::{SessionMode, events::SessionEvent};
-use cersei_memory::{
+use color_eyre::eyre::Result;
+use mimir_agent::{SessionMode, events::SessionEvent};
+use mimir_memory::{
     JsonlSessionStore, PlanLifecycleStatus, SessionAppendItem, SessionAppendParent,
 };
-use color_eyre::eyre::Result;
 
 use crate::{
     events::EventOutcome,
@@ -28,9 +28,9 @@ impl SessionEventPersistence {
         let outcome = EventOutcome::from_event(event);
         let (update, notice_kind) = match outcome {
             EventOutcome::PlanSubmitted(update) => {
-                (update, cersei_memory::PlanNoticeKind::Submitted)
+                (update, mimir_memory::PlanNoticeKind::Submitted)
             }
-            EventOutcome::PlanUpdated(update) => (update, cersei_memory::PlanNoticeKind::Updated),
+            EventOutcome::PlanUpdated(update) => (update, mimir_memory::PlanNoticeKind::Updated),
             _ => return Ok(None),
         };
         if mode != SessionMode::Plan || update.session_id != session.id {

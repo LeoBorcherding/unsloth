@@ -2,7 +2,7 @@ mod context;
 mod lifecycle;
 mod stream;
 
-use cersei_agent::events::{LifecycleEvent, SessionEvent};
+use mimir_agent::events::{LifecycleEvent, SessionEvent};
 
 use super::App;
 use crate::events::EventOutcome;
@@ -85,7 +85,7 @@ impl App {
                     plan.id,
                     plan.session_id,
                     plan.plan,
-                    cersei_memory::PlanNoticeKind::Submitted,
+                    mimir_memory::PlanNoticeKind::Submitted,
                 )
                 .await;
             }
@@ -94,7 +94,7 @@ impl App {
                     plan.id,
                     plan.session_id,
                     plan.plan,
-                    cersei_memory::PlanNoticeKind::Updated,
+                    mimir_memory::PlanNoticeKind::Updated,
                 )
                 .await;
             }
@@ -160,32 +160,32 @@ where
 mod tests {
     use std::time::Duration;
 
-    use cersei_agent::HistoryCheckpointPhase;
-    use cersei_agent::events::{
+    use mimir_agent::HistoryCheckpointPhase;
+    use mimir_agent::events::{
         ContextEvent, ContextSnapshot, HistoryCheckpointEvent, SessionEvent, StreamEvent,
         ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     };
-    use cersei_tools::{ToolOutputProfile, ToolPresentation};
-    use cersei_types::{StopReason, Usage};
+    use mimir_tools::{ToolOutputProfile, ToolPresentation};
+    use mimir_types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
     use crate::state::ToolStartedUpdate;
 
     use super::*;
 
-    fn output(stop_reason: StopReason) -> cersei_agent::AgentOutput {
+    fn output(stop_reason: StopReason) -> mimir_agent::AgentOutput {
         let terminal_cause = if stop_reason == StopReason::Deadline {
-            cersei_agent::ExecutionTerminalCause::Deadline
+            mimir_agent::ExecutionTerminalCause::Deadline
         } else {
-            cersei_agent::ExecutionTerminalCause::Completed
+            mimir_agent::ExecutionTerminalCause::Completed
         };
-        cersei_agent::AgentOutput {
-            message: cersei_types::Message::assistant("done"),
+        mimir_agent::AgentOutput {
+            message: mimir_types::Message::assistant("done"),
             usage: Usage::default(),
             stop_reason,
             turns: 1,
             tool_calls: Vec::new(),
-            execution: cersei_agent::ExecutionController::new(None).finish(terminal_cause),
+            execution: mimir_agent::ExecutionController::new(None).finish(terminal_cause),
 
             goal_completion: None,
         }
@@ -227,7 +227,7 @@ mod tests {
         is_error: bool,
         presentation: ToolPresentation,
         duration: Option<Duration>,
-    ) -> cersei_agent::FinishedTool {
+    ) -> mimir_agent::FinishedTool {
         crate::state::finished_tool_for_test(
             id,
             name,
@@ -333,8 +333,8 @@ mod tests {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
-            request: cersei_types::Usage::default(),
-            cumulative: cersei_types::Usage {
+            request: mimir_types::Usage::default(),
+            cumulative: mimir_types::Usage {
                 input_tokens: 104_000,
                 output_tokens: 3_300,
                 reasoning_tokens: 1_100,
@@ -374,7 +374,7 @@ mod tests {
             ContextSnapshot {
                 turn: 2,
                 message_count: 11,
-                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                usage: mimir_agent::context_analyzer::PromptTokenUsage {
                     used_prompt_tokens: 15_700,
                     confirmed_prompt_tokens: 13_200,
                     estimated_tail_tokens: 2_500,
@@ -409,10 +409,10 @@ mod tests {
         app.state.stats.context_window = 1_000;
         app.state.stats.context_usage.used_prompt_tokens = 999;
         app.handle_agent_event(Some(SessionEvent::Turn(
-            cersei_agent::events::TurnEvent::Completed {
+            mimir_agent::events::TurnEvent::Completed {
                 turn: 1,
-                stop_reason: cersei_types::StopReason::EndTurn,
-                usage: cersei_types::Usage {
+                stop_reason: mimir_types::StopReason::EndTurn,
+                usage: mimir_types::Usage {
                     input_tokens: 700,
                     ..Default::default()
                 },
@@ -424,7 +424,7 @@ mod tests {
             ContextSnapshot {
                 turn: 2,
                 message_count: 1,
-                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                usage: mimir_agent::context_analyzer::PromptTokenUsage {
                     used_prompt_tokens: 720,
                     confirmed_prompt_tokens: 700,
                     estimated_tail_tokens: 20,
@@ -441,7 +441,7 @@ mod tests {
     fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
         let mut app = app();
         let event = |phase| HistoryCheckpointEvent {
-            trigger: cersei_memory::SessionCompactionTrigger::Manual,
+            trigger: mimir_memory::SessionCompactionTrigger::Manual,
             phase,
             reason: None,
 
@@ -478,7 +478,7 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei_agent::events::ToolResultCompactionStage::OutputCap,
+                mimir_agent::events::ToolResultCompactionStage::OutputCap,
                 "Read",
                 12_000,
                 1_200,
@@ -517,7 +517,7 @@ mod tests {
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
             ToolResultCompaction::new(
-                cersei_agent::events::ToolResultCompactionStage::OutputCap,
+                mimir_agent::events::ToolResultCompactionStage::OutputCap,
                 "Read",
                 12_000,
                 1_200,
@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(tool.model_compactions.len(), 1);
         assert_eq!(
             tool.model_compactions[0].stage,
-            cersei_agent::events::ToolResultCompactionStage::OutputCap
+            mimir_agent::events::ToolResultCompactionStage::OutputCap
         );
     }
 
@@ -564,8 +564,8 @@ mod tests {
     #[test]
     fn tool_finished_event_uses_typed_output_profile() {
         let mut app = app();
-        let output_profile = ToolOutputProfile::FileRead(cersei_tools::FileReadProfile {
-            files: vec![cersei_tools::FileReadEntry {
+        let output_profile = ToolOutputProfile::FileRead(mimir_tools::FileReadProfile {
+            files: vec![mimir_tools::FileReadEntry {
                 path: "src/main.rs".to_string(),
                 include_anchors: false,
                 file_hash: "file-hash".to_string(),

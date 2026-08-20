@@ -1,7 +1,7 @@
 //! ChatGPT OAuth helpers.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use cersei_provider::registry::ProviderCredential;
+use mimir_provider::registry::ProviderCredential;
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::Value;

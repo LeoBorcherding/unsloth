@@ -8,8 +8,8 @@ use crate::{
         ToolStartedUpdate,
     },
 };
-use cersei_agent::RunReferenceKind;
-use cersei_tools::skills::SkillMeta;
+use mimir_agent::RunReferenceKind;
+use mimir_tools::skills::SkillMeta;
 use std::path::PathBuf;
 
 use super::*;
@@ -599,7 +599,7 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
                     ]
                 }]
             }),
-            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
         ));
     let area = Rect::new(0, 0, 100, 9);
     let mut buffer = Buffer::empty(area);
@@ -668,7 +668,7 @@ async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
                 "prompt": "What exact behavior should I preserve?"
             }]
         }),
-        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
     ));
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
@@ -716,7 +716,7 @@ async fn ask_user_multi_question_renders_current_question_and_navigation() {
                     }
                 ]
             }),
-            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
         ));
     let area = Rect::new(0, 0, 120, 10);
     let mut buffer = Buffer::empty(area);
@@ -763,7 +763,7 @@ async fn ask_user_all_answered_renders_submit_all_state() {
                     }
                 ]
             }),
-            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
         ));
     app.state.transcript.commit_current_user_request_answer();
     app.state.transcript.move_to_next_user_request_question();
@@ -805,7 +805,7 @@ async fn ask_user_notes_height_stays_compact_for_empty_note() {
                     ]
                 }]
             }),
-            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
         ));
 
     let width = prompt_area_width(120, true);

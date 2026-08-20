@@ -1,7 +1,7 @@
 mod session;
 mod workflow;
 
-use cersei_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
+use mimir_memory::{PlanLifecycleStatus, SessionPlanLifecycle};
 
 use crate::plan::PlanDocument;
 
@@ -128,7 +128,7 @@ impl PlanState {
         let notice_kind = self
             .lifecycle
             .as_ref()
-            .map_or(cersei_memory::PlanNoticeKind::Submitted, |lifecycle| {
+            .map_or(mimir_memory::PlanNoticeKind::Submitted, |lifecycle| {
                 lifecycle.notice_kind
             });
         self.lifecycle = Some(document.lifecycle(status, notice_kind, source_tool_id));
@@ -423,7 +423,7 @@ mod tests {
         assert!(state.review_action().is_none());
         assert_eq!(
             state.lifecycle().map(|lifecycle| lifecycle.status),
-            Some(cersei_memory::PlanLifecycleStatus::ReviewPending)
+            Some(mimir_memory::PlanLifecycleStatus::ReviewPending)
         );
 
         assert!(state.restore_review_pending_after_refinement());

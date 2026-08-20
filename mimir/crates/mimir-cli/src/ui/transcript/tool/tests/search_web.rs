@@ -171,12 +171,12 @@ fn web_tools_get_specific_titles() {
    Ratatui Termina backend
 ";
     let fetch = tool_with_input_presentation(
-        cersei_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
-    let web_search = cersei_tools::web_search::WebSearchTool::default();
+    let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
         web_search.presentation(&json!({ "query": "rust tui" })),
@@ -235,7 +235,7 @@ fn web_tools_get_specific_titles() {
 
 #[test]
 fn read_skill_uses_semantic_label_and_compact_preview() {
-    let skill_tool = cersei_tools::skill_tool::SkillTool::new();
+    let skill_tool = mimir_tools::skill_tool::SkillTool::new();
     let tool = tool_with_input_presentation(
         skill_tool.name(),
         skill_tool.presentation(&json!({ "name": "find-docs" })),
@@ -260,7 +260,7 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
 }
 #[test]
 fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
-    let web_search = cersei_tools::web_search::WebSearchTool::default();
+    let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
         web_search.presentation(&json!({ "query": "rust tui" })),
@@ -268,7 +268,7 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
         None,
     );
     let fetch = tool_with_input_presentation(
-        cersei_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com/docs" }),
         None,
@@ -296,7 +296,7 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
 
 #[test]
 fn web_search_no_results_preview_keeps_semantic_lead() {
-    let web_search = cersei_tools::web_search::WebSearchTool::default();
+    let web_search = mimir_tools::web_search::WebSearchTool::default();
     let search = tool_with_input_presentation(
         web_search.name(),
         web_search.presentation(&json!({ "query": "unlikely query" })),
@@ -321,7 +321,7 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
 #[test]
 fn fetch_url_full_output_keeps_body() {
     let fetch = tool_with_input_presentation(
-        cersei_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_FETCH,
         labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
         json!({ "url": "https://example.com" }),
         Some("Example body"),

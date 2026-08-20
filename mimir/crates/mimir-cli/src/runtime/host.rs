@@ -1,9 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::plan::PlanDocument;
-use cersei_agent::{ExecutionWindow, RunInput, SessionMode, events::SessionEvent};
-use cersei_provider::registry::ProviderCredential;
 use color_eyre::eyre::{Result, eyre};
+use mimir_agent::{ExecutionWindow, RunInput, SessionMode, events::SessionEvent};
+use mimir_provider::registry::ProviderCredential;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -30,34 +30,34 @@ pub(crate) struct SessionHostOpen {
     pub(crate) mcp_servers: Vec<SessionMcpServer>,
     pub(crate) require_trace: bool,
 
-    pub(crate) tool_extensions: cersei_tools::Extensions,
+    pub(crate) tool_extensions: mimir_tools::Extensions,
 }
 
 /// Result of waiting for Mimir-native background subagents after a turn.
 #[derive(Debug)]
 pub(crate) enum SessionHostFollowUp {
-    Ready(Vec<cersei_agent::PromptCommandSubagentCompletion>),
+    Ready(Vec<mimir_agent::PromptCommandSubagentCompletion>),
     Finished,
 }
 
 /// Aggregate result of a bounded host cleanup attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionHostShutdownOutcome {
-    pub(crate) parent: cersei_agent::HostCleanupStatus,
+    pub(crate) parent: mimir_agent::HostCleanupStatus,
     pub(crate) subagents_settled: bool,
     pub(crate) mcp_settled: bool,
 }
 
 impl SessionHostShutdownOutcome {
     pub(crate) const fn completed(&self) -> bool {
-        matches!(self.parent, cersei_agent::HostCleanupStatus::Completed)
+        matches!(self.parent, mimir_agent::HostCleanupStatus::Completed)
             && self.subagents_settled
             && self.mcp_settled
     }
 
     const fn already_completed() -> Self {
         Self {
-            parent: cersei_agent::HostCleanupStatus::Completed,
+            parent: mimir_agent::HostCleanupStatus::Completed,
             subagents_settled: true,
             mcp_settled: true,
         }
@@ -73,7 +73,7 @@ pub(crate) struct SessionHost {
     mode: SessionMode,
     connection: Connection,
     trace_recorder: Option<AgentTraceRecorder>,
-    memory: Arc<cersei_memory::JsonlSessionStore>,
+    memory: Arc<mimir_memory::JsonlSessionStore>,
     session: MimirSession,
     plan_store: PlanStore,
     event_persistence: SessionEventPersistence,
@@ -144,7 +144,7 @@ impl SessionHost {
             },
         );
 
-        let delegation_store = cersei_memory::DelegationStore::new(
+        let delegation_store = mimir_memory::DelegationStore::new(
             request.session_config.dir.join("delegations"),
             &request.session_config.id,
         )?;
@@ -174,7 +174,7 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(eyre!("agent trace did not start"));
         }
-        let memory = Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+        let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
             request.session_config.dir.clone(),
             &request.session_config.cwd,
         ));
@@ -230,7 +230,7 @@ impl SessionHost {
         self.trace_recorder.as_ref()
     }
 
-    pub(crate) fn memory(&self) -> &cersei_memory::JsonlSessionStore {
+    pub(crate) fn memory(&self) -> &mimir_memory::JsonlSessionStore {
         self.memory.as_ref()
     }
 
@@ -282,8 +282,8 @@ impl SessionHost {
     /// Restores the active Mimir runtime state from durable branch projection.
     pub(crate) async fn restore(
         &self,
-        target: cersei_memory::SessionLeafTarget,
-    ) -> Result<cersei_memory::SessionProjectionSnapshot> {
+        target: mimir_memory::SessionLeafTarget,
+    ) -> Result<mimir_memory::SessionProjectionSnapshot> {
         let projection = self.memory.project_session(&self.config.id, target).await?;
         let agent = self
             .session
@@ -297,9 +297,9 @@ impl SessionHost {
     pub(crate) async fn finish_plan_turn(&mut self) -> Result<()> {
         let completions = self.ready_plan_completions();
         for batch in completions.chunks(COMPLETION_FOLLOW_UP_MAX_ITEMS) {
-            let command_id = format!("prompt-headless-{}", cersei_memory::new_session_id());
+            let command_id = format!("prompt-headless-{}", mimir_memory::new_session_id());
             let command = RunInput::subagent_completion_follow_up(batch.to_vec())
-                .prompt_command(command_id, cersei_memory::PromptCommandStatus::Started);
+                .prompt_command(command_id, mimir_memory::PromptCommandStatus::Started);
             self.session.append_prompt_command(command).await?;
         }
         let _ = self.stop_active_subagents();
@@ -331,7 +331,7 @@ impl SessionHost {
                 .await
                 .cleanup
         } else {
-            cersei_agent::HostCleanupStatus::Completed
+            mimir_agent::HostCleanupStatus::Completed
         };
         let subagent_ids = self.stop_active_subagents();
         let wait_for_subagents = async {
@@ -353,7 +353,7 @@ impl SessionHost {
         outcome
     }
 
-    fn ready_plan_completions(&mut self) -> Vec<cersei_agent::PromptCommandSubagentCompletion> {
+    fn ready_plan_completions(&mut self) -> Vec<mimir_agent::PromptCommandSubagentCompletion> {
         let mut completions = Vec::new();
         while let Ok(completion) = self.completion_rx.try_recv() {
             if let Some(context) =
@@ -436,7 +436,7 @@ fn claimed_completion_context(
     subagents: &SubagentRuns,
     session_id: &str,
     completion: &SubagentCompletion,
-) -> Option<cersei_agent::PromptCommandSubagentCompletion> {
+) -> Option<mimir_agent::PromptCommandSubagentCompletion> {
     if completion.session_id != session_id || !subagents.claim_completion(&completion.run_id) {
         return None;
     }
@@ -502,11 +502,11 @@ mod shutdown_outcome_tests {
         assert!(completed.completed());
         for outcome in [
             SessionHostShutdownOutcome {
-                parent: cersei_agent::HostCleanupStatus::TimedOut,
+                parent: mimir_agent::HostCleanupStatus::TimedOut,
                 ..completed.clone()
             },
             SessionHostShutdownOutcome {
-                parent: cersei_agent::HostCleanupStatus::Failed("failed".into()),
+                parent: mimir_agent::HostCleanupStatus::Failed("failed".into()),
                 ..completed.clone()
             },
             SessionHostShutdownOutcome {

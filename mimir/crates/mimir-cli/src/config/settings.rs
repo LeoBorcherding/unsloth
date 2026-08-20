@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_tools::web_search::WebSearchProvider;
 use serde_json::{Map, Value};
 
 use crate::{

@@ -3,11 +3,11 @@ use std::{
     path::Path,
 };
 
-use cersei_agent::{
+use color_eyre::eyre::{Result, WrapErr, eyre};
+use mimir_agent::{
     ExecutionBudgetSource, ExecutionWindow, RunInput, SessionMode,
     events::{SessionEvent, StreamEvent},
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
@@ -51,7 +51,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
                 mcp_servers: Vec::new(),
                 require_trace: true,
 
-                tool_extensions: cersei_tools::Extensions::default(),
+                tool_extensions: mimir_tools::Extensions::default(),
             },
         )
         .await?;

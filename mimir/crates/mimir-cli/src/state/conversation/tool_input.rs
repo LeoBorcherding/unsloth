@@ -1,6 +1,6 @@
-use cersei_tools::ask_user::AskUserQuestion;
-use cersei_tools::status_update::StatusItem;
-use cersei_types::text::{take_chars, truncate_end_with_marker};
+use mimir_tools::ask_user::AskUserQuestion;
+use mimir_tools::status_update::StatusItem;
+use mimir_types::text::{take_chars, truncate_end_with_marker};
 use serde_json::Value;
 
 use super::{McpInvocation, SubagentToolInput, ToolInput};

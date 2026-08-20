@@ -1,13 +1,13 @@
 use std::{collections::HashMap, hash::BuildHasher};
 
-use cersei_provider::{
+use mimir_provider::{
     Provider,
     registry::{
         ApiFormat, AuthRequirement, AuthStore, ModelRow, ProviderCredential, ProviderRegistry,
         ProviderSpec, ResolvedModel,
     },
 };
-use cersei_types::CerseiError;
+use mimir_types::MimirError;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionDraft {
@@ -330,7 +330,7 @@ pub async fn fetch_listed_models(draft: ConnectionDraft) -> Result<Vec<String>, 
     }
 }
 
-async fn list_provider_models(draft: &ConnectionDraft) -> cersei_types::Result<Vec<String>> {
+async fn list_provider_models(draft: &ConnectionDraft) -> mimir_types::Result<Vec<String>> {
     let mut provider = draft.provider.clone();
     provider.api_format = ApiFormat::OpenAiChatCompletions;
     let listing = ProviderRegistry::build_provider_for_listing(&provider, &draft.auth)?;
@@ -383,15 +383,15 @@ fn normalize_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
     models
 }
 
-fn blocks_model_fallback(provider: &ProviderSpec, error: &CerseiError) -> bool {
+fn blocks_model_fallback(provider: &ProviderSpec, error: &MimirError) -> bool {
     provider.auth == AuthRequirement::Required && is_auth_error(error)
 }
 
-fn is_auth_error(error: &CerseiError) -> bool {
+fn is_auth_error(error: &MimirError) -> bool {
     matches!(
         error,
-        CerseiError::Auth(_)
-            | CerseiError::ProviderStatus {
+        MimirError::Auth(_)
+            | MimirError::ProviderStatus {
                 status: 401 | 403,
                 ..
             }
@@ -401,7 +401,7 @@ fn is_auth_error(error: &CerseiError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_provider::registry::ModelSpec;
+    use mimir_provider::registry::ModelSpec;
 
     fn openai_proxy_provider() -> ProviderSpec {
         ProviderSpec {
@@ -410,11 +410,11 @@ mod tests {
             base_url: "http://localhost:11434/v1".to_string(),
             api_format: ApiFormat::OpenAiChatCompletions,
 
-            credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+            credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
             auth: AuthRequirement::None,
             env_keys: Vec::new(),
             headers: Vec::new(),
-            cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             cache_hints_configured: false,
             default_model: "custom-default".to_string(),
             models: vec![ModelSpec::new("custom-default")],
@@ -728,7 +728,7 @@ mod tests {
     fn keyed_auth_errors_block_model_fallback() {
         let registry = ProviderRegistry::builtin();
         let entry = registry.provider("openrouter").unwrap();
-        let error = CerseiError::ProviderStatus {
+        let error = MimirError::ProviderStatus {
             status: 401,
             message: "missing auth".to_string(),
         };
@@ -740,7 +740,7 @@ mod tests {
     fn keyed_non_auth_errors_allow_model_fallback() {
         let registry = ProviderRegistry::builtin();
         let entry = registry.provider("openrouter").unwrap();
-        let error = CerseiError::ProviderStatus {
+        let error = MimirError::ProviderStatus {
             status: 503,
             message: "try later".to_string(),
         };

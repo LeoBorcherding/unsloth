@@ -1,4 +1,4 @@
-use cersei_agent::ExecutionSnapshot;
+use mimir_agent::ExecutionSnapshot;
 
 use super::super::{AgentTurnInterruption, App};
 use crate::session::ActiveStreamKind;
@@ -40,7 +40,7 @@ impl App {
     pub(super) async fn handle_run_complete(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
-        output: &cersei_agent::AgentOutput,
+        output: &mimir_agent::AgentOutput,
     ) {
         match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
             ActiveStreamKind::AgentTurn => self.complete_agent_run(output).await,
@@ -48,13 +48,13 @@ impl App {
         }
     }
 
-    async fn complete_agent_run(&mut self, output: &cersei_agent::AgentOutput) {
+    async fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
         self.settle_finished_goal();
         if self.continue_stream_rewind_after_cancel() {
             return;
         }
-        let cancelled = output.stop_reason == cersei_types::StopReason::Cancelled;
-        if output.stop_reason == cersei_types::StopReason::EndTurn {
+        let cancelled = output.stop_reason == mimir_types::StopReason::Cancelled;
+        if output.stop_reason == mimir_types::StopReason::EndTurn {
             self.complete_implementing_plan().await;
         }
         if let Some(completion) = &output.goal_completion {
@@ -73,18 +73,18 @@ impl App {
             self.mark_agent_turn_cancelled();
         } else {
             self.clear_stream_control();
-            if output.stop_reason == cersei_types::StopReason::Deadline {
+            if output.stop_reason == mimir_types::StopReason::Deadline {
                 self.state.set_status("Deadline reached");
             }
         }
     }
 
-    fn complete_tree_navigation_run(&mut self, output: &cersei_agent::AgentOutput) {
+    fn complete_tree_navigation_run(&mut self, output: &mimir_agent::AgentOutput) {
         let (status, overlay_error) = match output.stop_reason {
-            cersei_types::StopReason::Cancelled => {
+            mimir_types::StopReason::Cancelled => {
                 ("Operation aborted", Some("Tree navigation cancelled"))
             }
-            cersei_types::StopReason::Deadline => (
+            mimir_types::StopReason::Deadline => (
                 "Deadline reached",
                 Some("Tree navigation reached its deadline"),
             ),

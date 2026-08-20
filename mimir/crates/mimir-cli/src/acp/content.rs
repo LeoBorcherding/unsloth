@@ -14,14 +14,14 @@ use agent_client_protocol::{
         SessionUpdate, TextContent,
     },
 };
-use cersei_agent::{FinishedTool, RunImage, RunInput, RunReference, RunReferenceKind};
-use cersei_memory::{
+use mimir_agent::{FinishedTool, RunImage, RunInput, RunReference, RunReferenceKind};
+use mimir_memory::{
     PlanLifecycleStatus, SessionCompactionTrigger, SessionDisplayItem, SessionPlanLifecycle,
     SessionProjectionSnapshot,
 };
-use cersei_tools::{ToolOutputProfile, ToolPresentation};
+use mimir_tools::{ToolOutputProfile, ToolPresentation};
 
-use cersei_types::{
+use mimir_types::{
     ContentBlock as PersistedContentBlock, ImageSource, Message, MessageContent, ToolResultContent,
     ToolResultMessage,
 };
@@ -397,7 +397,7 @@ impl ReplayTranslator {
         updates.extend(self.activity.tool_finished(&finished));
 
         if !result.is_error
-            && let Some(proposal) = cersei_tools::submit::proposal_from_details(&result.details)
+            && let Some(proposal) = mimir_tools::submit::proposal_from_details(&result.details)
         {
             let snapshot = super::plans::proposal_snapshot(&proposal);
             updates.push(SessionUpdate::Plan(snapshot));
@@ -470,7 +470,7 @@ fn bounded_bytes(value: &str, max_bytes: usize) -> String {
     let end = max_bytes.saturating_sub(MARKER.len());
     format!(
         "{}{}",
-        cersei_types::text::prefix_bytes_on_char_boundary(value, end),
+        mimir_types::text::prefix_bytes_on_char_boundary(value, end),
         MARKER
     )
 }
@@ -496,8 +496,8 @@ mod tests {
     use agent_client_protocol::schema::v1::{
         BlobResourceContents, EmbeddedResource, ImageContent, ResourceLink, TextResourceContents,
     };
-    use cersei_memory::{SessionCompactionDisplay, SessionDisplayItem};
-    use cersei_types::{
+    use mimir_memory::{SessionCompactionDisplay, SessionDisplayItem};
+    use mimir_types::{
         OpenAiResponsesPhase, PlanArtifactIdentity, PromptCommandSubagentCompletion,
         ProviderMetadata, SubagentRunStatus, ThinkingKind, ToolResultContent,
     };
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn replay_translation_preserves_mixed_display_item_order() {
         let proposal = serde_json::json!({
-            "tool": cersei_tools::tool_names::SUBMIT,
+            "tool": mimir_tools::tool_names::SUBMIT,
             "plan": {
                 "name": "ship-feature",
                 "tabs": [{"title": "Requirements", "body": "Keep the API stable."}],
@@ -635,7 +635,7 @@ mod tests {
                 },
                 PersistedContentBlock::ToolCall {
                     id: "submit-1".to_string(),
-                    name: cersei_tools::tool_names::SUBMIT.to_string(),
+                    name: mimir_tools::tool_names::SUBMIT.to_string(),
                     arguments: serde_json::json!({"api_key": "input-secret"}),
                     provider_data: serde_json::json!({"opaque": "provider-secret"}),
                     provider_metadata: ProviderMetadata::default(),
@@ -646,7 +646,7 @@ mod tests {
             ])),
             SessionDisplayItem::Message(Message::tool_result_with_details(
                 "submit-1",
-                cersei_tools::tool_names::SUBMIT,
+                mimir_tools::tool_names::SUBMIT,
                 ToolResultContent::Text("Plan submitted.".to_string()),
                 false,
                 proposal,
@@ -654,7 +654,7 @@ mod tests {
             SessionDisplayItem::PlanLifecycle(SessionPlanLifecycle {
                 artifact: PlanArtifactIdentity::new("plan-1", "ship-feature", "Ship feature"),
 
-                notice_kind: cersei_memory::PlanNoticeKind::Submitted,
+                notice_kind: mimir_memory::PlanNoticeKind::Submitted,
                 status: PlanLifecycleStatus::ReviewPending,
                 source_tool_id: Some("submit-1".to_string()),
             }),

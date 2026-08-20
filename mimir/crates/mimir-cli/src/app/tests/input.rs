@@ -154,7 +154,7 @@ async fn selected_mentions_stay_closed_during_cursor_navigation() {
         .expect("first skill token should be active");
     app.state.prompt.insert_skill_mention(
         &first_token,
-        &cersei_tools::skills::SkillMeta {
+        &mimir_tools::skills::SkillMeta {
             name: "code-review".to_string(),
             description: "Review code".to_string(),
             path: None,
@@ -170,7 +170,7 @@ async fn selected_mentions_stay_closed_during_cursor_navigation() {
         .expect("second skill token should be active");
     app.state.prompt.insert_skill_mention(
         &second_token,
-        &cersei_tools::skills::SkillMeta {
+        &mimir_tools::skills::SkillMeta {
             name: "playwright-cli".to_string(),
             description: "Automate browsers".to_string(),
             path: None,
@@ -533,13 +533,13 @@ async fn enter_submits_buffered_input() {
 #[tokio::test]
 async fn goal_stop_is_parsed_while_the_goal_is_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
+    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
     let action = app
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
                 objective: "keep working".to_string(),
-                duration: cersei_types::GoalDuration::from_seconds(1_800),
+                duration: mimir_types::GoalDuration::from_seconds(1_800),
             },
             None,
         )
@@ -596,13 +596,13 @@ async fn accepted_goal_completion_drains_queued_steering() {
         .input()
         .task_intent()
     {
-        cersei_types::TaskIntent::Goal { goal } => goal.id.clone(),
+        mimir_types::TaskIntent::Goal { goal } => goal.id.clone(),
         intent => panic!("expected goal intent, got {intent:?}"),
     };
     let mut output = *cancelled_output();
     output.message = Message::assistant("Done");
     output.stop_reason = StopReason::ToolUse;
-    output.goal_completion = Some(cersei_agent::goal::GoalCompletion {
+    output.goal_completion = Some(mimir_agent::goal::GoalCompletion {
         goal_id,
         summary: "Done".to_string(),
     });

@@ -90,7 +90,7 @@ fn setting_row(label: &'static str, value: &str, width: u16) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
-    use cersei_tools::web_search::WebSearchProvider;
+    use mimir_tools::web_search::WebSearchProvider;
     use ratatui::buffer::Cell;
 
     use crate::state::SettingsOverlay;

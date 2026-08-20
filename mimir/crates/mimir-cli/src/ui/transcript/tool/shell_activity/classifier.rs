@@ -982,8 +982,8 @@ mod tests {
             ("ignores empty input", "   ", None),
             (
                 "head after pipe limits output",
-                "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
-                Some(&["List cersei"]),
+                "find /home/alice/code/mimir -maxdepth 2 -type d | head -50",
+                Some(&["List mimir"]),
             ),
             (
                 "ripgrep files ignores formatters",

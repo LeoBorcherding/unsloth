@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cersei_types::{PlanArtifactIdentity, PlanProposal};
+use mimir_types::{PlanArtifactIdentity, PlanProposal};
 
 use super::artifact::PlanArtifactSnapshot;
 use super::document::PlanDocument;
@@ -135,8 +135,8 @@ impl PlanStore {
 
     /// Removes only plan files whose frontmatter belongs to `session_id`.
     pub fn delete_for_session(&self, session_id: &str) -> color_eyre::Result<usize> {
-        cersei_memory::validate_session_id(session_id)?;
-        let Some(root) = cersei_memory::contained_fs::ContainedDir::open(&self.root, false)? else {
+        mimir_memory::validate_session_id(session_id)?;
+        let Some(root) = mimir_memory::contained_fs::ContainedDir::open(&self.root, false)? else {
             return Ok(0);
         };
         let mut removed = 0;

@@ -1,4 +1,4 @@
-use cersei_agent::SessionMode;
+use mimir_agent::SessionMode;
 use serde_json::{Value, json};
 
 use crate::{
@@ -15,7 +15,7 @@ use super::state::RunState;
     reason = "keeping the event-to-json schema in one exhaustive match is easier to audit"
 )]
 pub(in crate::headless) fn event_record(
-    event: &cersei_agent::events::SessionEvent,
+    event: &mimir_agent::events::SessionEvent,
     state: &RunState,
 ) -> Value {
     match EventOutcome::from_event(event) {
@@ -137,7 +137,7 @@ pub(in crate::headless) fn event_record(
             "mode": selected.label(),
             "origin": selected.origin().as_str(),
 
-            "previous_mode": previous_mode.map(cersei_agent::turn_mode::TurnMode::as_str),
+            "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
             "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
         }),
         EventOutcome::TurnStarted { turn } => json!({
@@ -223,7 +223,7 @@ pub(in crate::headless) fn event_record(
             "context_window": context_window,
         }),
         EventOutcome::TreeNavigationFinished(outcome) => match outcome {
-            cersei_agent::events::TreeNavigationOutcome::Succeeded {
+            mimir_agent::events::TreeNavigationOutcome::Succeeded {
                 projection,
                 editor_text,
             } => json!({
@@ -234,11 +234,11 @@ pub(in crate::headless) fn event_record(
                 "active_leaf": format!("{:?}", projection.active_leaf),
                 "editor_text_restored": editor_text.is_some(),
             }),
-            cersei_agent::events::TreeNavigationOutcome::Cancelled => json!({
+            mimir_agent::events::TreeNavigationOutcome::Cancelled => json!({
                 "event": "tree_navigation_finished",
                 "status": "cancelled",
             }),
-            cersei_agent::events::TreeNavigationOutcome::Failed(message) => json!({
+            mimir_agent::events::TreeNavigationOutcome::Failed(message) => json!({
                 "event": "tree_navigation_finished",
                 "status": "failed",
                 "message": message,

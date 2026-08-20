@@ -1,16 +1,16 @@
-pub(super) use cersei_agent::{
+pub(super) use mimir_agent::{
     OutputReduction, OutputReductionKind, RawOutputArtifact, RestoredToolDisplaySource,
     ToolDisplayAvailability, ToolDisplayProjection, ToolFailureFacts, ToolOutputProjection,
     ToolRetentionFacts,
     events::{ToolResultCompaction, ToolResultCompactionStage},
 };
-pub(super) use cersei_tools::{
+pub(super) use mimir_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
     RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
     ask_user::{AskUserAnswer, AskUserResponse},
 };
-pub(super) use cersei_types::{SubagentRunPresentation, SubagentRunStatus};
+pub(super) use mimir_types::{SubagentRunPresentation, SubagentRunStatus};
 pub(super) use ratatui::text::Line;
 pub(super) use serde_json::json;
 

@@ -302,7 +302,7 @@ impl McpRuntime {
     pub(super) async fn tools(
         &self,
         name: &str,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<Vec<Tool>, String> {
         let server = self.server(name)?;
         server.tools(ctx).await
@@ -324,7 +324,7 @@ impl McpRuntime {
         server_name: &str,
         tool_name: String,
         arguments: Map<String, Value>,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<CallToolResult, String> {
         let server = self.server(server_name)?;
         let client = server.client(ctx).await?;
@@ -341,7 +341,7 @@ impl McpRuntime {
         &self,
         name: &str,
         cursor: Option<String>,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<ListResourcesResult, String> {
         let server = self.server(name)?;
         let client = server.client(ctx).await?;
@@ -357,7 +357,7 @@ impl McpRuntime {
         &self,
         name: &str,
         cursor: Option<String>,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<ListResourceTemplatesResult, String> {
         let server = self.server(name)?;
         let client = server.client(ctx).await?;
@@ -375,7 +375,7 @@ impl McpRuntime {
         &self,
         name: &str,
         uri: String,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<ReadResourceResult, String> {
         let server = self.server(name)?;
         let client = server.client(ctx).await?;
@@ -456,7 +456,7 @@ impl ServerState {
         }
     }
 
-    async fn client(&self, ctx: &cersei_tools::ToolContext) -> Result<Arc<Connected>, String> {
+    async fn client(&self, ctx: &mimir_tools::ToolContext) -> Result<Arc<Connected>, String> {
         self.connect_with_deadline(&ctx.cancel_token, ctx.invocation_deadline, false)
             .await
     }
@@ -464,7 +464,7 @@ impl ServerState {
     async fn connect_with_deadline(
         &self,
         cancel: &CancellationToken,
-        invocation_deadline: Option<cersei_tools::InvocationDeadline>,
+        invocation_deadline: Option<mimir_tools::InvocationDeadline>,
         bypass_cooldown: bool,
     ) -> Result<Arc<Connected>, String> {
         let timeout = invocation_deadline.map_or(self.config.connect_timeout, |deadline| {
@@ -712,7 +712,7 @@ impl ServerState {
         &self,
         client: &Arc<Connected>,
         request: ClientRequest,
-        ctx: &cersei_tools::ToolContext,
+        ctx: &mimir_tools::ToolContext,
     ) -> Result<ServerResult, String> {
         let started = tokio::time::Instant::now();
         let deadline =
@@ -768,7 +768,7 @@ impl ServerState {
         }
     }
 
-    async fn tools(&self, ctx: &cersei_tools::ToolContext) -> Result<Vec<Tool>, String> {
+    async fn tools(&self, ctx: &mimir_tools::ToolContext) -> Result<Vec<Tool>, String> {
         if let Some(tools) = lock(&self.tools).clone() {
             return Ok(tools);
         }
@@ -883,8 +883,8 @@ impl ClientEvents {
             let text = progress_text(params);
             let _ = target
                 .events
-                .try_send(cersei_agent::events::SessionEvent::Tool(
-                    cersei_agent::events::ToolEvent::Progress {
+                .try_send(mimir_agent::events::SessionEvent::Tool(
+                    mimir_agent::events::ToolEvent::Progress {
                         id: target.tool_call_id,
                         text,
                     },
@@ -977,15 +977,15 @@ type ProgressTargets = Arc<Mutex<HashMap<ProgressToken, RequestProgress>>>;
 #[derive(Clone)]
 struct RequestProgress {
     tool_call_id: String,
-    events: Arc<tokio::sync::mpsc::Sender<cersei_agent::events::SessionEvent>>,
+    events: Arc<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>,
 }
 
-fn request_progress(ctx: &cersei_tools::ToolContext) -> Option<RequestProgress> {
+fn request_progress(ctx: &mimir_tools::ToolContext) -> Option<RequestProgress> {
     Some(RequestProgress {
         tool_call_id: ctx.tool_call_id.clone()?,
         events: ctx
             .extensions
-            .get::<tokio::sync::mpsc::Sender<cersei_agent::events::SessionEvent>>()?,
+            .get::<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>()?,
     })
 }
 
@@ -1572,8 +1572,8 @@ mod tests {
         let event = event_rx.recv().await.expect("progress event");
         assert!(matches!(
             event,
-            cersei_agent::events::SessionEvent::Tool(
-                cersei_agent::events::ToolEvent::Progress { id, text }
+            mimir_agent::events::SessionEvent::Tool(
+                mimir_agent::events::ToolEvent::Progress { id, text }
             ) if id == "tool-7" && text == "Building assets"
         ));
         drop(registration);

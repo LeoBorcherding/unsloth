@@ -1,0 +1,18 @@
+[package]
+name = "mimir-hooks"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Hook/middleware system for the Mimir runtime"
+
+[dependencies]
+mimir-types = { workspace = true }
+async-trait = { workspace = true }
+
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+tokio = { workspace = true }

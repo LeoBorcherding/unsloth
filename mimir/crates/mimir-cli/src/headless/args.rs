@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use cersei_agent::{SessionMode, turn_mode::BuildSubmode};
 use color_eyre::eyre::{Result, eyre};
+use mimir_agent::{SessionMode, turn_mode::BuildSubmode};
 
 fn string_arg(arg: OsString) -> Result<String> {
     arg.into_string()

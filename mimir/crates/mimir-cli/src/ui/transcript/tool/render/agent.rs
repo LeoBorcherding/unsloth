@@ -1,4 +1,4 @@
-use cersei_types::{SubagentRunPresentation, SubagentRunStatus};
+use mimir_types::{SubagentRunPresentation, SubagentRunStatus};
 use ratatui::{
     buffer::CellWidth,
     style::Style,
@@ -662,7 +662,7 @@ struct RetainedOutput {
 fn retained_output(tool: &ToolCall) -> Option<RetainedOutput> {
     let display = display_text(
         tool,
-        cersei_tools::ToolDisplayKind::Agent,
+        mimir_tools::ToolDisplayKind::Agent,
         ToolOutputMode::Full,
     );
     if display.content.trim().is_empty() && !display.clipped {

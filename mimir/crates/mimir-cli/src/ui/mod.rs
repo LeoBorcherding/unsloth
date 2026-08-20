@@ -513,7 +513,7 @@ mod tests {
     use crate::llm::connection::Connection;
     use crate::session::SessionConfig;
     use crate::ui::layout::PROMPT_HEIGHT;
-    use cersei_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
+    use mimir_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
 
     fn model_connection(model: &str) -> Connection {
         let mut provider = ProviderRegistry::builtin()
@@ -530,7 +530,7 @@ mod tests {
     }
 
     fn app_for_cwd(cwd: &std::path::Path) -> App {
-        let session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
+        let session_config = SessionConfig::with_id(cwd, mimir_memory::new_session_id());
         App::new_with_config_store(
             crate::app::events::EventHandler::new_for_test(),
             session_config,
@@ -670,7 +670,7 @@ mod tests {
         app.state.begin_stream();
         render_app_for_test(&mut app, area, &mut before, &mut transcript_cache);
         app.state
-            .apply_stream_event(&cersei_agent::events::StreamEvent::TextDelta {
+            .apply_stream_event(&mimir_agent::events::StreamEvent::TextDelta {
                 index: 0,
                 text: "x".to_string(),
             });
@@ -911,10 +911,10 @@ mod tests {
     async fn render_app_places_todos_above_prompt() {
         let mut app = App::new();
         app.state
-            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
                 active_form: "Map repository".to_string(),
-                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
         let mut cache = TranscriptRenderCache::default();
@@ -938,10 +938,10 @@ mod tests {
     async fn visible_agents_widget_keeps_compact_tasks_summary() {
         let mut app = App::new();
         app.state
-            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
                 active_form: "Map repository".to_string(),
-                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
 
@@ -981,10 +981,10 @@ mod tests {
     fn inline_command_menu_owns_rows_above_composer() {
         let mut app = App::new();
         app.state
-            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
                 active_form: "Map repository".to_string(),
-                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
         insert_running_subagent(&app, "Hidden while commands are open");
@@ -1013,10 +1013,10 @@ mod tests {
     async fn narrow_agents_layout_does_not_overlap_composer() {
         let mut app = App::new();
         app.state
-            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
                 step: "A status row that the widget replaces".to_string(),
                 active_form: "A status row that the widget replaces".to_string(),
-                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
         insert_running_subagent(
@@ -1363,10 +1363,10 @@ mod tests {
         let mut app = App::new();
         app.state.plan.start_session("session-a");
         app.state
-            .set_status_items(vec![cersei_tools::status_update::StatusItem {
+            .set_status_items(vec![mimir_tools::status_update::StatusItem {
                 step: "Map repository".to_string(),
                 active_form: "Map repository".to_string(),
-                status: cersei_tools::status_update::StatusItemStatus::InProgress,
+                status: mimir_tools::status_update::StatusItemStatus::InProgress,
                 blocked_by: vec![],
             }]);
         app.state.plan.set_document(crate::plan::PlanDocument::new(

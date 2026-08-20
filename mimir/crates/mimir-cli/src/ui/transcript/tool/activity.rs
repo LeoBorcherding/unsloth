@@ -1,4 +1,4 @@
-use cersei_tools::{FileReadEntry, RetrievalProfile, ToolDisplayKind, ToolOutputProfile};
+use mimir_tools::{FileReadEntry, RetrievalProfile, ToolDisplayKind, ToolOutputProfile};
 
 use crate::state::ToolCall;
 

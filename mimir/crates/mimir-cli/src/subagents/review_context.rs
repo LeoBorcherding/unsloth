@@ -8,7 +8,7 @@ const STATUS_ITEMS: usize = 200;
 
 #[derive(PartialEq, Eq)]
 struct ReviewState {
-    status: cersei_tools::tool_primitives::git::GitStatus,
+    status: mimir_tools::tool_primitives::git::GitStatus,
     head: String,
     staged: String,
     unstaged: String,
@@ -18,7 +18,7 @@ struct ReviewState {
 }
 
 pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
-    use cersei_tools::tool_primitives::git;
+    use mimir_tools::tool_primitives::git;
 
     if !git::is_git_worktree(cwd) {
         return Err("Review subagent requires a Git repository".to_string());
@@ -90,7 +90,7 @@ fn ensure_unchanged(before: &ReviewState, after: &ReviewState) -> Result<(), Str
 }
 
 async fn read_state(cwd: &Path) -> Result<ReviewState, String> {
-    use cersei_tools::tool_primitives::git;
+    use mimir_tools::tool_primitives::git;
 
     Ok(ReviewState {
         status: git::status(cwd).await.map_err(|error| error.to_string())?,
@@ -113,7 +113,7 @@ async fn read_state(cwd: &Path) -> Result<ReviewState, String> {
 
 fn append_section(output: &mut String, title: &str, text: &str, limit: usize) {
     output.push_str(&format!("\n### {title}\n```diff\n"));
-    let rendered = cersei_types::text::take_chars(text, limit);
+    let rendered = mimir_types::text::take_chars(text, limit);
     output.push_str(&rendered);
     if rendered.chars().count() < text.chars().count() {
         output.push_str(&format!(
@@ -127,7 +127,7 @@ fn append_section(output: &mut String, title: &str, text: &str, limit: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_tools::tool_primitives::git::{GitFileStatus, GitStatus};
+    use mimir_tools::tool_primitives::git::{GitFileStatus, GitStatus};
 
     fn state(unstaged: &str) -> ReviewState {
         ReviewState {

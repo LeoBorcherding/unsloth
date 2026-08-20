@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::PlanDocument;
-use cersei_types::PlanArtifactIdentity;
+use mimir_types::PlanArtifactIdentity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Identifies a saved plan file for session-owned artifact watching.

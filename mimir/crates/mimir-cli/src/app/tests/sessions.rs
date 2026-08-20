@@ -3,29 +3,29 @@ use super::super::*;
 use super::support::*;
 
 async fn append_started_run(
-    memory: &cersei_memory::JsonlSessionStore,
+    memory: &mimir_memory::JsonlSessionStore,
     session_id: &str,
     command_id: &str,
     prompt: &str,
     outputs: &[Message],
 ) -> Vec<String> {
-    let command = cersei_memory::SessionPromptCommand {
+    let command = mimir_memory::SessionPromptCommand {
         command_id: command_id.to_string(),
-        status: cersei_memory::PromptCommandStatus::Started,
+        status: mimir_memory::PromptCommandStatus::Started,
         text: prompt.to_string(),
         references: Vec::new(),
         skills: Vec::new(),
         subagents: Vec::new(),
         subagent_completions: Vec::new(),
         images: Vec::new(),
-        prompt_intent: cersei_types::PromptIntent::Fresh,
-        task_intent: cersei_types::TaskIntent::AutoRoute,
+        prompt_intent: mimir_types::PromptIntent::Fresh,
+        task_intent: mimir_types::TaskIntent::AutoRoute,
     };
-    let run = cersei_memory::SessionRunLifecycle {
+    let run = mimir_memory::SessionRunLifecycle {
         run_id: format!("run-{command_id}"),
-        status: cersei_memory::RunLifecycleStatus::Started,
+        status: mimir_memory::RunLifecycleStatus::Started,
         prompt_command_id: command_id.to_string(),
-        budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
+        budget_source: mimir_types::ExecutionBudgetSource::InteractiveUnbounded,
         budget_limit_ms: None,
         started_at: "2026-06-26T00:00:00.000Z".to_string(),
         deadline_at: None,
@@ -34,23 +34,23 @@ async fn append_started_run(
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,
-        auxiliary_usage: cersei_types::Usage::default(),
+        auxiliary_usage: mimir_types::Usage::default(),
     };
     let mut items = vec![
-        cersei_memory::SessionAppendItem::Message(Message::user(prompt)),
-        cersei_memory::SessionAppendItem::PromptCommand(command),
-        cersei_memory::SessionAppendItem::RunLifecycle(run),
+        mimir_memory::SessionAppendItem::Message(Message::user(prompt)),
+        mimir_memory::SessionAppendItem::PromptCommand(command),
+        mimir_memory::SessionAppendItem::RunLifecycle(run),
     ];
     items.extend(
         outputs
             .iter()
             .cloned()
-            .map(cersei_memory::SessionAppendItem::Message),
+            .map(mimir_memory::SessionAppendItem::Message),
     );
     memory
         .append_entries(
             session_id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &items,
         )
         .await
@@ -65,11 +65,11 @@ fn execution_started_refreshes_status_from_the_session_agent() {
     let agent = app.session.agent().expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-1",
-        cersei_tools::tool_names::UPDATE_STATUS,
-        cersei_types::ToolResultContent::Text("Status updated".to_string()),
+        mimir_tools::tool_names::UPDATE_STATUS,
+        mimir_types::ToolResultContent::Text("Status updated".to_string()),
         false,
         json!({
-            "tool": cersei_tools::tool_names::UPDATE_STATUS,
+            "tool": mimir_tools::tool_names::UPDATE_STATUS,
             "items": [{"step": "Fresh session status", "active_form": "Refreshing session status", "status": "in_progress", "blocked_by": []}],
             "completed": 0,
             "total": 1
@@ -79,7 +79,7 @@ fn execution_started_refreshes_status_from_the_session_agent() {
         .set_status_items(vec![in_progress_status("Stale UI status")]);
 
     app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionStarted(
-        cersei_agent::ExecutionController::new(None).snapshot(),
+        mimir_agent::ExecutionController::new(None).snapshot(),
     ))));
 
     assert_eq!(app.state.status.items()[0].step, "Fresh session status");
@@ -131,7 +131,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
         subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -187,7 +187,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
         subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -279,19 +279,19 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
         subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let root = memory
         .append_entries(
             "session-a",
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::Message(Message::user(
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(Message::user(
                 "root prompt",
             ))],
         )
@@ -302,8 +302,8 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     let old_leaf = memory
         .append_entries(
             "session-a",
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::Message(
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(
                 Message::assistant("old answer"),
             )],
         )
@@ -314,10 +314,8 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     memory
         .append_entries(
             "session-a",
-            cersei_memory::SessionAppendParent::Target(cersei_memory::SessionLeafTarget::Entry(
-                root,
-            )),
-            &[cersei_memory::SessionAppendItem::Message(
+            mimir_memory::SessionAppendParent::Target(mimir_memory::SessionLeafTarget::Entry(root)),
+            &[mimir_memory::SessionAppendItem::Message(
                 Message::assistant("new answer"),
             )],
         )
@@ -326,7 +324,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     memory
         .set_active_leaf_target(
             "session-a",
-            cersei_memory::SessionLeafTarget::Entry(old_leaf.clone()),
+            mimir_memory::SessionLeafTarget::Entry(old_leaf.clone()),
         )
         .await
         .expect("active leaf should persist");
@@ -358,14 +356,14 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "tree-session");
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let initial = memory
         .append_entries(
             &session_config.id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::Message(Message::user("root prompt")),
-                cersei_memory::SessionAppendItem::Message(Message::assistant("selected answer")),
+                mimir_memory::SessionAppendItem::Message(Message::user("root prompt")),
+                mimir_memory::SessionAppendItem::Message(Message::assistant("selected answer")),
             ],
         )
         .await
@@ -374,7 +372,7 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
     let stale_projection = memory
         .project_session(
             &session_config.id,
-            cersei_memory::SessionLeafTarget::Entry(selected_entry_id.clone()),
+            mimir_memory::SessionLeafTarget::Entry(selected_entry_id.clone()),
         )
         .await
         .expect("stale UI projection should load");
@@ -396,12 +394,12 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
     let durable_tail = memory
         .append_entries(
             &app.session_config.id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::Message(Message::user(
+                mimir_memory::SessionAppendItem::Message(Message::user(
                     "durable descendant prompt",
                 )),
-                cersei_memory::SessionAppendItem::Message(Message::assistant(
+                mimir_memory::SessionAppendItem::Message(Message::assistant(
                     "durable descendant answer",
                 )),
             ],
@@ -412,7 +410,7 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
 
     app.start_tree_navigation(crate::state::TreeNavigationSelection {
         selected_entry_id,
-        summary: cersei_agent::TreeSummaryMode::Summarize {
+        summary: mimir_agent::TreeSummaryMode::Summarize {
             custom_instructions: None,
         },
     });
@@ -436,7 +434,7 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
             .active_leaf_target(&app.session_config.id)
             .await
             .unwrap(),
-        cersei_memory::SessionLeafTarget::Entry(durable_leaf_id),
+        mimir_memory::SessionLeafTarget::Entry(durable_leaf_id),
         "failed summarization must not move the durable leaf"
     );
 }
@@ -446,7 +444,7 @@ async fn fork_tree_session_retains_selected_assistant() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     append_started_run(
         &memory,
         &session_config.id,
@@ -508,7 +506,7 @@ async fn fork_tree_session_rewinds_selected_user_and_preserves_exact_text() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     append_started_run(
         &memory,
         &session_config.id,
@@ -548,7 +546,7 @@ async fn fork_tree_session_retains_selected_tool_result() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let tool_run = append_started_run(
         &memory,
         &session_config.id,

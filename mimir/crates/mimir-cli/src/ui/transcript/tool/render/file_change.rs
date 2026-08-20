@@ -1,4 +1,4 @@
-use cersei_tools::{
+use mimir_tools::{
     FileChangeFile, FileChangeHunk, FileChangeLine, FileChangeLineKind, FileChangeProfile,
     FileChangeStatus,
 };
@@ -14,7 +14,7 @@ use super::diff::{DiffRenderLine, lang_for_path, render_diff_lines};
 use super::layout::{TOOL_BODY_PREFIX, styled_body_lines, styled_tool_lead_line};
 
 pub(super) fn file_change_profile_lines(
-    profile: &cersei_tools::FileChangeProfile,
+    profile: &mimir_tools::FileChangeProfile,
     width: u16,
 ) -> Vec<Line<'static>> {
     let multi_file = profile.files.len() > 1;

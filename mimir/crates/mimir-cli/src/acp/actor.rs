@@ -10,7 +10,7 @@ use agent_client_protocol::{
         SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
     },
 };
-use cersei_agent::{
+use mimir_agent::{
     RunInput, SessionMode,
     events::{RunEvent, SessionEvent, StreamEvent, ToolEvent},
 };
@@ -88,7 +88,7 @@ pub(super) struct SessionActor {
     config: StdMutex<ConfigState>,
     config_pending: StdMutex<Option<ConfigState>>,
     superseded_hosts: Mutex<Vec<SessionHost>>,
-    memory: cersei_memory::JsonlSessionStore,
+    memory: mimir_memory::JsonlSessionStore,
     session_id: String,
 
     activity: StdMutex<EventTranslator>,
@@ -106,7 +106,7 @@ impl SessionActor {
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
 
         terminal: Option<AcpTerminalRuntime>,
-        restored_projection: Option<&cersei_memory::SessionProjectionSnapshot>,
+        restored_projection: Option<&mimir_memory::SessionProjectionSnapshot>,
     ) -> Result<Self, (agent_client_protocol::Error, SessionHost)> {
         let mut config = ConfigState::from_host(&host, SessionMode::Build);
         if let Some(projection) = restored_projection
@@ -178,7 +178,7 @@ impl SessionActor {
             self.memory
                 .append_entries(
                     &self.session_id,
-                    cersei_memory::SessionAppendParent::Active,
+                    mimir_memory::SessionAppendParent::Active,
                     &entries,
                 )
                 .await
@@ -228,7 +228,7 @@ impl SessionActor {
                 require_trace: false,
 
                 tool_extensions: self.terminal.as_ref().map_or_else(
-                    cersei_tools::Extensions::default,
+                    mimir_tools::Extensions::default,
                     AcpTerminalRuntime::extensions,
                 ),
             },
@@ -244,7 +244,7 @@ impl SessionActor {
             ));
         }
         if let Err(error) = rebuilt
-            .restore(cersei_memory::SessionLeafTarget::Default)
+            .restore(mimir_memory::SessionLeafTarget::Default)
             .await
         {
             settle_host(&mut rebuilt).await;
@@ -263,7 +263,7 @@ impl SessionActor {
                 .memory()
                 .append_entries(
                     &session_id,
-                    cersei_memory::SessionAppendParent::Active,
+                    mimir_memory::SessionAppendParent::Active,
                     &entries,
                 )
                 .await
@@ -768,12 +768,12 @@ impl SessionActor {
 
     pub(super) async fn projection(
         &self,
-    ) -> agent_client_protocol::Result<cersei_memory::SessionProjectionSnapshot> {
+    ) -> agent_client_protocol::Result<mimir_memory::SessionProjectionSnapshot> {
         let locked = self.host.lock().await;
         let host = locked
             .as_ref()
             .ok_or_else(|| invalid_request("session is closed"))?;
-        host.restore(cersei_memory::SessionLeafTarget::Default)
+        host.restore(mimir_memory::SessionLeafTarget::Default)
             .await
             .map_err(|error| internal(format!("failed to project session replay: {error}")))
     }
@@ -852,35 +852,35 @@ fn retain_unsettled<T>(outcomes: Vec<(T, bool)>) -> Vec<T> {
         .collect()
 }
 
-fn compression_message(outcome: &cersei_agent::HistoryCompressionOutcome) -> &'static str {
+fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'static str {
     match outcome {
-        cersei_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
-        cersei_agent::HistoryCompressionOutcome::NoCompletedHistory => {
+        mimir_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
+        mimir_agent::HistoryCompressionOutcome::NoCompletedHistory => {
             "There is no completed history to compress."
         }
-        cersei_agent::HistoryCompressionOutcome::TimeUnavailable => {
+        mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
             "Not enough execution time remains to compress context."
         }
-        cersei_agent::HistoryCompressionOutcome::SessionChanged => {
+        mimir_agent::HistoryCompressionOutcome::SessionChanged => {
             "Session changed while compressing context."
         }
     }
 }
 
 fn map_stop_reason(
-    reason: &cersei_types::StopReason,
+    reason: &mimir_types::StopReason,
     mode: SessionMode,
 ) -> agent_client_protocol::Result<StopReason> {
     match reason {
-        cersei_types::StopReason::EndTurn | cersei_types::StopReason::StopSequence => {
+        mimir_types::StopReason::EndTurn | mimir_types::StopReason::StopSequence => {
             Ok(StopReason::EndTurn)
         }
-        cersei_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
-        cersei_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
-        cersei_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
-        cersei_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
-        cersei_types::StopReason::Deadline => Ok(StopReason::MaxTurnRequests),
-        cersei_types::StopReason::ToolUse | cersei_types::StopReason::Error => Err(internal(
+        mimir_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
+        mimir_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
+        mimir_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
+        mimir_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
+        mimir_types::StopReason::Deadline => Ok(StopReason::MaxTurnRequests),
+        mimir_types::StopReason::ToolUse | mimir_types::StopReason::Error => Err(internal(
             "Mimir ended in an impossible terminal tool/error state",
         )),
     }
@@ -901,13 +901,13 @@ mod tests {
         assert!(lifecycle.begin_prompt().is_err());
 
         for (input, expected) in [
-            (cersei_types::StopReason::EndTurn, StopReason::EndTurn),
-            (cersei_types::StopReason::StopSequence, StopReason::EndTurn),
-            (cersei_types::StopReason::MaxTokens, StopReason::MaxTokens),
-            (cersei_types::StopReason::ContentFilter, StopReason::Refusal),
-            (cersei_types::StopReason::Cancelled, StopReason::Cancelled),
+            (mimir_types::StopReason::EndTurn, StopReason::EndTurn),
+            (mimir_types::StopReason::StopSequence, StopReason::EndTurn),
+            (mimir_types::StopReason::MaxTokens, StopReason::MaxTokens),
+            (mimir_types::StopReason::ContentFilter, StopReason::Refusal),
+            (mimir_types::StopReason::Cancelled, StopReason::Cancelled),
             (
-                cersei_types::StopReason::Deadline,
+                mimir_types::StopReason::Deadline,
                 StopReason::MaxTurnRequests,
             ),
         ] {
@@ -917,12 +917,12 @@ mod tests {
             );
         }
         assert_eq!(
-            map_stop_reason(&cersei_types::StopReason::ToolUse, SessionMode::Plan)
+            map_stop_reason(&mimir_types::StopReason::ToolUse, SessionMode::Plan)
                 .expect("submitted Plan tool use is terminal success"),
             StopReason::EndTurn
         );
-        assert!(map_stop_reason(&cersei_types::StopReason::ToolUse, SessionMode::Build).is_err());
-        assert!(map_stop_reason(&cersei_types::StopReason::Error, SessionMode::Plan).is_err());
+        assert!(map_stop_reason(&mimir_types::StopReason::ToolUse, SessionMode::Build).is_err());
+        assert!(map_stop_reason(&mimir_types::StopReason::Error, SessionMode::Plan).is_err());
     }
 
     #[test]
@@ -934,13 +934,13 @@ mod tests {
     }
     #[test]
     fn compression_outcomes_have_distinct_user_messages() {
-        use cersei_agent::HistoryCompressionOutcome;
+        use mimir_agent::HistoryCompressionOutcome;
 
-        let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+        let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
             "session",
             0,
-            &cersei_memory::SessionTranscript::default(),
-            &cersei_memory::SessionLeafTarget::Default,
+            &mimir_memory::SessionTranscript::default(),
+            &mimir_memory::SessionLeafTarget::Default,
         )
         .expect("empty projection");
         assert_eq!(
@@ -974,19 +974,19 @@ mod tests {
         };
         let entries = effective.persistence_entries();
         assert_eq!(entries.len(), 2);
-        let cersei_memory::SessionAppendItem::BranchState(branch) = &entries[0] else {
+        let mimir_memory::SessionAppendItem::BranchState(branch) = &entries[0] else {
             panic!("first config entry must be branch state");
         };
         assert_eq!(branch.provider, "provider-a");
         assert_eq!(branch.model, "model-a");
         assert_eq!(branch.reasoning.as_deref(), Some("low"));
-        let cersei_memory::SessionAppendItem::SelectedMode(selected) = &entries[1] else {
+        let mimir_memory::SessionAppendItem::SelectedMode(selected) = &entries[1] else {
             panic!("second config entry must be selected mode");
         };
-        assert_eq!(selected.mode(), cersei_agent::turn_mode::TurnMode::Plan);
+        assert_eq!(selected.mode(), mimir_agent::turn_mode::TurnMode::Plan);
         assert_eq!(
             selected.origin(),
-            cersei_agent::turn_mode::ModeSelectionOrigin::Requested
+            mimir_agent::turn_mode::ModeSelectionOrigin::Requested
         );
     }
 }

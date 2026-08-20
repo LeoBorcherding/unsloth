@@ -144,7 +144,7 @@ fn session_row_text(
 mod tests {
     use ratatui::{buffer::Buffer, buffer::CellWidth, layout::Rect};
 
-    use cersei_types::Message;
+    use mimir_types::Message;
 
     use super::super::shell::test_support::buffer_row;
     use super::*;
@@ -212,7 +212,7 @@ mod tests {
                             "activeLeaf": {"type": "entry", "entryId": "answer"}
                         },
                         "sourceBoundary": "answer",
-                        "usage": cersei_types::Usage::default(),
+                        "usage": mimir_types::Usage::default(),
                         "messages": [Message::user("History processor: private checkpoint")]
                     }
                 }),

@@ -3,11 +3,11 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 
 use async_trait::async_trait;
-use cersei_tools::{
+use mimir_tools::{
     PermissionLevel, Tool, ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
     ToolResult, ToolRetryPolicy, ToolUseScope,
 };
-use cersei_types::{ContentBlock as ModelContentBlock, ImageSource};
+use mimir_types::{ContentBlock as ModelContentBlock, ImageSource};
 use rmcp::model::{
     CallToolResult, ContentBlock, EmbeddedResource, ListResourceTemplatesResult,
     ListResourcesResult, Resource, ResourceContents, Tool as RemoteTool,
@@ -342,8 +342,8 @@ impl Tool for McpTool {
         )
     }
 
-    fn contract(&self) -> cersei_tools::ToolContract {
-        cersei_tools::explicit_contract(
+    fn contract(&self) -> mimir_tools::ToolContract {
+        mimir_tools::explicit_contract(
             self,
             "Discover and call configured MCP servers through one shared gateway.",
             "Configured servers begin connecting when Mimir starts, and gateway actions join or recover the shared session as needed. Start with status, list_tools, or search_tools; use describe_tool before complex calls. Pass call_tool arguments as a native JSON object. MCP calls are unrestricted by Plan Mode; review configured servers and remote tools before invoking them.",
@@ -728,13 +728,13 @@ fn bounded_display_text(value: &str) -> String {
     let end = MAX_DISPLAY_TEXT_BYTES.saturating_sub(MARKER.len());
     format!(
         "{}{}",
-        cersei_types::text::prefix_bytes_on_char_boundary(value, end),
+        mimir_types::text::prefix_bytes_on_char_boundary(value, end),
         MARKER
     )
 }
 
 fn bounded_field(value: &str) -> String {
-    cersei_types::text::prefix_bytes_on_char_boundary(value, MAX_DISPLAY_FIELD_BYTES).to_string()
+    mimir_types::text::prefix_bytes_on_char_boundary(value, MAX_DISPLAY_FIELD_BYTES).to_string()
 }
 
 pub(crate) fn display_content_from_details(details: &Value) -> Vec<ContentBlock> {
@@ -867,16 +867,16 @@ mod tests {
             false,
         )
         .with_default_presentation(tool.presentation(&input));
-        let message = cersei_types::Message::tool_result_with_details(
+        let message = mimir_types::Message::tool_result_with_details(
             "call-1",
             "mcp",
-            cersei_types::ToolResultContent::Text(result.content.clone()),
+            mimir_types::ToolResultContent::Text(result.content.clone()),
             result.is_error,
             result.details(),
         );
 
         let encoded = serde_json::to_string(&message).expect("message should serialize");
-        let restored: cersei_types::Message =
+        let restored: mimir_types::Message =
             serde_json::from_str(&encoded).expect("message should deserialize");
         let restored = restored
             .as_tool_result()

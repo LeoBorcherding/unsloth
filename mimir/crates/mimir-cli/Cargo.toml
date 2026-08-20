@@ -15,13 +15,13 @@ async-trait = { workspace = true }
 futures = { workspace = true }
 
 agent-client-protocol = { workspace = true }
-cersei-agent = { workspace = true }
+mimir-agent = { workspace = true }
 
-cersei-hooks = { workspace = true }
-cersei-memory = { workspace = true }
-cersei-provider = { workspace = true }
-cersei-tools = { workspace = true }
-cersei-types = { workspace = true }
+mimir-hooks = { workspace = true }
+mimir-memory = { workspace = true }
+mimir-provider = { workspace = true }
+mimir-tools = { workspace = true }
+mimir-types = { workspace = true }
 chrono = { workspace = true }
 crossbeam-channel = { workspace = true }
 ignore = { workspace = true }

@@ -70,28 +70,28 @@ pub(crate) fn finished_tool_for_test(
     name: &str,
     output: &str,
     is_error: bool,
-    output_profile: cersei_tools::ToolOutputProfile,
-    presentation: cersei_tools::ToolPresentation,
+    output_profile: mimir_tools::ToolOutputProfile,
+    presentation: mimir_tools::ToolPresentation,
     duration: Option<std::time::Duration>,
-) -> cersei_agent::FinishedTool {
+) -> mimir_agent::FinishedTool {
     let duration = duration.unwrap_or_default();
     let mut details = serde_json::Value::Null;
     presentation.write_to_details(&mut details);
     output_profile.write_to_details(&mut details);
-    cersei_agent::ToolOutputProjection {
-        display: cersei_agent::ToolDisplayProjection {
+    mimir_agent::ToolOutputProjection {
+        display: mimir_agent::ToolDisplayProjection {
             text: output.to_string(),
-            availability: cersei_agent::ToolDisplayAvailability::CanonicalMessage,
+            availability: mimir_agent::ToolDisplayAvailability::CanonicalMessage,
         },
         model_text: output.to_string(),
         raw_artifact: None,
         reductions: Vec::new(),
-        retention: cersei_agent::ToolRetentionFacts {
+        retention: mimir_agent::ToolRetentionFacts {
             shell: None,
             source_reads: Vec::new(),
             file_changes: Vec::new(),
             retrieval: None,
-            failure: cersei_agent::ToolFailureFacts {
+            failure: mimir_agent::ToolFailureFacts {
                 is_error,
                 retry_policy: "none".to_string(),
                 critical_lines: Vec::new(),
@@ -109,7 +109,7 @@ pub(crate) fn finished_tool_for_test(
             serde_json::json!("test-tool-round"),
         );
     }
-    cersei_agent::FinishedTool {
+    mimir_agent::FinishedTool {
         name: name.to_string(),
         id: id.to_string(),
         input: serde_json::Value::Null,

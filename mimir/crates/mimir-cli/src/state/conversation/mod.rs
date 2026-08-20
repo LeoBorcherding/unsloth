@@ -2,17 +2,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{borrow::Cow, collections::HashMap};
 
-use cersei_agent::events::ToolResultCompaction;
-use cersei_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
-use cersei_memory::{
-    PlanLifecycleStatus, PlanNoticeKind, SessionDisplayItem, SessionPlanLifecycle,
-};
+use mimir_agent::events::ToolResultCompaction;
+use mimir_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
+use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionDisplayItem, SessionPlanLifecycle};
 #[cfg(test)]
-use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
-use cersei_tools::ask_user::{AskUserQuestion, AskUserResponse};
-use cersei_tools::status_update::StatusItem;
-use cersei_tools::{ShellExecutionMetadata, ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{ContentBlock, Message, Role, ThinkingKind};
+use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscript};
+use mimir_tools::ask_user::{AskUserQuestion, AskUserResponse};
+use mimir_tools::status_update::StatusItem;
+use mimir_tools::{ShellExecutionMetadata, ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use mimir_types::{ContentBlock, Message, Role, ThinkingKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -800,7 +798,7 @@ fn turns_from_messages_with_artifact_root(
 #[cfg(test)]
 pub(crate) fn turns_from_transcript(
     transcript: &SessionTranscript,
-) -> cersei_types::Result<Vec<Turn>> {
+) -> mimir_types::Result<Vec<Turn>> {
     turns_from_transcript_target(transcript, &SessionLeafTarget::Default)
 }
 
@@ -808,7 +806,7 @@ pub(crate) fn turns_from_transcript(
 pub(crate) fn turns_from_transcript_target(
     transcript: &SessionTranscript,
     target: &SessionLeafTarget,
-) -> cersei_types::Result<Vec<Turn>> {
+) -> mimir_types::Result<Vec<Turn>> {
     let session_id = transcript
         .header
         .as_ref()
@@ -852,7 +850,7 @@ pub(crate) fn turns_from_display_items_with_artifact_root(
 #[derive(Debug, Clone)]
 enum TranscriptItem {
     Message(Message),
-    SubagentCompletions(Vec<cersei_types::PromptCommandSubagentCompletion>),
+    SubagentCompletions(Vec<mimir_types::PromptCommandSubagentCompletion>),
     PlanReady(PlanReadyPreview),
 
     PlanArtifactError(String),
@@ -874,7 +872,7 @@ fn transcript_item_from_display_item(
             plan_ready_item_from_lifecycle(session_id, lifecycle, plan_root)
         }
         SessionDisplayItem::Compaction(compaction)
-            if compaction.trigger != cersei_memory::SessionCompactionTrigger::Automatic =>
+            if compaction.trigger != mimir_memory::SessionCompactionTrigger::Automatic =>
         {
             Some(TranscriptItem::Checkpoint(
                 HistoryCheckpointNotice::from_compaction(compaction),
@@ -1096,7 +1094,7 @@ pub(crate) fn find_subagent_task_mut<'a>(
 
 fn update_restored_subagent(
     turns: &mut [Turn],
-    completion: &cersei_types::PromptCommandSubagentCompletion,
+    completion: &mimir_types::PromptCommandSubagentCompletion,
 ) {
     for turn in turns.iter_mut().rev() {
         let has_task = turn.parts.iter().any(|part| {
@@ -1328,7 +1326,7 @@ fn apply_tool_result_message(
         return;
     };
     if presentation.display_kind == ToolDisplayKind::Plan
-        && let Some(plan) = cersei_tools::submit::proposal_from_details(&tool_result.details)
+        && let Some(plan) = mimir_tools::submit::proposal_from_details(&tool_result.details)
     {
         tool.input.plan_name = Some(plan.name);
     }

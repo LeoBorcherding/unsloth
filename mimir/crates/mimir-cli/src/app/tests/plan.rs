@@ -349,14 +349,14 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
         subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
         trace: crate::observability::AgentTraceSettings::disabled(),
     };
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     let document = crate::plan::PlanStore::for_cwd(&session_config.cwd)
         .save_submitted("session-a", &submitted_plan("Structured plan"))
         .expect("submitted plan should save");
@@ -368,11 +368,11 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
     memory
         .append_entries(
             "session-a",
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::PlanLifecycle(
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::PlanLifecycle(
                 document.lifecycle(
-                    cersei_memory::PlanLifecycleStatus::ReviewPending,
-                    cersei_memory::PlanNoticeKind::Submitted,
+                    mimir_memory::PlanLifecycleStatus::ReviewPending,
+                    mimir_memory::PlanNoticeKind::Submitted,
                     Some("plan-1".to_string()),
                 ),
             )],
@@ -381,7 +381,7 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         .expect("plan lifecycle should store");
 
     let projection = memory
-        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .project_session("session-a", mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("session should project");
 
@@ -391,7 +391,7 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
         .expect("projection owner must retain review lifecycle");
     assert_eq!(
         durable_lifecycle.status,
-        cersei_memory::PlanLifecycleStatus::ReviewPending
+        mimir_memory::PlanLifecycleStatus::ReviewPending
     );
     assert_eq!(durable_lifecycle.artifact, document.identity());
     let snapshot = crate::plan::PlanStore::for_cwd(&session_config.cwd)
@@ -481,7 +481,7 @@ fn plan_updated_replaces_content_without_moving_current_artifact() {
             .plan
             .lifecycle()
             .map(|lifecycle| lifecycle.notice_kind),
-        Some(cersei_memory::PlanNoticeKind::Updated)
+        Some(mimir_memory::PlanNoticeKind::Updated)
     );
     assert!(
         app.state
@@ -492,7 +492,7 @@ fn plan_updated_replaces_content_without_moving_current_artifact() {
             .any(|part| matches!(
                 part,
                 crate::state::TurnPart::PlanReady(preview)
-                    if preview.notice_kind == cersei_memory::PlanNoticeKind::Updated
+                    if preview.notice_kind == mimir_memory::PlanNoticeKind::Updated
             ))
     );
 
@@ -582,7 +582,7 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
     restore_plan_for_document(
         &mut app,
         &old,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("lifecycle plan should restore");
 
@@ -610,16 +610,14 @@ fn session_reload_surfaces_missing_plan_artifact() {
         None,
         "# Plan\nMissing".to_string(),
     );
-    let transcript = transcript_with_plan_lifecycle(
-        &document,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
-    );
+    let transcript =
+        transcript_with_plan_lifecycle(&document, mimir_memory::PlanLifecycleStatus::ReviewPending);
 
     app.state
         .replace_history_transcript(&transcript)
         .expect("session transcript should project");
     let lifecycle = transcript
-        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))
+        .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Entry("plan".to_string()))
         .expect("plan lifecycle should project");
     app.restore_plan_for_session(lifecycle);
 
@@ -649,7 +647,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
         .expect("saved plan should save");
     let accepted = document;
     let messages = vec![
-        Message::user(cersei_agent::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
+        Message::user(mimir_agent::RunInput::ACCEPTED_PLAN_VISIBLE_TEXT),
         Message::assistant("Implementation work after accepting the plan."),
     ];
 
@@ -657,7 +655,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     restore_plan_for_document(
         &mut app,
         &accepted,
-        cersei_memory::PlanLifecycleStatus::Implementing,
+        mimir_memory::PlanLifecycleStatus::Implementing,
     )
     .expect("accepted plan should restore as implementing state");
 
@@ -702,7 +700,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
     restore_plan_for_document(
         &mut app,
         &document,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
     app.plan_store
@@ -745,7 +743,7 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     restore_plan_for_document(
         &mut app,
         &document,
-        cersei_memory::PlanLifecycleStatus::SavedStopped,
+        mimir_memory::PlanLifecycleStatus::SavedStopped,
     )
     .expect("saved plan should restore");
     let stale_document = PlanDocument::new(
@@ -775,7 +773,7 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     assert!(document.markdown.contains("# Requirements\nEdited on disk"));
     assert_eq!(
         app.state.plan.lifecycle().map(|lifecycle| lifecycle.status),
-        Some(cersei_memory::PlanLifecycleStatus::SavedStopped)
+        Some(mimir_memory::PlanLifecycleStatus::SavedStopped)
     );
     assert_registered_plan_artifact(&app, document, &document.display_name());
     assert!(app.state.view.dirty);
@@ -798,7 +796,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
     restore_plan_for_document(
         &mut app,
         &document,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
     let generation = app.plan_watcher.generation();
@@ -830,7 +828,7 @@ fn stale_plan_artifact_change_is_ignored() {
     restore_plan_for_document(
         &mut app,
         &document,
-        cersei_memory::PlanLifecycleStatus::ReviewPending,
+        mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
     app.plan_store
@@ -1089,16 +1087,16 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
     }
 }
 
-fn assert_plan_refinement_run_input(input: &cersei_agent::RunInput, document: &PlanDocument) {
+fn assert_plan_refinement_run_input(input: &mimir_agent::RunInput, document: &PlanDocument) {
     match input.task_intent() {
-        cersei_agent::TaskIntent::PlanRefine { artifact } => {
+        mimir_agent::TaskIntent::PlanRefine { artifact } => {
             assert_eq!(artifact.plan_id, document.identity().plan_id);
             assert_eq!(artifact.slug, document.identity().slug);
             assert_eq!(artifact.display_name, "ship-feature");
         }
         other => panic!("expected direct plan-refinement RunInput, got {other:?}"),
     }
-    assert_eq!(input.prompt_intent(), cersei_agent::PromptIntent::Continue);
+    assert_eq!(input.prompt_intent(), mimir_agent::PromptIntent::Continue);
     assert!(
         format!("{input:?}").contains("Reloaded plan body from disk."),
         "direct RunInput owner must carry the current artifact markdown"
@@ -1198,11 +1196,11 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
         recorded
             .tool_names
             .iter()
-            .any(|name| name == cersei_tools::tool_names::EDIT_FILE)
+            .any(|name| name == mimir_tools::tool_names::EDIT_FILE)
     );
     assert_eq!(
         recorded.submit_schema,
-        Some(cersei_tools::submit::existing_plan_submit_schema())
+        Some(mimir_tools::submit::existing_plan_submit_schema())
     );
 }
 
@@ -1375,7 +1373,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
+    set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
     app.set_input_mode(crate::state::InputMode::Chat);
 
     app.enqueue_realtime_follow_up(prompt_submission("tighten scope"));
@@ -1397,12 +1395,12 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     assert_eq!(follow_up.input().visible_text(), "tighten scope");
     assert_eq!(
         follow_up.input().prompt_intent(),
-        cersei_agent::PromptIntent::RealtimeFollowUp
+        mimir_agent::PromptIntent::RealtimeFollowUp
     );
     match follow_up.input().task_intent() {
-        cersei_agent::TaskIntent::PlanImplement { artifact, context } => {
+        mimir_agent::TaskIntent::PlanImplement { artifact, context } => {
             assert_eq!(artifact.slug, "ship-feature");
-            assert_eq!(context, &cersei_agent::AcceptedPlanContext::CurrentSession);
+            assert_eq!(context, &mimir_agent::AcceptedPlanContext::CurrentSession);
         }
         other => panic!("expected plan implementation intent, got {other:?}"),
     }
@@ -1417,7 +1415,7 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
         } else {
             "plan-completion-after"
         };
-        let memory = cersei_memory::JsonlSessionStore::temporary();
+        let memory = mimir_memory::JsonlSessionStore::temporary();
         let mut app = App::new_with_session_config(
             EventHandler::new_for_test(),
             SessionConfig::with_id(temp.path(), session_id),
@@ -1470,14 +1468,14 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
                 "completion notice should reach session persistence"
             );
             let projection = memory
-                .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+                .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
                 .await
                 .expect("session should project");
             let matching = projection
                 .prompt_commands
                 .iter()
                 .filter(|command| {
-                    command.status == cersei_memory::PromptCommandStatus::Started
+                    command.status == mimir_memory::PromptCommandStatus::Started
                         && command
                             .subagent_completions
                             .iter()
@@ -1492,7 +1490,7 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
         assert!(projection.display_items.iter().any(|item| {
             matches!(
                 item,
-                cersei_memory::SessionDisplayItem::SubagentCompletions(completions)
+                mimir_memory::SessionDisplayItem::SubagentCompletions(completions)
                     if completions.iter().any(|completion| completion.agent_id() == run_id)
             )
         }));
@@ -1501,7 +1499,7 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
 
 #[tokio::test]
 async fn completed_plan_implementation_clears_active_plan_lifecycle() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -1513,7 +1511,7 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
+    set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
     app.state.begin_stream();
 
     app.handle_agent_event_for_stream(
@@ -1530,7 +1528,7 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         .expect("transcript should load");
     assert!(
         transcript
-            .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Default)
+            .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Default)
             .expect("active plan lookup should succeed")
             .is_none()
     );
@@ -1648,7 +1646,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
     restore_plan_for_document(
         &mut resumed,
         &saved,
-        cersei_memory::PlanLifecycleStatus::SavedStopped,
+        mimir_memory::PlanLifecycleStatus::SavedStopped,
     )
     .expect("fresh session should restore saved plan artifact");
     assert!(!resumed.state.plan.is_view_open());
@@ -1683,7 +1681,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 #[tokio::test]
 async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let session_config = SessionConfig::with_id(temp.path(), "session-a");
     let captured = Arc::new(std::sync::Mutex::new(None));
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -1710,7 +1708,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .to_string();
 
     app.set_input_mode(crate::state::InputMode::Chat);
-    app.start_agent_input(cersei_agent::RunInput::new("Where is the submitted plan?"));
+    app.start_agent_input(mimir_agent::RunInput::new("Where is the submitted plan?"));
     drain_until_idle(&mut app).await;
     let submitted = captured
         .lock()
@@ -1736,7 +1734,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .await
         .expect("save-and-stop should apply");
 
-    app.start_agent_input(cersei_agent::RunInput::new("What status is the plan?"));
+    app.start_agent_input(mimir_agent::RunInput::new("What status is the plan?"));
     drain_until_idle(&mut app).await;
     let saved = captured
         .lock()
@@ -1751,7 +1749,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     assert!(saved.instructions.contains("Status: saved_stopped"));
 
     let projection = memory
-        .project_session("session-a", cersei_memory::SessionLeafTarget::Default)
+        .project_session("session-a", mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("session should project");
     assert_eq!(
@@ -1760,7 +1758,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
             .as_ref()
             .expect("latest plan lifecycle should project")
             .status,
-        cersei_memory::PlanLifecycleStatus::SavedStopped
+        mimir_memory::PlanLifecycleStatus::SavedStopped
     );
     let durable = projection
         .latest_plan_lifecycle
@@ -1779,7 +1777,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let mut restored = App::new_with_session_config(EventHandler::new_for_test(), restored_config);
     attach_recording_agent_with_memory(&mut restored, Arc::clone(&restored_capture), memory);
     restored.apply_session_projection(&projection);
-    restored.start_agent_input(cersei_agent::RunInput::new("Find the restored plan."));
+    restored.start_agent_input(mimir_agent::RunInput::new("Find the restored plan."));
     drain_until_idle(&mut restored).await;
     let restored_request = restored_capture
         .lock()
@@ -1892,7 +1890,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "source-session");
     let memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
     memory
         .checkpoint(
             &session_config.id,
@@ -1909,17 +1907,17 @@ async fn fork_flow_reowns_saved_plan_artifact() {
         .save_submitted(&session_config.id, &submitted_plan("Forked Plan"))
         .expect("source plan should save");
     let source_lifecycle = source_document.lifecycle(
-        cersei_memory::PlanLifecycleStatus::SavedStopped,
-        cersei_memory::PlanNoticeKind::Submitted,
+        mimir_memory::PlanLifecycleStatus::SavedStopped,
+        mimir_memory::PlanNoticeKind::Submitted,
         Some("submit-plan".to_string()),
     );
     memory
         .append_entries(
             &session_config.id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::PlanLifecycle(source_lifecycle.clone()),
-                cersei_memory::SessionAppendItem::Message(Message::user("refine this plan")),
+                mimir_memory::SessionAppendItem::PlanLifecycle(source_lifecycle.clone()),
+                mimir_memory::SessionAppendItem::Message(Message::user("refine this plan")),
             ],
         )
         .await
@@ -1940,10 +1938,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
 
     let target_session_id = app.session_config.id.clone();
     let projection = memory
-        .project_session(
-            &target_session_id,
-            cersei_memory::SessionLeafTarget::Default,
-        )
+        .project_session(&target_session_id, mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("forked projection should load");
     let target_lifecycle = projection
@@ -2013,7 +2008,7 @@ fn restore_accepted_lifecycle_returns_to_actionable_review() {
     restore_plan_for_document(
         &mut app,
         &accepted,
-        cersei_memory::PlanLifecycleStatus::Accepted,
+        mimir_memory::PlanLifecycleStatus::Accepted,
     )
     .expect("accepted lifecycle should restore");
 

@@ -1,7 +1,7 @@
 //! Compact active-subagent widget rendered above the prompt.
 // Rust guideline compliant 2026-02-21
 
-use cersei_types::SubagentRunPresentation;
+use mimir_types::SubagentRunPresentation;
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,
@@ -614,7 +614,7 @@ mod tests {
 
     fn app_with_mode(widget_mode: AgentWidgetMode) -> App {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        let mut session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
+        let mut session_config = SessionConfig::with_id(cwd, mimir_memory::new_session_id());
         session_config.subagents = SubagentSettings {
             widget_mode,
             ..SubagentSettings::default()

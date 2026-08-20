@@ -1,8 +1,8 @@
-use cersei_agent::{
+use color_eyre::eyre::{Result, WrapErr, eyre};
+use mimir_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeSelectionOrigin, SelectedMode, TurnMode},
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
 
 use crate::session::SessionConfig;
 
@@ -19,12 +19,12 @@ use args::{ContractDumpFormat, USAGE};
 use args::{OutputFormat, PromptSource, parse_args};
 
 #[cfg(test)]
-use cersei_agent::{
+use events::RunState;
+#[cfg(test)]
+use mimir_agent::{
     ExecutionBudgetSource, ExecutionWindow, RunInput,
     events::{SessionEvent, StreamEvent},
 };
-#[cfg(test)]
-use events::RunState;
 pub(crate) use runner::run;
 
 #[cfg(test)]
@@ -67,14 +67,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let subordinate_guidelines = if guideline_context.trim().is_empty() {
         Vec::new()
     } else {
-        vec![cersei_agent::contract::ContractBlock::new(
+        vec![mimir_agent::contract::ContractBlock::new(
             "guidelines",
             guideline_context,
         )]
     };
 
-    let contract = cersei_agent::contract::render_agent_contract(
-        &cersei_agent::contract::AgentContractOptions {
+    let contract = mimir_agent::contract::render_agent_contract(
+        &mimir_agent::contract::AgentContractOptions {
             mode_selection: selection,
             provider: Some(args.provider.clone()),
             working_directory: Some(session_config.cwd.display().to_string()),
@@ -138,7 +138,7 @@ fn contract_dump_turn_mode(args: &ContractDumpArgs) -> TurnMode {
     }
 }
 
-fn print_contract_json(contract: &cersei_agent::contract::AgentContract) -> Result<()> {
+fn print_contract_json(contract: &mimir_agent::contract::AgentContract) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(contract)?);
     Ok(())
 }
@@ -146,7 +146,7 @@ fn print_contract_json(contract: &cersei_agent::contract::AgentContract) -> Resu
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-) -> Vec<Box<dyn cersei_tools::Tool>> {
+) -> Vec<Box<dyn mimir_tools::Tool>> {
     crate::agent::tools::mimir_toolset(
         session,
         interactive,
@@ -205,10 +205,10 @@ mod tests {
     async fn headless_recorded_run_error_is_returned_exactly() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let session = SessionConfig::with_id(temp.path(), "headless-error");
-        let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        let memory = mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
         let plan_store = PlanStore::for_cwd(temp.path());
         let mut state = RunState::new();
-        let event = SessionEvent::Run(cersei_agent::events::RunEvent::Error(
+        let event = SessionEvent::Run(mimir_agent::events::RunEvent::Error(
             "provider failed before completion".to_string(),
         ));
         let plan_document = SessionEventPersistence::default()
@@ -298,7 +298,7 @@ mod tests {
             .with_active_subagents(runs.active_background_presentations());
         assert!(input.visible_text().is_empty());
 
-        assert_eq!(input.prompt_intent(), cersei_types::PromptIntent::Continue);
+        assert_eq!(input.prompt_intent(), mimir_types::PromptIntent::Continue);
 
         assert_eq!(
             input.subagent_completions().len(),
@@ -609,12 +609,12 @@ mod tests {
         assert!(
             interactive
                 .iter()
-                .any(|tool| tool.name() == cersei_tools::tool_names::ASK_USER)
+                .any(|tool| tool.name() == mimir_tools::tool_names::ASK_USER)
         );
         assert!(
             !headless
                 .iter()
-                .any(|tool| tool.name() == cersei_tools::tool_names::ASK_USER)
+                .any(|tool| tool.name() == mimir_tools::tool_names::ASK_USER)
         );
     }
 
@@ -636,7 +636,7 @@ mod tests {
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
-        assert!(visible_names.contains(&cersei_tools::tool_names::SHELL.to_string()));
+        assert!(visible_names.contains(&mimir_tools::tool_names::SHELL.to_string()));
         assert!(
             !visible_names
                 .iter()
@@ -714,8 +714,8 @@ mod tests {
             } else {
                 expected_tools = Some(visible_names);
             }
-            let contract = cersei_agent::contract::render_agent_contract(
-                &cersei_agent::contract::AgentContractOptions {
+            let contract = mimir_agent::contract::render_agent_contract(
+                &mimir_agent::contract::AgentContractOptions {
                     mode_selection: selection,
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
@@ -754,8 +754,8 @@ mod tests {
             .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
             .map(|tool| tool.contract())
             .collect::<Vec<_>>();
-        let contract = cersei_agent::contract::render_agent_contract(
-            &cersei_agent::contract::AgentContractOptions {
+        let contract = mimir_agent::contract::render_agent_contract(
+            &mimir_agent::contract::AgentContractOptions {
                 mode_selection: selection,
                 provider: Some(args.provider),
                 working_directory: Some(tempdir.path().display().to_string()),
@@ -781,13 +781,13 @@ mod tests {
         );
         assert!(contract.stable_instructions.contains("brave-by-default"));
         assert!(contract.tools.iter().any(|tool| {
-            tool.name == cersei_tools::tool_names::SHELL
+            tool.name == mimir_tools::tool_names::SHELL
                 && tool.description.contains("no built-in command allowlist")
         }));
         let submit = contract
             .tools
             .iter()
-            .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+            .find(|tool| tool.name == mimir_tools::tool_names::SUBMIT)
             .expect("Plan contract dump should expose submit");
         assert_eq!(
             submit.input_schema["required"],

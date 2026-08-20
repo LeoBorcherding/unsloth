@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei_memory::{SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot};
+use mimir_memory::{SessionTreeRow, SessionTreeRowKind, SessionTreeSnapshot};
 
 use crate::state::{TextEdit, TextEditor, choice_index};
 
@@ -143,7 +143,7 @@ pub struct TreeActionTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNavigationSelection {
     pub selected_entry_id: String,
-    pub summary: cersei_agent::TreeSummaryMode,
+    pub summary: mimir_agent::TreeSummaryMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,7 +328,7 @@ impl TreeOverlay {
             .iter()
             .find(|row| row.entry_id == entry_id)
             .and_then(|row| match &row.content {
-                cersei_memory::SessionTreeRowContent::Tool { invocations, .. } => invocations
+                mimir_memory::SessionTreeRowContent::Tool { invocations, .. } => invocations
                     .first()
                     .map(|invocation| invocation.name.as_str()),
                 _ => None,
@@ -560,12 +560,12 @@ impl TreeOverlay {
         let target = self.action_target()?;
         let summary = match self.selected_action() {
             TreeActionChoice::ContinueHere | TreeActionChoice::ForkSession => {
-                cersei_agent::TreeSummaryMode::None
+                mimir_agent::TreeSummaryMode::None
             }
-            TreeActionChoice::SummarizeBranch => cersei_agent::TreeSummaryMode::Summarize {
+            TreeActionChoice::SummarizeBranch => mimir_agent::TreeSummaryMode::Summarize {
                 custom_instructions: None,
             },
-            TreeActionChoice::CustomSummary => cersei_agent::TreeSummaryMode::Summarize {
+            TreeActionChoice::CustomSummary => mimir_agent::TreeSummaryMode::Summarize {
                 custom_instructions: Some(self.custom_summary.text())
                     .filter(|prompt| !prompt.trim().is_empty()),
             },
@@ -903,11 +903,11 @@ fn fold_marker(foldable_child_count: usize, is_folded: bool) -> char {
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{
+    use mimir_memory::{
         SessionBranchSummary, SessionEntry, SessionLeafTarget, SessionTranscript,
         SessionTreeSnapshot,
     };
-    use cersei_types::{ContentBlock, Message, MessageContent, MessageMetadata, StopReason};
+    use mimir_types::{ContentBlock, Message, MessageContent, MessageMetadata, StopReason};
 
     use super::*;
 
@@ -1106,7 +1106,7 @@ mod tests {
                         target_leaf_id: Some("root".to_string()),
                         message_count: 3,
                         custom_prompt: None,
-                        usage: cersei_types::Usage::default(),
+                        usage: mimir_types::Usage::default(),
                     },
                 ),
             ],
@@ -1305,7 +1305,7 @@ mod tests {
                         arguments: serde_json::json!({"query": "dream"}),
                         provider_data: serde_json::Value::Null,
 
-                        provider_metadata: cersei_types::ProviderMetadata::default(),
+                        provider_metadata: mimir_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(
@@ -1354,7 +1354,7 @@ mod tests {
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
 
-                        provider_metadata: cersei_types::ProviderMetadata::default(),
+                        provider_metadata: mimir_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(
@@ -1393,7 +1393,7 @@ mod tests {
                         ContentBlock::Text {
                             text: "visible".to_string(),
 
-                            provider_metadata: cersei_types::ProviderMetadata::default(),
+                            provider_metadata: mimir_types::ProviderMetadata::default(),
                         },
                         ContentBlock::ToolCall {
                             id: "call-1".to_string(),
@@ -1401,7 +1401,7 @@ mod tests {
                             arguments: serde_json::json!({}),
                             provider_data: serde_json::Value::Null,
 
-                            provider_metadata: cersei_types::ProviderMetadata::default(),
+                            provider_metadata: mimir_types::ProviderMetadata::default(),
                         },
                     ]),
                 ),
@@ -1443,7 +1443,7 @@ mod tests {
                         arguments: serde_json::json!({}),
                         provider_data: serde_json::Value::Null,
 
-                        provider_metadata: cersei_types::ProviderMetadata::default(),
+                        provider_metadata: mimir_types::ProviderMetadata::default(),
                     }]),
                 ),
             ],
@@ -1477,7 +1477,7 @@ mod tests {
                             arguments: serde_json::json!({}),
                             provider_data: serde_json::Value::Null,
 
-                            provider_metadata: cersei_types::ProviderMetadata::default(),
+                            provider_metadata: mimir_types::ProviderMetadata::default(),
                         }]),
                         MessageMetadata {
                             stop_reason: Some(StopReason::MaxTokens),

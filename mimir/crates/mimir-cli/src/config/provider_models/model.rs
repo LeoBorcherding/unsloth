@@ -1,4 +1,4 @@
-use cersei_provider::{
+use mimir_provider::{
     ProviderCacheHintPolicy, ProviderCapabilities,
     registry::{ApiFormat, HeaderSpec, ModelSpec, ThinkingLevelMap, ThinkingLevelValue},
 };

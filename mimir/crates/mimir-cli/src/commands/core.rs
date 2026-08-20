@@ -1,5 +1,5 @@
-use cersei_agent::RunInput;
-use cersei_types::GoalDuration;
+use mimir_agent::RunInput;
+use mimir_types::GoalDuration;
 
 const INIT_PROMPT: &str = r#"## [INIT] Project Guidelines
 
@@ -310,6 +310,6 @@ mod tests {
     fn init_builder_is_shared_and_preserves_focus() {
         let input = init_run_input(Some("  api docs  "));
         assert!(input.visible_text().contains("## User Focus\napi docs"));
-        assert_eq!(input.task_intent(), &cersei_agent::TaskIntent::CodeTask);
+        assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::CodeTask);
     }
 }

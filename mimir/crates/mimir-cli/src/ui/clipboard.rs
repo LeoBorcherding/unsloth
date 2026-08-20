@@ -8,8 +8,8 @@ use std::{
 };
 
 use base64::Engine as _;
-use cersei_types::{ImageDetail, ImageSource};
 use image::{DynamicImage, ImageFormat};
+use mimir_types::{ImageDetail, ImageSource};
 use tempfile::Builder;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

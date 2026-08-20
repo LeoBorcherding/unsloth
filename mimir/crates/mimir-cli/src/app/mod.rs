@@ -27,10 +27,10 @@ use crate::state::{AppState, Overlay};
 use crate::ui::theme;
 
 use crate::ui::terminal::TerminalHost;
-use cersei_agent::{
+use mimir_agent::{
     TreeNavigationRequest, TreeNavigationTarget, TreeSummaryMode, events::SessionEvent,
 };
-use cersei_memory::{
+use mimir_memory::{
     JsonlSessionStore, SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
 };
@@ -113,7 +113,7 @@ fn startup_splash_info(session_config: &SessionConfig, mcp: &McpRuntime) -> Star
 }
 
 fn startup_context_labels(cwd: &Path) -> Vec<String> {
-    let instructions = cersei_memory::instructions::load_all_instruction_files(cwd);
+    let instructions = mimir_memory::instructions::load_all_instruction_files(cwd);
     context_labels_for_instructions(&instructions, cwd)
 }
 
@@ -195,7 +195,7 @@ pub struct App {
     plan_watcher: PlanArtifactWatcher,
     connected_provider: Option<Connection>,
     connected_model_supports_thinking: bool,
-    provider_credentials: HashMap<String, cersei_provider::registry::ProviderCredential>,
+    provider_credentials: HashMap<String, mimir_provider::registry::ProviderCredential>,
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
@@ -423,7 +423,7 @@ impl App {
     #[cfg(test)]
     fn new_with_events(events: EventHandler) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        let session_config = SessionConfig::with_id(cwd, cersei_memory::new_session_id());
+        let session_config = SessionConfig::with_id(cwd, mimir_memory::new_session_id());
         Self::from_session_config_with_store(events, session_config, ConfigStore::for_test()).0
     }
 
@@ -445,7 +445,7 @@ impl App {
         subagents: &crate::subagents::runs::SubagentRuns,
         session_config: &SessionConfig,
     ) -> color_eyre::Result<()> {
-        let store = cersei_memory::DelegationStore::new(
+        let store = mimir_memory::DelegationStore::new(
             session_config.dir.join("delegations"),
             &session_config.id,
         )?;
@@ -611,7 +611,7 @@ impl App {
     pub(super) fn build_agent_for_connection(
         &mut self,
         connection: &Connection,
-    ) -> color_eyre::Result<cersei_agent::Agent> {
+    ) -> color_eyre::Result<mimir_agent::Agent> {
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let classifier_connection = match crate::llm::connection::classifier_connection(
             connection,
@@ -626,9 +626,9 @@ impl App {
             }
         };
         let mode = if self.state.is_plan_mode() {
-            cersei_agent::SessionMode::Plan
+            mimir_agent::SessionMode::Plan
         } else {
-            cersei_agent::SessionMode::Build
+            mimir_agent::SessionMode::Build
         };
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             self.session_config.clone(),
@@ -1372,7 +1372,7 @@ impl App {
         let cwd = self.session_config.cwd.clone();
         let sender = self.events.sender();
         handle.spawn(async move {
-            let branch = cersei_tools::tool_primitives::git::current_branch(&cwd).await;
+            let branch = mimir_tools::tool_primitives::git::current_branch(&cwd).await;
             let _ = sender.send(Event::App(AppEvent::GitBranchResolved { branch }));
         });
     }
@@ -1386,9 +1386,9 @@ fn coalesce_shell_output_deltas(
         let mut merged = false;
         if let (
             Some(Some(previous)),
-            Some(SessionEvent::Tool(cersei_agent::events::ToolEvent::OutputDelta(next))),
+            Some(SessionEvent::Tool(mimir_agent::events::ToolEvent::OutputDelta(next))),
         ) = (coalesced.last_mut(), event.as_deref_mut())
-            && let SessionEvent::Tool(cersei_agent::events::ToolEvent::OutputDelta(previous)) =
+            && let SessionEvent::Tool(mimir_agent::events::ToolEvent::OutputDelta(previous)) =
                 previous.as_mut()
             && previous.tool_call_id == next.tool_call_id
             && previous.stream == next.stream
@@ -1407,11 +1407,11 @@ fn is_coalescible_stream_event(event: &SessionEvent) -> bool {
     matches!(
         event,
         SessionEvent::Stream(
-            cersei_agent::events::StreamEvent::TextDelta { .. }
-                | cersei_agent::events::StreamEvent::ThinkingDelta { .. }
+            mimir_agent::events::StreamEvent::TextDelta { .. }
+                | mimir_agent::events::StreamEvent::ThinkingDelta { .. }
         ) | SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::OutputDelta(_)
-                | cersei_agent::events::ToolEvent::Progress { .. }
+            mimir_agent::events::ToolEvent::OutputDelta(_)
+                | mimir_agent::events::ToolEvent::Progress { .. }
         )
     )
 }

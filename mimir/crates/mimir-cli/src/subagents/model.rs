@@ -2,7 +2,7 @@
 
 use std::{cmp::Ordering, collections::HashMap};
 
-use cersei_provider::registry::ModelRow;
+use mimir_provider::registry::ModelRow;
 use nucleo::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -298,7 +298,7 @@ fn normalize_fuzzy(value: &str) -> String {
 mod tests {
     use std::collections::HashMap;
 
-    use cersei_provider::registry::ApiFormat;
+    use mimir_provider::registry::ApiFormat;
 
     use super::*;
     use crate::subagents::definition::{AgentOrigin, ToolPolicy};

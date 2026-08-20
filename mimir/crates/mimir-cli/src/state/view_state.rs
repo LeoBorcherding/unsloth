@@ -252,7 +252,7 @@ mod tests {
                     ]
                 }]
             }),
-            cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
         ));
 
         assert_eq!(

@@ -43,7 +43,7 @@ fn launch_heading(
 
 fn launch_run_title(
     status: ToolStatus,
-    run: &cersei_types::SubagentRunPresentation,
+    run: &mimir_types::SubagentRunPresentation,
     background: bool,
 ) -> String {
     if background && status == ToolStatus::Done {
@@ -68,7 +68,7 @@ fn result_heading(tool: &ToolCall, wait: bool) -> ToolHeading {
 
 fn result_title(
     tool: &ToolCall,
-    run: Option<&cersei_types::SubagentRunPresentation>,
+    run: Option<&mimir_types::SubagentRunPresentation>,
     wait: bool,
 ) -> String {
     match (tool.status, run) {
@@ -112,7 +112,7 @@ fn message_heading(tool: &ToolCall) -> ToolHeading {
 }
 
 fn agent_run_summary(
-    run: &cersei_types::SubagentRunPresentation,
+    run: &mimir_types::SubagentRunPresentation,
     include_metrics: bool,
 ) -> Option<String> {
     let description = run

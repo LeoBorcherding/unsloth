@@ -220,12 +220,12 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
         "Compressing… · send disabled".to_string()
     } else if let Some(checkpoint) = app.state.checkpoint.active() {
         match checkpoint.phase {
-            cersei_agent::HistoryCheckpointPhase::Running => {
+            mimir_agent::HistoryCheckpointPhase::Running => {
                 "Compressing context before task...".to_string()
             }
-            cersei_agent::HistoryCheckpointPhase::Applied
-            | cersei_agent::HistoryCheckpointPhase::Skipped
-            | cersei_agent::HistoryCheckpointPhase::Failed => {
+            mimir_agent::HistoryCheckpointPhase::Applied
+            | mimir_agent::HistoryCheckpointPhase::Skipped
+            | mimir_agent::HistoryCheckpointPhase::Failed => {
                 format!("Working {seconds:.1}s")
             }
         }
@@ -557,7 +557,7 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 mod tests {
     use super::*;
     use crate::llm::connection::Connection;
-    use cersei_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
+    use mimir_provider::registry::{AuthStore, ModelSpec, ProviderRegistry};
 
     fn model_connection(model: &str) -> Connection {
         let mut provider = ProviderRegistry::builtin()

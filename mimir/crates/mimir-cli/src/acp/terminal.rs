@@ -8,8 +8,8 @@ use agent_client_protocol::{
     },
 };
 use async_trait::async_trait;
-use cersei_agent::events::{SessionEvent, ToolEvent};
-use cersei_tools::{
+use mimir_agent::events::{SessionEvent, ToolEvent};
+use mimir_tools::{
     ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessLaunch, ShellProcessOutput,
     ToolContext,
 };
@@ -41,8 +41,8 @@ impl AcpTerminalRuntime {
         }))
     }
 
-    pub(super) fn extensions(&self) -> cersei_tools::Extensions {
-        let extensions = cersei_tools::Extensions::default();
+    pub(super) fn extensions(&self) -> mimir_tools::Extensions {
+        let extensions = mimir_tools::Extensions::default();
         let adapter: ShellProcessAdapterHandle = Arc::new(self.clone());
         extensions.insert(adapter);
         extensions

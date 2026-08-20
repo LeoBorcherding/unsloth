@@ -12,7 +12,7 @@ use agent_client_protocol::{
         SetSessionConfigOptionResponse,
     },
 };
-use cersei_agent::SessionMode;
+use mimir_agent::SessionMode;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -64,7 +64,7 @@ impl SessionRegistry {
         reject_additional_directories(additional_directories)?;
         let mcp_servers = session_mcp_servers(servers)?;
         let id = loop {
-            let id = cersei_memory::new_session_id();
+            let id = mimir_memory::new_session_id();
             if self.reserve(&id).await.is_ok() {
                 break id;
             }
@@ -213,7 +213,7 @@ impl SessionRegistry {
         config.id.clone_from(&id);
 
         if restore {
-            let memory = cersei_memory::JsonlSessionStore::with_cwd(&config.dir, &cwd);
+            let memory = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &cwd);
             ensure_persisted_cwd(&memory, &id, &cwd).await?;
         }
         for warning in config_warnings {
@@ -235,7 +235,7 @@ impl SessionRegistry {
                 require_trace: false,
 
                 tool_extensions: terminal.as_ref().map_or_else(
-                    cersei_tools::Extensions::default,
+                    mimir_tools::Extensions::default,
                     AcpTerminalRuntime::extensions,
                 ),
             },
@@ -247,7 +247,7 @@ impl SessionRegistry {
         }
 
         let projection_result = if restore {
-            host.restore(cersei_memory::SessionLeafTarget::Default)
+            host.restore(mimir_memory::SessionLeafTarget::Default)
                 .await
                 .map(Some)
                 .map_err(|error| internal(format!("failed to restore session: {error}")))
@@ -262,7 +262,7 @@ impl SessionRegistry {
                     .await
                     .map_err(|error| error.to_string())?;
                 memory
-                    .append_entries(&id, cersei_memory::SessionAppendParent::Active, &entries)
+                    .append_entries(&id, mimir_memory::SessionAppendParent::Active, &entries)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string())
@@ -303,7 +303,7 @@ impl SessionRegistry {
     }
 
     async fn reserve(&self, id: &str) -> agent_client_protocol::Result<()> {
-        cersei_memory::validate_session_id(id)
+        mimir_memory::validate_session_id(id)
             .map_err(|error| invalid_params(format!("invalid session id: {error}")))?;
         if !self.inner.lock().await.reserve(id) {
             return Err(invalid_request(
@@ -394,8 +394,8 @@ impl SessionRegistry {
             if let Some(actor) = &actor {
                 shutdown_actor(actor).await?;
             }
-            let info = cersei_memory::JsonlSessionStore::discover_session(
-                cersei_memory::sessions_root(),
+            let info = mimir_memory::JsonlSessionStore::discover_session(
+                mimir_memory::sessions_root(),
                 &id,
                 None,
             )
@@ -420,13 +420,13 @@ impl SessionRegistry {
                 delete_tool_output_artifacts(root, &id).map_err(|error| {
                     internal(format!("failed to delete session tool artifacts: {error}"))
                 })?;
-                cersei_memory::JsonlSessionStore::with_cwd(root, &cwd)
+                mimir_memory::JsonlSessionStore::with_cwd(root, &cwd)
                     .delete_session(&id)
                     .await
                     .map_err(|error| internal(format!("failed to delete session: {error}")))?;
             }
 
-            cersei_memory::DelegationStore::delete_session(cersei_memory::sessions_root(), &id)
+            mimir_memory::DelegationStore::delete_session(mimir_memory::sessions_root(), &id)
                 .await
                 .map_err(|error| {
                     internal(format!(
@@ -449,9 +449,9 @@ impl SessionRegistry {
         cursor: Option<String>,
     ) -> agent_client_protocol::Result<ListSessionsResponse> {
         let cwd = cwd.map(validate_cwd).transpose()?;
-        let listing = cersei_memory::JsonlSessionStore::discover_sessions(
-            cersei_memory::sessions_root(),
-            cersei_memory::SessionListRequest {
+        let listing = mimir_memory::JsonlSessionStore::discover_sessions(
+            mimir_memory::sessions_root(),
+            mimir_memory::SessionListRequest {
                 cwd,
                 cursor,
                 limit: 50,
@@ -602,7 +602,7 @@ fn reject_additional_directories(directories: &[PathBuf]) -> agent_client_protoc
 }
 
 async fn ensure_persisted_cwd(
-    memory: &cersei_memory::JsonlSessionStore,
+    memory: &mimir_memory::JsonlSessionStore,
     id: &str,
     requested_cwd: &Path,
 ) -> agent_client_protocol::Result<()> {

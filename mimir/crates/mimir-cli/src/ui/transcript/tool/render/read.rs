@@ -1,4 +1,4 @@
-use cersei_tools::FileReadEntry;
+use mimir_tools::FileReadEntry;
 use ratatui::text::{Line, Span};
 
 use super::super::super::super::{highlight, theme};

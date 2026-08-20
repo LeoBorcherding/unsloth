@@ -12,13 +12,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
-use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::{
+use mimir_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
+use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use mimir_tools::{
     Extensions, FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolResult, ToolRuntimeState,
 };
-use cersei_types::{
+use mimir_types::{
     BuildSubmode, ModeCandidates, Role, SessionMode, StopReason, StreamEvent, TurnMode, Usage,
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
@@ -29,7 +29,7 @@ use crate::{
     llm::connection::{Connection, connection_for_saved_model},
     session::SessionConfig,
 };
-use cersei_provider::registry::{
+use mimir_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
 
@@ -55,14 +55,14 @@ async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines()
     let parent_deadline = tokio::time::Instant::now() + Duration::from_secs(100);
     let parent = resolve_execution_window(
         None,
-        Some(cersei_tools::InvocationDeadline::new(parent_deadline)),
+        Some(mimir_tools::InvocationDeadline::new(parent_deadline)),
     )
     .expect("parent deadline should resolve")
     .expect("parent should bound child");
     assert_eq!(parent.deadline(), parent_deadline);
     assert_eq!(
         parent.source(),
-        cersei_agent::ExecutionBudgetSource::SubagentAllocation
+        mimir_agent::ExecutionBudgetSource::SubagentAllocation
     );
 
     let definition = resolve_execution_window(NonZeroU64::new(300), None)
@@ -73,7 +73,7 @@ async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines()
     let shorter_parent = tokio::time::Instant::now() + Duration::from_secs(40);
     let capped = resolve_execution_window(
         NonZeroU64::new(300),
-        Some(cersei_tools::InvocationDeadline::new(shorter_parent)),
+        Some(mimir_tools::InvocationDeadline::new(shorter_parent)),
     )
     .expect("combined timing should resolve")
     .expect("combined timing should be bounded");
@@ -82,7 +82,7 @@ async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines()
 
 #[tokio::test(start_paused = true)]
 async fn exhausted_parent_deadline_rejects_child_timing() {
-    let deadline = cersei_tools::InvocationDeadline::new(tokio::time::Instant::now());
+    let deadline = mimir_tools::InvocationDeadline::new(tokio::time::Instant::now());
     assert!(resolve_execution_window(None, Some(deadline)).is_err());
 }
 
@@ -196,8 +196,8 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
     runs.observe_event(
         0,
         &run_id,
-        &SessionEvent::Run(cersei_agent::RunEvent::ExecutionStarted(
-            cersei_agent::ExecutionSnapshot {
+        &SessionEvent::Run(mimir_agent::RunEvent::ExecutionStarted(
+            mimir_agent::ExecutionSnapshot {
                 elapsed_ms: 1_000,
                 remaining_ms: Some(59_000),
                 hard_deadline_reached: false,
@@ -234,7 +234,7 @@ async fn cold_continuation_uses_current_definition_timing() {
     let mut initial = launch("short parent attempt", false, 300);
     initial.attempt.execution_window = resolve_execution_window(
         initial.definition_timeout,
-        Some(cersei_tools::InvocationDeadline::new(
+        Some(mimir_tools::InvocationDeadline::new(
             tokio::time::Instant::now() + Duration::from_secs(40),
         )),
     )
@@ -396,7 +396,7 @@ fn model_activity_runs() -> SubagentRuns {
 }
 
 fn model_request_started() -> SessionEvent {
-    SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted {
+    SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted {
         turn: 2,
         message_count: 4,
         token_estimate: 100,
@@ -418,8 +418,8 @@ fn model_request_started() -> SessionEvent {
 }
 
 fn model_retry_scheduled() -> SessionEvent {
-    SessionEvent::Run(cersei_agent::RunEvent::ModelRetryScheduled(
-        cersei_agent::events::ModelRetryScheduled {
+    SessionEvent::Run(mimir_agent::RunEvent::ModelRetryScheduled(
+        mimir_agent::events::ModelRetryScheduled {
             attempt: 2,
             max_attempts: 3,
             delay: Duration::from_secs(4),
@@ -430,7 +430,7 @@ fn model_retry_scheduled() -> SessionEvent {
 }
 
 fn model_response_started() -> SessionEvent {
-    SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted {
+    SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted {
         turn: 2,
         model: "test-model".to_string(),
     })
@@ -457,9 +457,9 @@ fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
     runs.observe_event(
         0,
         "model-activity",
-        &SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(
-            cersei_agent::events::ContextSnapshot {
-                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+        &SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(
+            mimir_agent::events::ContextSnapshot {
+                usage: mimir_agent::context_analyzer::PromptTokenUsage {
                     used_prompt_tokens: 64_000,
                     confirmed_prompt_tokens: 60_000,
                     estimated_tail_tokens: 4_000,
@@ -558,7 +558,7 @@ impl Provider for RepeatingTextProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         self.requests
             .lock()
             .expect("provider request lock poisoned")
@@ -591,10 +591,7 @@ impl Provider for SequencedTextProvider {
         }
     }
 
-    async fn complete(
-        &self,
-        _request: CompletionRequest,
-    ) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, _request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
         let response = self.responses.get(index).cloned().unwrap_or_default();
         Ok(text_stream(&response, StopReason::EndTurn))
@@ -634,14 +631,14 @@ impl Provider for TypedReportProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         self.requests
             .lock()
             .expect("typed report request lock poisoned")
             .push(request);
         let attempt = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(tool_call_input_stream(
-            cersei_tools::tool_names::REPORT_SUBAGENT_RESULT,
+            mimir_tools::tool_names::REPORT_SUBAGENT_RESULT,
             &serde_json::json!({
                 "role": "explore",
                 "summary": format!("typed report attempt {attempt}"),
@@ -694,7 +691,7 @@ impl Provider for SteeringProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         self.requests
             .lock()
             .expect("steering request lock poisoned")
@@ -797,7 +794,7 @@ impl Provider for ReleasingCaptureProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         self.requests
             .lock()
             .expect("provider request lock poisoned")
@@ -810,7 +807,7 @@ impl Provider for ReleasingCaptureProvider {
             .forget();
         if self.submit_report {
             Ok(tool_call_input_stream(
-                cersei_tools::tool_names::REPORT_SUBAGENT_RESULT,
+                mimir_tools::tool_names::REPORT_SUBAGENT_RESULT,
                 &serde_json::json!({
                     "role": "general-purpose",
                     "summary": "completed parallel lane",
@@ -878,7 +875,7 @@ fn test_connection() -> Connection {
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
-        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model_id.to_string(),
         models: vec![ModelSpec::new(model_id)],
@@ -902,7 +899,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         role: None,
         report_sink: None,
         attempt: SubagentAttemptInput {
-            brief: cersei_types::SubagentBrief {
+            brief: mimir_types::SubagentBrief {
                 objective: format!("Complete {description}"),
                 scope: None,
                 known_findings: Vec::new(),
@@ -910,7 +907,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
                 acceptance_criteria: Vec::new(),
                 verification: Vec::new(),
             },
-            parent_context: cersei_agent::DelegationContextSnapshot {
+            parent_context: mimir_agent::DelegationContextSnapshot {
                 current_request: format!("Complete {description}"),
                 references: Vec::new(),
                 skills: Vec::new(),
@@ -938,7 +935,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
         role_context: None,
         working_dir: std::env::current_dir().expect("test working directory"),
         role_prompt: "Return the requested test result.".to_string(),
-        mode_selection: cersei_agent::turn_mode::code_task_selection(),
+        mode_selection: mimir_agent::turn_mode::code_task_selection(),
         connection: test_connection(),
         effective_tools: Vec::new(),
         mcp_servers: crate::subagents::definition::McpServerScope::None,
@@ -1001,7 +998,7 @@ fn active_background_presentations_exclude_foreground_and_terminal_runs() {
 
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].agent_id, "background");
-    assert_eq!(active[0].status, cersei_types::SubagentRunStatus::Running);
+    assert_eq!(active[0].status, mimir_types::SubagentRunStatus::Running);
 }
 
 fn build_test_agent(provider: impl Provider + 'static) -> Result<Arc<Agent>, String> {
@@ -1168,10 +1165,10 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: cersei_agent::SessionMode::Build,
+            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
+            session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
             subagents: None,
         })
         .expect("parent agent should claim its artifact root");
@@ -1258,10 +1255,10 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: cersei_agent::SessionMode::Build,
+            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: Arc::new(cersei_memory::JsonlSessionStore::temporary()),
+            session_memory: Arc::new(mimir_memory::JsonlSessionStore::temporary()),
             subagents: None,
         })
         .expect("parent agent should claim its artifact root");
@@ -1701,7 +1698,7 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
     let prompt = requests[2]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     let second_position = prompt.find(&format!("## {second}")).unwrap();
     let first_position = prompt.find(&format!("## {first}")).unwrap();
@@ -1959,9 +1956,7 @@ async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
     let (runs, mut starts) = controlled_runs(1);
 
     let journal_root = tempfile::tempdir().unwrap();
-    runs.set_journal(
-        cersei_memory::DelegationStore::new(journal_root.path(), "session-a").unwrap(),
-    );
+    runs.set_journal(mimir_memory::DelegationStore::new(journal_root.path(), "session-a").unwrap());
     runs.set_types(vec![SubagentType {
         name: "general-purpose".to_string(),
         description: "Test agent".to_string(),
@@ -2154,7 +2149,7 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let second_text = requests[1]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(second_text.contains("Complete inspect original path"));
     assert!(second_text.contains("Complete inspect refreshed path"));
@@ -2165,14 +2160,14 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
 #[tokio::test]
 async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() {
     let runs = SubagentRuns::new("recovered-continuation-session", 1, |_| {});
-    runs.restore(vec![cersei_types::DelegationAttemptRecord {
+    runs.restore(vec![mimir_types::DelegationAttemptRecord {
         assignment_id: "assignment-recovered".to_string(),
         attempt: 1,
         worker_id: "agent-recovered".to_string(),
         agent: "general-purpose".to_string(),
 
         description: "Inspect recovered path".to_string(),
-        brief: cersei_types::SubagentBrief {
+        brief: mimir_types::SubagentBrief {
             objective: "Inspect original path".to_string(),
             scope: None,
             known_findings: Vec::new(),
@@ -2180,12 +2175,12 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
             acceptance_criteria: Vec::new(),
             verification: Vec::new(),
         },
-        operation: cersei_types::DelegationOperationKind::Launch,
+        operation: mimir_types::DelegationOperationKind::Launch,
         predecessor: None,
         step: None,
         reviews: None,
         depends_on: Vec::new(),
-        status: cersei_types::DelegationAttemptStatus::Completed,
+        status: mimir_types::DelegationAttemptStatus::Completed,
         report: None,
         result: Some("original result".to_string()),
         changed_files: Vec::new(),
@@ -2228,13 +2223,13 @@ async fn recovered_terminal_handle_rebuilds_and_continues_the_same_assignment() 
 async fn recovered_review_continuation_preserves_original_target() {
     let runs = SubagentRuns::new("recovered-review-session", 1, |_| {});
     runs.restore(vec![
-        cersei_types::DelegationAttemptRecord {
+        mimir_types::DelegationAttemptRecord {
             assignment_id: "assignment-target".to_string(),
             attempt: 1,
             worker_id: "agent-target".to_string(),
             agent: "general-purpose".to_string(),
             description: "Implement target".to_string(),
-            brief: cersei_types::SubagentBrief {
+            brief: mimir_types::SubagentBrief {
                 objective: "Implement target".to_string(),
                 scope: None,
                 known_findings: Vec::new(),
@@ -2242,25 +2237,25 @@ async fn recovered_review_continuation_preserves_original_target() {
                 acceptance_criteria: Vec::new(),
                 verification: Vec::new(),
             },
-            operation: cersei_types::DelegationOperationKind::Launch,
+            operation: mimir_types::DelegationOperationKind::Launch,
             predecessor: None,
             step: None,
             reviews: None,
             depends_on: Vec::new(),
-            status: cersei_types::DelegationAttemptStatus::Completed,
+            status: mimir_types::DelegationAttemptStatus::Completed,
             report: None,
             result: Some("immutable target result".to_string()),
             changed_files: vec!["src/target.rs".to_string()],
             usage: Usage::default(),
             error: None,
         },
-        cersei_types::DelegationAttemptRecord {
+        mimir_types::DelegationAttemptRecord {
             assignment_id: "assignment-review".to_string(),
             attempt: 1,
             worker_id: "agent-review".to_string(),
             agent: "review".to_string(),
             description: "Review target".to_string(),
-            brief: cersei_types::SubagentBrief {
+            brief: mimir_types::SubagentBrief {
                 objective: "Review target".to_string(),
                 scope: None,
                 known_findings: Vec::new(),
@@ -2268,15 +2263,15 @@ async fn recovered_review_continuation_preserves_original_target() {
                 acceptance_criteria: Vec::new(),
                 verification: Vec::new(),
             },
-            operation: cersei_types::DelegationOperationKind::Launch,
+            operation: mimir_types::DelegationOperationKind::Launch,
             predecessor: None,
             step: None,
-            reviews: Some(cersei_types::DelegationAttemptRef {
+            reviews: Some(mimir_types::DelegationAttemptRef {
                 worker_id: "agent-target".to_string(),
                 attempt: 1,
             }),
             depends_on: Vec::new(),
-            status: cersei_types::DelegationAttemptStatus::Failed,
+            status: mimir_types::DelegationAttemptStatus::Failed,
             report: None,
             result: Some("review needs correction".to_string()),
             changed_files: Vec::new(),
@@ -2287,8 +2282,8 @@ async fn recovered_review_continuation_preserves_original_target() {
     runs.set_resolver(|request| {
         let mut resolved = launch(&request.attempt.description, false, 10);
         resolved.agent = request.agent;
-        resolved.role = Some(cersei_types::SubagentRole::Review);
-        resolved.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+        resolved.role = Some(mimir_types::SubagentRole::Review);
+        resolved.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
         resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
         Ok(resolved)
     });
@@ -2368,7 +2363,7 @@ async fn fresh_recovery_gets_a_new_identity_and_conversation() {
     let second_text = requests[1]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(second_text.contains("Complete fresh parser recovery"));
     assert!(second_text.contains("reviewed delimiter strategy remained broken"));
@@ -2428,7 +2423,9 @@ async fn typed_report_history_reaches_the_next_provider_request() {
             Agent::builder()
                 .provider(provider)
                 .model("test-model")
-                .tool(cersei_tools::subagent_report::ReportSubagentResultTool::new(role))
+                .tool(mimir_tools::subagent_report::ReportSubagentResultTool::new(
+                    role,
+                ))
                 .subagent_report_sink(sink)
                 .build()
                 .map(Arc::new)
@@ -2437,8 +2434,8 @@ async fn typed_report_history_reaches_the_next_provider_request() {
     });
 
     let mut initial = launch("typed first attempt", false, 10);
-    initial.role = Some(cersei_types::SubagentRole::Explore);
-    initial.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    initial.role = Some(mimir_types::SubagentRole::Explore);
+    initial.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
     let run_id = runs.launch(initial).expect("first attempt");
     let first = wait_outcome(&runs, &run_id).await;
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
@@ -2458,7 +2455,7 @@ async fn typed_report_history_reaches_the_next_provider_request() {
     let second_text = requests[1]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(second_text.contains("typed report attempt 1"));
     assert!(second_text.contains("claim from attempt 1"));
@@ -2539,8 +2536,8 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
 
     let mut child = launch("plan implementation", false, 5);
     child.working_dir = temp.path().to_path_buf();
-    child.role = Some(cersei_types::SubagentRole::Plan);
-    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    child.role = Some(mimir_types::SubagentRole::Plan);
+    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
     child.attempt.brief.scope = Some("Parser runtime".to_string());
     child.attempt.brief.known_findings = vec!["The old parser is obsolete".to_string()];
     child.attempt.brief.constraints = vec!["No compatibility wrapper".to_string()];
@@ -2554,7 +2551,7 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
     child.attempt.parent_context.skills = vec![RunSkill::new("@probe", "probe", Some(skill_path))];
     child.attempt.parent_context.plan_markdown =
         Some("# Accepted plan\nReplace the parser".to_string());
-    child.attempt.parent_context.plan_artifact = Some(cersei_types::PlanArtifactIdentity::new(
+    child.attempt.parent_context.plan_artifact = Some(mimir_types::PlanArtifactIdentity::new(
         "plan-1",
         "parser-plan",
         "Parser plan",
@@ -2570,7 +2567,7 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
     let text = requests[0]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     for expected in [
         "## Scope\nParser runtime",
@@ -2652,7 +2649,7 @@ fn builtin_review_requires_a_completed_target_relation() {
     let runs = SubagentRuns::new("review-target-required", 1, |_| {});
     runs.set_builder(|_| async { Err("builder must not run".to_string()) });
     let mut child = launch("review without target", false, 5);
-    child.role = Some(cersei_types::SubagentRole::Review);
+    child.role = Some(mimir_types::SubagentRole::Review);
 
     assert_eq!(
         runs.launch(child).unwrap_err(),
@@ -2690,13 +2687,13 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
 
     let runs = SubagentRuns::new("review-context-session", 1, |_| {});
 
-    runs.restore(vec![cersei_types::DelegationAttemptRecord {
+    runs.restore(vec![mimir_types::DelegationAttemptRecord {
         assignment_id: "assignment-review-target".to_string(),
         attempt: 1,
         worker_id: "agent-review-target".to_string(),
         agent: "general-purpose".to_string(),
         description: "Implement restore plan".to_string(),
-        brief: cersei_types::SubagentBrief {
+        brief: mimir_types::SubagentBrief {
             objective: "Implement the accepted restore plan".to_string(),
             scope: Some("Session restore".to_string()),
             known_findings: Vec::new(),
@@ -2704,12 +2701,12 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
             acceptance_criteria: vec!["Session restore remains race-free".to_string()],
             verification: Vec::new(),
         },
-        operation: cersei_types::DelegationOperationKind::Launch,
+        operation: mimir_types::DelegationOperationKind::Launch,
         predecessor: None,
         step: None,
         reviews: None,
         depends_on: Vec::new(),
-        status: cersei_types::DelegationAttemptStatus::Completed,
+        status: mimir_types::DelegationAttemptStatus::Completed,
         report: None,
         result: Some("completed review target result".to_string()),
         changed_files: vec!["src/restore.rs".to_string()],
@@ -2725,8 +2722,8 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
 
     let mut child = launch("review implementation", false, 5);
     child.working_dir = temp.path().to_path_buf();
-    child.role = Some(cersei_types::SubagentRole::Review);
-    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    child.role = Some(mimir_types::SubagentRole::Review);
+    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
 
     child.attempt.relations.reviews = Some("agent-review-target".to_string());
     child.attempt.parent_context.current_request =
@@ -2741,7 +2738,7 @@ async fn review_provider_receives_originating_context_and_launch_time_git_snapsh
     let first_text = requests[0]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(first_text.contains("Implement the accepted restore plan without compatibility code"));
     assert!(first_text.contains("Session restore remains race-free"));
@@ -2775,8 +2772,8 @@ async fn builtin_prose_gets_one_corrective_turn_then_fails() {
     });
 
     let mut child = launch("require typed report", false, 4);
-    child.role = Some(cersei_types::SubagentRole::Explore);
-    child.report_sink = Some(cersei_tools::subagent_report::SubagentReportSink::default());
+    child.role = Some(mimir_types::SubagentRole::Explore);
+    child.report_sink = Some(mimir_tools::subagent_report::SubagentReportSink::default());
     let run_id = runs.launch(child).expect("built-in child should launch");
     let outcome = wait_outcome(&runs, &run_id).await;
 
@@ -2841,7 +2838,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
     let model_text = requests[0]
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(model_text.contains("<name>probe-skill</name>"));
     assert!(model_text.contains("Use the exact probe procedure."));
@@ -2865,7 +2862,7 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         0,
         "agent-change",
-        &SessionEvent::Tool(cersei_agent::ToolEvent::Started {
+        &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
             input: serde_json::json!({
@@ -2883,7 +2880,7 @@ fn file_change_events_become_typed_completion_facts() {
     runs.observe_event(
         0,
         "agent-change",
-        &SessionEvent::Tool(cersei_agent::ToolEvent::Finished(
+        &SessionEvent::Tool(mimir_agent::ToolEvent::Finished(
             crate::state::finished_tool_for_test(
                 "edit-1",
                 "edit_file",
@@ -2915,7 +2912,7 @@ fn file_change_events_become_typed_completion_facts() {
     assert!(completion.result_truncated());
     assert_eq!(
         completion.status(),
-        cersei_agent::SubagentRunStatus::Completed
+        mimir_agent::SubagentRunStatus::Completed
     );
 }
 
@@ -3079,7 +3076,7 @@ async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_rec
         .unwrap()
         .messages
         .iter()
-        .map(cersei_types::Message::model_text)
+        .map(mimir_types::Message::model_text)
         .collect::<String>();
     assert!(request_text.contains("<prior_attempt>"));
     assert!(request_text.contains("retained result"));
@@ -3109,10 +3106,10 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     assert!(warm_handles(&runs).contains(&ordinary));
     wait_outcome(&runs, &replacement_id).await;
 
-    let goal_id = cersei_types::GoalId::new("goal-retirement");
+    let goal_id = mimir_types::GoalId::new("goal-retirement");
     let mut owned = launch("goal owned", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: cersei_types::GoalTask::new(goal_id.clone(), None),
+        goal: mimir_types::GoalTask::new(goal_id.clone(), None),
     };
     let owned_id = runs.launch(owned).unwrap();
     wait_outcome(&runs, &owned_id).await;
@@ -3148,10 +3145,10 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
             build_test_agent(provider)
         }
     });
-    let goal_id = cersei_types::GoalId::new("goal-build-race");
+    let goal_id = mimir_types::GoalId::new("goal-build-race");
     let mut owned = launch("goal build race", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: cersei_types::GoalTask::new(goal_id.clone(), None),
+        goal: mimir_types::GoalTask::new(goal_id.clone(), None),
     };
     let run_id = runs.launch(owned).unwrap();
     let (_, _, release) = next_build_start(&mut starts).await;

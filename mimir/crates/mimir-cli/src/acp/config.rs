@@ -4,7 +4,7 @@ use agent_client_protocol::schema::v1::{
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
 };
-use cersei_agent::SessionMode;
+use mimir_agent::SessionMode;
 
 use crate::{runtime::SessionHost, session::ThinkingEffort};
 
@@ -53,23 +53,23 @@ pub(super) struct EffectiveConfig {
 }
 
 impl EffectiveConfig {
-    pub(super) fn persistence_entries(&self) -> Vec<cersei_memory::SessionAppendItem> {
+    pub(super) fn persistence_entries(&self) -> Vec<mimir_memory::SessionAppendItem> {
         let mode = match self.mode {
-            SessionMode::Build => cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::Code,
-            ),
-            SessionMode::Plan => cersei_agent::turn_mode::TurnMode::Plan,
+            SessionMode::Build => {
+                mimir_agent::turn_mode::TurnMode::Build(mimir_agent::turn_mode::BuildSubmode::Code)
+            }
+            SessionMode::Plan => mimir_agent::turn_mode::TurnMode::Plan,
         };
         vec![
-            cersei_memory::SessionAppendItem::BranchState(cersei_types::SessionBranchState {
+            mimir_memory::SessionAppendItem::BranchState(mimir_types::SessionBranchState {
                 provider: self.provider.clone(),
                 model: self.model.clone(),
                 reasoning: Some(self.reasoning.as_str().to_string()),
             }),
-            cersei_memory::SessionAppendItem::SelectedMode(
-                cersei_agent::turn_mode::SelectedMode::new(
+            mimir_memory::SessionAppendItem::SelectedMode(
+                mimir_agent::turn_mode::SelectedMode::new(
                     mode,
-                    cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
+                    mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
                 ),
             ),
         ]
@@ -98,7 +98,7 @@ impl ConfigState {
                 .iter()
                 .all(|model| model.id != provider.default_model)
             {
-                models.push(cersei_provider::registry::ModelSpec::new(
+                models.push(mimir_provider::registry::ModelSpec::new(
                     provider.default_model.clone(),
                 ));
             }
@@ -160,7 +160,7 @@ impl ConfigState {
 
     pub(super) fn restore_projection(
         &mut self,
-        projection: &cersei_memory::SessionProjectionSnapshot,
+        projection: &mimir_memory::SessionProjectionSnapshot,
     ) -> agent_client_protocol::Result<()> {
         if let Some(selected) = projection.selected_mode {
             self.mode = selected.session_mode();

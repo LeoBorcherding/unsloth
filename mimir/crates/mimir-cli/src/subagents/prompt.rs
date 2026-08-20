@@ -2,8 +2,8 @@
 
 use std::fmt::Write as _;
 
-use cersei_agent::{DelegationContextSnapshot, RunReference, RunSkill};
-use cersei_types::{DelegationAttemptRef, SubagentBrief};
+use mimir_agent::{DelegationContextSnapshot, RunReference, RunSkill};
+use mimir_types::{DelegationAttemptRef, SubagentBrief};
 
 use super::assignment::{AttemptHandoff, DelegationAttemptSnapshot, DelegationOperation};
 
@@ -43,7 +43,7 @@ pub(crate) struct DependencyResult {
     pub(crate) attempt: u32,
     pub(crate) agent: String,
     pub(crate) description: String,
-    pub(crate) report: Option<cersei_types::SubagentReport>,
+    pub(crate) report: Option<mimir_types::SubagentReport>,
     pub(crate) result: Option<String>,
     pub(crate) changed_files: Vec<String>,
 }
@@ -317,7 +317,7 @@ fn render_dependency_result(result: &DependencyResult, budget: usize) -> String 
 
 fn bounded_inline(value: &str, limit: usize) -> String {
     let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    cersei_types::text::truncate_end_with_marker(&normalized, limit, "…")
+    mimir_types::text::truncate_end_with_marker(&normalized, limit, "…")
 }
 
 fn render_handoff(output: &mut String, handoff: &AttemptHandoff) {
@@ -397,18 +397,18 @@ fn push_section(output: &mut String, tag: &str, body: &str) {
 
 fn push_bounded_section(output: &mut String, tag: &str, body: &str, limit: usize, label: &str) {
     let marker = format!("\n[{label} truncated]");
-    let body = cersei_types::text::truncate_end_with_marker(body, limit, &marker);
+    let body = mimir_types::text::truncate_end_with_marker(body, limit, &marker);
     push_section(output, tag, &body);
 }
 
 fn push_exactly_bounded(output: &mut String, value: &str, limit: usize, marker: &str) {
-    output.push_str(&cersei_types::text::truncate_end_with_marker(
+    output.push_str(&mimir_types::text::truncate_end_with_marker(
         value, limit, marker,
     ));
 }
 
 fn push_bounded(output: &mut String, value: &str, limit: usize, label: &str) {
-    let rendered = cersei_types::text::take_chars(value, limit);
+    let rendered = mimir_types::text::take_chars(value, limit);
     output.push_str(&rendered);
     let omitted = value
         .chars()
@@ -423,8 +423,8 @@ fn push_bounded(output: &mut String, value: &str, limit: usize, label: &str) {
 mod tests {
     use std::path::PathBuf;
 
-    use cersei_agent::{RunReferenceKind, RunSkill};
-    use cersei_types::{BuildSubmode, SessionMode, TaskIntent, TurnMode};
+    use mimir_agent::{RunReferenceKind, RunSkill};
+    use mimir_types::{BuildSubmode, SessionMode, TaskIntent, TurnMode};
 
     use super::*;
 
@@ -454,7 +454,7 @@ mod tests {
             )],
             task_intent: TaskIntent::CodeTask,
             plan_markdown: Some("# Accepted plan\nReplace the parser".to_string()),
-            plan_artifact: Some(cersei_types::PlanArtifactIdentity::new(
+            plan_artifact: Some(mimir_types::PlanArtifactIdentity::new(
                 "plan-1",
                 "parser-replacement",
                 "Parser replacement",
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn dependency_results_are_ordered_bounded_and_rendered_once() {
-        let report: cersei_types::SubagentReport = serde_json::from_value(serde_json::json!({
+        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
             "role": "explore",
             "summary": "structured alpha finding",
             "payload": {
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn large_fan_in_preserves_every_dependency_and_parent_section() {
-        let report: cersei_types::SubagentReport = serde_json::from_value(serde_json::json!({
+        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
             "role": "explore",
             "summary": "report sentinel ".repeat(1_000),
             "payload": {
@@ -677,7 +677,7 @@ mod tests {
 
     #[test]
     fn attempt_context_preserves_every_required_fact_within_the_total_prompt_budget() {
-        let report: cersei_types::SubagentReport = serde_json::from_value(serde_json::json!({
+        let report: mimir_types::SubagentReport = serde_json::from_value(serde_json::json!({
             "role": "review",
             "summary": format!("report-sentinel {}", "r".repeat(20_000)),
             "payload": {

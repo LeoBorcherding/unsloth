@@ -5,11 +5,11 @@ use super::support::*;
 #[tokio::test]
 async fn only_parent_agent_runs_activate_task_metrics() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
+    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
     app.state
         .set_status_items(vec![in_progress_status("Continue implementation")]);
 
-    app.start_agent_input(cersei_agent::RunInput::new("keep working"));
+    app.start_agent_input(mimir_agent::RunInput::new("keep working"));
     let metrics = app
         .state
         .active_task_metrics()
@@ -18,8 +18,8 @@ async fn only_parent_agent_runs_activate_task_metrics() {
     assert_eq!(metrics.step, "Continue implementation");
 
     app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
-        request: cersei_types::Usage::default(),
-        cumulative: cersei_types::Usage {
+        request: mimir_types::Usage::default(),
+        cumulative: mimir_types::Usage {
             input_tokens: 110,
             output_tokens: 25,
             ..Default::default()
@@ -32,15 +32,15 @@ async fn only_parent_agent_runs_activate_task_metrics() {
     assert_eq!(metrics.input_tokens, 110);
     assert_eq!(metrics.output_tokens, 25);
 
-    let finished = cersei_agent::ExecutionController::new(None)
-        .finish(cersei_agent::ExecutionTerminalCause::Completed);
+    let finished = mimir_agent::ExecutionController::new(None)
+        .finish(mimir_agent::ExecutionTerminalCause::Completed);
     app.handle_agent_event(Some(SessionEvent::Run(RunEvent::ExecutionFinished(
         finished,
     ))));
     assert!(app.state.active_task_metrics().is_none());
     assert_eq!(
         app.state.status.items()[0].status,
-        cersei_tools::status_update::StatusItemStatus::InProgress
+        mimir_tools::status_update::StatusItemStatus::InProgress
     );
     app.session.hard_cancel();
 
@@ -62,11 +62,11 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
     let agent = app.session.agent().expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-live",
-        cersei_tools::tool_names::UPDATE_STATUS,
-        cersei_types::ToolResultContent::Text("Status updated".to_string()),
+        mimir_tools::tool_names::UPDATE_STATUS,
+        mimir_types::ToolResultContent::Text("Status updated".to_string()),
         false,
         json!({
-            "tool": cersei_tools::tool_names::UPDATE_STATUS,
+            "tool": mimir_tools::tool_names::UPDATE_STATUS,
             "items": [{"step": "Preserve live status", "active_form": "Preserving live status", "status": "in_progress", "blocked_by": []}],
             "completed": 0,
             "total": 1
@@ -78,14 +78,14 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         .expect("projection history should checkpoint");
     let projection = app
         .memory
-        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("session should project");
 
     app.handle_agent_event(Some(SessionEvent::Context(
-        cersei_agent::events::ContextEvent::Projection {
+        mimir_agent::events::ContextEvent::Projection {
             projection,
-            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+            usage: mimir_agent::context_analyzer::PromptTokenUsage {
                 used_prompt_tokens: 44_000,
                 confirmed_prompt_tokens: 40_000,
                 estimated_tail_tokens: 4_000,
@@ -152,7 +152,7 @@ async fn escape_while_non_agent_streaming_queues_cancel() {
 
 #[tokio::test]
 async fn rapid_double_escape_rewinds_after_cancel_barrier() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -184,13 +184,13 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     assert!(!app.state.view.is_streaming);
     assert_eq!(
         memory.active_leaf_target(&session_id).await.unwrap(),
-        cersei_memory::SessionLeafTarget::Root
+        mimir_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn double_escape_rewinds_stream_to_submitted_prompt() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -218,13 +218,13 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     assert!(app.state.transcript.turns.is_empty());
     assert_eq!(
         memory.active_leaf_target(&session_id).await.unwrap(),
-        cersei_memory::SessionLeafTarget::Root
+        mimir_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -234,10 +234,10 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     let persisted = memory
         .append_entries(
             &session_id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::Message(Message::assistant("running checks")),
-                cersei_memory::SessionAppendItem::Message(Message::tool_result(
+                mimir_memory::SessionAppendItem::Message(Message::assistant("running checks")),
+                mimir_memory::SessionAppendItem::Message(Message::tool_result(
                     "call-1",
                     "shell",
                     "tests passed",
@@ -249,7 +249,7 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
         .expect("active tool-loop output should persist");
     assert_eq!(
         memory.active_leaf_target(&session_id).await.unwrap(),
-        cersei_memory::SessionLeafTarget::Entry(persisted.entry_ids[1].clone())
+        mimir_memory::SessionLeafTarget::Entry(persisted.entry_ids[1].clone())
     );
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -265,13 +265,13 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     assert!(app.state.transcript.turns.is_empty());
     assert_eq!(
         memory.active_leaf_target(&session_id).await.unwrap(),
-        cersei_memory::SessionLeafTarget::Root
+        mimir_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn escape_after_cancel_completes_still_rewinds_stream() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -302,13 +302,13 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
     assert_eq!(app.state.prompt.text(), "rewrite this");
     assert_eq!(
         memory.active_leaf_target(&session_id).await.unwrap(),
-        cersei_memory::SessionLeafTarget::Root
+        mimir_memory::SessionLeafTarget::Root
     );
 }
 
 #[tokio::test]
 async fn escape_closes_transcript_expansion_without_cancelling_stream() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -336,7 +336,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
 
 #[tokio::test]
 async fn escape_during_overlay_routes_to_stream_control() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -360,7 +360,7 @@ async fn escape_during_overlay_routes_to_stream_control() {
 
 #[tokio::test]
 async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -526,7 +526,7 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
 
 #[tokio::test]
 async fn escape_leaves_user_request_notes_before_cancelling_question() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
@@ -597,15 +597,15 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
         SessionEvent::Stream(StreamEvent::ThinkingDelta {
             index: 1,
             thinking: "b".to_string(),
-            kind: cersei_types::ThinkingKind::Hidden,
+            kind: mimir_types::ThinkingKind::Hidden,
         }),
         SessionEvent::Tool(ToolEvent::Progress {
             id: "tool-1".to_string(),
             text: "working".to_string(),
         }),
-        SessionEvent::Tool(ToolEvent::OutputDelta(cersei_tools::ShellOutputDelta {
+        SessionEvent::Tool(ToolEvent::OutputDelta(mimir_tools::ShellOutputDelta {
             tool_call_id: "tool-1".to_string(),
-            stream: cersei_tools::ShellOutputStream::Stdout,
+            stream: mimir_tools::ShellOutputStream::Stdout,
             bytes: b"output".to_vec(),
         })),
     ];
@@ -628,11 +628,11 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
 
 fn shell_delta(
     id: &str,
-    stream: cersei_tools::ShellOutputStream,
+    stream: mimir_tools::ShellOutputStream,
     bytes: impl Into<Vec<u8>>,
 ) -> Option<Box<SessionEvent>> {
     Some(Box::new(SessionEvent::Tool(ToolEvent::OutputDelta(
-        cersei_tools::ShellOutputDelta {
+        mimir_tools::ShellOutputDelta {
             tool_call_id: id.to_string(),
             stream,
             bytes: bytes.into(),
@@ -652,17 +652,17 @@ fn adjacent_shell_deltas_coalesce_raw_bytes_before_utf8_decode() {
     let events = coalesce_shell_output_deltas(vec![
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             vec![b'a', 0xe2],
         ),
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             vec![0x82],
         ),
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             vec![0xac, b'b'],
         ),
     ]);
@@ -687,22 +687,22 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
     let events = coalesce_shell_output_deltas(vec![
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             b"a".to_vec(),
         ),
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             b"b".to_vec(),
         ),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             b"c".to_vec(),
         ),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"d".to_vec(),
         ),
         Some(Box::new(SessionEvent::Tool(ToolEvent::Progress {
@@ -711,7 +711,7 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
         }))),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"e".to_vec(),
         ),
         Some(Box::new(SessionEvent::Stream(StreamEvent::TextDelta {
@@ -720,7 +720,7 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
         }))),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"f".to_vec(),
         ),
         Some(Box::new(SessionEvent::Plan(PlanEvent::Submitted {
@@ -730,7 +730,7 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
         }))),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"g".to_vec(),
         ),
         Some(Box::new(SessionEvent::Tool(ToolEvent::CompletionStatus {
@@ -739,7 +739,7 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
         }))),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"h".to_vec(),
         ),
         Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(
@@ -747,13 +747,13 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
         )))),
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"i".to_vec(),
         ),
         None,
         shell_delta(
             "shell-2",
-            cersei_tools::ShellOutputStream::Stderr,
+            mimir_tools::ShellOutputStream::Stderr,
             b"j".to_vec(),
         ),
     ]);
@@ -789,12 +789,12 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
     let events = coalesce_shell_output_deltas(vec![
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             vec![0xe2],
         ),
         shell_delta(
             "shell-1",
-            cersei_tools::ShellOutputStream::Stdout,
+            mimir_tools::ShellOutputStream::Stdout,
             vec![0x82, 0xac, b' ', b'l', b'i', b'v', b'e'],
         ),
         Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(finished)))),
@@ -905,7 +905,7 @@ fn active_thinking_keeps_visual_frame_cadence() {
     app.state.apply_stream_event(&StreamEvent::ThinkingDelta {
         index: 0,
         thinking: "working".to_string(),
-        kind: cersei_types::ThinkingKind::Hidden,
+        kind: mimir_types::ThinkingKind::Hidden,
     });
 
     let before = Instant::now();

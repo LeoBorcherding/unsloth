@@ -1,7 +1,5 @@
-use cersei_agent::{HistoryCheckpointEvent, HistoryCheckpointPhase};
-use cersei_memory::{
-    SessionCompactionDisplay, SessionCompactionTrigger, SessionProjectionSnapshot,
-};
+use mimir_agent::{HistoryCheckpointEvent, HistoryCheckpointPhase};
+use mimir_memory::{SessionCompactionDisplay, SessionCompactionTrigger, SessionProjectionSnapshot};
 
 /// User-visible state for a history checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +55,7 @@ impl HistoryCheckpointNotice {
 #[derive(Debug, Clone, Default)]
 pub struct HistoryCheckpointState {
     latest: Option<HistoryCheckpointNotice>,
-    projection_identity: Option<(String, u64, cersei_memory::SessionLeafTarget)>,
+    projection_identity: Option<(String, u64, mimir_memory::SessionLeafTarget)>,
 }
 
 impl HistoryCheckpointState {
@@ -85,7 +83,7 @@ impl HistoryCheckpointState {
             .iter()
             .rev()
             .find_map(|item| match item {
-                cersei_memory::SessionDisplayItem::Compaction(compaction) => {
+                mimir_memory::SessionDisplayItem::Compaction(compaction) => {
                     Some(HistoryCheckpointNotice::from_compaction(compaction))
                 }
                 _ => None,

@@ -1,4 +1,4 @@
-use cersei_agent::{
+use mimir_agent::{
     AgentOutput, FinishedTool, SessionMode,
     events::{
         ContextEvent, ContextSnapshot, HistoryCheckpointEvent, HistoryCheckpointMeasurement,
@@ -7,8 +7,8 @@ use cersei_agent::{
     },
     turn_mode::SelectedMode,
 };
-use cersei_tools::ToolPresentation;
-use cersei_types::{PlanProposal, StopReason, ThinkingKind, Usage};
+use mimir_tools::ToolPresentation;
+use mimir_types::{PlanProposal, StopReason, ThinkingKind, Usage};
 
 use crate::plan::PlanDocument;
 #[derive(Debug, Clone, Copy)]
@@ -50,7 +50,7 @@ pub(crate) enum EventOutcome<'a> {
         terminal_id: &'a str,
     },
 
-    ToolOutputDelta(&'a cersei_tools::ShellOutputDelta),
+    ToolOutputDelta(&'a mimir_tools::ShellOutputDelta),
     ToolProgress {
         id: &'a str,
         text: &'a str,
@@ -61,7 +61,7 @@ pub(crate) enum EventOutcome<'a> {
     ModeSelected {
         selected: &'a SelectedMode,
 
-        previous_mode: Option<cersei_agent::turn_mode::TurnMode>,
+        previous_mode: Option<mimir_agent::turn_mode::TurnMode>,
     },
     TurnStarted {
         turn: u32,
@@ -81,8 +81,8 @@ pub(crate) enum EventOutcome<'a> {
 
     HistoryCheckpointMeasurement(&'a HistoryCheckpointMeasurement),
     ContextProjection {
-        projection: &'a cersei_memory::SessionProjectionSnapshot,
-        usage: &'a cersei_agent::context_analyzer::PromptTokenUsage,
+        projection: &'a mimir_memory::SessionProjectionSnapshot,
+        usage: &'a mimir_agent::context_analyzer::PromptTokenUsage,
         context_window: u64,
     },
     TreeNavigationFinished(&'a TreeNavigationOutcome),
@@ -91,12 +91,12 @@ pub(crate) enum EventOutcome<'a> {
     RunStatus(&'a str),
     ModelRetryScheduled(&'a ModelRetryScheduled),
 
-    ExecutionStarted(&'a cersei_agent::ExecutionSnapshot),
-    ExecutionFinished(&'a cersei_agent::ExecutionSummary),
+    ExecutionStarted(&'a mimir_agent::ExecutionSnapshot),
+    ExecutionFinished(&'a mimir_agent::ExecutionSummary),
     RunError(&'a str),
     RunComplete(&'a AgentOutput),
     Lifecycle(&'a LifecycleEvent),
-    CacheDecision(&'a cersei_types::CacheDecision),
+    CacheDecision(&'a mimir_types::CacheDecision),
 }
 
 impl<'a> EventOutcome<'a> {
@@ -445,8 +445,8 @@ pub(crate) struct EventRunState {
     text: String,
     output: Option<AgentOutput>,
 
-    latest_execution: Option<cersei_agent::ExecutionSummary>,
-    aggregate_execution: Option<cersei_agent::ExecutionSummary>,
+    latest_execution: Option<mimir_agent::ExecutionSummary>,
+    aggregate_execution: Option<mimir_agent::ExecutionSummary>,
     total_turns: u32,
     usage: Option<Usage>,
     error: Option<String>,
@@ -580,7 +580,7 @@ impl EventRunState {
             .map_or_else(|| self.output.as_ref(), |primary| primary.output.as_ref())
     }
     #[must_use]
-    pub(crate) fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
+    pub(crate) fn execution(&self) -> Option<&mimir_agent::ExecutionSummary> {
         self.aggregate_execution
             .as_ref()
             .or(self.latest_execution.as_ref())
@@ -627,8 +627,8 @@ impl EventRunState {
 }
 
 fn merge_execution_summary(
-    aggregate: &mut Option<cersei_agent::ExecutionSummary>,
-    incoming: &cersei_agent::ExecutionSummary,
+    aggregate: &mut Option<mimir_agent::ExecutionSummary>,
+    incoming: &mimir_agent::ExecutionSummary,
 ) {
     let Some(current) = aggregate else {
         *aggregate = Some(incoming.clone());
@@ -860,12 +860,12 @@ fn usize_to_u64(value: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use cersei_agent::{
+    use mimir_agent::{
         AgentOutput,
         events::{PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
     };
-    use cersei_tools::ToolPresentation;
-    use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
+    use mimir_tools::ToolPresentation;
+    use mimir_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
     use serde_json::{Value, json};
     use std::path::PathBuf;
 
@@ -907,7 +907,7 @@ mod tests {
                     "read_file",
                     "content",
                     false,
-                    cersei_tools::ToolOutputProfile::default(),
+                    mimir_tools::ToolOutputProfile::default(),
                     ToolPresentation::default(),
                     Some(std::time::Duration::from_millis(15)),
                 );
@@ -944,8 +944,8 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 turns: 1,
                 tool_calls: Vec::new(),
-                execution: cersei_agent::ExecutionController::new(None)
-                    .finish(cersei_agent::ExecutionTerminalCause::Completed),
+                execution: mimir_agent::ExecutionController::new(None)
+                    .finish(mimir_agent::ExecutionTerminalCause::Completed),
 
                 goal_completion: None,
             }))),

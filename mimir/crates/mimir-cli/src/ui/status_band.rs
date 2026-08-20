@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, time::Duration};
 
-use cersei_tools::status_update::{StatusItem, StatusItemStatus};
+use mimir_tools::status_update::{StatusItem, StatusItemStatus};
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Rect,

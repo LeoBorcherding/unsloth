@@ -2,11 +2,11 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
-use cersei_agent::events::{RunEvent, SessionEvent, TreeEvent};
-use cersei_agent::{Agent, AgentStream, RunInput, SessionMode, TreeNavigationRequest};
-use cersei_tools::PlanFileArtifact;
-use cersei_types::Message;
 use color_eyre::eyre::{Result, eyre};
+use mimir_agent::events::{RunEvent, SessionEvent, TreeEvent};
+use mimir_agent::{Agent, AgentStream, RunInput, SessionMode, TreeNavigationRequest};
+use mimir_tools::PlanFileArtifact;
+use mimir_types::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveStreamKind {
@@ -94,7 +94,7 @@ pub struct MimirSession {
 
     goal: crate::goal::GoalRuntime,
 
-    finished_goal: Option<cersei_types::GoalId>,
+    finished_goal: Option<mimir_types::GoalId>,
 }
 
 impl MimirSession {
@@ -137,7 +137,7 @@ impl MimirSession {
         self.agent.as_ref().map(|agent| agent.mode())
     }
 
-    pub fn status_items(&self) -> Vec<cersei_tools::status_update::StatusItem> {
+    pub fn status_items(&self) -> Vec<mimir_tools::status_update::StatusItem> {
         self.agent
             .as_ref()
             .map(|agent| agent.status_items())
@@ -161,11 +161,11 @@ impl MimirSession {
         self.goal.is_active()
     }
 
-    pub(crate) fn active_goal_id(&self) -> Option<&cersei_types::GoalId> {
+    pub(crate) fn active_goal_id(&self) -> Option<&mimir_types::GoalId> {
         self.goal.active_id()
     }
 
-    pub(crate) fn take_finished_goal(&mut self) -> Option<cersei_types::GoalId> {
+    pub(crate) fn take_finished_goal(&mut self) -> Option<mimir_types::GoalId> {
         self.finished_goal.take()
     }
 
@@ -177,7 +177,7 @@ impl MimirSession {
         self.goal.preserve(input)
     }
 
-    pub async fn active_leaf_target(&self) -> Result<cersei_memory::SessionLeafTarget> {
+    pub async fn active_leaf_target(&self) -> Result<mimir_memory::SessionLeafTarget> {
         let agent = self
             .agent
             .as_ref()
@@ -204,7 +204,7 @@ impl MimirSession {
             .and_then(|agent| agent.plan_file_artifact())
     }
 
-    pub fn answer_user_question(&self, response: cersei_tools::ask_user::AskUserResponse) -> bool {
+    pub fn answer_user_question(&self, response: mimir_tools::ask_user::AskUserResponse) -> bool {
         self.agent
             .as_ref()
             .is_some_and(|agent| agent.answer_user_question(response))
@@ -311,7 +311,7 @@ impl MimirSession {
     pub async fn compress_context(
         &self,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<cersei_agent::HistoryCompressionOutcome> {
+    ) -> Result<mimir_agent::HistoryCompressionOutcome> {
         if self.stream.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
@@ -357,7 +357,7 @@ impl MimirSession {
 
     pub async fn append_prompt_command(
         &self,
-        command: cersei_memory::SessionPromptCommand,
+        command: mimir_memory::SessionPromptCommand,
     ) -> Result<String> {
         let agent = self
             .agent
@@ -368,7 +368,7 @@ impl MimirSession {
 
     pub async fn append_plan_lifecycle(
         &self,
-        lifecycle: cersei_memory::SessionPlanLifecycle,
+        lifecycle: mimir_memory::SessionPlanLifecycle,
     ) -> Result<String> {
         let agent = self
             .agent
@@ -436,7 +436,7 @@ impl MimirSession {
         let goal_continuation_pending = self.pending_follow_ups.iter().any(|follow_up| {
             matches!(
                 follow_up.input().task_intent(),
-                cersei_types::TaskIntent::Goal { .. }
+                mimir_types::TaskIntent::Goal { .. }
             )
         });
         let goal_is_terminal = match event {

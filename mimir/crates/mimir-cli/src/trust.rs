@@ -41,8 +41,8 @@ impl ProjectResource {
             Self::Hooks => ".mimir/hooks.json",
             Self::RootMcp => ".mcp.json",
             Self::MimirMcp => ".mimir/mcp.json",
-            Self::MimirSkills => cersei_tools::skills::discovery::PROJECT_MIMIR_SKILLS_DIR,
-            Self::AgentsSkills => cersei_tools::skills::discovery::PROJECT_AGENTS_SKILLS_DIR,
+            Self::MimirSkills => mimir_tools::skills::discovery::PROJECT_MIMIR_SKILLS_DIR,
+            Self::AgentsSkills => mimir_tools::skills::discovery::PROJECT_AGENTS_SKILLS_DIR,
             Self::CustomAgents => ".mimir/agents",
         };
         cwd.join(relative)

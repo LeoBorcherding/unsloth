@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei_types::PlanProposal;
+use mimir_types::PlanProposal;
 
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
@@ -40,7 +40,7 @@ impl App {
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
-                cersei_memory::PlanLifecycleStatus::Accepted,
+                mimir_memory::PlanLifecycleStatus::Accepted,
                 None,
             )
             .await
@@ -53,7 +53,7 @@ impl App {
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
-                cersei_memory::PlanLifecycleStatus::Implementing,
+                mimir_memory::PlanLifecycleStatus::Implementing,
                 None,
             )
             .await
@@ -66,9 +66,9 @@ impl App {
         self.set_input_mode(InputMode::Chat);
         self.state.request_redraw();
         let artifact = document.identity();
-        self.start_agent_input(cersei_agent::RunInput::accepted_plan_artifact(
+        self.start_agent_input(mimir_agent::RunInput::accepted_plan_artifact(
             document.markdown,
-            cersei_agent::AcceptedPlanContext::CurrentSession,
+            mimir_agent::AcceptedPlanContext::CurrentSession,
             artifact,
         ));
     }
@@ -152,7 +152,7 @@ impl App {
         if let Err(error) = self
             .persist_plan_lifecycle_for_document(
                 &document,
-                cersei_memory::PlanLifecycleStatus::Completed,
+                mimir_memory::PlanLifecycleStatus::Completed,
                 None,
             )
             .await
@@ -191,7 +191,7 @@ impl App {
         tool_id: &str,
         session_id: &str,
         plan: &PlanProposal,
-        notice_kind: cersei_memory::PlanNoticeKind,
+        notice_kind: mimir_memory::PlanNoticeKind,
     ) {
         if !self.state.is_plan_mode() {
             self.state.set_status("Plan ignored · not in Plan Mode");
@@ -211,7 +211,7 @@ impl App {
         &mut self,
         tool_id: &str,
         plan: &PlanProposal,
-        notice_kind: cersei_memory::PlanNoticeKind,
+        notice_kind: mimir_memory::PlanNoticeKind,
     ) {
         let current_document = self.state.plan.document().cloned();
         let saved = if let Some(document) = current_document.as_ref().filter(|document| {
@@ -229,7 +229,7 @@ impl App {
                 self.state.plan.set_document(document);
                 if let Some(document) = self.state.plan.document().cloned() {
                     let lifecycle = document.lifecycle(
-                        cersei_memory::PlanLifecycleStatus::ReviewPending,
+                        mimir_memory::PlanLifecycleStatus::ReviewPending,
                         notice_kind,
                         Some(tool_id.to_string()),
                     );
@@ -260,7 +260,7 @@ impl App {
 
     pub(super) fn restore_plan_for_session(
         &mut self,
-        lifecycle: Option<cersei_memory::SessionPlanLifecycle>,
+        lifecycle: Option<mimir_memory::SessionPlanLifecycle>,
     ) {
         let Some(lifecycle) = lifecycle else {
             self.clear_current_plan();
@@ -303,8 +303,8 @@ impl App {
         self.state.plan.restore_lifecycle(lifecycle.clone());
         if matches!(
             lifecycle.status,
-            cersei_memory::PlanLifecycleStatus::Completed
-                | cersei_memory::PlanLifecycleStatus::Abandoned
+            mimir_memory::PlanLifecycleStatus::Completed
+                | mimir_memory::PlanLifecycleStatus::Abandoned
         ) {
             self.clear_current_plan();
         }
@@ -355,7 +355,7 @@ impl App {
         if let Some(document) = self.state.plan.document().cloned() {
             self.persist_plan_lifecycle_for_document(
                 &document,
-                cersei_memory::PlanLifecycleStatus::SavedStopped,
+                mimir_memory::PlanLifecycleStatus::SavedStopped,
                 None,
             )
             .await
@@ -397,7 +397,7 @@ impl App {
         }
 
         self.session
-            .set_plan_artifact(cersei_tools::PlanFileArtifact::new(
+            .set_plan_artifact(mimir_tools::PlanFileArtifact::new(
                 document.path.clone(),
                 Some(document.display_name()),
             ));
@@ -406,14 +406,14 @@ impl App {
     async fn persist_plan_lifecycle_for_document(
         &mut self,
         document: &crate::plan::PlanDocument,
-        status: cersei_memory::PlanLifecycleStatus,
+        status: mimir_memory::PlanLifecycleStatus,
         source_tool_id: Option<&str>,
     ) -> color_eyre::Result<()> {
         let notice_kind = self
             .state
             .plan
             .lifecycle()
-            .map_or(cersei_memory::PlanNoticeKind::Submitted, |lifecycle| {
+            .map_or(mimir_memory::PlanNoticeKind::Submitted, |lifecycle| {
                 lifecycle.notice_kind
             });
         let lifecycle =

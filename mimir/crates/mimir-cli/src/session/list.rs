@@ -2,12 +2,12 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-pub type SessionListItem = cersei_types::SessionInfo;
+pub type SessionListItem = mimir_types::SessionInfo;
 
-pub type SessionListResult = cersei_memory::SessionListing;
+pub type SessionListResult = mimir_memory::SessionListing;
 
 pub async fn load_sessions(dir: &Path) -> color_eyre::Result<SessionListResult> {
-    let memory = cersei_memory::JsonlSessionStore::new(dir);
+    let memory = mimir_memory::JsonlSessionStore::new(dir);
     Ok(memory.sessions().await?)
 }
 

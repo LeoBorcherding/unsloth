@@ -144,7 +144,7 @@ fn read_file_preview_shows_compact_event_without_body() {
         "read_file",
         RuntimeToolPresentation::new(ToolDisplayKind::FileRead),
         json!({ "paths": ["/repo/Cargo.toml"], "end_line": 310 }),
-        Some("[package]\nname = \"cersei\""),
+        Some("[package]\nname = \"mimir\""),
     );
     tool.output_profile = Some(file_read_profile("/repo/Cargo.toml", 1, 310, 340));
 

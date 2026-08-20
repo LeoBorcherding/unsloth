@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use cersei_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
-use cersei_types::{GoalDuration, GoalId, GoalTask, PromptIntent, TaskIntent};
+use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
+use mimir_types::{GoalDuration, GoalId, GoalTask, PromptIntent, TaskIntent};
 
 #[derive(Debug, Clone)]
 struct ActiveGoal {
@@ -52,7 +52,7 @@ impl GoalRuntime {
             return Err("A goal is already active; use /goal stop before starting another");
         }
         let task = GoalTask::new(
-            GoalId::new(format!("goal-{}", cersei_memory::new_session_id())),
+            GoalId::new(format!("goal-{}", mimir_memory::new_session_id())),
             duration,
         );
         let window = execution_window(duration, outer_timeout);

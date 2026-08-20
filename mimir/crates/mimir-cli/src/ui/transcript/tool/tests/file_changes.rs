@@ -97,7 +97,7 @@ fn assert_context_syntax_role_transition() {
 }
 
 fn assert_wrapped_continuation_background() {
-    let long_line = "Cersei is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
+    let long_line = "Mimir is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
     let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);
     let lines = tool_lines(&tool, 72, ToolOutputMode::Preview);
     let continuation = lines
@@ -280,7 +280,7 @@ fn compact_file_create_preview_renders_created_file_diff() {
             .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "sample.txt" }),
-        Some("File created successfully at: /home/alice/code/cersei/sample.txt"),
+        Some("File created successfully at: /home/alice/code/mimir/sample.txt"),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
         FileChangeFile::from_text_diff(
@@ -327,7 +327,7 @@ fn compact_file_create_preview_caps_large_created_file_diff() {
             .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "generated.txt" }),
-        Some("File created successfully at: /home/alice/code/cersei/generated.txt"),
+        Some("File created successfully at: /home/alice/code/mimir/generated.txt"),
     );
     tool.output_profile = Some(ToolOutputProfile::FileChange(FileChangeProfile::single(
         FileChangeFile::from_text_diff(

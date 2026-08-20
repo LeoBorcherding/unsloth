@@ -1,4 +1,4 @@
-use cersei_tools::{RetrievalProfile, ToolDisplayKind, ToolOutputProfile};
+use mimir_tools::{RetrievalProfile, ToolDisplayKind, ToolOutputProfile};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -156,7 +156,7 @@ fn file_path_search_rows(profile: &RetrievalProfile) -> Vec<SearchResultRow> {
         .collect()
 }
 
-fn search_anchor_path(anchor: &cersei_tools::RetrievalAnchor) -> Option<&str> {
+fn search_anchor_path(anchor: &mimir_tools::RetrievalAnchor) -> Option<&str> {
     anchor
         .read_path
         .as_deref()

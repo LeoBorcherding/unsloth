@@ -12,7 +12,7 @@ pub(super) fn compaction_lines(
     _width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    if notice.trigger == cersei_memory::SessionCompactionTrigger::Automatic {
+    if notice.trigger == mimir_memory::SessionCompactionTrigger::Automatic {
         return Vec::new();
     }
     let mut lines = vec![summary_line(notice)];
@@ -30,7 +30,7 @@ pub(super) fn compaction_lines(
 
 fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
     let message = match notice.phase {
-        cersei_agent::HistoryCheckpointPhase::Applied => {
+        mimir_agent::HistoryCheckpointPhase::Applied => {
             "The context has been compressed!".to_string()
         }
         phase => notice.reason.as_deref().map_or_else(
@@ -44,19 +44,19 @@ fn summary_line(notice: &HistoryCheckpointNotice) -> Line<'static> {
     ])
 }
 
-const fn phase_label(phase: cersei_agent::HistoryCheckpointPhase) -> &'static str {
+const fn phase_label(phase: mimir_agent::HistoryCheckpointPhase) -> &'static str {
     match phase {
-        cersei_agent::HistoryCheckpointPhase::Running => "running",
-        cersei_agent::HistoryCheckpointPhase::Applied => "applied",
-        cersei_agent::HistoryCheckpointPhase::Skipped => "skipped",
-        cersei_agent::HistoryCheckpointPhase::Failed => "failed",
+        mimir_agent::HistoryCheckpointPhase::Running => "running",
+        mimir_agent::HistoryCheckpointPhase::Applied => "applied",
+        mimir_agent::HistoryCheckpointPhase::Skipped => "skipped",
+        mimir_agent::HistoryCheckpointPhase::Failed => "failed",
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cersei_agent::HistoryCheckpointPhase;
-    use cersei_memory::SessionCompactionTrigger;
+    use mimir_agent::HistoryCheckpointPhase;
+    use mimir_memory::SessionCompactionTrigger;
 
     use super::*;
 

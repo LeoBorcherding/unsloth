@@ -51,7 +51,7 @@ pub(super) fn tool_lines(
 ) -> Vec<Line<'static>> {
     let kind = tool_display_kind(tool);
 
-    if kind == cersei_tools::ToolDisplayKind::Agent
+    if kind == mimir_tools::ToolDisplayKind::Agent
         && (tool.status != ToolStatus::Error || tool.subagent_control_folded)
         && matches!(
             tool.input.subagent.as_ref(),
@@ -67,10 +67,10 @@ pub(super) fn tool_lines(
         return Vec::new();
     }
 
-    if kind == cersei_tools::ToolDisplayKind::Plan && tool.status == ToolStatus::Done {
+    if kind == mimir_tools::ToolDisplayKind::Plan && tool.status == ToolStatus::Done {
         return Vec::new();
     }
-    if kind == cersei_tools::ToolDisplayKind::UserRequest
+    if kind == mimir_tools::ToolDisplayKind::UserRequest
         && tool.status == ToolStatus::Done
         && let Some(response) = &tool.ask_user_response
     {
@@ -103,7 +103,7 @@ pub(super) fn tool_lines(
         tool_header_lines_for_status(header_status, &view.heading, width)
     };
 
-    if kind == cersei_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
+    if kind == mimir_tools::ToolDisplayKind::Shell && view.grouping == ToolGrouping::Explore {
         append_activity_summaries(
             &mut lines,
             activity_summaries(&view.activities, tool.status),
@@ -144,7 +144,7 @@ pub(super) fn tool_lines(
 
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
     let kind = tool_display_kind(tool);
-    if kind == cersei_tools::ToolDisplayKind::ImageView {
+    if kind == mimir_tools::ToolDisplayKind::ImageView {
         return false;
     }
     let activities = tool_activities(tool, kind);
@@ -217,12 +217,12 @@ fn append_tool_detail_lines(
 fn append_grouped_shell_command_detail(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     width: u16,
 ) {
     if output_mode == ToolOutputMode::Full
-        && kind == cersei_tools::ToolDisplayKind::Shell
+        && kind == mimir_tools::ToolDisplayKind::Shell
         && let Some(command) = tool.input.command.as_deref()
     {
         lines.extend(shell_command_detail_lines(command, width, output_mode));
@@ -231,11 +231,11 @@ fn append_grouped_shell_command_detail(
 
 fn standalone_shell_command(
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     grouping: ToolGrouping,
 ) -> Option<&str> {
     if grouping == ToolGrouping::Standalone
-        && kind == cersei_tools::ToolDisplayKind::Shell
+        && kind == mimir_tools::ToolDisplayKind::Shell
         && is_shell_tool_name(&tool.name)
         && tool.input.shell_action.as_deref().unwrap_or("run") == "run"
     {
@@ -250,11 +250,11 @@ fn standalone_shell_command(
 
 fn retained_terminal_command(
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     grouping: ToolGrouping,
 ) -> Option<&str> {
     if grouping != ToolGrouping::Standalone
-        || kind != cersei_tools::ToolDisplayKind::Shell
+        || kind != mimir_tools::ToolDisplayKind::Shell
         || !is_shell_tool_name(&tool.name)
         || !matches!(
             tool.input.shell_action.as_deref(),
@@ -303,7 +303,7 @@ struct ToolBodyResult {
 fn append_tool_body(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     policy: ToolDetailPolicy,
     width: u16,
@@ -356,13 +356,13 @@ fn append_tool_body(
 fn append_default_output(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     width: u16,
 ) -> ToolBodyResult {
     let display = display_text(tool, kind, output_mode);
     let file_change_profile_body =
-        kind == cersei_tools::ToolDisplayKind::FileChange && file_change_profile(tool).is_some();
+        kind == mimir_tools::ToolDisplayKind::FileChange && file_change_profile(tool).is_some();
     let mut profile_truncated = false;
     if !display.content.is_empty() || file_change_profile_body {
         let mut body_lines = tool_output_lines(tool, kind, &display.content, width);
@@ -385,7 +385,7 @@ fn append_default_output(
 fn append_full_visibility_notes(
     lines: &mut Vec<Line<'static>>,
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
 ) {
     if output_mode == ToolOutputMode::Full {
@@ -471,13 +471,13 @@ fn preview_activity_summaries(summaries: Vec<CategorizedActivitySummary>) -> Vec
 
 fn web_search_preview_lines(
     tool: &ToolCall,
-    kind: cersei_tools::ToolDisplayKind,
+    kind: mimir_tools::ToolDisplayKind,
     output_mode: ToolOutputMode,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     if output_mode != ToolOutputMode::Preview
-        || kind != cersei_tools::ToolDisplayKind::Web
-        || tool.name == cersei_tools::tool_names::WEB_FETCH
+        || kind != mimir_tools::ToolDisplayKind::Web
+        || tool.name == mimir_tools::tool_names::WEB_FETCH
         || tool.input.query.is_none()
         || tool.status != ToolStatus::Done
     {
@@ -514,21 +514,19 @@ fn is_web_search_result_heading(line: &str) -> bool {
         && rest.starts_with("**")
 }
 
-fn agent_visual_status(tool: &ToolCall, kind: cersei_tools::ToolDisplayKind) -> ToolStatus {
-    if kind != cersei_tools::ToolDisplayKind::Agent
+fn agent_visual_status(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> ToolStatus {
+    if kind != mimir_tools::ToolDisplayKind::Agent
         || !matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
     {
         return tool.status;
     }
     match tool.presentation.subagent.as_ref().map(|run| run.status) {
-        Some(cersei_types::SubagentRunStatus::Completed) => ToolStatus::Done,
-        Some(
-            cersei_types::SubagentRunStatus::Failed | cersei_types::SubagentRunStatus::Deadline,
-        ) => ToolStatus::Error,
-        Some(cersei_types::SubagentRunStatus::Stopped) => ToolStatus::Interrupted,
-        Some(
-            cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running,
-        )
+        Some(mimir_types::SubagentRunStatus::Completed) => ToolStatus::Done,
+        Some(mimir_types::SubagentRunStatus::Failed | mimir_types::SubagentRunStatus::Deadline) => {
+            ToolStatus::Error
+        }
+        Some(mimir_types::SubagentRunStatus::Stopped) => ToolStatus::Interrupted,
+        Some(mimir_types::SubagentRunStatus::Queued | mimir_types::SubagentRunStatus::Running)
         | None => tool.status,
     }
 }

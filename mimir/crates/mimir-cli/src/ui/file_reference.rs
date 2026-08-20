@@ -472,8 +472,8 @@ fn scroll_indicator_style(active: bool) -> Style {
 mod tests {
     use std::path::PathBuf;
 
-    use cersei_agent::RunReferenceKind;
-    use cersei_tools::skills::SkillMeta;
+    use mimir_agent::RunReferenceKind;
+    use mimir_tools::skills::SkillMeta;
 
     use crate::file_reference::{
         FileReferenceMatch, FileReferenceSnapshot, MentionSelection, SubagentMention,

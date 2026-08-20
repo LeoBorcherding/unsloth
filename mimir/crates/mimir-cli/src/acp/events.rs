@@ -6,11 +6,11 @@ use std::{
 use agent_client_protocol::schema::v1::{
     ContentBlock, ContentChunk, Plan, SessionUpdate, TextContent, UsageUpdate,
 };
-use cersei_agent::{
+use mimir_agent::{
     FinishedTool,
     events::{ContextEvent, PlanEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
 };
-use cersei_tools::{ToolPresentation, tool_names};
+use mimir_tools::{ToolPresentation, tool_names};
 
 use super::{plans, tools};
 
@@ -48,7 +48,7 @@ pub(crate) struct EventTranslator {
     shell_commands: HashMap<u32, String>,
 
     subagents: HashMap<String, String>,
-    subagent_progress: HashMap<String, cersei_types::SubagentRunPresentation>,
+    subagent_progress: HashMap<String, mimir_types::SubagentRunPresentation>,
 }
 
 impl EventTranslator {
@@ -257,7 +257,7 @@ impl EventTranslator {
                 self.active_cards.remove(&acp_id);
                 if tool.name == tool_names::SHELL
                     && let Some(metadata) =
-                        cersei_tools::ShellExecutionMetadata::from_details(&tool.details)
+                        mimir_tools::ShellExecutionMetadata::from_details(&tool.details)
                     && let Some(session_id) = metadata.session_id
                 {
                     self.shell_commands
@@ -415,7 +415,7 @@ impl EventTranslator {
 
     pub(crate) fn subagent_completion(
         &mut self,
-        completion: &cersei_types::PromptCommandSubagentCompletion,
+        completion: &mimir_types::PromptCommandSubagentCompletion,
     ) -> Vec<SessionUpdate> {
         let Some(canonical_id) = self.subagents.get(&completion.run.agent_id).cloned() else {
             return Vec::new();
@@ -493,8 +493,8 @@ fn text_chunk(text: impl Into<String>) -> ContentChunk {
 mod tests {
     use super::*;
 
-    use cersei_agent::events::ContextSnapshot;
-    use cersei_types::{
+    use mimir_agent::events::ContextSnapshot;
+    use mimir_types::{
         PlanDeliveryStage, PlanProposal, PlanTab, SubagentRunPresentation, SubagentRunStatus,
     };
     use std::{path::Path, time::Duration};
@@ -503,8 +503,8 @@ mod tests {
     fn usage_uses_latest_context() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 200_000);
         translator.translate(&SessionEvent::Usage(UsageEvent::Cumulative {
-            request: cersei_types::Usage::default(),
-            cumulative: cersei_types::Usage {
+            request: mimir_types::Usage::default(),
+            cumulative: mimir_types::Usage {
                 input_tokens: 1,
                 output_tokens: 2,
                 ..Default::default()
@@ -512,7 +512,7 @@ mod tests {
         }));
         let updates = translator.translate(&SessionEvent::Context(ContextEvent::Snapshot(
             ContextSnapshot {
-                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                usage: mimir_agent::context_analyzer::PromptTokenUsage {
                     used_prompt_tokens: 12_345,
                     ..Default::default()
                 },
@@ -531,7 +531,7 @@ mod tests {
         let updates = translator.translate(&SessionEvent::Stream(StreamEvent::ThinkingDelta {
             index: 0,
             thinking: "secret".into(),
-            kind: cersei_types::ThinkingKind::Hidden,
+            kind: mimir_types::ThinkingKind::Hidden,
         }));
         assert!(updates.is_empty());
     }
@@ -570,7 +570,7 @@ mod tests {
     fn valid_status_is_plan_only_and_progress_is_never_forwarded() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let status = SessionEvent::Tool(ToolEvent::Started {
-            name: cersei_tools::tool_names::UPDATE_STATUS.into(),
+            name: mimir_tools::tool_names::UPDATE_STATUS.into(),
             id: "status-call".into(),
             input: serde_json::json!({"items": [{
                 "step": "Inspect",
@@ -578,9 +578,7 @@ mod tests {
                 "status": "in_progress",
                 "blocked_by": []
             }]}),
-            presentation: cersei_tools::ToolPresentation::new(
-                cersei_tools::ToolDisplayKind::Status,
-            ),
+            presentation: mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::Status),
         });
         let updates = translator.translate(&status);
         assert_eq!(updates.len(), 1);
@@ -597,7 +595,7 @@ mod tests {
         assert!(
             translator
                 .tool_started(
-                    cersei_tools::tool_names::UPDATE_STATUS,
+                    mimir_tools::tool_names::UPDATE_STATUS,
                     "status-call-2",
                     input,
                     presentation,
@@ -628,7 +626,7 @@ mod tests {
             model_result: result.to_string(),
             is_error,
             details: serde_json::Value::Null,
-            output_profile: cersei_tools::ToolOutputProfile::default(),
+            output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation,
             duration: Duration::ZERO,
         }
@@ -638,7 +636,7 @@ mod tests {
     fn visible_tools_have_one_create_one_terminal_and_no_progress_content() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"command": "printf exact-once"});
-        let presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Shell);
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell);
 
         let created = translator.tool_started("shell", "shell-call", &input, &presentation);
         assert_eq!(created.len(), 1);
@@ -684,11 +682,11 @@ mod tests {
             "status": "in_progress",
             "blocked_by": []
         }]});
-        let presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Status);
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Status);
         assert!(matches!(
             translator
                 .tool_started(
-                    cersei_tools::tool_names::UPDATE_STATUS,
+                    mimir_tools::tool_names::UPDATE_STATUS,
                     "status",
                     &input,
                     &presentation
@@ -698,7 +696,7 @@ mod tests {
         ));
 
         let tool = finished(
-            cersei_tools::tool_names::UPDATE_STATUS,
+            mimir_tools::tool_names::UPDATE_STATUS,
             "status",
             input,
             "status rejected",
@@ -723,7 +721,7 @@ mod tests {
             "description": "Trace callers",
             "run_in_background": true
         });
-        let launch_presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent);
+        let launch_presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
         let created =
             translator.tool_started("agent", "launch-call", &launch_input, &launch_presentation);
         assert!(matches!(&created[0], SessionUpdate::ToolCall(tool)
@@ -751,7 +749,7 @@ mod tests {
                 && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::InProgress)));
 
         let control_input = serde_json::json!({"agent_id": "agent-run", "wait": true});
-        let control_presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent);
+        let control_presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
         assert!(
             translator
                 .tool_started(
@@ -781,7 +779,7 @@ mod tests {
                 && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed)));
 
         let completion =
-            cersei_types::PromptCommandSubagentCompletion::from_run(completed, "child result");
+            mimir_types::PromptCommandSubagentCompletion::from_run(completed, "child result");
         assert!(translator.subagent_completion(&completion).is_empty());
         assert!(translator.tool_finished(&control).is_empty());
     }
@@ -790,7 +788,7 @@ mod tests {
     fn unknown_subagent_control_and_cancellation_remain_visible() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"agent_id": "unknown", "wait": false});
-        let presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent);
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
         let created = translator.tool_started(
             "get_subagent_result",
             "unknown-control",
@@ -823,7 +821,7 @@ mod tests {
     fn reused_provider_tool_id_creates_a_distinct_invocation() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"command": "printf repeated"});
-        let presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Shell);
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell);
 
         let first = translator.tool_started("shell", "reused", &input, &presentation);
         let SessionUpdate::ToolCall(first) = &first[0] else {
@@ -866,7 +864,7 @@ mod tests {
     #[test]
     fn continued_subagent_gets_its_own_card() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
-        let presentation = ToolPresentation::new(cersei_tools::ToolDisplayKind::Agent);
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
         let launch_input = serde_json::json!({
             "agent": "explore",
             "description": "Initial attempt",

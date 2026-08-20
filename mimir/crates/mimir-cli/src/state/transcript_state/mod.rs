@@ -1,13 +1,13 @@
 use std::{collections::HashMap, time::Duration};
 
-use cersei_agent::{
+use mimir_agent::{
     FinishedTool,
     events::{StreamEvent, ToolResultCompaction},
 };
 #[cfg(test)]
-use cersei_memory::SessionLeafTarget;
-use cersei_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
-use cersei_types::{Message, SubagentRunPresentation, ThinkingKind};
+use mimir_memory::SessionLeafTarget;
+use mimir_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
+use mimir_types::{Message, SubagentRunPresentation, ThinkingKind};
 
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
@@ -476,7 +476,7 @@ impl TranscriptState {
 
     pub(crate) fn push_subagent_completion(
         &mut self,
-        completion: cersei_types::PromptCommandSubagentCompletion,
+        completion: mimir_types::PromptCommandSubagentCompletion,
     ) {
         let run = &completion.run;
         let output = completion.result_preview.as_str();
@@ -943,9 +943,9 @@ impl TranscriptState {
     #[cfg(test)]
     pub(crate) fn replace_history_transcript_target(
         &mut self,
-        transcript: &cersei_memory::SessionTranscript,
+        transcript: &mimir_memory::SessionTranscript,
         target: &SessionLeafTarget,
-    ) -> cersei_types::Result<()> {
+    ) -> mimir_types::Result<()> {
         self.replace_history_turns(turns_from_transcript_target(transcript, target)?);
         Ok(())
     }
@@ -953,7 +953,7 @@ impl TranscriptState {
     pub(crate) fn replace_history_display_items(
         &mut self,
         session_id: &str,
-        items: &[cersei_memory::SessionDisplayItem],
+        items: &[mimir_memory::SessionDisplayItem],
     ) {
         self.replace_history_turns(turns_from_display_items(session_id, items));
     }
@@ -961,7 +961,7 @@ impl TranscriptState {
     pub(crate) fn replace_history_display_items_with_artifact_root(
         &mut self,
         session_id: &str,
-        items: &[cersei_memory::SessionDisplayItem],
+        items: &[mimir_memory::SessionDisplayItem],
         artifact_root: &std::path::Path,
         plan_root: &std::path::Path,
     ) {

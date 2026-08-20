@@ -17,10 +17,10 @@ fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
 #[test]
 fn shell_exploration_done_shows_activity_without_body() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "ls crates",
-        Some("cersei\nmimir-cli"),
+        Some("mimir\nmimir-cli"),
     );
 
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
@@ -45,10 +45,10 @@ fn shell_exploration_done_shows_activity_without_body() {
 fn shell_exploration_summaries_cover_commands_and_states() {
     for (command, output, status, expected) in [
         (
-            "find /home/alice/code/cersei -maxdepth 2 -type d | head -50",
-            Some("/home/alice/code/cersei\n/home/alice/code/cersei/crates"),
+            "find /home/alice/code/mimir -maxdepth 2 -type d | head -50",
+            Some("/home/alice/code/mimir\n/home/alice/code/mimir/crates"),
             ToolStatus::Done,
-            vec!["◆︎ Explored", "  └ List cersei"],
+            vec!["◆︎ Explored", "  └ List mimir"],
         ),
         (
             "rg ToolInput crates/mimir-cli/src",
@@ -67,7 +67,7 @@ fn shell_exploration_summaries_cover_commands_and_states() {
         ),
     ] {
         let mut tool = tool_with_kind(
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
             command,
             output,
@@ -86,7 +86,7 @@ fn shell_exploration_summaries_cover_commands_and_states() {
 #[test]
 fn shell_exploration_full_mode_adds_detail() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "cat Cargo.toml",
         Some("[workspace]\nmembers = []"),
@@ -111,7 +111,7 @@ fn shell_exploration_full_mode_adds_detail() {
 #[test]
 fn non_exploring_shell_preserves_command_output_and_styles() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "cargo test",
         Some("stdout line\nstderr line"),
@@ -131,7 +131,7 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
 #[test]
 fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
     let mut tool = tool_with_input_presentation(
-        cersei_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::SUBMIT,
         RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
             ToolDisplayLabels::new()
                 .success("Submitted plan")
@@ -150,7 +150,7 @@ fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
 #[test]
 fn failed_plan_resubmission_remains_visible() {
     let mut tool = tool_with_input_presentation(
-        cersei_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::SUBMIT,
         RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
             ToolDisplayLabels::new()
                 .success("Submitted plan")
@@ -174,7 +174,7 @@ fn failed_plan_resubmission_remains_visible() {
 fn non_exploring_shell_wraps_long_command_under_header() {
     let command = "if [ -f .firecrawl/agents-md-guidelines.json ]; then rm .firecrawl/agents-md-guidelines.json; fi";
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         command,
         Some("-- final status --\nM AGENTS.md"),
@@ -197,7 +197,7 @@ fn non_exploring_shell_wraps_long_command_under_header() {
 #[test]
 fn non_exploring_shell_preserves_multiline_command() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "printf one\nprintf two",
         Some("done"),
@@ -216,7 +216,7 @@ fn non_exploring_shell_preserves_multiline_command() {
 #[test]
 fn non_exploring_shell_caps_multiline_command_only_in_preview() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "printf one\nprintf two\nprintf three\nprintf four\nprintf five",
         Some("done"),
@@ -247,12 +247,12 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
 #[test]
 fn terminal_action_collapses_multiline_command_summary() {
     let mut tool = tool_with_input_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({ "action": "terminate", "session_id": 4242 }),
         Some("[11] tests/sh/test_linux_deps_gate.sh ... "),
     );
-    tool.shell_execution = Some(cersei_tools::ShellExecutionMetadata {
+    tool.shell_execution = Some(mimir_tools::ShellExecutionMetadata {
         command: "set -uo pipefail\nmkdir -p /tmp/unsloth-shell-suite\nfailed=0".to_string(),
         exit_code: None,
         timed_out: false,
@@ -261,8 +261,8 @@ fn terminal_action_collapses_multiline_command_summary() {
         new_cwd: None,
         duration_ms: Some(1_000),
         session_id: Some(4242),
-        status: Some(cersei_tools::RetainedTerminalStatus::Terminated),
-        wait_outcome: Some(cersei_tools::ShellWaitOutcome::ProcessExited),
+        status: Some(mimir_tools::RetainedTerminalStatus::Terminated),
+        wait_outcome: Some(mimir_tools::ShellWaitOutcome::ProcessExited),
         requested_yield_time_ms: None,
         effective_yield_time_ms: None,
     });
@@ -286,7 +286,7 @@ fn terminal_action_collapses_multiline_command_summary() {
 #[test]
 fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "one two three four five six seven eight nine ten eleven twelve",
         Some("done"),
@@ -307,7 +307,7 @@ fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
 #[test]
 fn non_exploring_shell_does_not_add_command_ellipsis_at_three_rows() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "printf one\nprintf two\nprintf three",
         Some("done"),
@@ -328,7 +328,7 @@ fn non_exploring_shell_does_not_add_command_ellipsis_at_three_rows() {
 #[test]
 fn non_exploring_shell_highlights_multiline_command() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         "if [ -f Cargo.toml ]; then\nprintf two",
         Some("done"),
@@ -355,9 +355,9 @@ fn non_exploring_shell_highlights_multiline_command() {
 #[test]
 fn powershell_style_command_uses_same_three_row_cap() {
     let tool = tool_with_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
-        "Get-ChildItem crates\nWhere-Object Name -like 'cersei-*'\nSelect-Object -First 5\nFormat-Table Name\nOut-String",
+        "Get-ChildItem crates\nWhere-Object Name -like 'mimir-*'\nSelect-Object -First 5\nFormat-Table Name\nOut-String",
         Some("listing"),
     );
 
@@ -367,7 +367,7 @@ fn powershell_style_command_uses_same_three_row_cap() {
         .collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Ran Get-ChildItem crates");
-    assert_eq!(rendered[1], "  Where-Object Name -like 'cersei-*'");
+    assert_eq!(rendered[1], "  Where-Object Name -like 'mimir-*'");
     assert_eq!(rendered[2], "  Select-Object -First 5");
     assert_eq!(rendered[3], "  … +2 lines");
     assert_eq!(rendered[4], "  └ listing");
@@ -444,7 +444,7 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
         ("terminate", "◆︎ Terminated background terminal"),
     ] {
         let tool = tool_with_input_kind(
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
             serde_json::json!({ "action": action, "session_id": 4242 }),
             None,
@@ -461,7 +461,7 @@ fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
 #[test]
 fn active_terminal_wait_shows_command_not_session_id() {
     let mut tool = tool_with_input_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({
             "action": "inspect",
@@ -487,7 +487,7 @@ fn active_terminal_wait_shows_command_not_session_id() {
 fn retained_terminal_command_uses_the_three_row_heading_cap() {
     let command = "distrobox enter mimir-unsloth-appimage-fedora44 -- bash -lc 'set -euo pipefail; cd /home/alice/code/work/unsloth.complete-appimage; cat /etc/os-release | grep PRETTY; if rpm -q webkit2gtk4.1 gtk3 libappindicator-gtk3 2>/dev/null; then echo host-web-runtime-present >&2; exit 1; fi; rm -rf /tmp/unsloth-fedora44-home /tmp/unsloth-fedora44.log; mkdir -p /tmp/unsloth-fedora44-home; timeout 20s xvfb-run -a ./Unsloth-complete-test.AppImage'";
     let mut tool = tool_with_input_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({
             "action": "inspect",
@@ -519,12 +519,12 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
 #[test]
 fn terminal_waits_show_command_effective_wait_and_process_outcome() {
     let mut running = tool_with_input_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({ "action": "inspect", "session_id": 4242 }),
         Some("(Background terminal still running; no new output)"),
     );
-    running.shell_execution = Some(cersei_tools::ShellExecutionMetadata {
+    running.shell_execution = Some(mimir_tools::ShellExecutionMetadata {
         command: "rg TODO".to_string(),
         exit_code: None,
         timed_out: false,
@@ -533,8 +533,8 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         new_cwd: None,
         duration_ms: Some(300_001),
         session_id: Some(4242),
-        status: Some(cersei_tools::RetainedTerminalStatus::Running),
-        wait_outcome: Some(cersei_tools::ShellWaitOutcome::WaitExpired),
+        status: Some(mimir_tools::RetainedTerminalStatus::Running),
+        wait_outcome: Some(mimir_tools::ShellWaitOutcome::WaitExpired),
         requested_yield_time_ms: Some(600_000),
         effective_yield_time_ms: Some(300_000),
     });
@@ -549,10 +549,10 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .shell_execution
         .as_mut()
         .expect("shell execution metadata");
-    shell.status = Some(cersei_tools::RetainedTerminalStatus::Terminated);
+    shell.status = Some(mimir_tools::RetainedTerminalStatus::Terminated);
     shell.timed_out = true;
     shell.duration_ms = Some(600_000);
-    shell.wait_outcome = Some(cersei_tools::ShellWaitOutcome::ProcessExited);
+    shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::ProcessExited);
     let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
@@ -567,7 +567,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .shell_execution
         .as_mut()
         .expect("shell execution metadata");
-    shell.status = Some(cersei_tools::RetainedTerminalStatus::Failed);
+    shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
     shell.timed_out = false;
     shell.duration_ms = Some(1_500);
     let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
@@ -584,8 +584,8 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .shell_execution
         .as_mut()
         .expect("shell execution metadata");
-    shell.status = Some(cersei_tools::RetainedTerminalStatus::Running);
-    shell.wait_outcome = Some(cersei_tools::ShellWaitOutcome::Cancelled);
+    shell.status = Some(mimir_tools::RetainedTerminalStatus::Running);
+    shell.wait_outcome = Some(mimir_tools::ShellWaitOutcome::Cancelled);
     let rendered = tool_lines(&running, 100, ToolOutputMode::Preview)
         .iter()
         .map(line_text)
@@ -596,7 +596,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
     );
 
     let mut failed_run = tool_with_input_kind(
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
         serde_json::json!({ "action": "run", "command": "rg TODO" }),
         Some("no matches"),
@@ -607,7 +607,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .shell_execution
         .as_mut()
         .expect("shell execution metadata");
-    shell.status = Some(cersei_tools::RetainedTerminalStatus::Failed);
+    shell.status = Some(mimir_tools::RetainedTerminalStatus::Failed);
     shell.duration_ms = Some(1_500);
     let rendered = tool_lines(&failed_run, 100, ToolOutputMode::Preview)
         .iter()
@@ -624,7 +624,7 @@ fn interrupted_terminal_actions_are_not_reported_as_failures() {
         ("terminate", "◆︎ Background terminal termination interrupted"),
     ] {
         let mut tool = tool_with_input_kind(
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
             serde_json::json!({ "action": action, "session_id": 4242 }),
             None,

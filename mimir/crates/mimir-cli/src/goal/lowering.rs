@@ -6,7 +6,7 @@ use super::runtime::{GoalRuntime, PreparedGoal};
 
 pub(crate) enum GoalAction {
     Start(PreparedGoal),
-    Stop(cersei_types::GoalId),
+    Stop(mimir_types::GoalId),
 }
 
 pub(crate) fn lower(

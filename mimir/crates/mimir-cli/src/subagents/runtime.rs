@@ -1,11 +1,11 @@
 //! Connects the catalog and model resolver to Mimir's agent builder.
 
-use cersei_agent::{
+use mimir_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use cersei_provider::registry::ProviderCredential;
-use cersei_tools::PermissionLevel;
+use mimir_provider::registry::ProviderCredential;
+use mimir_tools::PermissionLevel;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -186,8 +186,8 @@ fn definition_plan_eligibility(
                     });
                     permitted_level
                         || (!definition.is_builtin() && name == crate::mcp::TOOL_NAME)
-                        || (definition.role == Some(cersei_types::SubagentRole::Review)
-                            && name == cersei_tools::tool_names::SHELL)
+                        || (definition.role == Some(mimir_types::SubagentRole::Review)
+                            && name == mimir_tools::tool_names::SHELL)
                 });
             (definition.name.clone(), plan_eligible)
         })
@@ -285,7 +285,7 @@ impl CatalogRuntime {
             .skills
             .iter()
             .map(|name| {
-                cersei_agent::RunSkill::new(
+                mimir_agent::RunSkill::new(
                     format!("@{name}"),
                     name,
                     self.skill_paths.get(name).cloned().flatten(),
@@ -298,7 +298,7 @@ impl CatalogRuntime {
 
             report_sink: definition
                 .role
-                .map(|_| cersei_tools::subagent_report::SubagentReportSink::default()),
+                .map(|_| mimir_tools::subagent_report::SubagentReportSink::default()),
             attempt: request.attempt.resolve(definition_timeout)?,
             role_context: None,
             working_dir: self.session.cwd.clone(),
@@ -318,7 +318,7 @@ fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
     if plan_eligible {
         ModeCandidates::single(TurnMode::Build(BuildSubmode::Investigate))
     } else {
-        cersei_agent::turn_mode::code_task_selection()
+        mimir_agent::turn_mode::code_task_selection()
     }
 }
 
@@ -344,7 +344,7 @@ fn resolve_connection(
 mod tests {
     use super::*;
 
-    use cersei_provider::registry::{
+    use mimir_provider::registry::{
         ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
     };
 
@@ -361,7 +361,7 @@ mod tests {
             auth: AuthRequirement::None,
             env_keys: Vec::new(),
             headers: Vec::new(),
-            cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
             cache_hints_configured: false,
             default_model: model.to_string(),
             models: vec![ModelSpec::new(model)],
@@ -375,7 +375,7 @@ mod tests {
         SubagentRequest {
             agent: agent.to_string(),
             attempt: crate::subagents::runs::SubagentAttemptRequest {
-                brief: cersei_types::SubagentBrief {
+                brief: mimir_types::SubagentBrief {
                     objective: objective.to_string(),
                     scope: None,
                     known_findings: Vec::new(),
@@ -383,24 +383,24 @@ mod tests {
                     acceptance_criteria: Vec::new(),
                     verification: Vec::new(),
                 },
-                parent_context: cersei_agent::DelegationContextSnapshot {
+                parent_context: mimir_agent::DelegationContextSnapshot {
                     current_request: objective.to_string(),
                     references: Vec::new(),
                     skills: Vec::new(),
                     task_intent: if plan_mode {
-                        cersei_agent::TaskIntent::Mode {
+                        mimir_agent::TaskIntent::Mode {
                             mode: TurnMode::Build(BuildSubmode::Investigate),
                         }
                     } else {
-                        cersei_agent::TaskIntent::CodeTask
+                        mimir_agent::TaskIntent::CodeTask
                     },
                     plan_markdown: None,
                     plan_artifact: None,
                     issue_updates: Vec::new(),
                     parent_session_mode: if plan_mode {
-                        cersei_types::SessionMode::Plan
+                        mimir_types::SessionMode::Plan
                     } else {
-                        cersei_types::SessionMode::Build
+                        mimir_types::SessionMode::Build
                     },
                     parent_turn_mode: if plan_mode {
                         TurnMode::Build(BuildSubmode::Investigate)
@@ -428,7 +428,7 @@ mod tests {
         );
         assert_eq!(
             child_mode_selection(false),
-            cersei_agent::turn_mode::code_task_selection()
+            mimir_agent::turn_mode::code_task_selection()
         );
     }
 
@@ -442,7 +442,7 @@ mod tests {
             "---\ndescription: Maps the Unreal project\ntools: [read_file]\nreasoningLevel: medium\n---\nMap the project.\n",
         )
         .expect("agent definition");
-        let installed_tools = vec![cersei_tools::tool_names::READ_FILE.to_string()];
+        let installed_tools = vec![mimir_tools::tool_names::READ_FILE.to_string()];
         let catalog = AgentCatalog::from_roots(
             CatalogRoots {
                 user_agents_dir,
@@ -500,9 +500,9 @@ mod tests {
         )
         .expect("agent definition");
         let installed = vec![
-            cersei_tools::tool_names::READ_FILE.to_string(),
+            mimir_tools::tool_names::READ_FILE.to_string(),
             crate::mcp::TOOL_NAME.to_string(),
-            cersei_tools::tool_names::SHELL.to_string(),
+            mimir_tools::tool_names::SHELL.to_string(),
         ];
         let catalog = AgentCatalog::from_roots(
             CatalogRoots {
@@ -515,12 +515,12 @@ mod tests {
         );
         let permissions = HashMap::from([
             (
-                cersei_tools::tool_names::READ_FILE.to_string(),
+                mimir_tools::tool_names::READ_FILE.to_string(),
                 PermissionLevel::ReadOnly,
             ),
             (crate::mcp::TOOL_NAME.to_string(), PermissionLevel::Execute),
             (
-                cersei_tools::tool_names::SHELL.to_string(),
+                mimir_tools::tool_names::SHELL.to_string(),
                 PermissionLevel::Execute,
             ),
         ]);

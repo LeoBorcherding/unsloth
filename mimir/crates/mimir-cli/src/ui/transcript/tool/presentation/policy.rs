@@ -1,4 +1,4 @@
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPreviewPolicy};
 
 use crate::state::{SubagentToolInput, ToolCall, ToolStatus};
 
@@ -105,7 +105,7 @@ fn agent_detail_policy(tool: &ToolCall) -> Option<ToolDetailPolicy> {
 }
 
 fn web_detail_policy(tool: &ToolCall, output_mode: ToolOutputMode) -> ToolDetailPolicy {
-    if output_mode == ToolOutputMode::Preview && tool.name == cersei_tools::tool_names::WEB_FETCH {
+    if output_mode == ToolOutputMode::Preview && tool.name == mimir_tools::tool_names::WEB_FETCH {
         ToolDetailPolicy::Hidden
     } else if output_mode == ToolOutputMode::Preview
         && tool.input.query.is_some()
@@ -131,7 +131,7 @@ fn preview_or_default(tool: &ToolCall, output_mode: ToolOutputMode) -> ToolDetai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cersei_tools::{
+    use mimir_tools::{
         FileChangeProfile, RetrievalAnchor, RetrievalProfile, ToolDisplayKind, ToolPresentation,
         ToolPreviewPolicy,
     };
@@ -290,14 +290,14 @@ mod tests {
             &json!({ "query": "rust" }),
         );
         let web_fetch = tool_with_input(
-            cersei_tools::tool_names::WEB_FETCH,
+            mimir_tools::tool_names::WEB_FETCH,
             ToolDisplayKind::Web,
             ToolStatus::Done,
             ToolPreviewPolicy::Auto,
             &json!({ "url": "https://example.com" }),
         );
         let shell = tool_with_input(
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
             ToolStatus::Done,
             ToolPreviewPolicy::Auto,

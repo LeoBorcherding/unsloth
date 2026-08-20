@@ -1,6 +1,6 @@
-use cersei_agent::FinishedTool;
+use mimir_agent::FinishedTool;
 
-use cersei_types::{Message, TOOL_RESULT_MODEL_GUIDANCE_KEY};
+use mimir_types::{Message, TOOL_RESULT_MODEL_GUIDANCE_KEY};
 use serde_json::json;
 
 use crate::state::{DirectShellMessageDetails, shell_transcript_output};
@@ -56,7 +56,7 @@ impl App {
             ));
             let emitter_buffer = std::sync::Arc::clone(&output_buffer);
             let output_sender = sender.clone();
-            let emitter = cersei_tools::ShellOutputEmitter::new(move |delta| {
+            let emitter = mimir_tools::ShellOutputEmitter::new(move |delta| {
                 if emitter_buffer
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -70,7 +70,7 @@ impl App {
             });
             let result = agent
                 .execute_tool_once_streaming(
-                    cersei_tools::tool_names::SHELL,
+                    mimir_tools::tool_names::SHELL,
                     json!({ "command": command }),
                     emitter,
                 )

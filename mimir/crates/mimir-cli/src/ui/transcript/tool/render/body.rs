@@ -1,4 +1,4 @@
-use cersei_tools::{FileChangeProfile, ToolDisplayKind};
+use mimir_tools::{FileChangeProfile, ToolDisplayKind};
 use ratatui::{
     style::Style,
     text::{Line, Span},

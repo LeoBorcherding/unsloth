@@ -1,0 +1,454 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mimir_hooks::Hook;
+use mimir_memory::JsonlSessionStore;
+use mimir_provider::Provider;
+use mimir_tools::Tool;
+
+use crate::{
+    Agent, AgentIntegrations, ConversationState, Message, MimirError, ModelSettings,
+    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, Usage,
+    contract::SkillSummary, turn_mode::router::ModeRouter,
+};
+
+pub struct AgentBuilder {
+    provider: Option<Arc<dyn Provider>>,
+
+    summary_provider: Option<Arc<dyn Provider>>,
+    summary_model: Option<String>,
+    summary_max_output_tokens: Option<u32>,
+    summary_options: mimir_provider::ProviderOptions,
+    execution_provider_id: Option<String>,
+    router: Option<ModeRouter>,
+    tools: Vec<Box<dyn Tool>>,
+    model: ModelSettings,
+    prompts: PromptSettings,
+    runtime: BuilderRuntimeSettings,
+    integrations: BuilderIntegrations,
+    conversation: BuilderConversationState,
+}
+
+struct BuilderRuntimeSettings {
+    working_dir: Option<PathBuf>,
+    tool_output_artifact_dir: Option<PathBuf>,
+    cancel_token: Option<tokio_util::sync::CancellationToken>,
+    build_brainstorm_enabled: bool,
+    available_skills: Vec<SkillSummary>,
+    subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
+
+    tool_extensions: mimir_tools::Extensions,
+
+    terminal_tool_names: std::collections::BTreeSet<String>,
+}
+
+struct BuilderIntegrations {
+    memory: Option<Arc<JsonlSessionStore>>,
+    hooks: Vec<Arc<dyn Hook>>,
+    event_handler: Option<SessionEventHandler>,
+}
+
+#[derive(Default)]
+struct BuilderConversationState {
+    session_id: Option<String>,
+    cache_scope_id: Option<String>,
+    initial_messages: Option<Vec<Message>>,
+}
+
+impl Default for AgentBuilder {
+    fn default() -> Self {
+        Self {
+            provider: None,
+
+            summary_provider: None,
+            summary_model: None,
+            summary_max_output_tokens: None,
+            summary_options: mimir_provider::ProviderOptions::default(),
+            execution_provider_id: None,
+            router: None,
+            tools: Vec::new(),
+            model: ModelSettings {
+                model: None,
+                max_tokens: 16384,
+                temperature: None,
+                thinking_budget: None,
+                reasoning_effort: None,
+                openai: mimir_provider::OpenAiProviderOptions::default(),
+            },
+            prompts: PromptSettings::default(),
+            runtime: BuilderRuntimeSettings {
+                working_dir: None,
+                tool_output_artifact_dir: None,
+                cancel_token: None,
+                build_brainstorm_enabled: false,
+                available_skills: Vec::new(),
+                subagent_report_sink: None,
+
+                tool_extensions: mimir_tools::Extensions::default(),
+
+                terminal_tool_names: [
+                    mimir_tools::tool_names::SUBMIT.to_string(),
+                    mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
+                    mimir_tools::tool_names::FINISH_GOAL.to_string(),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            integrations: BuilderIntegrations {
+                memory: None,
+                hooks: Vec::new(),
+                event_handler: None,
+            },
+            conversation: BuilderConversationState::default(),
+        }
+    }
+}
+
+impl AgentBuilder {
+    #[must_use]
+    pub fn provider(mut self, provider: impl Provider + 'static) -> Self {
+        self.provider = Some(Arc::new(provider));
+        self
+    }
+
+    /// Uses an already shared provider.
+    #[must_use]
+    pub fn shared_provider(mut self, provider: Arc<dyn Provider>) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// Uses a resolved provider, model, and options for all generated summaries.
+    #[must_use]
+    pub fn shared_summary_provider(
+        mut self,
+        provider: Arc<dyn Provider>,
+        model: impl Into<String>,
+        max_output_tokens: Option<u32>,
+        options: mimir_provider::ProviderOptions,
+    ) -> Self {
+        self.summary_provider = Some(provider);
+        self.summary_model = Some(model.into());
+        self.summary_max_output_tokens = max_output_tokens;
+        self.summary_options = options;
+        self
+    }
+
+    /// Sets the stable provider identity for main model execution.
+    #[must_use]
+    pub fn execution_provider_id(mut self, provider_id: impl Into<String>) -> Self {
+        self.execution_provider_id = Some(provider_id.into());
+        self
+    }
+
+    /// Attaches a provider, model, and options for lightweight mode routing.
+    #[must_use]
+    pub fn mode_router(
+        mut self,
+        provider: impl Provider + 'static,
+        model: impl Into<String>,
+        options: mimir_provider::ProviderOptions,
+    ) -> Self {
+        self.router = Some(ModeRouter::new(Arc::new(provider), model, options));
+        self
+    }
+
+    #[must_use]
+    pub fn tool(mut self, t: impl Tool + 'static) -> Self {
+        self.tools.push(Box::new(t));
+        self
+    }
+
+    #[must_use]
+    pub fn tools(mut self, ts: Vec<Box<dyn Tool>>) -> Self {
+        self.tools.extend(ts);
+        self
+    }
+
+    #[must_use]
+    pub fn system_prompt(mut self, s: impl Into<String>) -> Self {
+        self.prompts.system_prompt = Some(s.into());
+        self
+    }
+
+    /// Sets role instructions rendered separately from project guidelines.
+    #[must_use]
+    pub fn role_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompts.role_prompt = Some(prompt.into());
+        self
+    }
+
+    #[must_use]
+    pub fn model(mut self, m: impl Into<String>) -> Self {
+        self.model.model = Some(m.into());
+        self
+    }
+
+    #[must_use]
+    pub fn max_tokens(mut self, n: u32) -> Self {
+        self.model.max_tokens = n;
+        self
+    }
+
+    #[must_use]
+    pub fn temperature(mut self, t: f32) -> Self {
+        self.model.temperature = Some(t);
+        self
+    }
+
+    #[must_use]
+    pub fn thinking_budget(mut self, tokens: u32) -> Self {
+        self.model.thinking_budget = Some(tokens);
+        self
+    }
+
+    #[must_use]
+    pub fn reasoning_effort(mut self, effort: mimir_provider::registry::ReasoningEffort) -> Self {
+        self.model.reasoning_effort = Some(effort);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_options(mut self, options: mimir_provider::OpenAiProviderOptions) -> Self {
+        self.model.openai = options;
+        self
+    }
+
+    #[must_use]
+    pub fn openai_reasoning_summary(
+        mut self,
+        summary: mimir_provider::OpenAiReasoningSummary,
+    ) -> Self {
+        self.model.openai.reasoning_summary = Some(summary);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_text_verbosity(mut self, verbosity: mimir_provider::OpenAiTextVerbosity) -> Self {
+        self.model.openai.text_verbosity = Some(verbosity);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_service_tier(mut self, tier: mimir_provider::OpenAiServiceTier) -> Self {
+        self.model.openai.service_tier = Some(tier);
+        self
+    }
+
+    #[must_use]
+    pub fn openai_oauth_transport(
+        mut self,
+        transport: mimir_provider::OpenAiOauthTransport,
+    ) -> Self {
+        self.model.openai.oauth_transport = Some(transport);
+        self
+    }
+
+    #[must_use]
+    pub fn working_dir(mut self, p: impl Into<PathBuf>) -> Self {
+        self.runtime.working_dir = Some(p.into());
+        self
+    }
+
+    /// Set the session directory used for tool-output artifacts.
+    #[must_use]
+    pub fn tool_output_artifact_dir(mut self, p: impl Into<PathBuf>) -> Self {
+        self.runtime.tool_output_artifact_dir = Some(p.into());
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn memory(mut self, memory: JsonlSessionStore) -> Self {
+        self.integrations.memory = Some(Arc::new(memory));
+        self
+    }
+
+    /// Uses an existing shared session store.
+    #[must_use]
+    pub fn shared_memory(mut self, memory: Arc<JsonlSessionStore>) -> Self {
+        self.integrations.memory = Some(memory);
+        self
+    }
+
+    #[must_use]
+    pub fn session_id(mut self, id: impl Into<String>) -> Self {
+        self.conversation.session_id = Some(id.into());
+        self
+    }
+
+    /// Uses a shared logical prompt-cache scope independently of session persistence.
+    #[must_use]
+    pub fn cache_scope_id(mut self, id: impl Into<String>) -> Self {
+        self.conversation.cache_scope_id = Some(id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn hook(mut self, h: impl Hook + 'static) -> Self {
+        self.integrations.hooks.push(Arc::new(h));
+        self
+    }
+
+    #[must_use]
+    pub fn on_event(mut self, f: impl Fn(&SessionEvent) + Send + Sync + 'static) -> Self {
+        self.integrations.event_handler = Some(Box::new(f));
+        self
+    }
+
+    #[must_use]
+    pub fn cancel_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
+        self.runtime.cancel_token = Some(token);
+        self
+    }
+
+    /// Enable or disable router access to brainstorm mode.
+    #[must_use]
+    pub fn brainstorm_mode_enabled(mut self, enabled: bool) -> Self {
+        self.runtime.build_brainstorm_enabled = enabled;
+        self
+    }
+
+    /// Pre-populate conversation history (for provider switching mid-session).
+    #[must_use]
+    pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
+        self.conversation.initial_messages = Some(msgs);
+        self
+    }
+
+    /// Attach active Agent Skill summaries for the model contract.
+    #[must_use]
+    pub fn available_skills(mut self, skills: Vec<SkillSummary>) -> Self {
+        self.runtime.available_skills = skills;
+        self
+    }
+
+    #[must_use]
+    pub fn tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
+        self.runtime.tool_extensions = extensions;
+        self
+    }
+
+    /// Configures the terminal typed-report sink used only by built-in child agents.
+    #[must_use]
+    pub fn subagent_report_sink(
+        mut self,
+        sink: mimir_tools::subagent_report::SubagentReportSink,
+    ) -> Self {
+        self.runtime
+            .terminal_tool_names
+            .insert(mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string());
+        self.runtime.subagent_report_sink = Some(sink);
+        self
+    }
+
+    /// Builds an agent from this configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no provider is configured.
+    pub fn build(self) -> mimir_types::Result<Agent> {
+        let provider = self
+            .provider
+            .ok_or_else(|| MimirError::Config("Provider is required".into()))?;
+        let execution_provider_id = self
+            .execution_provider_id
+            .unwrap_or_else(|| provider.name().to_string());
+        let execution_model = self
+            .model
+            .model
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        let summary_provider = self
+            .summary_provider
+            .unwrap_or_else(|| Arc::clone(&provider));
+        let summary_model = self
+            .summary_model
+            .unwrap_or_else(|| execution_model.clone());
+        let working_dir = self
+            .runtime
+            .working_dir
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+        let is_git_worktree = mimir_tools::tool_primitives::git::is_git_worktree(&working_dir);
+
+        let session_id = self
+            .conversation
+            .session_id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let cache_scope_id = self
+            .conversation
+            .cache_scope_id
+            .unwrap_or_else(|| session_id.clone());
+        let cumulative_usage = Arc::new(parking_lot::Mutex::new(Usage::default()));
+        let summary = Arc::new(crate::summary_runtime::SummaryRuntime::new(
+            summary_provider,
+            summary_model,
+            self.summary_max_output_tokens,
+            self.summary_options,
+            cache_scope_id.clone(),
+            session_id.clone(),
+        ));
+        let router = self
+            .router
+            .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
+        let artifact_filesystem = self
+            .runtime
+            .tool_output_artifact_dir
+            .as_ref()
+            .map(|path| crate::runner::tool_output::open_artifact_filesystem(path, &session_id))
+            .transpose()?;
+
+        Ok(Agent {
+            provider,
+            execution_provider_id,
+            router,
+            tools: self.tools,
+            model: self.model,
+            prompts: self.prompts,
+            runtime: RuntimeSettings {
+                working_dir,
+                is_git_worktree,
+                tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
+                artifact_filesystem,
+                #[cfg(test)]
+                artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
+                tool_runtime: mimir_tools::ToolRuntimeState::new(),
+
+                tool_extensions: self.runtime.tool_extensions,
+
+                artifact_lifecycle: tokio::sync::Mutex::new(()),
+                in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),
+
+                image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
+                history_compression: crate::history_compression::HistoryProcessor::new(),
+                summary,
+                cancel_token: self.runtime.cancel_token.unwrap_or_default(),
+                active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
+                active_run_idle: tokio::sync::Notify::new(),
+                active_run_tasks: parking_lot::Mutex::new(Vec::new()),
+                selected_mode: parking_lot::Mutex::new(None),
+                build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
+                available_skills: self.runtime.available_skills,
+                latest_plan_lifecycle: parking_lot::Mutex::new(None),
+                subagent_report_sink: self.runtime.subagent_report_sink,
+
+                terminal_tool_names: self.runtime.terminal_tool_names,
+            },
+            integrations: AgentIntegrations {
+                memory: self.integrations.memory,
+                hooks: self.integrations.hooks,
+                event_handler: self.integrations.event_handler,
+            },
+            conversation: ConversationState {
+                session_id: Some(session_id),
+                cache_scope_id,
+                messages: Arc::new(parking_lot::Mutex::new(
+                    self.conversation.initial_messages.unwrap_or_default(),
+                )),
+                cumulative_usage,
+                auxiliary_usage: Arc::new(parking_lot::Mutex::new(Usage::default())),
+            },
+        })
+    }
+}

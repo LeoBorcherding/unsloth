@@ -1,5 +1,5 @@
-use cersei_agent::events::{StreamEvent, ToolResultCompaction, ToolResultCompactionStage};
-use cersei_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
+use mimir_agent::events::{StreamEvent, ToolResultCompaction, ToolResultCompactionStage};
+use mimir_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ fn update_live_subagent(
     transcript: &mut TranscriptState,
     parent_tool_call_id: Option<&str>,
     output: &str,
-    run: &cersei_types::SubagentRunPresentation,
+    run: &mimir_types::SubagentRunPresentation,
 ) -> bool {
     transcript
         .update_live_subagent(
@@ -77,7 +77,7 @@ fn thinking_stop_freezes_and_preserves_expansion() {
     transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
         index: 0,
         thinking: "raw reasoning".to_string(),
-        kind: cersei_types::ThinkingKind::Hidden,
+        kind: mimir_types::ThinkingKind::Hidden,
     });
     assert!(transcript.progressing_parts().iter().any(|part| {
         matches!(part, TurnPart::Thinking(thinking) if thinking.is_active() && !thinking.is_expanded())
@@ -100,23 +100,23 @@ fn thinking_stop_freezes_and_preserves_expansion() {
 fn history_replacement_resets_thinking_expansion() {
     let mut transcript = TranscriptState::default();
     transcript.replace_history(&[Message::assistant_blocks(vec![
-        cersei_types::ContentBlock::Thinking {
+        mimir_types::ContentBlock::Thinking {
             thinking: "restored reasoning".to_string(),
             signature: String::new(),
-            kind: cersei_types::ThinkingKind::Hidden,
+            kind: mimir_types::ThinkingKind::Hidden,
             duration_ms: 1_000,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         },
     ])]);
 
     assert!(transcript.toggle_thinking_expansion());
     transcript.replace_history(&[Message::assistant_blocks(vec![
-        cersei_types::ContentBlock::Thinking {
+        mimir_types::ContentBlock::Thinking {
             thinking: "new restored reasoning".to_string(),
             signature: String::new(),
-            kind: cersei_types::ThinkingKind::Hidden,
+            kind: mimir_types::ThinkingKind::Hidden,
             duration_ms: 2_000,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         },
     ])]);
     assert!(matches!(
@@ -202,13 +202,13 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
     let presentation = ToolPresentation::new(ToolDisplayKind::Plan);
     transcript.start_tool(started(
         "plan-1",
-        cersei_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::SUBMIT,
         &serde_json::json!({}),
         presentation.clone(),
     ));
     transcript.finish_tool(&finished(
         "plan-1",
-        cersei_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::SUBMIT,
         "submitted",
         false,
         presentation,
@@ -218,7 +218,7 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
     transcript.show_plan_ready(
         "plan-1",
         PlanReadyPreview {
-            notice_kind: cersei_memory::PlanNoticeKind::Submitted,
+            notice_kind: mimir_memory::PlanNoticeKind::Submitted,
             name: "apodex-research-backend".to_string(),
             section: PlanPreviewSection {
                 title: "Delivery Plan".to_string(),
@@ -321,11 +321,11 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
 
-    let mut run = cersei_types::SubagentRunPresentation::new(
+    let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
         "explore",
         "Find auth files",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     run.background = true;
     assert!(update_live_subagent(
@@ -338,11 +338,11 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
         &mut transcript,
         Some("missing-call"),
         "ignored",
-        &cersei_types::SubagentRunPresentation::new(
+        &mimir_types::SubagentRunPresentation::new(
             "agent-2",
             "explore",
             "Find auth files",
-            cersei_types::SubagentRunStatus::Running,
+            mimir_types::SubagentRunStatus::Running,
         ),
     ));
     let tool = tool_part(&transcript.progressing_parts()[0]);
@@ -374,11 +374,11 @@ fn background_wait_progress_matches_the_preserved_run_id() {
         }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
-    let mut run = cersei_types::SubagentRunPresentation::new(
+    let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
         "explore",
         "Find auth files",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     run.background = true;
     run.elapsed_ms = 100;
@@ -424,11 +424,11 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
         }),
         ToolPresentation::new(ToolDisplayKind::Agent),
     ));
-    let mut run = cersei_types::SubagentRunPresentation::new(
+    let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
         "explore",
         "Find auth files",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     run.background = true;
     run.elapsed_ms = 100;
@@ -509,11 +509,11 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
         &mut transcript,
         Some("agent-call"),
         "↻5≤30 · 4 tool uses\n⎿ testing…",
-        &cersei_types::SubagentRunPresentation::new(
+        &mimir_types::SubagentRunPresentation::new(
             "agent-1",
             "explore",
             "Find auth files",
-            cersei_types::SubagentRunStatus::Running,
+            mimir_types::SubagentRunStatus::Running,
         ),
     ));
 
@@ -537,7 +537,7 @@ fn stream_semantic_tool_waits_for_displayable_arguments() {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("read-1".to_string()),
-            name: Some(cersei_tools::tool_names::READ_FILE.to_string()),
+            name: Some(mimir_tools::tool_names::READ_FILE.to_string()),
             presentation: Some(presentation),
             provider_data: serde_json::Value::Null,
         })
@@ -559,7 +559,7 @@ fn stream_semantic_tool_waits_for_displayable_arguments() {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("read-1".to_string()),
-            name: Some(cersei_tools::tool_names::READ_FILE.to_string()),
+            name: Some(mimir_tools::tool_names::READ_FILE.to_string()),
             presentation: Some(presentation),
             provider_data: serde_json::Value::Null,
         })

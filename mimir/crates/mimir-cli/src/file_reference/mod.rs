@@ -17,8 +17,8 @@ use nucleo::{
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
-use cersei_agent::RunReferenceKind;
-use cersei_tools::skills::SkillMeta;
+use mimir_agent::RunReferenceKind;
+use mimir_tools::skills::SkillMeta;
 
 use crate::state::ReferenceToken;
 

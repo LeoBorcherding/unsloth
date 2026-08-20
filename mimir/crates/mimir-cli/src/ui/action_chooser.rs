@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use cersei_types::text::take_chars;
+use mimir_types::text::take_chars;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,

@@ -321,7 +321,7 @@ fn render_rows(
 
 fn detail_line(label: &str, value: &str, width: u16, warning: bool) -> Line<'static> {
     let text = format!("{label}  {value}");
-    let clipped = cersei_types::text::take_chars(&text, usize::from(width));
+    let clipped = mimir_types::text::take_chars(&text, usize::from(width));
     Line::from(Span::styled(
         clipped,
         Style::default()
@@ -335,7 +335,7 @@ fn detail_line(label: &str, value: &str, width: u16, warning: bool) -> Line<'sta
 }
 
 fn owned_row(text: &str, width: u16) -> Line<'static> {
-    let clipped = cersei_types::text::take_chars(text, usize::from(width));
+    let clipped = mimir_types::text::take_chars(text, usize::from(width));
     Line::from(Span::styled(
         clipped,
         Style::default().fg(text_color()).bg(modal_bg()),
@@ -344,7 +344,7 @@ fn owned_row(text: &str, width: u16) -> Line<'static> {
 
 fn warning_row(text: &str, width: u16) -> Line<'static> {
     let text = format!("Warning  {text}");
-    let clipped = cersei_types::text::take_chars(&text, usize::from(width));
+    let clipped = mimir_types::text::take_chars(&text, usize::from(width));
     Line::from(Span::styled(
         clipped,
         Style::default().fg(warning_color()).bg(modal_bg()),

@@ -2,12 +2,12 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use cersei_types::{ImageSource, SubagentRunPresentation, SubagentRunStatus, ThinkingKind};
+use mimir_types::{ImageSource, SubagentRunPresentation, SubagentRunStatus, ThinkingKind};
 
-use cersei_agent::HistoryCheckpointPhase;
-use cersei_agent::events::StreamEvent;
-use cersei_memory::SessionCompactionTrigger;
-use cersei_tools::{
+use mimir_agent::HistoryCheckpointPhase;
+use mimir_agent::events::StreamEvent;
+use mimir_memory::SessionCompactionTrigger;
+use mimir_tools::{
     FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind,
     ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
 };
@@ -197,7 +197,7 @@ fn inline_agent_tool(
     run.remaining_ms = Some(12_000);
     run.elapsed_ms = 4_100;
     let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
-        .with_preview(cersei_tools::ToolPreviewPolicy::Compact)
+        .with_preview(mimir_tools::ToolPreviewPolicy::Compact)
         .with_subagent(run);
     ToolCall::running(
         id,
@@ -865,8 +865,8 @@ fn standalone_request_tool(id: &str) -> ToolCall {
             .with_labels(ToolDisplayLabels::new().success("Question answered")),
         ToolOutputProfile::default(),
     );
-    tool.ask_user_response = Some(cersei_tools::ask_user::AskUserResponse {
-        answers: vec![cersei_tools::ask_user::AskUserAnswer {
+    tool.ask_user_response = Some(mimir_tools::ask_user::AskUserResponse {
+        answers: vec![mimir_tools::ask_user::AskUserAnswer {
             question_id: "choice".to_string(),
             selected_options: Vec::new(),
             freeform_text: Some("Use the default".to_string()),
@@ -880,7 +880,7 @@ fn started(
     id: &str,
     name: &str,
     input: &serde_json::Value,
-    presentation: cersei_tools::ToolPresentation,
+    presentation: mimir_tools::ToolPresentation,
 ) -> ToolStartedUpdate {
     ToolStartedUpdate::from_arguments(id, name, input, presentation)
 }
@@ -891,7 +891,7 @@ fn finished(
     output: &str,
     is_error: bool,
     presentation: ToolPresentation,
-) -> cersei_agent::FinishedTool {
+) -> mimir_agent::FinishedTool {
     finished_tool_for_test(
         id,
         name,
@@ -936,13 +936,13 @@ fn shimmer_frames_reuse_preceding_live_segments() {
     stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
         "shell-1",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         &serde_json::json!({ "command": "printf '%s\\n' ok" }),
         ToolPresentation::new(ToolDisplayKind::Shell),
     ));
     app.state.finish_tool(&finished(
         "shell-1",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         "ok",
         false,
         ToolPresentation::new(ToolDisplayKind::Shell),
@@ -1229,8 +1229,8 @@ async fn transcript_cache_epochs_bound_widths_themes_modes_and_mutations_in_one_
     );
 
     app.state.replace_history(&[
-        cersei_types::Message::user("stable prompt"),
-        cersei_types::Message::assistant("second reply"),
+        mimir_types::Message::user("stable prompt"),
+        mimir_types::Message::assistant("second reply"),
     ]);
     let mutated = all_viewport_lines(&app, 48, &mut cache);
     let rendered = rendered_text(&mutated);
@@ -1348,7 +1348,7 @@ async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let presentation =
-        cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest);
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest);
 
     app.state.start_tool(started(
         "ask-1",
@@ -1800,7 +1800,7 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
 
     let path = "/repo/artifacts/screenshots/pasted.png";
     let arguments = serde_json::json!({ "path": path });
-    let presentation = cersei_tools::view_image::ViewImageTool.presentation(&arguments);
+    let presentation = mimir_tools::view_image::ViewImageTool.presentation(&arguments);
     app.state.start_tool(started(
         "image-1",
         "view_image",
@@ -2449,14 +2449,14 @@ async fn progressing_segments_preserve_tool_call_location() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     stream_text(&mut app, 2, "after");
 
@@ -2493,14 +2493,14 @@ async fn optimistic_user_turn_renders_after_live_progress() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     app.state
         .push_optimistic_user("prompt-1", "steer with DRY and Rust idioms");
@@ -2584,14 +2584,14 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "printf" }),
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         &output,
         false,
-        cersei_tools::ToolPresentation::default(),
+        mimir_tools::ToolPresentation::default(),
     ));
     app.state.commit_assistant();
 
@@ -2623,7 +2623,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
     app.state.push_user("run it");
     app.state.start_tool(started(
         "tool-live",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         &serde_json::json!({ "command": "stream output" }),
         presentation.clone(),
     ));
@@ -2659,7 +2659,7 @@ async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_out
         .join("\n");
     app.state.finish_tool(&finished(
         "tool-live",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         &final_output,
         false,
         presentation,
@@ -2682,13 +2682,13 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
     app.state.push_user("run it");
     app.state.start_tool(started(
         "tool-1",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         &serde_json::json!({ "command": command }),
         presentation.clone(),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
-        cersei_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SHELL,
         "done",
         false,
         presentation,
@@ -2715,19 +2715,19 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
 fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
     for (notice_kind, expected_notice, unexpected_notice) in [
         (
-            cersei_memory::PlanNoticeKind::Submitted,
+            mimir_memory::PlanNoticeKind::Submitted,
             "Plan is ready: tui-transcript-ux-fixes",
             "Plan is updated:",
         ),
         (
-            cersei_memory::PlanNoticeKind::Updated,
+            mimir_memory::PlanNoticeKind::Updated,
             "Plan is updated: tui-transcript-ux-fixes",
             "Plan is ready:",
         ),
     ] {
         let submit = finished_presented_tool(
             "plan-1",
-            cersei_tools::tool_names::SUBMIT,
+            mimir_tools::tool_names::SUBMIT,
             &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
             "Plan submitted",
             ToolPresentation::new(ToolDisplayKind::Plan).with_labels(

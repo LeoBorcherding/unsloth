@@ -1,12 +1,12 @@
 use agent_client_protocol::schema::v1::{Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus};
-use cersei_tools::status_update::StatusItemStatus;
-use cersei_types::PlanProposal;
+use mimir_tools::status_update::StatusItemStatus;
+use mimir_types::PlanProposal;
 
 const MAX_ENTRY: usize = 16 * 1024;
 const MAX_ENTRIES: usize = 256;
 
 pub(crate) fn status_snapshot(input: &serde_json::Value) -> Option<Plan> {
-    let snapshot = cersei_tools::status_update::validated_snapshot(input.clone()).ok()?;
+    let snapshot = mimir_tools::status_update::validated_snapshot(input.clone()).ok()?;
     let entries = snapshot
         .items
         .into_iter()

@@ -1,4 +1,4 @@
-use cersei_tools::ask_user::{AskUserAnswer, AskUserResponse};
+use mimir_tools::ask_user::{AskUserAnswer, AskUserResponse};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},

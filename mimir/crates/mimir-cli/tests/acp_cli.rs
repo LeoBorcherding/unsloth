@@ -846,13 +846,13 @@ fn finished_goal_publishes_summary_and_returns_end_turn() {
     assert!(
         request.body["tools"].as_array().is_some_and(|tools| tools
             .iter()
-            .any(|tool| { tool["function"]["name"] == cersei_tools::tool_names::FINISH_GOAL })),
+            .any(|tool| { tool["function"]["name"] == mimir_tools::tool_names::FINISH_GOAL })),
         "goal request must expose finish_goal: {}",
         request.body
     );
     request.respond(&tool_completion(
         "goal-finish",
-        cersei_tools::tool_names::FINISH_GOAL,
+        mimir_tools::tool_names::FINISH_GOAL,
         json!({"summary": "The fixture is healthy."}),
     ));
 

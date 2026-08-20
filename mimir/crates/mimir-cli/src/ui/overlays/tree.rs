@@ -165,7 +165,7 @@ fn render_footer(tree: &TreeOverlay, area: Rect, buf: &mut Buffer) {
 fn tree_row_line(
     tree: &TreeOverlay,
     visible_index: usize,
-    row: &cersei_memory::SessionTreeRow,
+    row: &mimir_memory::SessionTreeRow,
     row_width: u16,
 ) -> Line<'static> {
     let mut spans = Vec::new();
@@ -265,8 +265,8 @@ fn right_biased_text(text: &str, max_width: usize) -> String {
     format!("...{tail}")
 }
 
-fn row_display_text(row: &cersei_memory::SessionTreeRow) -> String {
-    let cersei_memory::SessionTreeRowContent::Tool { invocations, .. } = &row.content else {
+fn row_display_text(row: &mimir_memory::SessionTreeRow) -> String {
+    let mimir_memory::SessionTreeRowContent::Tool { invocations, .. } = &row.content else {
         return row.content.display_text();
     };
     invocations
@@ -276,7 +276,7 @@ fn row_display_text(row: &cersei_memory::SessionTreeRow) -> String {
         .join(" · ")
 }
 
-fn tool_invocation_display_text(invocation: &cersei_memory::SessionTreeToolInvocation) -> String {
+fn tool_invocation_display_text(invocation: &mimir_memory::SessionTreeToolInvocation) -> String {
     let Some(object) = invocation.arguments.as_object() else {
         return invocation.name.clone();
     };
@@ -331,13 +331,13 @@ fn selected_marker_style(tree: &TreeOverlay, visible_index: usize) -> Style {
     };
     Style::default().fg(color).bg(modal_bg())
 }
-fn row_label(_tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String {
+fn row_label(_tree: &TreeOverlay, row: &mimir_memory::SessionTreeRow) -> String {
     match &row.content {
-        cersei_memory::SessionTreeRowContent::User { .. } => "user:".to_string(),
-        cersei_memory::SessionTreeRowContent::Assistant { is_error, .. } => {
+        mimir_memory::SessionTreeRowContent::User { .. } => "user:".to_string(),
+        mimir_memory::SessionTreeRowContent::Assistant { is_error, .. } => {
             if *is_error { "[error]:" } else { "assistant:" }.to_string()
         }
-        cersei_memory::SessionTreeRowContent::Tool {
+        mimir_memory::SessionTreeRowContent::Tool {
             invocations,
             pending,
         } => {
@@ -352,31 +352,31 @@ fn row_label(_tree: &TreeOverlay, row: &cersei_memory::SessionTreeRow) -> String
                 format!("[{name}]:")
             }
         }
-        cersei_memory::SessionTreeRowContent::System { .. } => "[system]:".to_string(),
-        cersei_memory::SessionTreeRowContent::Compaction { .. } => "[compact]:".to_string(),
-        cersei_memory::SessionTreeRowContent::BranchSummary { .. } => {
+        mimir_memory::SessionTreeRowContent::System { .. } => "[system]:".to_string(),
+        mimir_memory::SessionTreeRowContent::Compaction { .. } => "[compact]:".to_string(),
+        mimir_memory::SessionTreeRowContent::BranchSummary { .. } => {
             "[branch summary]:".to_string()
         }
     }
 }
 
-fn kind_color(kind: cersei_memory::SessionTreeRowKind) -> Color {
+fn kind_color(kind: mimir_memory::SessionTreeRowKind) -> Color {
     match kind {
-        cersei_memory::SessionTreeRowKind::User => success_color(),
-        cersei_memory::SessionTreeRowKind::Assistant => info_highlight_color(),
-        cersei_memory::SessionTreeRowKind::Tool => link_color(),
-        cersei_memory::SessionTreeRowKind::System => warning_color(),
-        cersei_memory::SessionTreeRowKind::Compaction => info_color(),
-        cersei_memory::SessionTreeRowKind::BranchSummary => accent_color(),
+        mimir_memory::SessionTreeRowKind::User => success_color(),
+        mimir_memory::SessionTreeRowKind::Assistant => info_highlight_color(),
+        mimir_memory::SessionTreeRowKind::Tool => link_color(),
+        mimir_memory::SessionTreeRowKind::System => warning_color(),
+        mimir_memory::SessionTreeRowKind::Compaction => info_color(),
+        mimir_memory::SessionTreeRowKind::BranchSummary => accent_color(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{
+    use mimir_memory::{
         SessionCompaction, SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot,
     };
-    use cersei_types::{ContentBlock, Message};
+    use mimir_types::{ContentBlock, Message};
 
     use super::*;
 
@@ -537,14 +537,14 @@ mod tests {
                 None,
                 "2026-06-24T12:00:00.000Z".to_string(),
                 SessionCompaction {
-                    trigger: cersei_memory::SessionCompactionTrigger::Automatic,
-                    source_revision: cersei_memory::SessionRevision::new(
+                    trigger: mimir_memory::SessionCompactionTrigger::Automatic,
+                    source_revision: mimir_memory::SessionRevision::new(
                         0,
-                        cersei_memory::SessionRevisionLeaf::Root,
+                        mimir_memory::SessionRevisionLeaf::Root,
                     ),
                     source_boundary: "run-boundary".to_string(),
-                    usage: cersei_types::Usage::default(),
-                    messages: vec![cersei_types::Message::user(
+                    usage: mimir_types::Usage::default(),
+                    messages: vec![mimir_types::Message::user(
                         "History processor:\nprivate model context",
                     )],
                 },
@@ -589,7 +589,7 @@ mod tests {
                         arguments: serde_json::json!({"query": "dream"}),
                         provider_data: serde_json::Value::Null,
 
-                        provider_metadata: cersei_types::ProviderMetadata::default(),
+                        provider_metadata: mimir_types::ProviderMetadata::default(),
                     }]),
                 ),
                 SessionEntry::new_message(

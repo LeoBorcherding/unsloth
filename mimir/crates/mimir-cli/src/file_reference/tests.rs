@@ -6,7 +6,7 @@ use std::{
 use tempfile::tempdir;
 
 use super::*;
-use cersei_tools::skills::SkillMeta;
+use mimir_tools::skills::SkillMeta;
 
 fn skill(name: &str, description: &str) -> SkillMeta {
     SkillMeta {

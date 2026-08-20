@@ -1,6 +1,6 @@
 use super::{ActiveRequest, ToolIdTracker};
 use crate::state::conversation::{ToolCall, ToolStartedUpdate};
-use cersei_tools::ask_user::AskUserResponse;
+use mimir_tools::ask_user::AskUserResponse;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ActiveRequests {

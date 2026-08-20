@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei_provider::{
+use mimir_provider::{
     ProviderCacheHintPolicy,
     registry::{
         ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderRegistry, ProviderSpec,

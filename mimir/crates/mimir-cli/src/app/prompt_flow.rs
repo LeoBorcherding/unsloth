@@ -68,13 +68,13 @@ impl App {
         self.start_agent_input(input);
     }
 
-    pub(super) fn start_agent_input(&mut self, input: cersei_agent::RunInput) -> bool {
+    pub(super) fn start_agent_input(&mut self, input: mimir_agent::RunInput) -> bool {
         self.start_agent_input_with_user_echo(input, true)
     }
 
     fn start_agent_input_with_user_echo(
         &mut self,
-        input: cersei_agent::RunInput,
+        input: mimir_agent::RunInput,
         echo_user: bool,
     ) -> bool {
         self.clear_stream_control();
@@ -149,7 +149,7 @@ impl App {
 
         let command = input.prompt_command(
             command_id.clone(),
-            cersei_memory::PromptCommandStatus::Queued,
+            mimir_memory::PromptCommandStatus::Queued,
         );
         let sender = self.events.sender();
         tokio::spawn(async move {
@@ -174,7 +174,7 @@ impl App {
         &mut self,
         session_id: &str,
         command_id: &str,
-        agent: std::sync::Arc<cersei_agent::Agent>,
+        agent: std::sync::Arc<mimir_agent::Agent>,
         result: Result<String, String>,
     ) {
         let is_current_session = session_id == self.session_config.id;
@@ -195,9 +195,9 @@ impl App {
                         QueuedFollowUpPersistence::CancelAfterPersist(follow_up) => {
                             self.spawn_persist_follow_up_status(
                                 *follow_up,
-                                cersei_memory::PromptCommandStatus::Cancelled,
-                                cersei_memory::SessionAppendParent::Target(
-                                    cersei_memory::SessionLeafTarget::Entry(entry_id),
+                                mimir_memory::PromptCommandStatus::Cancelled,
+                                mimir_memory::SessionAppendParent::Target(
+                                    mimir_memory::SessionLeafTarget::Entry(entry_id),
                                 ),
                                 Some(agent),
                             );
@@ -233,7 +233,7 @@ impl App {
             }
 
             if let Err(error) = self
-                .persist_follow_up_status(&follow_up, cersei_memory::PromptCommandStatus::Cancelled)
+                .persist_follow_up_status(&follow_up, mimir_memory::PromptCommandStatus::Cancelled)
                 .await
             {
                 self.state
@@ -249,8 +249,8 @@ impl App {
             if follow_up.persisted() {
                 self.spawn_persist_follow_up_status(
                     follow_up,
-                    cersei_memory::PromptCommandStatus::Cancelled,
-                    cersei_memory::SessionAppendParent::Active,
+                    mimir_memory::PromptCommandStatus::Cancelled,
+                    mimir_memory::SessionAppendParent::Active,
                     None,
                 );
             } else {
@@ -291,9 +291,9 @@ impl App {
     fn spawn_persist_follow_up_status(
         &mut self,
         follow_up: QueuedFollowUp,
-        status: cersei_memory::PromptCommandStatus,
-        parent: cersei_memory::SessionAppendParent,
-        agent: Option<std::sync::Arc<cersei_agent::Agent>>,
+        status: mimir_memory::PromptCommandStatus,
+        parent: mimir_memory::SessionAppendParent,
+        agent: Option<std::sync::Arc<mimir_agent::Agent>>,
     ) {
         let request_id = self.next_background_request_id();
         let session_id = follow_up.session_id().to_string();
@@ -343,7 +343,7 @@ impl App {
             return;
         }
         if self.state.plan.lifecycle().is_some_and(|lifecycle| {
-            lifecycle.status == cersei_memory::PlanLifecycleStatus::ReviewPending
+            lifecycle.status == mimir_memory::PlanLifecycleStatus::ReviewPending
         }) {
             self.persist_plan_subagent_completions();
             return;
@@ -373,7 +373,7 @@ impl App {
             }
             let status = integration_status(completions.len());
             self.start_agent_input_with_user_echo(
-                cersei_agent::RunInput::subagent_completion_follow_up(completions),
+                mimir_agent::RunInput::subagent_completion_follow_up(completions),
                 false,
             );
             if self.session.is_streaming() {
@@ -407,9 +407,9 @@ impl App {
             let Some(agent) = self.session.agent() else {
                 return;
             };
-            let command_id = format!("prompt-plan-{}", cersei_memory::new_session_id());
-            let command = cersei_agent::RunInput::subagent_completion_follow_up(completions)
-                .prompt_command(command_id, cersei_memory::PromptCommandStatus::Started);
+            let command_id = format!("prompt-plan-{}", mimir_memory::new_session_id());
+            let command = mimir_agent::RunInput::subagent_completion_follow_up(completions)
+                .prompt_command(command_id, mimir_memory::PromptCommandStatus::Started);
             tokio::spawn(async move {
                 if let Err(error) = agent.append_prompt_command(command).await {
                     tracing::warn!(
@@ -458,8 +458,8 @@ impl App {
 
     fn refresh_follow_up_plan_markdown(
         &mut self,
-        input: cersei_agent::RunInput,
-    ) -> cersei_agent::RunInput {
+        input: mimir_agent::RunInput,
+    ) -> mimir_agent::RunInput {
         if self.should_reload_plan_before_prompt() {
             let _ = self.reload_current_plan();
         }
@@ -468,16 +468,14 @@ impl App {
 
     fn input_with_current_plan_markdown(
         &self,
-        input: cersei_agent::RunInput,
-    ) -> cersei_agent::RunInput {
+        input: mimir_agent::RunInput,
+    ) -> mimir_agent::RunInput {
         let Some(plan) = self.state.plan.document() else {
             return input;
         };
         let matches_plan = match input.task_intent() {
-            cersei_agent::TaskIntent::PlanRefine { artifact }
-            | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
-                artifact.slug == plan.slug
-            }
+            mimir_agent::TaskIntent::PlanRefine { artifact }
+            | mimir_agent::TaskIntent::PlanImplement { artifact, .. } => artifact.slug == plan.slug,
             _ => false,
         };
         if matches_plan {
@@ -490,7 +488,7 @@ impl App {
     async fn persist_follow_up_status(
         &self,
         follow_up: &QueuedFollowUp,
-        status: cersei_memory::PromptCommandStatus,
+        status: mimir_memory::PromptCommandStatus,
     ) -> color_eyre::Result<()> {
         let agent = (self.session_config.id == follow_up.session_id())
             .then(|| self.session.agent())
@@ -500,7 +498,7 @@ impl App {
             agent,
             follow_up,
             status,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
         )
         .await
     }
@@ -556,7 +554,7 @@ impl App {
         &mut self,
         request_id: u64,
         session_id: &str,
-        result: Result<cersei_agent::HistoryCompressionOutcome, String>,
+        result: Result<mimir_agent::HistoryCompressionOutcome, String>,
     ) {
         if !matches!(
             self.pending_compression.as_ref(),
@@ -570,11 +568,11 @@ impl App {
             return;
         }
         match result {
-            Ok(cersei_agent::HistoryCompressionOutcome::Applied {
+            Ok(mimir_agent::HistoryCompressionOutcome::Applied {
                 projection,
                 used_prompt_tokens,
             }) => {
-                let usage = cersei_agent::context_analyzer::reconcile_projected_prompt_tokens(
+                let usage = mimir_agent::context_analyzer::reconcile_projected_prompt_tokens(
                     &projection.model_messages,
                 );
                 debug_assert_eq!(usage.used_prompt_tokens, used_prompt_tokens);
@@ -585,16 +583,16 @@ impl App {
                 );
                 self.state.set_status("The context has been compressed!");
             }
-            Ok(cersei_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
+            Ok(mimir_agent::HistoryCompressionOutcome::NoCompletedHistory) => {
                 self.state
                     .set_status("There is no completed history to compress");
             }
-            Ok(cersei_agent::HistoryCompressionOutcome::TimeUnavailable) => {
+            Ok(mimir_agent::HistoryCompressionOutcome::TimeUnavailable) => {
                 self.state
                     .set_status("Not enough execution time remains to compress context");
             }
 
-            Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged) => {
+            Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged) => {
                 self.state
                     .set_status("Session changed while compressing context");
             }
@@ -610,7 +608,7 @@ impl App {
     pub(super) fn agent_input_for_current_mode(
         &self,
         prompt: SubmittedPrompt,
-    ) -> cersei_agent::RunInput {
+    ) -> mimir_agent::RunInput {
         let input = prompt.into_agent_input();
         let Some(plan) = self.state.plan.document() else {
             return input;
@@ -619,15 +617,15 @@ impl App {
         let artifact = plan.identity();
         if self.state.plan.is_implementing() {
             input
-                .with_task_intent(cersei_agent::TaskIntent::PlanImplement {
+                .with_task_intent(mimir_agent::TaskIntent::PlanImplement {
                     artifact,
-                    context: cersei_agent::AcceptedPlanContext::CurrentSession,
+                    context: mimir_agent::AcceptedPlanContext::CurrentSession,
                 })
                 .with_plan_markdown(plan.markdown.as_str())
         } else if self.state.is_plan_mode() {
             input
-                .with_task_intent(cersei_agent::TaskIntent::PlanRefine { artifact })
-                .with_prompt_intent(cersei_agent::PromptIntent::Continue)
+                .with_task_intent(mimir_agent::TaskIntent::PlanRefine { artifact })
+                .with_prompt_intent(mimir_agent::PromptIntent::Continue)
                 .with_plan_markdown(plan.markdown.as_str())
         } else {
             input
@@ -865,11 +863,11 @@ impl App {
         self.session.set_mode(self.session_mode());
     }
 
-    pub(super) fn session_mode(&self) -> cersei_agent::SessionMode {
+    pub(super) fn session_mode(&self) -> mimir_agent::SessionMode {
         if self.state.is_plan_mode() {
-            cersei_agent::SessionMode::Plan
+            mimir_agent::SessionMode::Plan
         } else {
-            cersei_agent::SessionMode::Build
+            mimir_agent::SessionMode::Build
         }
     }
 }
@@ -901,11 +899,11 @@ fn format_mcp_statuses(statuses: &[crate::mcp::McpServerStatus]) -> String {
 }
 
 async fn persist_follow_up_status_with_store(
-    memory: &cersei_memory::JsonlSessionStore,
-    agent: Option<std::sync::Arc<cersei_agent::Agent>>,
+    memory: &mimir_memory::JsonlSessionStore,
+    agent: Option<std::sync::Arc<mimir_agent::Agent>>,
     follow_up: &QueuedFollowUp,
-    status: cersei_memory::PromptCommandStatus,
-    parent: cersei_memory::SessionAppendParent,
+    status: mimir_memory::PromptCommandStatus,
+    parent: mimir_memory::SessionAppendParent,
 ) -> color_eyre::Result<()> {
     let command = follow_up
         .input()
@@ -919,7 +917,7 @@ async fn persist_follow_up_status_with_store(
         .append_entries(
             follow_up.session_id(),
             parent,
-            &[cersei_memory::SessionAppendItem::PromptCommand(command)],
+            &[mimir_memory::SessionAppendItem::PromptCommand(command)],
         )
         .await
         .map_err(color_eyre::Report::from)?;

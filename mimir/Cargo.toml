@@ -1,21 +1,21 @@
 [workspace]
 resolver = "2"
 default-members = [
-    "crates/cersei-types",
-    "crates/cersei-provider",
-    "crates/cersei-tools",
-    "crates/cersei-agent",
-    "crates/cersei-memory",
-    "crates/cersei-hooks",
+    "crates/mimir-types",
+    "crates/mimir-provider",
+    "crates/mimir-tools",
+    "crates/mimir-agent",
+    "crates/mimir-memory",
+    "crates/mimir-hooks",
     "crates/mimir-cli",
 ]
 members = [
-    "crates/cersei-types",
-    "crates/cersei-provider",
-    "crates/cersei-tools",
-    "crates/cersei-agent",
-    "crates/cersei-memory",
-    "crates/cersei-hooks",
+    "crates/mimir-types",
+    "crates/mimir-provider",
+    "crates/mimir-tools",
+    "crates/mimir-agent",
+    "crates/mimir-memory",
+    "crates/mimir-hooks",
     "crates/mimir-cli",
 ]
 
@@ -100,12 +100,12 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
-cersei-types = { path = "crates/cersei-types", version = "0.2.1" }
-cersei-provider = { path = "crates/cersei-provider", version = "0.2.1" }
-cersei-tools = { path = "crates/cersei-tools", version = "0.2.1" }
-cersei-agent = { path = "crates/cersei-agent", version = "0.2.1" }
-cersei-memory = { path = "crates/cersei-memory", version = "0.2.1" }
-cersei-hooks = { path = "crates/cersei-hooks", version = "0.2.1" }
+mimir-types = { path = "crates/mimir-types", version = "0.2.1" }
+mimir-provider = { path = "crates/mimir-provider", version = "0.2.1" }
+mimir-tools = { path = "crates/mimir-tools", version = "0.2.1" }
+mimir-agent = { path = "crates/mimir-agent", version = "0.2.1" }
+mimir-memory = { path = "crates/mimir-memory", version = "0.2.1" }
+mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.1" }
 
 [profile.release]
 strip = true

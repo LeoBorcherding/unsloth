@@ -4,7 +4,7 @@ use super::support::*;
 
 #[tokio::test]
 async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let old_id = app.session_config.id.clone();
@@ -89,7 +89,7 @@ async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
 
 #[tokio::test]
 async fn realtime_follow_up_waits_for_persistence_before_starting() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -126,7 +126,7 @@ async fn explicit_follow_up_runs_before_pending_subagent_completions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let command_id = "prompt-user-first".to_string();
-    let input = cersei_agent::RunInput::continue_task("use the corrected scope")
+    let input = mimir_agent::RunInput::continue_task("use the corrected scope")
         .with_prompt_command_id(command_id.clone());
     app.session.push_follow_up(QueuedFollowUp::new(
         app.session_config.id.clone(),
@@ -351,11 +351,11 @@ fn terminal_background_outcome_updates_the_committed_task_card() {
             }),
             ToolPresentation::new(ToolDisplayKind::Agent),
         ));
-    let mut launch = cersei_types::SubagentRunPresentation::new(
+    let mut launch = mimir_types::SubagentRunPresentation::new(
         "agent-terminal",
         "explore",
         "Find auth files",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     launch.background = true;
     app.state.finish_tool(&crate::state::finished_tool_for_test(
@@ -390,7 +390,7 @@ fn terminal_background_outcome_updates_the_committed_task_card() {
         .subagent
         .as_ref()
         .expect("launch receipt should retain its presentation");
-    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
+    assert_eq!(run.status, mimir_types::SubagentRunStatus::Completed);
     assert_eq!(run.turns, 8);
     assert_eq!(run.tool_uses, 5);
 }
@@ -398,8 +398,8 @@ fn terminal_background_outcome_updates_the_committed_task_card() {
 #[tokio::test]
 async fn background_completion_never_interrupts_the_active_parent_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, cersei_memory::JsonlSessionStore::temporary());
-    app.start_agent_input(cersei_agent::RunInput::new("keep working"));
+    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
+    app.start_agent_input(mimir_agent::RunInput::new("keep working"));
     assert!(app.session.is_streaming());
 
     app.subagents
@@ -456,7 +456,7 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
 
     app.handle_session_resumed(
         request_id,
-        &cersei_types::SessionInfo {
+        &mimir_types::SessionInfo {
             id: target_session_id,
             path: None,
             cwd: Some(app.session_config.cwd.clone()),
@@ -477,10 +477,10 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
 fn assert_realtime_follow_up_schedule_owner() {
     let first_id = "prompt-first".to_string();
     let second_id = "prompt-second".to_string();
-    let first = cersei_agent::RunInput::new("first steering")
+    let first = mimir_agent::RunInput::new("first steering")
         .realtime_follow_up()
         .with_prompt_command_id(first_id.clone());
-    let second = cersei_agent::RunInput::new("second steering")
+    let second = mimir_agent::RunInput::new("second steering")
         .realtime_follow_up()
         .with_prompt_command_id(second_id.clone());
     let mut session = crate::session::MimirSession::new();
@@ -525,7 +525,7 @@ fn assert_realtime_follow_up_schedule_owner() {
 async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert_realtime_follow_up_schedule_owner();
 
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
 
@@ -634,14 +634,14 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         if transcript
             .entries
             .iter()
-            .filter_map(cersei_memory::SessionEntry::message)
+            .filter_map(mimir_memory::SessionEntry::message)
             .any(|message| message.display_text() == "steer this")
         {
             break transcript;
         }
         tokio::task::yield_now().await;
     };
-    let active_leaf = cersei_memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
+    let active_leaf = mimir_memory::SessionLeafTarget::from_entry_id(transcript.default_leaf_id());
     let projection = memory
         .project_session(&session_id, active_leaf.clone())
         .await
@@ -657,7 +657,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         .filter(|row| {
             matches!(
                 &row.content,
-                cersei_memory::SessionTreeRowContent::User { text } if text == "steer this"
+                mimir_memory::SessionTreeRowContent::User { text } if text == "steer this"
             )
         })
         .collect::<Vec<_>>();
@@ -669,7 +669,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         .find(|row| {
             matches!(
                 &row.content,
-                cersei_memory::SessionTreeRowContent::User { text } if text == "long task"
+                mimir_memory::SessionTreeRowContent::User { text } if text == "long task"
             )
         })
         .expect("prior prompt should remain in the tree");
@@ -684,7 +684,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert!(
         tree.rows
             .iter()
-            .all(|row| row.content.kind() != cersei_memory::SessionTreeRowKind::BranchSummary),
+            .all(|row| row.content.kind() != mimir_memory::SessionTreeRowKind::BranchSummary),
         "live steering should not create a branch summary"
     );
     assert_eq!(root_row.parent_id, None);
@@ -758,7 +758,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     active.remaining = None;
     app.subagents.insert_snapshot_for_test(active);
 
-    app.start_agent_input(cersei_agent::RunInput::new("also inspect mode continuity"));
+    app.start_agent_input(mimir_agent::RunInput::new("also inspect mode continuity"));
     drain_until_idle(&mut app).await;
 
     let request = request
@@ -780,7 +780,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
 
 #[tokio::test]
 async fn late_follow_up_persistence_waits_during_session_resume() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory);
 
@@ -841,30 +841,30 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
         None,
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
-    set_plan_lifecycle(&mut app, cersei_memory::PlanLifecycleStatus::Implementing);
+    set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
 
     let artifact =
-        cersei_agent::PlanArtifactIdentity::new("ship-feature", "ship-feature", "Ship Feature");
-    let reference = cersei_agent::RunReference::new(
+        mimir_agent::PlanArtifactIdentity::new("ship-feature", "ship-feature", "Ship Feature");
+    let reference = mimir_agent::RunReference::new(
         "@src/lib.rs:2-4",
         "src/lib.rs",
-        cersei_agent::RunReferenceKind::File,
+        mimir_agent::RunReferenceKind::File,
     )
-    .with_line_range(cersei_agent::LineRange::new(2, 4));
-    let skill = cersei_agent::RunSkill::new(
+    .with_line_range(mimir_agent::LineRange::new(2, 4));
+    let skill = mimir_agent::RunSkill::new(
         "@deploy",
         "deploy",
         Some(PathBuf::from("/skills/deploy/SKILL.md")),
     );
-    let input = cersei_agent::RunInput::plan_implementation_artifact(
+    let input = mimir_agent::RunInput::plan_implementation_artifact(
         "tighten scope",
         "# stale markdown should be replaced from active plan",
-        cersei_agent::AcceptedPlanContext::CurrentSession,
+        mimir_agent::AcceptedPlanContext::CurrentSession,
         artifact,
     )
     .with_reference(reference.clone())
     .with_skill(skill.clone())
-    .with_image(cersei_agent::RunImage::new(
+    .with_image(mimir_agent::RunImage::new(
         "[Image #1]",
         test_image_source("abc123"),
     ))
@@ -883,27 +883,27 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     assert!(owner_restored.persisted());
     assert!(!owner_restored.displayed());
     assert_eq!(owner_restored.into_input(), expected_owner_input);
-    let transcript = cersei_memory::SessionTranscript {
+    let transcript = mimir_memory::SessionTranscript {
         header: None,
         entries: vec![
-            cersei_memory::SessionEntry::new_message(
+            mimir_memory::SessionEntry::new_message(
                 "root".to_string(),
                 None,
                 "2026-06-24T12:00:00.000Z".to_string(),
                 Message::user("root"),
             ),
-            cersei_memory::SessionEntry::new_prompt_command(
+            mimir_memory::SessionEntry::new_prompt_command(
                 "prompt-entry".to_string(),
                 Some("root".to_string()),
                 "2026-06-24T12:00:01.000Z".to_string(),
-                input.prompt_command("prompt-1", cersei_memory::PromptCommandStatus::Queued),
+                input.prompt_command("prompt-1", mimir_memory::PromptCommandStatus::Queued),
             ),
         ],
         path: None,
     };
 
     let commands = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Entry(
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Entry(
             "prompt-entry".to_string(),
         ))
         .expect("queued follow-up should restore");
@@ -919,7 +919,7 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
     assert_eq!(
         restored.prompt_intent(),
-        cersei_agent::PromptIntent::RealtimeFollowUp
+        mimir_agent::PromptIntent::RealtimeFollowUp
     );
     assert_eq!(restored.references(), &[reference]);
     assert_eq!(restored.skills(), &[skill]);
@@ -929,13 +929,13 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     assert_eq!(restored.images()[0].source(), &test_image_source("abc123"));
     assert!(matches!(
         restored.task_intent(),
-        cersei_agent::TaskIntent::PlanImplement { .. }
+        mimir_agent::TaskIntent::PlanImplement { .. }
     ));
 }
 
 #[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -963,7 +963,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
         .await
         .expect("transcript should load");
     let pending = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("pending command reducer should run");
     assert!(pending.is_empty());
     assert_eq!(app.session.pending_follow_up_count(), 0);
@@ -971,7 +971,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
 
 #[tokio::test]
 async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -1000,7 +1000,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
         .await
         .expect("transcript should load");
     let pending = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("pending command reducer should run");
     assert!(pending.is_empty());
     assert_eq!(app.session.pending_follow_up_count(), 0);
@@ -1009,7 +1009,7 @@ async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
 
 #[tokio::test]
 async fn late_follow_up_cancel_survives_pending_queue_restore() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -1025,7 +1025,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
         .await
         .expect("empty replacement transcript should load");
     let commands = replacement_transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("queue restore should replace active pending follow-ups");
     app.restore_pending_follow_ups(&commands);
 
@@ -1049,7 +1049,7 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
         .await
         .expect("transcript should load");
     let pending = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("pending command reducer should run");
     assert!(pending.is_empty());
     assert_eq!(app.session.pending_follow_up_count(), 0);
@@ -1057,12 +1057,12 @@ async fn late_follow_up_cancel_survives_pending_queue_restore() {
 }
 
 fn assert_cancelled_transcript_owner(
-    transcript: &cersei_memory::SessionTranscript,
-) -> Vec<cersei_memory::SessionPromptCommand> {
+    transcript: &mimir_memory::SessionTranscript,
+) -> Vec<mimir_memory::SessionPromptCommand> {
     let durable_messages = transcript
         .entries
         .iter()
-        .filter_map(cersei_memory::SessionEntry::message)
+        .filter_map(mimir_memory::SessionEntry::message)
         .map(Message::display_text)
         .collect::<Vec<_>>();
     assert_eq!(
@@ -1071,21 +1071,21 @@ fn assert_cancelled_transcript_owner(
         "cold history owner must preserve pre-cancel chronology"
     );
     let commands = transcript
-        .pending_prompt_commands(&cersei_memory::SessionLeafTarget::Default)
+        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("queued follow-up should restore");
     assert_eq!(commands.len(), 1);
-    let durable_input = cersei_agent::RunInput::from_prompt_command(commands[0].clone());
+    let durable_input = mimir_agent::RunInput::from_prompt_command(commands[0].clone());
     assert_eq!(durable_input.visible_text(), "resume follow-up");
     assert_eq!(
         durable_input.prompt_intent(),
-        cersei_agent::PromptIntent::RealtimeFollowUp
+        mimir_agent::PromptIntent::RealtimeFollowUp
     );
     commands
 }
 
 #[tokio::test]
 async fn cancelled_session_cold_restore_preserves_history_and_schedule_order() {
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
     let session_id = app.session_config.id.clone();
@@ -1260,7 +1260,7 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
         .subagent
         .as_ref()
         .expect("terminal snapshot should be projected");
-    assert_eq!(run.status, cersei_types::SubagentRunStatus::Completed);
+    assert_eq!(run.status, mimir_types::SubagentRunStatus::Completed);
 }
 
 #[test]
@@ -1306,7 +1306,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         custom_providers: std::collections::HashMap::new(),
         default_project_trust: crate::trust::DefaultProjectTrust::Ask,
         project_trusted: true,
-        web_search_provider: cersei_tools::web_search::WebSearchProvider::default(),
+        web_search_provider: mimir_tools::web_search::WebSearchProvider::default(),
         subagents: crate::config::SubagentSettings::default(),
 
         theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
@@ -1335,7 +1335,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     )
     .expect("broken session file should be written");
 
-    app.resume_session(cersei_types::SessionInfo {
+    app.resume_session(mimir_types::SessionInfo {
         id: "broken-session".to_string(),
         path: Some(tempdir.path().join("broken-session.jsonl")),
         cwd: Some(PathBuf::from("/workspace/app")),

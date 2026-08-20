@@ -135,7 +135,7 @@ fn image_view_uses_semantic_exploration_summary() {
 
 #[test]
 fn image_view_presentation_drives_active_and_success_labels() {
-    let presentation = cersei_tools::view_image::ViewImageTool
+    let presentation = mimir_tools::view_image::ViewImageTool
         .presentation(&json!({ "path": "/repo/artifacts/screenshots/image.webp" }));
     assert_eq!(presentation.summary.as_deref(), Some("image.webp"));
 

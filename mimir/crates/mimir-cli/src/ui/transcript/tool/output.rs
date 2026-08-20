@@ -1,5 +1,5 @@
-use cersei_tools::status_update::StatusItemStatus;
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile};
+use mimir_tools::status_update::StatusItemStatus;
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile};
 
 use crate::state::{ToolCall, ToolStatus};
 

@@ -54,7 +54,7 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     app.connected_provider = Some(reasoning_connection(Some(
-        cersei_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]),
+        mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]),
     )));
     app.connected_model_supports_thinking = true;
 
@@ -400,7 +400,7 @@ async fn custom_provider_selection_persists_split_config() {
     assert_eq!(settings.default_model.as_deref(), Some("model-a"));
     assert!(matches!(
         auth.get("custom-local"),
-        Some(cersei_provider::registry::ProviderCredential::ApiKey(key))
+        Some(mimir_provider::registry::ProviderCredential::ApiKey(key))
             if key.key() == "sk-test"
     ));
     assert!(
@@ -451,7 +451,7 @@ fn stale_chatgpt_oauth_completion_is_ignored() {
 
     app.handle_chatgpt_oauth_finished(
         stale_request_id,
-        Ok(cersei_provider::registry::ProviderCredential::oauth(
+        Ok(mimir_provider::registry::ProviderCredential::oauth(
             "access",
             "refresh",
             1_900_000_000_000,
@@ -484,7 +484,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
 
     app.handle_chatgpt_oauth_finished(
         oauth_request_id,
-        Ok(cersei_provider::registry::ProviderCredential::oauth(
+        Ok(mimir_provider::registry::ProviderCredential::oauth(
             "access",
             "refresh",
             1_900_000_000_000,
@@ -533,7 +533,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
         .expect("a projected ChatGPT model should resolve");
     assert_eq!(
         connection.resolved().api_format,
-        cersei_provider::registry::ApiFormat::ChatGptResponses
+        mimir_provider::registry::ApiFormat::ChatGptResponses
     );
 }
 

@@ -2,8 +2,8 @@
 
 use std::fmt::Write as _;
 
-use cersei_agent::RunSkill;
-use cersei_types::SubagentRole;
+use mimir_agent::RunSkill;
+use mimir_types::SubagentRole;
 
 pub(crate) async fn role_context(
     cwd: &std::path::Path,
@@ -16,8 +16,8 @@ pub(crate) async fn role_context(
         return Ok(None);
     }
     let mut context = String::from("### Concise Git context\n");
-    if cersei_tools::tool_primitives::git::is_git_worktree(cwd) {
-        let status = cersei_tools::tool_primitives::git::status(cwd)
+    if mimir_tools::tool_primitives::git::is_git_worktree(cwd) {
+        let status = mimir_tools::tool_primitives::git::status(cwd)
             .await
             .map_err(|error| error.to_string())?;
         let _ = writeln!(

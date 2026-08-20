@@ -1,5 +1,5 @@
 use super::*;
-use cersei_types::{ThinkingKind, ToolResultContent};
+use mimir_types::{ThinkingKind, ToolResultContent};
 
 #[test]
 fn live_output_is_exact_before_the_cap() {
@@ -120,7 +120,7 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
 fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     let temp = tempfile::tempdir().unwrap();
     let raw = "rich shell output";
-    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
+    let digest = mimir_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -130,7 +130,7 @@ fn direct_shell_restore_prefers_verified_artifact_then_bounded_fallback() {
     persisted_projection(
         raw,
         "bounded shell output",
-        Some(cersei_agent::RawOutputArtifact {
+        Some(mimir_agent::RawOutputArtifact {
             path: relative,
             sha256: digest,
             bytes: u64::try_from(raw.len()).unwrap(),
@@ -225,7 +225,7 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
             name: crate::mcp::TOOL_NAME.to_string(),
             arguments,
             provider_data: serde_json::Value::Null,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "mcp-1",
@@ -268,13 +268,13 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
     });
     let response = AskUserResponse {
         answers: vec![
-            cersei_tools::ask_user::AskUserAnswer {
+            mimir_tools::ask_user::AskUserAnswer {
                 question_id: "provider".to_string(),
                 selected_options: vec!["Both".to_string()],
                 freeform_text: Some("  commas, stay,\nand trailing text  ".to_string()),
                 none_of_above: false,
             },
-            cersei_tools::ask_user::AskUserAnswer {
+            mimir_tools::ask_user::AskUserAnswer {
                 question_id: "details".to_string(),
                 selected_options: Vec::new(),
                 freeform_text: Some("Keep the CLI exactly.".to_string()),
@@ -293,14 +293,14 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "ask-1".to_string(),
-            name: cersei_tools::tool_names::ASK_USER.to_string(),
+            name: mimir_tools::tool_names::ASK_USER.to_string(),
             arguments,
             provider_data: serde_json::Value::Null,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "ask-1",
-            cersei_tools::tool_names::ASK_USER,
+            mimir_tools::tool_names::ASK_USER,
             ToolResultContent::Text("User replied".to_string()),
             false,
             details,
@@ -328,7 +328,7 @@ fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
             "arguments": null
         }),
         provider_data: serde_json::Value::Null,
-        provider_metadata: cersei_types::ProviderMetadata::default(),
+        provider_metadata: mimir_types::ProviderMetadata::default(),
     }])]);
 
     let tool = tool_part(&turns[0].parts[0]);
@@ -366,10 +366,10 @@ fn mcp_invocation_argument_preview_is_bounded() {
 fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "read-1".to_string(),
-        name: cersei_tools::tool_names::READ_FILE.to_string(),
+        name: mimir_tools::tool_names::READ_FILE.to_string(),
         arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
         provider_data: serde_json::Value::Null,
-        provider_metadata: cersei_types::ProviderMetadata::default(),
+        provider_metadata: mimir_types::ProviderMetadata::default(),
     }])]);
 
     let tool = tool_part(&turns[0].parts[0]);
@@ -385,14 +385,14 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "read-1".to_string(),
-            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
             provider_data: serde_json::Value::Null,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "read-1",
-            cersei_tools::tool_names::READ_FILE,
+            mimir_tools::tool_names::READ_FILE,
             ToolResultContent::Text("content".to_string()),
             false,
             serde_json::json!({ "presentation": { "display_kind": 42 } }),
@@ -409,18 +409,18 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![
         ContentBlock::ToolCall {
             id: "read-1".to_string(),
-            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
             provider_data: serde_json::Value::Null,
 
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         },
         ContentBlock::Thinking {
             thinking: String::new(),
             kind: ThinkingKind::Hidden,
             duration_ms: 750,
 
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
             signature: serde_json::json!({
                 "type": "reasoning",
                 "id": "rs_1",
@@ -430,11 +430,11 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
         },
         ContentBlock::ToolCall {
             id: "read-2".to_string(),
-            name: cersei_tools::tool_names::READ_FILE.to_string(),
+            name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
             provider_data: serde_json::Value::Null,
 
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         },
     ])]);
 
@@ -456,7 +456,7 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
         kind: ThinkingKind::Summary,
         duration_ms: 1_500,
 
-        provider_metadata: cersei_types::ProviderMetadata::default(),
+        provider_metadata: mimir_types::ProviderMetadata::default(),
         signature: String::new(),
     }])]);
 
@@ -473,33 +473,33 @@ fn turns_from_messages_preserves_summary_thinking_kind() {
 fn persisted_projection(
     display_text: &str,
     model_text: &str,
-    artifact: Option<cersei_agent::RawOutputArtifact>,
-) -> cersei_agent::ToolOutputProjection {
-    cersei_agent::ToolOutputProjection {
-        display: cersei_agent::ToolDisplayProjection {
+    artifact: Option<mimir_agent::RawOutputArtifact>,
+) -> mimir_agent::ToolOutputProjection {
+    mimir_agent::ToolOutputProjection {
+        display: mimir_agent::ToolDisplayProjection {
             text: display_text.to_string(),
             availability: if artifact.is_some() {
-                cersei_agent::ToolDisplayAvailability::RawArtifactPreferred
+                mimir_agent::ToolDisplayAvailability::RawArtifactPreferred
             } else {
-                cersei_agent::ToolDisplayAvailability::Persisted
+                mimir_agent::ToolDisplayAvailability::Persisted
             },
         },
         model_text: model_text.to_string(),
         raw_artifact: artifact,
-        reductions: vec![cersei_agent::OutputReduction::new(
-            cersei_agent::OutputReductionKind::GenericExcerpt,
+        reductions: vec![mimir_agent::OutputReduction::new(
+            mimir_agent::OutputReductionKind::GenericExcerpt,
             "hard-excerpt",
             "hard per-result safety bound",
             display_text.len(),
             model_text.len(),
             true,
         )],
-        retention: cersei_agent::ToolRetentionFacts {
+        retention: mimir_agent::ToolRetentionFacts {
             shell: None,
             source_reads: Vec::new(),
             file_changes: Vec::new(),
             retrieval: None,
-            failure: cersei_agent::ToolFailureFacts {
+            failure: mimir_agent::ToolFailureFacts {
                 is_error: true,
                 retry_policy: "retryable".to_string(),
                 critical_lines: vec!["test result: FAILED".to_string()],
@@ -514,14 +514,14 @@ fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<
     vec![
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "tool-1".to_string(),
-            name: cersei_tools::tool_names::SHELL.to_string(),
+            name: mimir_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "cargo test" }),
             provider_data: serde_json::Value::Null,
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "tool-1",
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             ToolResultContent::Text(model_text.to_string()),
             true,
             details,
@@ -533,12 +533,12 @@ fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<
 fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
     let temp = tempfile::tempdir().unwrap();
     let raw = "rich cargo failure output";
-    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
+    let digest = mimir_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
     std::fs::write(&full, raw).unwrap();
-    let artifact = cersei_agent::RawOutputArtifact {
+    let artifact = mimir_agent::RawOutputArtifact {
         path: relative,
         sha256: digest,
         bytes: u64::try_from(raw.len()).unwrap(),
@@ -561,7 +561,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
     assert_eq!(tool.output(), Some(raw.into()));
     assert_eq!(
         tool.restored_display_source,
-        Some(cersei_agent::RestoredToolDisplaySource::RawArtifact)
+        Some(mimir_agent::RestoredToolDisplaySource::RawArtifact)
     );
     assert_eq!(tool.restored_artifact_path.as_deref(), Some(full.as_path()));
     assert_eq!(tool.model_compactions.len(), 1);
@@ -572,7 +572,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
     assert_eq!(tool.output(), Some("reduced model".into()));
     assert_eq!(
         tool.restored_display_source,
-        Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
+        Some(mimir_agent::RestoredToolDisplaySource::ModelProjection)
     );
     assert!(tool.restored_artifact_path.is_none());
     assert_eq!(
@@ -585,7 +585,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
 fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
     let temp = tempfile::tempdir().unwrap();
     let raw = "live raw tool output";
-    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
+    let digest = mimir_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let full = temp.path().join(&relative);
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -594,7 +594,7 @@ fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
     persisted_projection(
         raw,
         "reduced model output",
-        Some(cersei_agent::RawOutputArtifact {
+        Some(mimir_agent::RawOutputArtifact {
             path: relative,
             sha256: digest,
             bytes: u64::try_from(raw.len()).unwrap(),
@@ -631,7 +631,7 @@ fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
     assert_eq!(tool.output(), Some("reduced model".into()));
     assert_eq!(
         tool.restored_display_source,
-        Some(cersei_agent::RestoredToolDisplaySource::ModelProjection)
+        Some(mimir_agent::RestoredToolDisplaySource::ModelProjection)
     );
 }
 
@@ -639,11 +639,11 @@ fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
 fn turns_from_messages_restores_persisted_tool_metadata() {
     let presentation = ToolPresentation::new(ToolDisplayKind::FilePathSearch)
         .with_summary("Listed Rust source files");
-    let profile = ToolOutputProfile::Retrieval(cersei_tools::RetrievalProfile {
+    let profile = ToolOutputProfile::Retrieval(mimir_tools::RetrievalProfile {
         subject: "glob=\"*.rs\"; path=\"src\"".to_string(),
         total: Some(2),
         shown: Some(1),
-        anchors: vec![cersei_tools::RetrievalAnchor {
+        anchors: vec![mimir_tools::RetrievalAnchor {
             label: Some("src/lib.rs".to_string()),
             read_path: Some("src/lib.rs".to_string()),
             start_line: None,
@@ -666,15 +666,15 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "glob-1".to_string(),
-            name: cersei_tools::tool_names::GLOB.to_string(),
+            name: mimir_tools::tool_names::GLOB.to_string(),
             arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
             provider_data: serde_json::Value::Null,
 
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "glob-1",
-            cersei_tools::tool_names::GLOB,
+            mimir_tools::tool_names::GLOB,
             ToolResultContent::Text("src/lib.rs".to_string()),
             false,
             details,
@@ -700,7 +700,7 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
 fn tool_input_keeps_structured_status_preview() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "status-1".to_string(),
-        name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
+        name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
         arguments: serde_json::json!({
             "items": [
                 {"step": "Inspect Python package", "active_form": "Inspecting the Python package", "status": "in_progress", "blocked_by": []}
@@ -708,7 +708,7 @@ fn tool_input_keeps_structured_status_preview() {
         }),
         provider_data: serde_json::Value::Null,
 
-        provider_metadata: cersei_types::ProviderMetadata::default(),
+        provider_metadata: mimir_types::ProviderMetadata::default(),
     }])]);
 
     let tool = tool_part(&turns[0].parts[0]);
@@ -786,30 +786,30 @@ fn user_messages_replay_verbatim() {
 fn turns_from_transcript_renders_projected_compaction_entry() {
     let transcript = SessionTranscript {
         entries: vec![
-            cersei_memory::SessionEntry::new_message(
+            mimir_memory::SessionEntry::new_message(
                 "old".to_string(),
                 None,
                 "2026-06-02T08:23:49.000Z".to_string(),
                 Message::user("old request"),
             ),
-            cersei_memory::SessionEntry::new_message(
+            mimir_memory::SessionEntry::new_message(
                 "kept".to_string(),
                 Some("old".to_string()),
                 "2026-06-02T08:23:50.000Z".to_string(),
                 Message::assistant("kept answer"),
             ),
-            cersei_memory::SessionEntry::new_compaction(
+            mimir_memory::SessionEntry::new_compaction(
                 "compact".to_string(),
                 Some("kept".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
-                cersei_memory::SessionCompaction {
-                    trigger: cersei_memory::SessionCompactionTrigger::Automatic,
-                    source_revision: cersei_memory::SessionRevision::new(
+                mimir_memory::SessionCompaction {
+                    trigger: mimir_memory::SessionCompactionTrigger::Automatic,
+                    source_revision: mimir_memory::SessionRevision::new(
                         1,
-                        cersei_memory::SessionRevisionLeaf::entry("kept"),
+                        mimir_memory::SessionRevisionLeaf::entry("kept"),
                     ),
                     source_boundary: "run-1".to_string(),
-                    usage: cersei_types::Usage::default(),
+                    usage: mimir_types::Usage::default(),
                     messages: vec![Message::user("History processor:\nlatest summary")],
                 },
             ),
@@ -836,23 +836,23 @@ fn turns_from_transcript_renders_projected_compaction_entry() {
 fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
     let transcript = SessionTranscript {
         entries: vec![
-            cersei_memory::SessionEntry::new_message(
+            mimir_memory::SessionEntry::new_message(
                 "root".to_string(),
                 None,
                 "2026-06-02T08:23:49.000Z".to_string(),
                 Message::user("root request"),
             ),
-            cersei_memory::SessionEntry::new_branch_summary(
+            mimir_memory::SessionEntry::new_branch_summary(
                 "summary".to_string(),
                 Some("root".to_string()),
                 "2026-06-02T08:23:50.000Z".to_string(),
-                cersei_memory::SessionBranchSummary {
+                mimir_memory::SessionBranchSummary {
                     summary: "[BRANCH_SUMMARY]\nbranch facts".to_string(),
                     source_leaf_id: "old-leaf".to_string(),
                     target_leaf_id: Some("root".to_string()),
                     message_count: 2,
                     custom_prompt: None,
-                    usage: cersei_types::Usage::default(),
+                    usage: mimir_types::Usage::default(),
                 },
             ),
         ],
@@ -878,11 +878,11 @@ fn turns_from_transcript_renders_branch_summary_as_synthetic_part() {
 
 #[test]
 fn typed_completion_updates_the_existing_background_launch() {
-    let mut launch = cersei_types::SubagentRunPresentation::new(
+    let mut launch = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
         "Trace auth callers",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     launch.background = true;
     let mut launch_details = serde_json::Value::Null;
@@ -899,11 +899,11 @@ fn typed_completion_updates_the_existing_background_launch() {
     launch_details["duration_ms"] = serde_json::json!(0);
     launch_details["transcript_group_id"] = serde_json::json!("tool-round-test");
 
-    let mut completed = cersei_types::SubagentRunPresentation::new(
+    let mut completed = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
         "Trace auth callers",
-        cersei_types::SubagentRunStatus::Completed,
+        mimir_types::SubagentRunStatus::Completed,
     );
     completed.background = true;
     completed.turns = 7;
@@ -912,7 +912,7 @@ fn typed_completion_updates_the_existing_background_launch() {
     completed.phase = "validate".to_string();
     completed.tool_uses = 4;
     completed.tokens = 2_048;
-    let completion = cersei_types::PromptCommandSubagentCompletion::from_run(
+    let completion = mimir_types::PromptCommandSubagentCompletion::from_run(
         completed.clone(),
         "Found the call graph",
     );
@@ -930,7 +930,7 @@ fn typed_completion_updates_the_existing_background_launch() {
                     "run_in_background": true
                 }),
                 provider_data: serde_json::Value::Null,
-                provider_metadata: cersei_types::ProviderMetadata::default(),
+                provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
             SessionDisplayItem::Message(Message::tool_result_with_details(
                 "launch-call",
@@ -952,7 +952,7 @@ fn typed_completion_updates_the_existing_background_launch() {
 
 #[test]
 fn restored_continuation_completion_updates_the_original_visible_launch() {
-    fn details(run: cersei_types::SubagentRunPresentation) -> serde_json::Value {
+    fn details(run: mimir_types::SubagentRunPresentation) -> serde_json::Value {
         let mut details = serde_json::Value::Null;
         ToolPresentation::new(ToolDisplayKind::Agent)
             .with_subagent(run)
@@ -963,24 +963,24 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
         details
     }
 
-    let mut initial = cersei_types::SubagentRunPresentation::new(
+    let mut initial = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
         "Trace auth callers",
-        cersei_types::SubagentRunStatus::Completed,
+        mimir_types::SubagentRunStatus::Completed,
     );
     initial.background = true;
-    let mut continued = cersei_types::SubagentRunPresentation::new(
+    let mut continued = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
         "Verify restore path",
-        cersei_types::SubagentRunStatus::Running,
+        mimir_types::SubagentRunStatus::Running,
     );
     continued.background = true;
     continued.continued = true;
     let mut completed = continued.clone();
-    completed.status = cersei_types::SubagentRunStatus::Completed;
-    let completion = cersei_types::PromptCommandSubagentCompletion::from_run(
+    completed.status = mimir_types::SubagentRunStatus::Completed;
+    let completion = mimir_types::PromptCommandSubagentCompletion::from_run(
         completed.clone(),
         "Restore path verified",
     );
@@ -998,7 +998,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
                     "run_in_background": true
                 }),
                 provider_data: serde_json::Value::Null,
-                provider_metadata: cersei_types::ProviderMetadata::default(),
+                provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
             SessionDisplayItem::Message(Message::tool_result_with_details(
                 "launch-call",
@@ -1017,7 +1017,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
                     "run_in_background": true
                 }),
                 provider_data: serde_json::Value::Null,
-                provider_metadata: cersei_types::ProviderMetadata::default(),
+                provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
             SessionDisplayItem::Message(Message::tool_result_with_details(
                 "continue-call",
@@ -1083,9 +1083,9 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     )
     .expect("plan should be written");
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Ship plan"),
+        artifact: mimir_types::PlanArtifactIdentity::new("plan", "plan", "Ship plan"),
 
-        notice_kind: cersei_memory::PlanNoticeKind::Updated,
+        notice_kind: mimir_memory::PlanNoticeKind::Updated,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: Some("plan-1".to_string()),
     };
@@ -1104,7 +1104,7 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
     };
     assert_eq!(preview.name, "Ship plan");
 
-    assert_eq!(preview.notice_kind, cersei_memory::PlanNoticeKind::Updated);
+    assert_eq!(preview.notice_kind, mimir_memory::PlanNoticeKind::Updated);
     assert_eq!(preview.section.title, "Delivery Plan");
     assert!(preview.section.body.contains("Ship it."));
 }
@@ -1112,9 +1112,9 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
 #[test]
 fn plan_ready_lifecycle_renders_missing_artifact_error() {
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_types::PlanArtifactIdentity::new("missing", "missing", "Missing plan"),
+        artifact: mimir_types::PlanArtifactIdentity::new("missing", "missing", "Missing plan"),
 
-        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
+        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };
@@ -1146,9 +1146,9 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
     )
     .expect("corrupt plan should be written");
     let lifecycle = SessionPlanLifecycle {
-        artifact: cersei_types::PlanArtifactIdentity::new("plan", "plan", "Old plan"),
+        artifact: mimir_types::PlanArtifactIdentity::new("plan", "plan", "Old plan"),
 
-        notice_kind: cersei_memory::PlanNoticeKind::Submitted,
+        notice_kind: mimir_memory::PlanNoticeKind::Submitted,
         status: PlanLifecycleStatus::ReviewPending,
         source_tool_id: None,
     };

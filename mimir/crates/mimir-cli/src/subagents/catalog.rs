@@ -223,10 +223,10 @@ mod tests {
 
     fn known_tools() -> Vec<String> {
         [
-            cersei_tools::tool_names::READ_FILE,
-            cersei_tools::tool_names::GREP,
-            cersei_tools::tool_names::SUBMIT,
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::READ_FILE,
+            mimir_tools::tool_names::GREP,
+            mimir_tools::tool_names::SUBMIT,
+            mimir_tools::tool_names::SHELL,
             crate::mcp::TOOL_NAME,
         ]
         .into_iter()
@@ -266,14 +266,14 @@ mod tests {
                 .find("explore")
                 .unwrap()
                 .tools
-                .allows(cersei_tools::tool_names::READ_FILE)
+                .allows(mimir_tools::tool_names::READ_FILE)
         );
         assert!(
             !catalog
                 .find("explore")
                 .unwrap()
                 .tools
-                .allows(cersei_tools::tool_names::SHELL)
+                .allows(mimir_tools::tool_names::SHELL)
         );
 
         assert!(
@@ -281,7 +281,7 @@ mod tests {
                 .find("review")
                 .unwrap()
                 .tools
-                .allows(cersei_tools::tool_names::SHELL)
+                .allows(mimir_tools::tool_names::SHELL)
         );
         assert_eq!(
             catalog.find("general-purpose").unwrap().mcp_servers,
@@ -385,8 +385,8 @@ mod tests {
         assert_eq!(reviewer.reasoning_level, Some(ThinkingEffort::Medium));
         assert_eq!(reviewer.timeout_seconds.unwrap().get(), 720);
         assert_eq!(reviewer.skills, ["rust-review"]);
-        assert!(reviewer.tools.allows(cersei_tools::tool_names::READ_FILE));
-        assert!(!reviewer.tools.allows(cersei_tools::tool_names::SHELL));
+        assert!(reviewer.tools.allows(mimir_tools::tool_names::READ_FILE));
+        assert!(!reviewer.tools.allows(mimir_tools::tool_names::SHELL));
         assert_eq!(
             reviewer.mcp_servers,
             McpServerScope::Named(BTreeSet::from(["docs".to_string(), "github".to_string(),]))
@@ -562,7 +562,7 @@ mod tests {
         let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
         let unrestricted = catalog.find("unrestricted").unwrap();
         for parent_control in [
-            cersei_tools::tool_names::ASK_USER,
+            mimir_tools::tool_names::ASK_USER,
             AGENT_TOOL_NAME,
             GET_SUBAGENT_RESULT_TOOL_NAME,
             SEND_SUBAGENT_MESSAGE_TOOL_NAME,

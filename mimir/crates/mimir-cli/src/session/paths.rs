@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cersei_provider::registry::{ProviderSpec, ThinkingLevelMap};
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_provider::registry::{ProviderSpec, ThinkingLevelMap};
+use mimir_tools::web_search::WebSearchProvider;
 
 use crate::config::ConfigStore;
 use crate::observability::AgentTraceSettings;
@@ -13,8 +13,8 @@ use crate::trust::{DefaultProjectTrust, ProjectTrustInteraction, ProjectTrustSto
 pub(crate) fn tool_output_artifact_dir(
     session_dir: &Path,
     session_id: &str,
-) -> cersei_types::Result<PathBuf> {
-    cersei_memory::validate_session_id(session_id)?;
+) -> mimir_types::Result<PathBuf> {
+    mimir_memory::validate_session_id(session_id)?;
     Ok(session_dir
         .join("artifacts")
         .join("sessions")
@@ -24,9 +24,9 @@ pub(crate) fn tool_output_artifact_dir(
 pub(crate) fn delete_tool_output_artifacts(
     session_dir: &Path,
     session_id: &str,
-) -> cersei_types::Result<bool> {
+) -> mimir_types::Result<bool> {
     let path = tool_output_artifact_dir(session_dir, session_id)?;
-    let Some(root) = cersei_memory::contained_fs::ContainedDir::open(path, false)? else {
+    let Some(root) = mimir_memory::contained_fs::ContainedDir::open(path, false)? else {
         return Ok(false);
     };
     root.remove_self()?;
@@ -108,10 +108,10 @@ impl ThinkingEffort {
     pub fn thinking_budget_tokens(self) -> Option<u32> {
         let effort = match self {
             Self::Off => return None,
-            Self::Minimal | Self::Low => cersei_agent::EffortLevel::Low,
-            Self::Medium => cersei_agent::EffortLevel::Medium,
-            Self::High => cersei_agent::EffortLevel::High,
-            Self::XHigh | Self::Max => cersei_agent::EffortLevel::Max,
+            Self::Minimal | Self::Low => mimir_agent::EffortLevel::Low,
+            Self::Medium => mimir_agent::EffortLevel::Medium,
+            Self::High => mimir_agent::EffortLevel::High,
+            Self::XHigh | Self::Max => mimir_agent::EffortLevel::Max,
         };
         Some(effort.thinking_budget_tokens())
     }
@@ -173,15 +173,15 @@ impl ThinkingEffort {
             .unwrap_or(Self::Off)
     }
 
-    pub const fn reasoning_effort(self) -> cersei_provider::registry::ReasoningEffort {
+    pub const fn reasoning_effort(self) -> mimir_provider::registry::ReasoningEffort {
         match self {
-            Self::Off => cersei_provider::registry::ReasoningEffort::Off,
-            Self::Minimal => cersei_provider::registry::ReasoningEffort::Minimal,
-            Self::Low => cersei_provider::registry::ReasoningEffort::Low,
-            Self::Medium => cersei_provider::registry::ReasoningEffort::Medium,
-            Self::High => cersei_provider::registry::ReasoningEffort::High,
-            Self::XHigh => cersei_provider::registry::ReasoningEffort::XHigh,
-            Self::Max => cersei_provider::registry::ReasoningEffort::Max,
+            Self::Off => mimir_provider::registry::ReasoningEffort::Off,
+            Self::Minimal => mimir_provider::registry::ReasoningEffort::Minimal,
+            Self::Low => mimir_provider::registry::ReasoningEffort::Low,
+            Self::Medium => mimir_provider::registry::ReasoningEffort::Medium,
+            Self::High => mimir_provider::registry::ReasoningEffort::High,
+            Self::XHigh => mimir_provider::registry::ReasoningEffort::XHigh,
+            Self::Max => mimir_provider::registry::ReasoningEffort::Max,
         }
     }
 }
@@ -252,7 +252,7 @@ impl SessionConfig {
         interaction: ProjectTrustInteraction,
     ) -> (Self, Vec<String>) {
         let cwd = cwd.into();
-        let mut config = Self::with_id(&cwd, cersei_memory::new_session_id());
+        let mut config = Self::with_id(&cwd, mimir_memory::new_session_id());
 
         let (mut settings, mut warnings) = store.load_global_settings();
         let trust_store = ProjectTrustStore::new(store.agent_dir());
@@ -276,7 +276,7 @@ impl SessionConfig {
     /// Creates a session config for `cwd` with a fixed id.
     pub fn with_id(cwd: impl Into<PathBuf>, id: impl Into<String>) -> Self {
         let cwd = cwd.into();
-        let dir = cersei_memory::session_dir_for_cwd(&cwd);
+        let dir = mimir_memory::session_dir_for_cwd(&cwd);
         Self {
             id: id.into(),
             dir,
@@ -304,7 +304,7 @@ impl SessionConfig {
     /// # Errors
     ///
     /// Returns an error when the session id is not one safe path component.
-    pub fn tool_output_artifact_dir(&self) -> cersei_types::Result<PathBuf> {
+    pub fn tool_output_artifact_dir(&self) -> mimir_types::Result<PathBuf> {
         tool_output_artifact_dir(&self.dir, &self.id)
     }
 
@@ -312,8 +312,8 @@ impl SessionConfig {
     pub(crate) fn subagent_tool_output_artifact_dir(
         &self,
         run_id: &str,
-    ) -> cersei_types::Result<PathBuf> {
-        cersei_memory::validate_session_id(run_id)?;
+    ) -> mimir_types::Result<PathBuf> {
+        mimir_memory::validate_session_id(run_id)?;
         Ok(self
             .tool_output_artifact_dir()?
             .join("subagents")
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn gpt_5_6_exposes_native_reasoning_levels() {
-        let registry = cersei_provider::registry::ProviderRegistry::builtin();
+        let registry = mimir_provider::registry::ProviderRegistry::builtin();
         let map = registry
             .provider("chatgpt")
             .and_then(|provider| provider.model("gpt-5.6-terra"))

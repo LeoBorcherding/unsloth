@@ -88,15 +88,15 @@ impl PlanWorkflow {
     }
 
     /// Restores transient review controls from durable session lifecycle state.
-    pub(super) fn restore_lifecycle(&mut self, status: cersei_memory::PlanLifecycleStatus) {
+    pub(super) fn restore_lifecycle(&mut self, status: mimir_memory::PlanLifecycleStatus) {
         match status {
-            cersei_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),
-            cersei_memory::PlanLifecycleStatus::ReviewPending
-            | cersei_memory::PlanLifecycleStatus::Accepted => self.restore_review_lifecycle(),
-            cersei_memory::PlanLifecycleStatus::SavedStopped
-            | cersei_memory::PlanLifecycleStatus::Implementing
-            | cersei_memory::PlanLifecycleStatus::Completed
-            | cersei_memory::PlanLifecycleStatus::Abandoned => self.finish_planning(),
+            mimir_memory::PlanLifecycleStatus::Drafting => self.begin_drafting(),
+            mimir_memory::PlanLifecycleStatus::ReviewPending
+            | mimir_memory::PlanLifecycleStatus::Accepted => self.restore_review_lifecycle(),
+            mimir_memory::PlanLifecycleStatus::SavedStopped
+            | mimir_memory::PlanLifecycleStatus::Implementing
+            | mimir_memory::PlanLifecycleStatus::Completed
+            | mimir_memory::PlanLifecycleStatus::Abandoned => self.finish_planning(),
         }
     }
 

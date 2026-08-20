@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use cersei_agent::LineRange;
+use mimir_agent::LineRange;
 
-use cersei_tools::skills::SkillMeta;
-use cersei_types::ImageSource;
+use mimir_tools::skills::SkillMeta;
+use mimir_types::ImageSource;
 
 use super::*;
 

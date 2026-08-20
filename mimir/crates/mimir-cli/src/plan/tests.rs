@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cersei_types::{PlanDeliveryStage, PlanProposal, PlanTab};
+use mimir_types::{PlanDeliveryStage, PlanProposal, PlanTab};
 
 use super::PlanStore;
 use super::frontmatter::{normalize_markdown, slug_for_prompt, strip_timestamp_prefix};

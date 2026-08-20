@@ -108,7 +108,7 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     };
     assert!(
         user.details
-            .get(cersei_agent::ToolOutputProjection::DETAILS_KEY)
+            .get(mimir_agent::ToolOutputProjection::DETAILS_KEY)
             .is_some(),
         "user shell history must retain typed projection details"
     );
@@ -134,7 +134,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     let app = App::new_with_session_config(EventHandler::new_for_test(), session_config.clone());
     let raw = "rich line\n".repeat(3_000);
     let bounded = "bounded shell history";
-    let digest = cersei_tools::file_context::sha256_hex(raw.as_bytes());
+    let digest = mimir_tools::file_context::sha256_hex(raw.as_bytes());
     let relative = format!("artifacts/tool-output/{}/{}.txt", &digest[..2], digest);
     let artifact_path = session_config
         .tool_output_artifact_dir()
@@ -144,25 +144,25 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     std::fs::write(&artifact_path, &raw).unwrap();
 
     let mut details = serde_json::Value::Null;
-    cersei_agent::ToolOutputProjection {
-        display: cersei_agent::ToolDisplayProjection {
+    mimir_agent::ToolOutputProjection {
+        display: mimir_agent::ToolDisplayProjection {
             text: raw.clone(),
-            availability: cersei_agent::ToolDisplayAvailability::RawArtifactPreferred,
+            availability: mimir_agent::ToolDisplayAvailability::RawArtifactPreferred,
         },
         model_text: bounded.to_string(),
-        raw_artifact: Some(cersei_agent::RawOutputArtifact {
+        raw_artifact: Some(mimir_agent::RawOutputArtifact {
             path: relative,
             sha256: digest,
             bytes: u64::try_from(raw.len()).unwrap(),
             publication_id: String::new(),
         }),
         reductions: Vec::new(),
-        retention: cersei_agent::ToolRetentionFacts {
+        retention: mimir_agent::ToolRetentionFacts {
             shell: None,
             source_reads: Vec::new(),
             file_changes: Vec::new(),
             retrieval: None,
-            failure: cersei_agent::ToolFailureFacts {
+            failure: mimir_agent::ToolFailureFacts {
                 is_error: false,
                 retry_policy: "none".to_string(),
                 critical_lines: Vec::new(),
@@ -186,7 +186,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
 
     let projection = app
         .memory
-        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
         .unwrap();
     assert_eq!(projection.model_messages[0].display_text(), canonical);

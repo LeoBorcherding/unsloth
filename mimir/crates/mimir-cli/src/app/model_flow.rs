@@ -1,5 +1,5 @@
-use cersei_provider::registry::{AuthStore, OAuthCredential, ProviderCredential};
 use color_eyre::eyre::{Result, eyre};
+use mimir_provider::registry::{AuthStore, OAuthCredential, ProviderCredential};
 use std::process::{Command, Stdio};
 
 use crate::llm::connection::{self, Connection};

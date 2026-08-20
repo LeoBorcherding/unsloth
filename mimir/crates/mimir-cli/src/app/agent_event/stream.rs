@@ -1,6 +1,6 @@
-use cersei_agent::events::StreamEvent;
-use cersei_tools::{ToolDisplayKind, ToolPresentation};
-use cersei_types::ThinkingKind;
+use mimir_agent::events::StreamEvent;
+use mimir_tools::{ToolDisplayKind, ToolPresentation};
+use mimir_types::ThinkingKind;
 
 use super::super::{AgentTurnInterruption, App};
 use crate::events::{CumulativeUsage as EventCumulativeUsage, ToolStarted};
@@ -99,7 +99,7 @@ impl App {
         ));
     }
 
-    pub(super) fn handle_tool_finished(&mut self, tool: &cersei_agent::FinishedTool) {
+    pub(super) fn handle_tool_finished(&mut self, tool: &mimir_agent::FinishedTool) {
         let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
         let artifact_root = self.session_config.tool_output_artifact_dir().ok();
         self.state
@@ -111,24 +111,24 @@ impl App {
 
     pub(in crate::app) fn sync_input_mode_to_session_mode(
         &mut self,
-        session_mode: cersei_agent::SessionMode,
+        session_mode: mimir_agent::SessionMode,
     ) {
         match session_mode {
-            cersei_agent::SessionMode::Plan if !self.state.is_plan_mode() => {
+            mimir_agent::SessionMode::Plan if !self.state.is_plan_mode() => {
                 self.set_input_mode(InputMode::Plan);
                 self.state.plan.begin_planning();
                 self.state.request_redraw();
             }
-            cersei_agent::SessionMode::Build if self.state.is_plan_mode() => {
+            mimir_agent::SessionMode::Build if self.state.is_plan_mode() => {
                 self.set_input_mode(InputMode::Chat);
                 self.state.plan.finish_planning();
                 self.state.request_redraw();
             }
-            cersei_agent::SessionMode::Plan | cersei_agent::SessionMode::Build => {}
+            mimir_agent::SessionMode::Plan | mimir_agent::SessionMode::Build => {}
         }
     }
 
-    pub(super) fn handle_turn_completed(&mut self, usage: &cersei_types::Usage) {
+    pub(super) fn handle_turn_completed(&mut self, usage: &mimir_types::Usage) {
         self.state.stats.record_turn_usage(usage);
         self.state.request_redraw();
     }

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use cersei_hooks::{CommandHook, CommandHookFile};
+use mimir_hooks::{CommandHook, CommandHookFile};
 
 use super::{ConfigStore, json_io::read_optional_json};
 use crate::trust::ProjectResource;

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use cersei_provider::registry::{
+use mimir_provider::registry::{
     ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
     normalize_openai_chat_base_url,
 };
@@ -142,11 +142,11 @@ impl LoginOverlay {
                 base_url,
                 api_format: ApiFormat::OpenAiChatCompletions,
 
-                credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
+                credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
                 auth,
                 env_keys: Vec::new(),
                 headers: Vec::new(),
-                cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+                cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
                 cache_hints_configured: false,
                 default_model: String::new(),
                 models: Vec::new(),

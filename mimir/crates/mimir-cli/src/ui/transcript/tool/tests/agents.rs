@@ -32,7 +32,7 @@ fn running_agent_renders_semantic_inline_progress() {
 fn completed_intermediate_answer_renders_full_markdown_without_json() {
     let answer = "Yes—the plan chooses the **policy** explicitly.\n\n### Why\n- It keeps the public API stable.";
     let tool = tool_with_input_presentation(
-        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
+        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         RuntimeToolPresentation::new(ToolDisplayKind::Answer)
             .with_labels(ToolDisplayLabels::new().success("Answered")),
         json!({"full_answer": answer}),
@@ -342,7 +342,7 @@ fn completed_agent_result_is_folded_into_the_task_card() {
             )
             .with_summary("Map runtime contracts"),
         json!({"agent_id": "agent-2026-opaque", "wait": true}),
-        Some("Mapped the runtime contracts in crates/cersei-agent/src/contract.rs."),
+        Some("Mapped the runtime contracts in crates/mimir-agent/src/contract.rs."),
     );
 
     assert!(tool_lines(&tool, 100, ToolOutputMode::Preview).is_empty());

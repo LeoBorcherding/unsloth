@@ -120,17 +120,17 @@ pub(crate) struct AgentDefinition {
     pub(crate) reasoning_level: Option<ThinkingEffort>,
     pub(crate) timeout_seconds: Option<NonZeroU64>,
     pub(crate) skills: Vec<String>,
-    pub(crate) role: Option<cersei_types::SubagentRole>,
+    pub(crate) role: Option<mimir_types::SubagentRole>,
     pub(crate) origin: AgentOrigin,
 }
 
 impl AgentDefinition {
     pub(crate) fn builtins() -> [Self; 4] {
         [
-            builtin(cersei_types::SubagentRole::GeneralPurpose),
-            builtin(cersei_types::SubagentRole::Explore),
-            builtin(cersei_types::SubagentRole::Plan),
-            builtin(cersei_types::SubagentRole::Review),
+            builtin(mimir_types::SubagentRole::GeneralPurpose),
+            builtin(mimir_types::SubagentRole::Explore),
+            builtin(mimir_types::SubagentRole::Plan),
+            builtin(mimir_types::SubagentRole::Review),
         ]
     }
 
@@ -272,8 +272,8 @@ pub(super) fn parse_definition(
     })
 }
 
-fn builtin(role: cersei_types::SubagentRole) -> AgentDefinition {
-    use cersei_tools::tool_names;
+fn builtin(role: mimir_types::SubagentRole) -> AgentDefinition {
+    use mimir_tools::tool_names;
     let read_only = [
         tool_names::READ_FILE,
         tool_names::GLOB,
@@ -285,25 +285,25 @@ fn builtin(role: cersei_types::SubagentRole) -> AgentDefinition {
         tool_names::UPDATE_STATUS,
     ];
     let (description, instructions, tools, mcp_servers) = match role {
-        cersei_types::SubagentRole::GeneralPurpose => (
+        mimir_types::SubagentRole::GeneralPurpose => (
             GENERAL_PURPOSE_DESCRIPTION,
             GENERAL_PURPOSE_PROMPT,
             ToolPolicy::all_except(always_denied_tools()),
             McpServerScope::All,
         ),
-        cersei_types::SubagentRole::Explore => (
+        mimir_types::SubagentRole::Explore => (
             EXPLORE_DESCRIPTION,
             EXPLORE_PROMPT,
             ToolPolicy::only(read_only, always_denied_tools()),
             McpServerScope::None,
         ),
-        cersei_types::SubagentRole::Plan => (
+        mimir_types::SubagentRole::Plan => (
             PLAN_DESCRIPTION,
             PLAN_PROMPT,
             ToolPolicy::only(read_only, always_denied_tools()),
             McpServerScope::None,
         ),
-        cersei_types::SubagentRole::Review => (
+        mimir_types::SubagentRole::Review => (
             REVIEW_DESCRIPTION,
             REVIEW_PROMPT,
             ToolPolicy::only(
@@ -332,7 +332,7 @@ fn builtin(role: cersei_types::SubagentRole) -> AgentDefinition {
 
 fn always_denied_tools() -> [&'static str; 4] {
     [
-        cersei_tools::tool_names::ASK_USER,
+        mimir_tools::tool_names::ASK_USER,
         AGENT_TOOL_NAME,
         GET_SUBAGENT_RESULT_TOOL_NAME,
         SEND_SUBAGENT_MESSAGE_TOOL_NAME,
@@ -341,8 +341,8 @@ fn always_denied_tools() -> [&'static str; 4] {
 
 fn capability_gated_tools() -> [&'static str; 2] {
     [
-        cersei_tools::tool_names::VIEW_IMAGE,
-        cersei_tools::tool_names::WEB_SEARCH,
+        mimir_tools::tool_names::VIEW_IMAGE,
+        mimir_tools::tool_names::WEB_SEARCH,
     ]
 }
 
@@ -466,19 +466,19 @@ mod tests {
         );
         assert_eq!(
             GENERAL_PURPOSE_PROMPT,
-            builtin(cersei_types::SubagentRole::GeneralPurpose).instructions
+            builtin(mimir_types::SubagentRole::GeneralPurpose).instructions
         );
         assert_eq!(
             EXPLORE_PROMPT,
-            builtin(cersei_types::SubagentRole::Explore).instructions
+            builtin(mimir_types::SubagentRole::Explore).instructions
         );
         assert_eq!(
             PLAN_PROMPT,
-            builtin(cersei_types::SubagentRole::Plan).instructions
+            builtin(mimir_types::SubagentRole::Plan).instructions
         );
         assert_eq!(
             REVIEW_PROMPT,
-            builtin(cersei_types::SubagentRole::Review).instructions
+            builtin(mimir_types::SubagentRole::Review).instructions
         );
     }
 
@@ -508,13 +508,13 @@ mod tests {
         let explore = &builtins[1];
         let plan = &builtins[2];
         let review = &builtins[3];
-        assert!(general.tools.allows(cersei_tools::tool_names::EDIT_FILE));
-        assert!(!explore.tools.allows(cersei_tools::tool_names::EDIT_FILE));
-        assert!(!plan.tools.allows(cersei_tools::tool_names::EDIT_FILE));
-        assert!(!review.tools.allows(cersei_tools::tool_names::EDIT_FILE));
-        assert!(!explore.tools.allows(cersei_tools::tool_names::SHELL));
-        assert!(!plan.tools.allows(cersei_tools::tool_names::SHELL));
-        assert!(review.tools.allows(cersei_tools::tool_names::SHELL));
+        assert!(general.tools.allows(mimir_tools::tool_names::EDIT_FILE));
+        assert!(!explore.tools.allows(mimir_tools::tool_names::EDIT_FILE));
+        assert!(!plan.tools.allows(mimir_tools::tool_names::EDIT_FILE));
+        assert!(!review.tools.allows(mimir_tools::tool_names::EDIT_FILE));
+        assert!(!explore.tools.allows(mimir_tools::tool_names::SHELL));
+        assert!(!plan.tools.allows(mimir_tools::tool_names::SHELL));
+        assert!(review.tools.allows(mimir_tools::tool_names::SHELL));
         assert!(general.instructions.contains("implementation report"));
         assert!(explore.instructions.contains("investigation report"));
         assert!(plan.instructions.contains("planning report"));

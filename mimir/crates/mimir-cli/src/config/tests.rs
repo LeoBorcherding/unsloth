@@ -1,9 +1,9 @@
 use super::*;
 
 use super::hooks::project_hooks_path;
-use cersei_hooks::Hook as _;
+use mimir_hooks::Hook as _;
 
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex, time::Duration};
 
 use crate::session::ThinkingEffort;
@@ -398,7 +398,7 @@ fn saved_default_and_models_json_provider_reload() {
     assert_eq!(provider.models[0].context_window, Some(128_000));
     assert_eq!(
         provider.cache_hints,
-        cersei_provider::ProviderCacheHintPolicy::disabled()
+        mimir_provider::ProviderCacheHintPolicy::disabled()
     );
 }
 
@@ -424,7 +424,7 @@ fn models_json_provider_cache_hints_are_explicit_opt_in() {
         .expect("provider should load");
     assert_eq!(
         provider.cache_hints,
-        cersei_provider::ProviderCacheHintPolicy {
+        mimir_provider::ProviderCacheHintPolicy {
             enabled: true,
             prompt_cache_key: false,
             session_id: true,
@@ -458,19 +458,19 @@ fn models_json_model_api_override_infers_responses_cache_hints() {
     let model = provider.model("gpt-5.5").expect("model should load");
     assert!(model.capabilities.caching);
 
-    let registry = cersei_provider::registry::ProviderRegistry::with_configured(
+    let registry = mimir_provider::registry::ProviderRegistry::with_configured(
         settings.custom_providers.values().cloned(),
     );
     let resolved = registry
         .resolve_model(
             "anyllm",
             "gpt-5.5",
-            &cersei_provider::registry::AuthStore::no_credentials(),
+            &mimir_provider::registry::AuthStore::no_credentials(),
         )
         .expect("model should resolve");
     assert_eq!(
         resolved.cache_hints,
-        cersei_provider::ProviderCacheHintPolicy::openai_responses()
+        mimir_provider::ProviderCacheHintPolicy::openai_responses()
     );
 }
 
@@ -517,11 +517,11 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
     assert!(warnings.is_empty());
     assert_eq!(
         settings.custom_providers["api"].credential_kind,
-        cersei_provider::registry::CredentialKind::ApiKey
+        mimir_provider::registry::CredentialKind::ApiKey
     );
     assert_eq!(
         settings.custom_providers["oauth"].credential_kind,
-        cersei_provider::registry::CredentialKind::OAuth
+        mimir_provider::registry::CredentialKind::OAuth
     );
 }
 
@@ -644,13 +644,13 @@ fn models_dev_reasoning_effort_values_ignore_null_entries() {
         .thinking_level_map
         .as_ref()
         .expect("effort values should produce a thinking map");
-    assert!(map.supports_effort(cersei_provider::registry::ReasoningEffort::Off));
+    assert!(map.supports_effort(mimir_provider::registry::ReasoningEffort::Off));
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Low)
+        map.map(mimir_provider::registry::ReasoningEffort::Low)
             .as_deref(),
         Some("low")
     );
-    assert!(!map.supports_effort(cersei_provider::registry::ReasoningEffort::Minimal));
+    assert!(!map.supports_effort(mimir_provider::registry::ReasoningEffort::Minimal));
 }
 
 #[expect(
@@ -757,7 +757,7 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
     assert_eq!(openai.base_url, "https://api.openai.com/v1");
     assert_eq!(
         openai.api_format,
-        cersei_provider::registry::ApiFormat::OpenAiResponses
+        mimir_provider::registry::ApiFormat::OpenAiResponses
     );
     assert_eq!(openai.models[0].max_output_tokens, Some(8_192));
     assert!(openai.models[0].supports_image_input());
@@ -777,7 +777,7 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
     );
     assert_eq!(
         settings.custom_providers["minimax"].api_format,
-        cersei_provider::registry::ApiFormat::AnthropicMessages
+        mimir_provider::registry::ApiFormat::AnthropicMessages
     );
 
     let openrouter_model = &settings.custom_providers["openrouter"].models[0];
@@ -786,12 +786,12 @@ fn models_dev_catalog_normalizes_core_providers_and_reasoning_maps() {
         .as_ref()
         .expect("glm effort map should be derived from catalog values");
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Low)
+        map.map(mimir_provider::registry::ReasoningEffort::Low)
             .as_deref(),
         Some("high")
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Max)
+        map.map(mimir_provider::registry::ReasoningEffort::Max)
             .as_deref(),
         Some("max")
     );
@@ -846,27 +846,27 @@ fn models_dev_providers_with_implicit_urls_are_normalized() {
     assert_eq!(vercel.base_url, "https://ai-gateway.vercel.sh/v1");
     assert_eq!(
         vercel.api_format,
-        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+        mimir_provider::registry::ApiFormat::OpenAiChatCompletions
     );
     let venice = &settings.custom_providers["venice"];
     assert_eq!(venice.base_url, "https://api.venice.ai/api/v1");
     assert_eq!(
         venice.api_format,
-        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+        mimir_provider::registry::ApiFormat::OpenAiChatCompletions
     );
 
     let v0 = &settings.custom_providers["v0"];
     assert_eq!(v0.base_url, "https://api.v0.dev/v1");
     assert_eq!(
         v0.api_format,
-        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+        mimir_provider::registry::ApiFormat::OpenAiChatCompletions
     );
 
     let together = &settings.custom_providers["togetherai"];
     assert_eq!(together.base_url, "https://api.together.xyz/v1");
     assert_eq!(
         together.api_format,
-        cersei_provider::registry::ApiFormat::OpenAiChatCompletions
+        mimir_provider::registry::ApiFormat::OpenAiChatCompletions
     );
 }
 
@@ -1018,7 +1018,7 @@ fn local_models_json_overrides_catalog_model_metadata() {
         model
             .thinking_level_map
             .as_ref()
-            .and_then(|map| map.map(cersei_provider::registry::ReasoningEffort::XHigh))
+            .and_then(|map| map.map(mimir_provider::registry::ReasoningEffort::XHigh))
             .as_deref(),
         Some("xhigh")
     );
@@ -1091,12 +1091,12 @@ fn local_models_json_reasoning_override_preserves_catalog_effort_map() {
         .as_ref()
         .expect("catalog effort values should be inherited");
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Off)
+        map.map(mimir_provider::registry::ReasoningEffort::Off)
             .as_deref(),
         Some("none")
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::XHigh)
+        map.map(mimir_provider::registry::ReasoningEffort::XHigh)
             .as_deref(),
         Some("xhigh")
     );
@@ -1154,16 +1154,16 @@ fn local_thinking_level_map_matches_null_and_label_semantics() {
         .as_ref()
         .expect("thinking map should load");
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Off),
+        map.map(mimir_provider::registry::ReasoningEffort::Off),
         None
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Minimal)
+        map.map(mimir_provider::registry::ReasoningEffort::Minimal)
             .as_deref(),
         Some("high")
     );
     assert_eq!(
-        map.map(cersei_provider::registry::ReasoningEffort::Max)
+        map.map(mimir_provider::registry::ReasoningEffort::Max)
             .as_deref(),
         Some("max")
     );
@@ -1261,7 +1261,7 @@ fn failed_atomic_replacement_preserves_existing_cache() {
     let stale = r#"{"openai":{"name":"stale"}}"#;
     fs::write(&cache_path, stale).expect("cache should be written");
 
-    let result = cersei_memory::atomic_file::replace(&missing_source, &cache_path);
+    let result = mimir_memory::atomic_file::replace(&missing_source, &cache_path);
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(cache_path).unwrap(), stale);

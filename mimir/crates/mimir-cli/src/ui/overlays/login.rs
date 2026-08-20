@@ -515,7 +515,7 @@ mod tests {
     use ratatui::{buffer::Buffer, layout::Rect};
     use std::collections::HashMap;
 
-    use cersei_provider::registry::ProviderRegistry;
+    use mimir_provider::registry::ProviderRegistry;
 
     use super::super::shell::test_support::{buffer_row, buffer_text};
     use super::*;
@@ -626,7 +626,7 @@ mod tests {
             .find(|entry| entry.id == "openrouter")
             .expect("openrouter provider should exist")
             .clone();
-        let mut auth = cersei_provider::registry::AuthStore::no_credentials();
+        let mut auth = mimir_provider::registry::AuthStore::no_credentials();
         auth.insert_provider_key("openrouter", "key");
         login.begin_validating(2, ConnectionDraft::new(provider, auth));
         login.show_models(vec!["anthropic/claude-sonnet-4.5".to_string()]);

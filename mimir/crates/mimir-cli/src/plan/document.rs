@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use cersei_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
-use cersei_types::PlanArtifactIdentity;
-use cersei_types::PlanProposal;
+use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
+use mimir_types::PlanArtifactIdentity;
+use mimir_types::PlanProposal;
 
 use super::frontmatter::strip_timestamp_prefix;
 use super::markdown::{parse_sections, sections_from_proposal};

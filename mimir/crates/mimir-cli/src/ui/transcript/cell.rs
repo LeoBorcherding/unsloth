@@ -124,8 +124,8 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
     let content_width_u16 = usize_to_u16_saturating(content_width);
 
     let notice = match preview.notice_kind {
-        cersei_memory::PlanNoticeKind::Submitted => "Plan is ready: ",
-        cersei_memory::PlanNoticeKind::Updated => "Plan is updated: ",
+        mimir_memory::PlanNoticeKind::Submitted => "Plan is ready: ",
+        mimir_memory::PlanNoticeKind::Updated => "Plan is updated: ",
     };
     let section = &preview.section;
     let mut lines = vec![
@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn plan_ready_preview_renders_final_section() {
         let preview = PlanReadyPreview {
-            notice_kind: cersei_memory::PlanNoticeKind::Submitted,
+            notice_kind: mimir_memory::PlanNoticeKind::Submitted,
             name: "Structured plan".to_string(),
             section: crate::state::PlanPreviewSection {
                 title: "Delivery Plan".to_string(),

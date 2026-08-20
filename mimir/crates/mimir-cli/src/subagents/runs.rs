@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
-use cersei_agent::{
+use mimir_agent::{
     Agent, ExecutionBudgetSource, ExecutionWindow, PromptCommandSubagentCompletion, RunEvent,
     RunInput, RunSkill, SessionEvent, SubagentRunStatus,
 };
-use cersei_types::{ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent};
+use mimir_types::{ModeCandidates, StopReason, SubagentRunPresentation, TaskIntent};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
@@ -53,10 +53,10 @@ const FAILED_OUTPUT_PREVIEW_CHARS: usize = 1_000;
 
 fn resolve_execution_window(
     definition_timeout: Option<NonZeroU64>,
-    parent_deadline: Option<cersei_tools::InvocationDeadline>,
+    parent_deadline: Option<mimir_tools::InvocationDeadline>,
 ) -> Result<Option<ExecutionWindow>, String> {
     let now = Instant::now();
-    let parent_deadline = parent_deadline.map(cersei_tools::InvocationDeadline::instant);
+    let parent_deadline = parent_deadline.map(mimir_tools::InvocationDeadline::instant);
     if parent_deadline.is_some_and(|deadline| deadline <= now) {
         return Err(
             "Not enough parent execution time remains to launch a useful subagent".to_string(),
@@ -93,14 +93,14 @@ pub(crate) struct SubagentRequest {
 /// Request-local values supplied atomically for a fresh or continued attempt.
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentAttemptRequest {
-    pub brief: cersei_types::SubagentBrief,
-    pub parent_context: cersei_agent::DelegationContextSnapshot,
+    pub brief: mimir_types::SubagentBrief,
+    pub parent_context: mimir_agent::DelegationContextSnapshot,
     pub description: String,
 
     pub operation: DelegationOperation,
     pub relations: DelegationRelations,
     pub run_in_background: bool,
-    pub parent_invocation_deadline: Option<cersei_tools::InvocationDeadline>,
+    pub parent_invocation_deadline: Option<mimir_tools::InvocationDeadline>,
     pub parent_tool_call_id: Option<String>,
 }
 
@@ -130,8 +130,8 @@ impl SubagentAttemptRequest {
 /// Request-local values refreshed for every attempt on a retained child.
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentAttemptInput {
-    pub brief: cersei_types::SubagentBrief,
-    pub parent_context: cersei_agent::DelegationContextSnapshot,
+    pub brief: mimir_types::SubagentBrief,
+    pub parent_context: mimir_agent::DelegationContextSnapshot,
     pub description: String,
 
     pub operation: DelegationOperation,
@@ -146,9 +146,9 @@ pub(crate) struct SubagentAttemptInput {
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentLaunch {
     pub agent: String,
-    pub role: Option<cersei_types::SubagentRole>,
+    pub role: Option<mimir_types::SubagentRole>,
 
-    pub report_sink: Option<cersei_tools::subagent_report::SubagentReportSink>,
+    pub report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     pub attempt: SubagentAttemptInput,
 
     pub role_context: Option<String>,
@@ -264,11 +264,11 @@ impl SubagentSnapshot {
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentOutcome {
     pub snapshot: SubagentSnapshot,
-    pub usage: cersei_types::Usage,
+    pub usage: mimir_types::Usage,
     pub result: Option<String>,
     pub error: Option<String>,
     pub changed_files: Vec<String>,
-    pub report: Option<cersei_types::SubagentReport>,
+    pub report: Option<mimir_types::SubagentReport>,
 }
 
 #[derive(Default)]
@@ -373,7 +373,7 @@ struct SubagentRunsInner {
     types: RwLock<Vec<SubagentType>>,
     catalog_warnings: RwLock<Vec<String>>,
     completion_sink: Arc<CompletionSink>,
-    journal: RwLock<Option<cersei_memory::DelegationStore>>,
+    journal: RwLock<Option<mimir_memory::DelegationStore>>,
 }
 
 struct RunsState {
@@ -394,14 +394,14 @@ struct RunRecord {
     result: Option<String>,
     error: Option<String>,
     changed_files: BTreeSet<String>,
-    report: Option<cersei_types::SubagentReport>,
+    report: Option<mimir_types::SubagentReport>,
 
     dependency_results: Vec<super::prompt::DependencyResult>,
 
     prior_attempt: Option<super::assignment::DelegationAttemptSnapshot>,
     review_target: Option<super::assignment::DelegationAttemptSnapshot>,
-    attempt_start_usage: cersei_types::Usage,
-    carried_usage: cersei_types::Usage,
+    attempt_start_usage: mimir_types::Usage,
+    carried_usage: mimir_types::Usage,
 
     completion_suppressed: bool,
     cache_retired: bool,
@@ -427,14 +427,14 @@ struct StoredSnapshot {
     background: bool,
     parent_tool_call_id: Option<String>,
 
-    goal_owner: Option<cersei_types::GoalId>,
+    goal_owner: Option<mimir_types::GoalId>,
     turns: u32,
     execution_window: Option<ExecutionWindow>,
     remaining_after: Option<Duration>,
     phase: String,
     tool_uses: u32,
     tokens: u64,
-    usage: cersei_types::Usage,
+    usage: mimir_types::Usage,
     context_percent: f64,
     compactions: u32,
     queued_at: Instant,
@@ -503,7 +503,7 @@ impl SubagentRuns {
         }
     }
 
-    pub(crate) fn set_journal(&self, journal: cersei_memory::DelegationStore) {
+    pub(crate) fn set_journal(&self, journal: mimir_memory::DelegationStore) {
         *self
             .inner
             .journal
@@ -511,10 +511,10 @@ impl SubagentRuns {
             .expect("subagent journal lock poisoned") = Some(journal);
     }
 
-    pub(crate) fn restore(&self, records: Vec<cersei_types::DelegationAttemptRecord>) {
+    pub(crate) fn restore(&self, records: Vec<mimir_types::DelegationAttemptRecord>) {
         let records = records
             .into_iter()
-            .map(cersei_types::DelegationAttemptRecord::interrupt_after_restart)
+            .map(mimir_types::DelegationAttemptRecord::interrupt_after_restart)
             .collect::<Vec<_>>();
         let mut worker_order = Vec::new();
         let mut latest = HashMap::new();
@@ -537,13 +537,13 @@ impl SubagentRuns {
             let (commands, _command_rx) = mpsc::unbounded_channel();
             let (changes, _changes_rx) = watch::channel(());
             let status = match record.status {
-                cersei_types::DelegationAttemptStatus::Completed => SubagentStatus::Completed,
-                cersei_types::DelegationAttemptStatus::Failed => SubagentStatus::Failed,
-                cersei_types::DelegationAttemptStatus::Deadline => SubagentStatus::Deadline,
-                cersei_types::DelegationAttemptStatus::Stopped => SubagentStatus::Stopped,
-                cersei_types::DelegationAttemptStatus::Interrupted
-                | cersei_types::DelegationAttemptStatus::Queued
-                | cersei_types::DelegationAttemptStatus::Running => SubagentStatus::Interrupted,
+                mimir_types::DelegationAttemptStatus::Completed => SubagentStatus::Completed,
+                mimir_types::DelegationAttemptStatus::Failed => SubagentStatus::Failed,
+                mimir_types::DelegationAttemptStatus::Deadline => SubagentStatus::Deadline,
+                mimir_types::DelegationAttemptStatus::Stopped => SubagentStatus::Stopped,
+                mimir_types::DelegationAttemptStatus::Interrupted
+                | mimir_types::DelegationAttemptStatus::Queued
+                | mimir_types::DelegationAttemptStatus::Running => SubagentStatus::Interrupted,
             };
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
@@ -585,8 +585,8 @@ impl SubagentRuns {
 
                     prior_attempt: None,
                     review_target: None,
-                    attempt_start_usage: cersei_types::Usage::default(),
-                    carried_usage: cersei_types::Usage::default(),
+                    attempt_start_usage: mimir_types::Usage::default(),
+                    carried_usage: mimir_types::Usage::default(),
                     completion_suppressed: true,
                     cache_retired: true,
                     retained: None,
@@ -770,7 +770,7 @@ impl SubagentRuns {
             .expect("subagent builder lock poisoned")
             .clone()
             .ok_or_else(|| "No subagent runtime is connected".to_string())?;
-        let run_id = format!("agent-{}", cersei_memory::new_session_id());
+        let run_id = format!("agent-{}", mimir_memory::new_session_id());
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
@@ -793,7 +793,7 @@ impl SubagentRuns {
                     state.assignments.review_target(worker).is_some()
                 }
             };
-            if launch.role == Some(cersei_types::SubagentRole::Review) && !has_review_target {
+            if launch.role == Some(mimir_types::SubagentRole::Review) && !has_review_target {
                 return Err(
                     "The built-in review agent requires `reviews` with a completed target handle"
                         .to_string(),
@@ -840,7 +840,7 @@ impl SubagentRuns {
                         phase: "queued".to_string(),
                         tool_uses: 0,
                         tokens: 0,
-                        usage: cersei_types::Usage::default(),
+                        usage: mimir_types::Usage::default(),
                         context_percent: 0.0,
                         compactions: 0,
                         queued_at: Instant::now(),
@@ -859,8 +859,8 @@ impl SubagentRuns {
 
                     prior_attempt: None,
                     review_target,
-                    attempt_start_usage: cersei_types::Usage::default(),
-                    carried_usage: cersei_types::Usage::default(),
+                    attempt_start_usage: mimir_types::Usage::default(),
+                    carried_usage: mimir_types::Usage::default(),
 
                     completion_suppressed: false,
                     cache_retired: false,
@@ -972,7 +972,7 @@ impl SubagentRuns {
                 .flatten();
 
             let review_target = state.assignments.review_target(run_id);
-            if launch.role == Some(cersei_types::SubagentRole::Review) && review_target.is_none() {
+            if launch.role == Some(mimir_types::SubagentRole::Review) && review_target.is_none() {
                 return Err(
                     "The built-in review agent requires its original completed review target"
                         .to_string(),
@@ -993,7 +993,7 @@ impl SubagentRuns {
                 .expect("validated subagent remains present while locked");
             record.attempt_start_usage = agent
                 .as_ref()
-                .map_or_else(cersei_types::Usage::default, |agent| agent.usage());
+                .map_or_else(mimir_types::Usage::default, |agent| agent.usage());
             if pending_completion {
                 record.carried_usage.merge(&record.snapshot.usage);
             }
@@ -1200,7 +1200,7 @@ impl SubagentRuns {
     }
 
     /// Cancels active work owned by one goal and suppresses its unclaimed completions.
-    pub(crate) fn settle_goal(&self, goal_id: &cersei_types::GoalId) -> usize {
+    pub(crate) fn settle_goal(&self, goal_id: &mimir_types::GoalId) -> usize {
         let mut state = self
             .inner
             .state
@@ -1413,7 +1413,7 @@ impl SubagentRuns {
                     phase: snapshot.phase,
                     tool_uses: snapshot.tool_uses,
                     tokens: snapshot.tokens,
-                    usage: cersei_types::Usage::default(),
+                    usage: mimir_types::Usage::default(),
                     context_percent: snapshot.context_percent,
                     compactions: snapshot.compactions,
                     queued_at,
@@ -1432,8 +1432,8 @@ impl SubagentRuns {
 
                 prior_attempt: None,
                 review_target: None,
-                attempt_start_usage: cersei_types::Usage::default(),
-                carried_usage: cersei_types::Usage::default(),
+                attempt_start_usage: mimir_types::Usage::default(),
+                carried_usage: mimir_types::Usage::default(),
 
                 completion_suppressed: false,
                 cache_retired: false,
@@ -1665,13 +1665,13 @@ impl SubagentRuns {
             .expect("subagent state lock poisoned")
             .records
             .get(&run_id)
-            .map_or_else(cersei_types::Usage::default, |record| {
+            .map_or_else(mimir_types::Usage::default, |record| {
                 record.attempt_start_usage.clone()
             });
         let mut usage = agent.usage().saturating_difference(&attempt_start_usage);
         self.update(generation, &run_id, |record| {
             usage.merge(&record.carried_usage);
-            record.carried_usage = cersei_types::Usage::default();
+            record.carried_usage = mimir_types::Usage::default();
             record.snapshot.tokens = usage.total();
             record.snapshot.usage = usage;
         });
@@ -1681,18 +1681,18 @@ impl SubagentRuns {
                 .shutdown_for_host(std::time::Duration::from_secs(5))
                 .await;
             match cleanup.cleanup {
-                cersei_agent::HostCleanupStatus::Completed => {
+                mimir_agent::HostCleanupStatus::Completed => {
                     cleanup_failure = None;
                     break;
                 }
-                cersei_agent::HostCleanupStatus::TimedOut if attempt < 2 => {
+                mimir_agent::HostCleanupStatus::TimedOut if attempt < 2 => {
                     tokio::task::yield_now().await;
                 }
-                cersei_agent::HostCleanupStatus::TimedOut => {
+                mimir_agent::HostCleanupStatus::TimedOut => {
                     cleanup_failure =
                         Some("Subagent runtime cleanup exceeded two bounded attempts".to_string());
                 }
-                cersei_agent::HostCleanupStatus::Failed(error) => {
+                mimir_agent::HostCleanupStatus::Failed(error) => {
                     cleanup_failure = Some(format!(
                         "Subagent runtime cleanup failed after attempt {attempt}: {error}"
                     ));
@@ -1902,7 +1902,7 @@ impl SubagentRuns {
                             if let Some(report) = launch
                                 .report_sink
                                 .as_ref()
-                                .and_then(cersei_tools::subagent_report::SubagentReportSink::report)
+                                .and_then(mimir_tools::subagent_report::SubagentReportSink::report)
                             {
                                 let summary = report.summary.clone();
                                 return DriveResult::Completed {
@@ -1929,7 +1929,7 @@ impl SubagentRuns {
                                 let diagnostic = format!(
                                     "Initial response:\n{first}\n\nCorrective response:\n{partial}"
                                 );
-                                let diagnostic = cersei_types::text::truncate_end_with_marker(
+                                let diagnostic = mimir_types::text::truncate_end_with_marker(
                                     &diagnostic,
                                     FAILED_OUTPUT_PREVIEW_CHARS,
                                     "\n[partial output truncated]",
@@ -1965,7 +1965,7 @@ impl SubagentRuns {
                             {
                                 String::new()
                             } else {
-                                let partial = cersei_types::text::truncate_end_with_marker(
+                                let partial = mimir_types::text::truncate_end_with_marker(
                                     &partial,
                                     FAILED_OUTPUT_PREVIEW_CHARS,
                                     "\n[partial output truncated]",
@@ -1989,17 +1989,17 @@ impl SubagentRuns {
 
     fn observe_event(&self, generation: u64, run_id: &str, event: &SessionEvent) {
         self.update(generation, run_id, |record| match event {
-            SessionEvent::Turn(cersei_agent::TurnEvent::Started { .. }) => {
+            SessionEvent::Turn(mimir_agent::TurnEvent::Started { .. }) => {
                 record.snapshot.turns = record.snapshot.turns.saturating_add(1);
                 record.snapshot.activity = "thinking".to_string();
             }
-            SessionEvent::Turn(cersei_agent::TurnEvent::ModelRequestStarted { .. }) => {
+            SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted { .. }) => {
                 record.snapshot.activity = "waiting for model".to_string();
             }
-            SessionEvent::Turn(cersei_agent::TurnEvent::ModelResponseStarted { .. }) => {
+            SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. }) => {
                 record.snapshot.activity = "model responding".to_string();
             }
-            SessionEvent::Tool(cersei_agent::ToolEvent::Started {
+            SessionEvent::Tool(mimir_agent::ToolEvent::Started {
                 input,
                 presentation,
                 ..
@@ -2008,14 +2008,14 @@ impl SubagentRuns {
                 record.snapshot.activity =
                     presentation.display_kind.active_summary(input).into_owned();
             }
-            SessionEvent::Tool(cersei_agent::ToolEvent::Finished(tool))
+            SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool))
                 if !tool.is_error
                     && matches!(
                         &tool.output_profile,
-                        cersei_tools::ToolOutputProfile::FileChange(_)
+                        mimir_tools::ToolOutputProfile::FileChange(_)
                     ) =>
             {
-                let cersei_tools::ToolOutputProfile::FileChange(profile) = &tool.output_profile
+                let mimir_tools::ToolOutputProfile::FileChange(profile) = &tool.output_profile
                 else {
                     unreachable!()
                 };
@@ -2028,19 +2028,19 @@ impl SubagentRuns {
                     record.changed_files.insert(file.path.clone());
                 }
             }
-            SessionEvent::Tool(cersei_agent::ToolEvent::Progress { text, .. }) => {
+            SessionEvent::Tool(mimir_agent::ToolEvent::Progress { text, .. }) => {
                 record.snapshot.activity.clone_from(text);
             }
-            SessionEvent::Usage(cersei_agent::UsageEvent::Cumulative { cumulative, .. }) => {
+            SessionEvent::Usage(mimir_agent::UsageEvent::Cumulative { cumulative, .. }) => {
                 record.snapshot.usage.clone_from(cumulative);
                 record.snapshot.tokens = record.snapshot.usage.total();
             }
-            SessionEvent::Context(cersei_agent::ContextEvent::Snapshot(snapshot)) => {
+            SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(snapshot)) => {
                 record.snapshot.context_percent =
                     context_percent(snapshot.usage.used_prompt_tokens, snapshot.context_window);
             }
-            SessionEvent::Context(cersei_agent::ContextEvent::Checkpoint(checkpoint)) => {
-                if checkpoint.phase == cersei_agent::HistoryCheckpointPhase::Applied {
+            SessionEvent::Context(mimir_agent::ContextEvent::Checkpoint(checkpoint)) => {
+                if checkpoint.phase == mimir_agent::HistoryCheckpointPhase::Applied {
                     record.snapshot.compactions = record.snapshot.compactions.saturating_add(1);
                 }
                 record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
@@ -2092,7 +2092,7 @@ impl SubagentRuns {
         run_id: &str,
         output: String,
 
-        report: Option<cersei_types::SubagentReport>,
+        report: Option<mimir_types::SubagentReport>,
         background: bool,
         session_id: &str,
     ) {
@@ -2304,7 +2304,7 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-fn goal_owner(task_intent: &TaskIntent) -> Option<cersei_types::GoalId> {
+fn goal_owner(task_intent: &TaskIntent) -> Option<mimir_types::GoalId> {
     match task_intent {
         TaskIntent::Goal { goal } => Some(goal.id.clone()),
         _ => None,
@@ -2564,7 +2564,7 @@ pub(crate) fn completion_context(
         .as_deref()
         .or(outcome.error.as_deref())
         .unwrap_or_default();
-    let preview = cersei_types::text::take_chars(full, preview_chars);
+    let preview = mimir_types::text::take_chars(full, preview_chars);
     let truncated = preview.chars().count() < full.chars().count();
     let changed_files = outcome
         .changed_files
@@ -2659,7 +2659,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
 enum DriveResult {
     Completed {
         output: String,
-        report: Option<cersei_types::SubagentReport>,
+        report: Option<mimir_types::SubagentReport>,
     },
     Failed(String),
     Deadline(String),

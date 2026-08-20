@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use cersei_agent::events::StreamEvent;
-use cersei_memory::{SessionCompaction, SessionEntry, SessionTranscript};
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{
+use mimir_agent::events::StreamEvent;
+use mimir_memory::{SessionCompaction, SessionEntry, SessionTranscript};
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use mimir_types::{
     ContentBlock, ImageSource, Message, MessageContent, MessageMetadata, ThinkingKind,
     ToolResultContent, Usage,
 };
@@ -43,7 +43,7 @@ fn finished(
     is_error: bool,
     presentation: ToolPresentation,
     duration: Option<Duration>,
-) -> cersei_agent::FinishedTool {
+) -> mimir_agent::FinishedTool {
     finished_tool_for_test(
         id,
         name,
@@ -208,7 +208,7 @@ fn cancel_stream_clears_active_user_request_and_draft() {
                 ]
             }]
         }),
-        ToolPresentation::new(cersei_tools::ToolDisplayKind::UserRequest),
+        ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
     ));
     state.insert_str("draft notes");
 
@@ -408,13 +408,13 @@ fn replace_history_transcript_restores_compaction_entries() {
                 Some("old".to_string()),
                 "2026-06-02T08:23:51.000Z".to_string(),
                 SessionCompaction {
-                    trigger: cersei_memory::SessionCompactionTrigger::Manual,
-                    source_revision: cersei_memory::SessionRevision::new(
+                    trigger: mimir_memory::SessionCompactionTrigger::Manual,
+                    source_revision: mimir_memory::SessionRevision::new(
                         1,
-                        cersei_memory::SessionRevisionLeaf::entry("old"),
+                        mimir_memory::SessionRevisionLeaf::entry("old"),
                     ),
                     source_boundary: "run-boundary".to_string(),
-                    usage: cersei_types::Usage::default(),
+                    usage: mimir_types::Usage::default(),
                     messages: vec![Message::user("History processor:\nsummary")],
                 },
             ),
@@ -431,7 +431,7 @@ fn replace_history_transcript_restores_compaction_entries() {
     assert!(matches!(
         state.transcript.turns[1].parts.as_slice(),
         [TurnPart::Checkpoint(outcome)]
-            if outcome.trigger == cersei_memory::SessionCompactionTrigger::Manual
+            if outcome.trigger == mimir_memory::SessionCompactionTrigger::Manual
     ));
 }
 
@@ -484,7 +484,7 @@ fn replace_history_restores_status_snapshot() {
     state.replace_history(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "status-1".to_string(),
-            name: cersei_tools::tool_names::UPDATE_STATUS.to_string(),
+            name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
             arguments: serde_json::json!({
                 "items": [
                     {"step": "Old", "active_form": "Working on old status", "status": "pending", "blocked_by": []}
@@ -492,15 +492,15 @@ fn replace_history_restores_status_snapshot() {
             }),
             provider_data: serde_json::Value::Null,
 
-            provider_metadata: cersei_types::ProviderMetadata::default(),
+            provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
         Message::tool_result_with_details(
             "status-1",
-            cersei_tools::tool_names::UPDATE_STATUS,
+            mimir_tools::tool_names::UPDATE_STATUS,
             ToolResultContent::Text("Status updated".to_string()),
             false,
             serde_json::json!({
-                "tool": cersei_tools::tool_names::UPDATE_STATUS,
+                "tool": mimir_tools::tool_names::UPDATE_STATUS,
                 "items": [
                     {"step": "Map repository", "active_form": "Mapping the repository", "status": "completed", "blocked_by": []},
                     {"step": "Inspect package", "active_form": "Inspecting the package", "status": "in_progress", "blocked_by": [1]}
@@ -514,7 +514,7 @@ fn replace_history_restores_status_snapshot() {
     assert_eq!(state.status.total_count(), 2);
     assert_eq!(
         state.status.items()[0].status,
-        cersei_tools::status_update::StatusItemStatus::Completed
+        mimir_tools::status_update::StatusItemStatus::Completed
     );
     assert_eq!(state.status.items()[1].step, "Inspect package");
 }
@@ -523,13 +523,13 @@ fn replace_history_restores_status_snapshot() {
 fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
     let mut state = AppState::new();
     for phase in [
-        cersei_agent::HistoryCheckpointPhase::Running,
-        cersei_agent::HistoryCheckpointPhase::Skipped,
+        mimir_agent::HistoryCheckpointPhase::Running,
+        mimir_agent::HistoryCheckpointPhase::Skipped,
     ] {
-        state.apply_history_checkpoint(&cersei_agent::HistoryCheckpointEvent {
-            trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+        state.apply_history_checkpoint(&mimir_agent::HistoryCheckpointEvent {
+            trigger: mimir_memory::SessionCompactionTrigger::Automatic,
             phase,
-            reason: (phase == cersei_agent::HistoryCheckpointPhase::Skipped)
+            reason: (phase == mimir_agent::HistoryCheckpointPhase::Skipped)
                 .then(|| "session revision changed".to_string()),
 
             duration_ms: None,
@@ -540,14 +540,14 @@ fn live_automatic_checkpoint_lifecycle_is_silent_in_transcript() {
     assert!(state.transcript.turns.is_empty());
     assert_eq!(
         state.checkpoint.latest().map(|notice| notice.phase),
-        Some(cersei_agent::HistoryCheckpointPhase::Skipped)
+        Some(mimir_agent::HistoryCheckpointPhase::Skipped)
     );
 }
 
 #[test]
 fn streaming_live_projection_preserves_context_until_next_snapshot() {
     let mut state = AppState::new();
-    state.stats.context_usage = cersei_agent::context_analyzer::PromptTokenUsage {
+    state.stats.context_usage = mimir_agent::context_analyzer::PromptTokenUsage {
         used_prompt_tokens: 185_000,
         confirmed_prompt_tokens: 180_000,
         estimated_tail_tokens: 5_000,
@@ -565,11 +565,11 @@ fn streaming_live_projection_preserves_context_until_next_snapshot() {
         )],
         ..Default::default()
     };
-    let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+    let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
         "session-a".to_string(),
         1,
         &transcript,
-        &cersei_memory::SessionLeafTarget::Default,
+        &mimir_memory::SessionLeafTarget::Default,
     )
     .expect("projection should build");
 
@@ -585,8 +585,8 @@ fn streaming_live_projection_preserves_context_until_next_snapshot() {
 
     state
         .stats
-        .update_context_snapshot(&cersei_agent::events::ContextSnapshot {
-            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+        .update_context_snapshot(&mimir_agent::events::ContextSnapshot {
+            usage: mimir_agent::context_analyzer::PromptTokenUsage {
                 used_prompt_tokens: 38_000,
                 confirmed_prompt_tokens: 36_000,
                 estimated_tail_tokens: 2_000,
@@ -605,11 +605,11 @@ fn idle_live_projection_clears_stale_context_meter_estimate() {
     let mut state = AppState::new();
     state.stats.context_usage.used_prompt_tokens = 185_000;
     state.stats.context_window = 200_000;
-    let projection = cersei_memory::SessionProjectionSnapshot::from_transcript(
+    let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
         "session-a".to_string(),
         0,
         &SessionTranscript::default(),
-        &cersei_memory::SessionLeafTarget::Default,
+        &mimir_memory::SessionLeafTarget::Default,
     )
     .expect("projection should build");
 

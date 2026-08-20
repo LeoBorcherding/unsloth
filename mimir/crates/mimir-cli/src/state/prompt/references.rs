@@ -1,6 +1,6 @@
 use std::{ops::Range, path::PathBuf};
 
-use cersei_agent::{LineRange, RunReference, RunReferenceKind};
+use mimir_agent::{LineRange, RunReference, RunReferenceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceToken {

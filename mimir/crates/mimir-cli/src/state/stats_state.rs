@@ -1,5 +1,5 @@
-use cersei_agent::{context_analyzer::PromptTokenUsage, events::ContextSnapshot};
-use cersei_types::Usage;
+use mimir_agent::{context_analyzer::PromptTokenUsage, events::ContextSnapshot};
+use mimir_types::Usage;
 
 #[derive(Debug, Clone)]
 pub struct StatsState {

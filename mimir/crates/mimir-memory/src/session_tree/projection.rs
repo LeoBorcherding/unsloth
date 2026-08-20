@@ -1,0 +1,126 @@
+//! Project active session paths into model-visible entries.
+
+use mimir_types::Message;
+
+use super::schema::{SessionCompaction, SessionEntry};
+
+/// A projected model message and the entry that produced it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedMessage {
+    pub entry_id: String,
+    pub message: Message,
+}
+
+/// A projected transcript entry.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectedSessionEntry {
+    Message(ProjectedMessage),
+    BranchSummary(ProjectedMessage),
+    Compaction(ProjectedCompaction),
+}
+
+impl ProjectedSessionEntry {
+    /// Returns the source session entry id.
+    #[must_use]
+    pub fn entry_id(&self) -> &str {
+        match self {
+            Self::Message(message) | Self::BranchSummary(message) => &message.entry_id,
+            Self::Compaction(compaction) => &compaction.entry_id,
+        }
+    }
+
+    /// Returns the model-visible message for this projected entry.
+    #[must_use]
+    pub fn message(&self) -> Message {
+        match self {
+            Self::Message(message) | Self::BranchSummary(message) => message.message.clone(),
+            Self::Compaction(compaction) => compaction.message.clone(),
+        }
+    }
+}
+
+/// One model observation emitted by an applied compaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedCompaction {
+    pub entry_id: String,
+    pub message: Message,
+    pub compaction: SessionCompaction,
+}
+
+pub(crate) fn project_entries(path: &[&SessionEntry]) -> Vec<ProjectedSessionEntry> {
+    let mut projected = Vec::new();
+    let Some((compaction_index, compaction_entry)) = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, entry)| entry.compaction().is_some())
+    else {
+        for entry in path {
+            push_projected_message(&mut projected, entry);
+        }
+        return projected;
+    };
+
+    let persisted = compaction_entry
+        .compaction()
+        .expect("latest compaction search only returns compaction entries");
+    let compaction = SessionCompaction {
+        trigger: persisted.trigger,
+        source_revision: persisted.source_revision.clone(),
+        source_boundary: persisted.source_boundary.to_string(),
+        usage: persisted.usage.clone(),
+        messages: persisted.messages.to_vec(),
+    };
+    for message in persisted.messages {
+        projected.push(ProjectedSessionEntry::Compaction(ProjectedCompaction {
+            entry_id: compaction_entry.id().to_string(),
+            message: message.clone(),
+            compaction: compaction.clone(),
+        }));
+    }
+    for entry in &path[compaction_index + 1..] {
+        push_projected_message(&mut projected, entry);
+    }
+    projected
+}
+
+pub(crate) fn branch_messages_after_common_ancestor(
+    from_path: &[&SessionEntry],
+    to_path: &[&SessionEntry],
+) -> Vec<Message> {
+    let common_len = from_path
+        .iter()
+        .zip(to_path.iter())
+        .take_while(|(left, right)| left.id() == right.id())
+        .count();
+    from_path[common_len..]
+        .iter()
+        .flat_map(|entry| branch_messages(entry))
+        .collect()
+}
+
+fn branch_messages(entry: &SessionEntry) -> Vec<Message> {
+    if let Some(message) = entry.message() {
+        return vec![message.clone()];
+    }
+    if let Some(summary) = entry.branch_summary() {
+        return vec![Message::user(summary.summary.to_string())];
+    }
+    entry
+        .compaction()
+        .map_or_else(Vec::new, |compaction| compaction.messages.to_vec())
+}
+
+fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &SessionEntry) {
+    if let Some(message) = entry.message() {
+        projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
+            entry_id: entry.id().to_string(),
+            message: message.clone(),
+        }));
+    } else if let Some(summary) = entry.branch_summary() {
+        projected.push(ProjectedSessionEntry::BranchSummary(ProjectedMessage {
+            entry_id: entry.id().to_string(),
+            message: Message::user(summary.summary.to_string()),
+        }));
+    }
+}

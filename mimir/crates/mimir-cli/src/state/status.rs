@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-use cersei_tools::status_update::{StatusItem, StatusItemStatus};
-use cersei_types::Message;
+use mimir_tools::status_update::{StatusItem, StatusItemStatus};
+use mimir_types::Message;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActiveTaskMetrics {
@@ -47,7 +47,7 @@ impl StatusState {
 
     pub fn from_messages(messages: &[Message]) -> Self {
         Self::from_items(
-            cersei_tools::status_update::latest_status_from_messages(messages)
+            mimir_tools::status_update::latest_status_from_messages(messages)
                 .map(|snapshot| snapshot.items)
                 .unwrap_or_default(),
         )

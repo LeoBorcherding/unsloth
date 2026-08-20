@@ -4,7 +4,7 @@
 //! summaries. Unsupported or ambiguous commands fall back to the full shell renderer rather than
 //! being flattened into generic tool metadata.
 
-use cersei_tools::ToolDisplayKind;
+use mimir_tools::ToolDisplayKind;
 
 use crate::state::ToolCall;
 
@@ -39,5 +39,5 @@ pub(super) fn shell_activity(tool: &ToolCall, kind: ToolDisplayKind) -> Option<S
 }
 
 pub(super) fn is_shell_tool_name(name: &str) -> bool {
-    name == cersei_tools::tool_names::SHELL
+    name == mimir_tools::tool_names::SHELL
 }

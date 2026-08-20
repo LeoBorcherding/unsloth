@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use cersei_agent::{
+use mimir_agent::{
     FinishedTool,
     events::{HistoryCheckpointEvent, StreamEvent, ToolResultCompaction},
 };
-use cersei_memory::SessionProjectionSnapshot;
+use mimir_memory::SessionProjectionSnapshot;
 #[cfg(test)]
-use cersei_memory::{SessionLeafTarget, SessionTranscript};
-use cersei_types::{ImageSource, Message};
+use mimir_memory::{SessionLeafTarget, SessionTranscript};
+use mimir_types::{ImageSource, Message};
 
 use crate::file_reference::MentionPicker;
 
@@ -54,7 +54,7 @@ impl AppState {
         state
     }
 
-    pub fn set_status_items(&mut self, status: Vec<cersei_tools::status_update::StatusItem>) {
+    pub fn set_status_items(&mut self, status: Vec<mimir_tools::status_update::StatusItem>) {
         self.status.set_items(
             status,
             self.stats.cumulative_input_tokens,
@@ -120,7 +120,7 @@ impl AppState {
 
     pub(crate) fn push_subagent_completion(
         &mut self,
-        completion: cersei_types::PromptCommandSubagentCompletion,
+        completion: mimir_types::PromptCommandSubagentCompletion,
     ) {
         self.transcript.push_subagent_completion(completion);
         self.view.dirty = true;
@@ -130,7 +130,7 @@ impl AppState {
         &mut self,
         parent_tool_call_id: Option<&str>,
         output: &str,
-        run: &cersei_types::SubagentRunPresentation,
+        run: &mimir_types::SubagentRunPresentation,
         animation_owner: super::SubagentAnimationOwner,
     ) -> super::transcript_state::LiveSubagentUpdate {
         let update =
@@ -240,7 +240,7 @@ impl AppState {
         if !self.checkpoint.apply(event) {
             return;
         }
-        if event.trigger == cersei_memory::SessionCompactionTrigger::Automatic {
+        if event.trigger == mimir_memory::SessionCompactionTrigger::Automatic {
             self.view.dirty = true;
             return;
         }
@@ -299,7 +299,7 @@ impl AppState {
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);
-        let usage = cersei_agent::persisted_usage_from_messages(messages);
+        let usage = mimir_agent::persisted_usage_from_messages(messages);
         self.stats.update_cumulative_usage_from_usage(&usage);
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
@@ -313,7 +313,7 @@ impl AppState {
     pub fn replace_history_transcript(
         &mut self,
         transcript: &SessionTranscript,
-    ) -> cersei_types::Result<Vec<Message>> {
+    ) -> mimir_types::Result<Vec<Message>> {
         self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
     }
 
@@ -322,7 +322,7 @@ impl AppState {
         &mut self,
         transcript: &SessionTranscript,
         leaf_id: &str,
-    ) -> cersei_types::Result<Vec<Message>> {
+    ) -> mimir_types::Result<Vec<Message>> {
         self.replace_history_transcript_target(
             transcript,
             &SessionLeafTarget::Entry(leaf_id.to_string()),
@@ -334,12 +334,12 @@ impl AppState {
         &mut self,
         transcript: &SessionTranscript,
         target: &SessionLeafTarget,
-    ) -> cersei_types::Result<Vec<Message>> {
+    ) -> mimir_types::Result<Vec<Message>> {
         let messages = transcript.active_model_messages(target)?;
         self.transcript
             .replace_history_transcript_target(transcript, target)?;
         self.status = StatusState::from_messages(&messages);
-        let usage = cersei_agent::persisted_usage_from_messages(&messages);
+        let usage = mimir_agent::persisted_usage_from_messages(&messages);
         self.stats.update_cumulative_usage_from_usage(&usage);
         self.stats.replace_transcript_counts(
             self.transcript.assistant_turn_count(),
@@ -389,7 +389,7 @@ impl AppState {
         history_replaced: bool,
     ) {
         let status_items =
-            cersei_tools::status_update::latest_status_from_messages(&projection.model_messages)
+            mimir_tools::status_update::latest_status_from_messages(&projection.model_messages)
                 .map(|snapshot| snapshot.items);
         self.stats
             .update_cumulative_usage_from_usage(&projection.usage);
@@ -412,8 +412,8 @@ impl AppState {
         );
         self.checkpoint.restore(projection);
         if let Some(notice) = self.checkpoint.latest().cloned()
-            && notice.trigger != cersei_memory::SessionCompactionTrigger::Automatic
-            && (!history_replaced || notice.phase != cersei_agent::HistoryCheckpointPhase::Applied)
+            && notice.trigger != mimir_memory::SessionCompactionTrigger::Automatic
+            && (!history_replaced || notice.phase != mimir_agent::HistoryCheckpointPhase::Applied)
         {
             self.transcript.upsert_history_checkpoint(notice);
         }

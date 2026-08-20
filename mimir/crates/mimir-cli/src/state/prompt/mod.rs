@@ -2,9 +2,9 @@
 
 use std::{ops::Range, path::PathBuf};
 
-use cersei_agent::{RunImage, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
+use mimir_agent::{RunImage, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
 
-use cersei_types::ImageSource;
+use mimir_types::ImageSource;
 
 use super::text_editor::{
     ByteSelection, TextEdit, TextEditor, TextMutationKind, normalize_paste_newlines,
@@ -118,8 +118,8 @@ impl SubmittedPrompt {
         !self.images().is_empty()
     }
 
-    pub(crate) fn into_agent_input(self) -> cersei_agent::RunInput {
-        cersei_agent::RunInput::new(self.text)
+    pub(crate) fn into_agent_input(self) -> mimir_agent::RunInput {
+        mimir_agent::RunInput::new(self.text)
             .with_references(self.references)
             .with_skills(self.skills)
             .with_subagent_mentions(self.subagents)
@@ -376,7 +376,7 @@ impl PromptComposer {
     pub fn insert_skill_mention(
         &mut self,
         token: &ReferenceToken,
-        skill: &cersei_tools::skills::SkillMeta,
+        skill: &mimir_tools::skills::SkillMeta,
     ) {
         self.leave_history_browse();
         let visible_text = format!("@{}", skill.name);

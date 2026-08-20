@@ -1,4 +1,4 @@
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_tools::web_search::WebSearchProvider;
 
 const SETTINGS_ROW_COUNT: usize = 2;
 const WEB_SEARCH_ROW: usize = 0;

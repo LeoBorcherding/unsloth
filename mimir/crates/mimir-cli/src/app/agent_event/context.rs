@@ -1,8 +1,8 @@
-use cersei_agent::{
+use mimir_agent::{
     HistoryCheckpointEvent,
     events::{ContextSnapshot, TreeNavigationOutcome},
 };
-use cersei_memory::SessionProjectionSnapshot;
+use mimir_memory::SessionProjectionSnapshot;
 
 use super::super::App;
 
@@ -19,7 +19,7 @@ impl App {
     pub(super) fn handle_context_projection(
         &mut self,
         projection: &SessionProjectionSnapshot,
-        usage: &cersei_agent::context_analyzer::PromptTokenUsage,
+        usage: &mimir_agent::context_analyzer::PromptTokenUsage,
         context_window: u64,
     ) {
         self.apply_live_session_projection(projection, usage, context_window);

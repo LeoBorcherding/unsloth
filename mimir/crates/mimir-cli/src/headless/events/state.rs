@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use cersei_agent::{SessionMode, events::SessionEvent};
-use cersei_types::PlanProposal;
+use mimir_agent::{SessionMode, events::SessionEvent};
+use mimir_types::PlanProposal;
 
 use crate::{
     events::{EventOutcome, EventRunState, EventRunStatsSummary, EventToolSummary, PlanEventState},
@@ -55,10 +55,10 @@ impl RunState {
         self.run.streamed_text()
     }
 
-    pub(in crate::headless) fn output(&self) -> Option<&cersei_agent::AgentOutput> {
+    pub(in crate::headless) fn output(&self) -> Option<&mimir_agent::AgentOutput> {
         self.run.output()
     }
-    pub(in crate::headless) fn execution(&self) -> Option<&cersei_agent::ExecutionSummary> {
+    pub(in crate::headless) fn execution(&self) -> Option<&mimir_agent::ExecutionSummary> {
         self.run.execution()
     }
 
@@ -66,7 +66,7 @@ impl RunState {
         self.run.total_turns()
     }
 
-    pub(in crate::headless) fn usage(&self) -> Option<&cersei_types::Usage> {
+    pub(in crate::headless) fn usage(&self) -> Option<&mimir_types::Usage> {
         self.run.usage()
     }
 
@@ -90,9 +90,9 @@ impl RunState {
         self.error().or_else(|| {
             let deadline = self
                 .output()
-                .is_some_and(|output| output.stop_reason == cersei_types::StopReason::Deadline)
+                .is_some_and(|output| output.stop_reason == mimir_types::StopReason::Deadline)
                 || self.execution().is_some_and(|execution| {
-                    execution.terminal_cause == cersei_types::ExecutionTerminalCause::Deadline
+                    execution.terminal_cause == mimir_types::ExecutionTerminalCause::Deadline
                 });
             deadline.then_some("execution deadline reached")
         })

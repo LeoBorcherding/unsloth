@@ -3,11 +3,11 @@ pub(super) use crate::plan::PlanDocument;
 pub(super) use crate::session::{ActiveStreamKind, QueuedFollowUp};
 
 pub(super) use crate::state::{PlanActionChooser, TurnPart};
-pub(super) use cersei_agent::events::{
+pub(super) use mimir_agent::events::{
     PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent,
 };
-pub(super) use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-pub(super) use cersei_types::{
+pub(super) use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+pub(super) use mimir_types::{
     ImageSource, Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage,
 };
 pub(super) use ratatui::termina::{
@@ -47,8 +47,8 @@ pub(super) fn test_image_source(data: &str) -> ImageSource {
 pub(super) fn instruction_file(
     path: PathBuf,
     scope: InstructionScope,
-) -> cersei_memory::instructions::InstructionFileInfo {
-    cersei_memory::instructions::InstructionFileInfo {
+) -> mimir_memory::instructions::InstructionFileInfo {
+    mimir_memory::instructions::InstructionFileInfo {
         path,
         scope,
         content: "rules".to_string(),
@@ -70,7 +70,7 @@ pub(super) struct RecordingProvider {
 }
 
 #[async_trait::async_trait]
-impl cersei_provider::Provider for NoopProvider {
+impl mimir_provider::Provider for NoopProvider {
     fn name(&self) -> &'static str {
         "noop"
     }
@@ -79,22 +79,22 @@ impl cersei_provider::Provider for NoopProvider {
         4096
     }
 
-    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
-        cersei_provider::ProviderCapabilities::default()
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities::default()
     }
 
     async fn complete(
         &self,
-        _: cersei_provider::CompletionRequest,
-    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
-        Err(cersei_types::CerseiError::Provider(
+        _: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        Err(mimir_types::MimirError::Provider(
             "noop provider should not run".to_string(),
         ))
     }
 }
 
 #[async_trait::async_trait]
-impl cersei_provider::Provider for RecordingProvider {
+impl mimir_provider::Provider for RecordingProvider {
     fn name(&self) -> &'static str {
         "recording"
     }
@@ -103,14 +103,14 @@ impl cersei_provider::Provider for RecordingProvider {
         128_000
     }
 
-    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
-        cersei_provider::ProviderCapabilities::default()
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities::default()
     }
 
     async fn complete(
         &self,
-        request: cersei_provider::CompletionRequest,
-    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        request: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         let recorded = RecordedCompletionRequest {
             instructions: [
                 request.instructions.stable.as_deref(),
@@ -124,7 +124,7 @@ impl cersei_provider::Provider for RecordingProvider {
             submit_schema: request
                 .tools
                 .iter()
-                .find(|tool| tool.name == cersei_tools::tool_names::SUBMIT)
+                .find(|tool| tool.name == mimir_tools::tool_names::SUBMIT)
                 .map(|tool| tool.input_schema.clone()),
             messages: request.messages,
         };
@@ -132,7 +132,7 @@ impl cersei_provider::Provider for RecordingProvider {
             .request
             .lock()
             .expect("recorded request mutex should not be poisoned") = Some(recorded);
-        Err(cersei_types::CerseiError::Provider(
+        Err(mimir_types::MimirError::Provider(
             "recording provider stops after capturing request".to_string(),
         ))
     }
@@ -145,7 +145,7 @@ pub(super) struct AskUserProvider {
 }
 
 #[async_trait::async_trait]
-impl cersei_provider::Provider for PendingProvider {
+impl mimir_provider::Provider for PendingProvider {
     fn name(&self) -> &'static str {
         "pending"
     }
@@ -154,20 +154,20 @@ impl cersei_provider::Provider for PendingProvider {
         4096
     }
 
-    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
-        cersei_provider::ProviderCapabilities::default()
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities::default()
     }
 
     async fn complete(
         &self,
-        _: cersei_provider::CompletionRequest,
-    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        _: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         std::future::pending().await
     }
 }
 
 #[async_trait::async_trait]
-impl cersei_provider::Provider for AskUserProvider {
+impl mimir_provider::Provider for AskUserProvider {
     fn name(&self) -> &'static str {
         "ask-user"
     }
@@ -176,8 +176,8 @@ impl cersei_provider::Provider for AskUserProvider {
         128_000
     }
 
-    fn capabilities(&self, _: &str) -> cersei_provider::ProviderCapabilities {
-        cersei_provider::ProviderCapabilities {
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities {
             streaming: true,
             tool_use: true,
             system_prompt: true,
@@ -187,8 +187,8 @@ impl cersei_provider::Provider for AskUserProvider {
 
     async fn complete(
         &self,
-        _: cersei_provider::CompletionRequest,
-    ) -> cersei_types::Result<cersei_provider::CompletionStream> {
+        _: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
         let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if call > 0 {
             return std::future::pending().await;
@@ -206,46 +206,46 @@ impl cersei_provider::Provider for AskUserProvider {
         });
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         for event in [
-            cersei_types::StreamEvent::MessageStart {
+            mimir_types::StreamEvent::MessageStart {
                 id: "response-1".to_string(),
                 model: "test-model".to_string(),
             },
-            cersei_types::StreamEvent::ContentBlockStart {
+            mimir_types::StreamEvent::ContentBlockStart {
                 index: 0,
                 block_type: "tool_use".to_string(),
                 id: Some("ask-1".to_string()),
-                name: Some(cersei_tools::tool_names::ASK_USER.to_string()),
+                name: Some(mimir_tools::tool_names::ASK_USER.to_string()),
                 provider_data: serde_json::Value::Null,
             },
-            cersei_types::StreamEvent::InputJsonDelta {
+            mimir_types::StreamEvent::InputJsonDelta {
                 index: 0,
                 partial_json: input.to_string(),
             },
-            cersei_types::StreamEvent::ContentBlockStop { index: 0 },
-            cersei_types::StreamEvent::MessageDelta {
+            mimir_types::StreamEvent::ContentBlockStop { index: 0 },
+            mimir_types::StreamEvent::MessageDelta {
                 stop_reason: Some(StopReason::ToolUse),
                 usage: Some(Usage::default()),
             },
-            cersei_types::StreamEvent::MessageStop,
+            mimir_types::StreamEvent::MessageStop,
         ] {
             tx.send(event)
                 .await
                 .expect("ask_user provider stream should stay open");
         }
         drop(tx);
-        Ok(cersei_provider::CompletionStream::new(rx))
+        Ok(mimir_provider::CompletionStream::new(rx))
     }
 }
 
-pub(super) fn cancelled_output() -> Box<cersei_agent::AgentOutput> {
-    Box::new(cersei_agent::AgentOutput {
+pub(super) fn cancelled_output() -> Box<mimir_agent::AgentOutput> {
+    Box::new(mimir_agent::AgentOutput {
         message: Message::assistant(""),
         usage: Usage::default(),
         stop_reason: StopReason::Cancelled,
         turns: 1,
         tool_calls: Vec::new(),
-        execution: cersei_agent::ExecutionController::new(None)
-            .finish(cersei_agent::ExecutionTerminalCause::UserCancelled),
+        execution: mimir_agent::ExecutionController::new(None)
+            .finish(mimir_agent::ExecutionTerminalCause::UserCancelled),
 
         goal_completion: None,
     })
@@ -282,11 +282,11 @@ pub(super) fn submitted_plan(name: &str) -> PlanProposal {
     }
 }
 
-pub(super) fn in_progress_status(step: &str) -> cersei_tools::status_update::StatusItem {
-    cersei_tools::status_update::StatusItem {
+pub(super) fn in_progress_status(step: &str) -> mimir_tools::status_update::StatusItem {
+    mimir_tools::status_update::StatusItem {
         step: step.to_string(),
         active_form: step.to_string(),
-        status: cersei_tools::status_update::StatusItemStatus::InProgress,
+        status: mimir_tools::status_update::StatusItemStatus::InProgress,
         blocked_by: vec![],
     }
 }
@@ -296,68 +296,68 @@ pub(super) fn prompt_submission(text: &str) -> crate::state::SubmittedPrompt {
 }
 
 pub(super) fn text_only_connection() -> crate::llm::connection::Connection {
-    let provider = cersei_provider::registry::ProviderSpec {
+    let provider = mimir_provider::registry::ProviderSpec {
         id: "text-only".to_string(),
         name: "Text Only".to_string(),
         base_url: "http://localhost".to_string(),
-        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
-        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
-        auth: cersei_provider::registry::AuthRequirement::None,
+        api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+        auth: mimir_provider::registry::AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
-        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: "text-only-model".to_string(),
-        models: vec![cersei_provider::registry::ModelSpec {
+        models: vec![mimir_provider::registry::ModelSpec {
             context_window: Some(128_000),
-            ..cersei_provider::registry::ModelSpec::new("text-only-model")
+            ..mimir_provider::registry::ModelSpec::new("text-only-model")
         }],
     };
     crate::llm::connection::ConnectionDraft::new(
         provider,
-        cersei_provider::registry::AuthStore::no_credentials(),
+        mimir_provider::registry::AuthStore::no_credentials(),
     )
     .with_model("text-only-model")
     .expect("text-only test connection should resolve")
 }
 
 pub(super) fn reasoning_connection(
-    thinking_level_map: Option<cersei_provider::registry::ThinkingLevelMap>,
+    thinking_level_map: Option<mimir_provider::registry::ThinkingLevelMap>,
 ) -> crate::llm::connection::Connection {
-    let mut model = cersei_provider::registry::ModelSpec::new("reasoning-model");
+    let mut model = mimir_provider::registry::ModelSpec::new("reasoning-model");
     model.capabilities.thinking = true;
     model.thinking_level_map = thinking_level_map;
-    let provider = cersei_provider::registry::ProviderSpec {
+    let provider = mimir_provider::registry::ProviderSpec {
         id: "reasoning".to_string(),
         name: "Reasoning".to_string(),
         base_url: "http://localhost".to_string(),
-        api_format: cersei_provider::registry::ApiFormat::OpenAiChatCompletions,
-        credential_kind: cersei_provider::registry::CredentialKind::ApiKey,
-        auth: cersei_provider::registry::AuthRequirement::None,
+        api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+        auth: mimir_provider::registry::AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
-        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: "reasoning-model".to_string(),
         models: vec![model],
     };
     crate::llm::connection::ConnectionDraft::new(
         provider,
-        cersei_provider::registry::AuthStore::no_credentials(),
+        mimir_provider::registry::AuthStore::no_credentials(),
     )
     .with_model("reasoning-model")
     .expect("reasoning test connection should resolve")
 }
 
-pub(super) fn empty_agent_output() -> cersei_agent::AgentOutput {
-    cersei_agent::AgentOutput {
+pub(super) fn empty_agent_output() -> mimir_agent::AgentOutput {
+    mimir_agent::AgentOutput {
         message: Message::assistant(""),
         usage: Usage::default(),
         stop_reason: StopReason::EndTurn,
         turns: 0,
         tool_calls: Vec::new(),
-        execution: cersei_agent::ExecutionController::new(None)
-            .finish(cersei_agent::ExecutionTerminalCause::Completed),
+        execution: mimir_agent::ExecutionController::new(None)
+            .finish(mimir_agent::ExecutionTerminalCause::Completed),
 
         goal_completion: None,
     }
@@ -384,14 +384,14 @@ pub(super) async fn open_sessions_and_wait(app: &mut App) {
 }
 
 pub(super) fn attach_noop_agent(app: &mut App) {
-    attach_noop_agent_with_memory(app, cersei_memory::JsonlSessionStore::temporary());
+    attach_noop_agent_with_memory(app, mimir_memory::JsonlSessionStore::temporary());
 }
 
 pub(super) fn attach_noop_agent_with_memory(
     app: &mut App,
-    memory: cersei_memory::JsonlSessionStore,
+    memory: mimir_memory::JsonlSessionStore,
 ) {
-    let agent = cersei_agent::Agent::builder()
+    let agent = mimir_agent::Agent::builder()
         .provider(NoopProvider)
         .shared_memory(Arc::new(memory))
         .session_id(app.session_config.id.clone())
@@ -406,18 +406,18 @@ pub(super) fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
 ) {
-    attach_recording_agent_with_memory(app, request, cersei_memory::JsonlSessionStore::temporary());
+    attach_recording_agent_with_memory(app, request, mimir_memory::JsonlSessionStore::temporary());
 }
 
 pub(super) fn attach_recording_agent_with_memory(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
-    memory: cersei_memory::JsonlSessionStore,
+    memory: mimir_memory::JsonlSessionStore,
 ) {
     let tools =
         crate::agent::tools::mimir_toolset(&app.session_config, false, false, None, None, None)
             .tools;
-    let agent = cersei_agent::Agent::builder()
+    let agent = mimir_agent::Agent::builder()
         .provider(RecordingProvider { request })
         .tools(tools)
         .shared_memory(Arc::new(memory))
@@ -431,9 +431,9 @@ pub(super) fn attach_recording_agent_with_memory(
 
 pub(super) fn attach_pending_agent_with_memory(
     app: &mut App,
-    memory: cersei_memory::JsonlSessionStore,
+    memory: mimir_memory::JsonlSessionStore,
 ) {
-    let agent = cersei_agent::Agent::builder()
+    let agent = mimir_agent::Agent::builder()
         .provider(PendingProvider)
         .shared_memory(Arc::new(memory))
         .session_id(app.session_config.id.clone())
@@ -445,9 +445,9 @@ pub(super) fn attach_pending_agent_with_memory(
 }
 
 pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsize>) {
-    let agent = cersei_agent::Agent::builder()
+    let agent = mimir_agent::Agent::builder()
         .provider(AskUserProvider { calls })
-        .tool(cersei_tools::ask_user::AskUserQuestionTool)
+        .tool(mimir_tools::ask_user::AskUserQuestionTool)
         .session_id(app.session_config.id.clone())
         .working_dir(app.session_config.cwd.clone())
         .build()
@@ -490,7 +490,7 @@ pub(super) fn assert_registered_plan_artifact(app: &App, document: &PlanDocument
     assert_eq!(artifact.path(), document.path.as_path());
     assert_eq!(artifact.name(), Some(name));
 }
-pub(super) fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifecycleStatus) {
+pub(super) fn set_plan_lifecycle(app: &mut App, status: mimir_memory::PlanLifecycleStatus) {
     let document = app
         .state
         .plan
@@ -498,29 +498,29 @@ pub(super) fn set_plan_lifecycle(app: &mut App, status: cersei_memory::PlanLifec
         .expect("plan document should exist before setting lifecycle");
     app.state.plan.set_lifecycle(document.lifecycle(
         status,
-        cersei_memory::PlanNoticeKind::Submitted,
+        mimir_memory::PlanNoticeKind::Submitted,
         None,
     ));
 }
 
 pub(super) fn transcript_with_plan_lifecycle(
     document: &PlanDocument,
-    status: cersei_memory::PlanLifecycleStatus,
-) -> cersei_memory::SessionTranscript {
-    cersei_memory::SessionTranscript {
+    status: mimir_memory::PlanLifecycleStatus,
+) -> mimir_memory::SessionTranscript {
+    mimir_memory::SessionTranscript {
         header: None,
         entries: vec![
-            cersei_memory::SessionEntry::new_message(
+            mimir_memory::SessionEntry::new_message(
                 "root".to_string(),
                 None,
                 "2026-06-24T12:00:00.000Z".to_string(),
                 Message::user("root"),
             ),
-            cersei_memory::SessionEntry::new_plan_lifecycle(
+            mimir_memory::SessionEntry::new_plan_lifecycle(
                 "plan".to_string(),
                 Some("root".to_string()),
                 "2026-06-24T12:00:01.000Z".to_string(),
-                document.lifecycle(status, cersei_memory::PlanNoticeKind::Submitted, None),
+                document.lifecycle(status, mimir_memory::PlanNoticeKind::Submitted, None),
             ),
         ],
         path: None,
@@ -530,11 +530,11 @@ pub(super) fn transcript_with_plan_lifecycle(
 pub(super) fn restore_plan_for_document(
     app: &mut App,
     document: &PlanDocument,
-    status: cersei_memory::PlanLifecycleStatus,
+    status: mimir_memory::PlanLifecycleStatus,
 ) -> color_eyre::Result<()> {
     let transcript = transcript_with_plan_lifecycle(document, status);
     let lifecycle = transcript
-        .active_plan_lifecycle(&cersei_memory::SessionLeafTarget::Entry("plan".to_string()))?;
+        .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Entry("plan".to_string()))?;
     app.restore_plan_for_session(lifecycle);
     Ok(())
 }
@@ -608,7 +608,7 @@ pub(super) async fn wait_for_active_session_entry(app: &App) {
         );
         if matches!(
             app.session.active_leaf_target().await.unwrap(),
-            cersei_memory::SessionLeafTarget::Entry(_)
+            mimir_memory::SessionLeafTarget::Entry(_)
         ) {
             return;
         }

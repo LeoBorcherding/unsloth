@@ -264,7 +264,7 @@ async fn acquire_cache_lock(
 }
 
 fn atomic_write_cache(path: &Path, value: &Value) -> io::Result<Option<String>> {
-    atomic_write_cache_with_parent_sync(path, value, cersei_memory::atomic_file::sync_parent)
+    atomic_write_cache_with_parent_sync(path, value, mimir_memory::atomic_file::sync_parent)
 }
 
 pub(super) fn atomic_write_cache_with_parent_sync(
@@ -288,7 +288,7 @@ pub(super) fn atomic_write_cache_with_parent_sync(
         serde_json::to_writer_pretty(&mut temp, value)?;
         temp.write_all(b"\n")?;
         temp.sync_all()?;
-        cersei_memory::atomic_file::replace(&temp_path, path)
+        mimir_memory::atomic_file::replace(&temp_path, path)
     })();
     if let Err(error) = commit_result {
         let _ = fs::remove_file(&temp_path);

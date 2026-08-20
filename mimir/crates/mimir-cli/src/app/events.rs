@@ -9,7 +9,7 @@ use crate::session::{SessionListItem, SessionListResult};
 use crate::ui::clipboard::ClipboardImage;
 
 use crate::state::SubmittedPrompt;
-use cersei_provider::registry::ProviderCredential;
+use mimir_provider::registry::ProviderCredential;
 
 const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -56,7 +56,7 @@ pub enum AppEvent {
 
     ShellCommandFinished {
         request_id: u64,
-        result: Box<Result<cersei_agent::FinishedTool, String>>,
+        result: Box<Result<mimir_agent::FinishedTool, String>>,
     },
     PlanArtifactChanged {
         generation: u64,
@@ -86,7 +86,7 @@ pub enum AppEvent {
     CompressionFinished {
         request_id: u64,
         session_id: String,
-        result: Result<cersei_agent::HistoryCompressionOutcome, String>,
+        result: Result<mimir_agent::HistoryCompressionOutcome, String>,
     },
 
     FollowUpPromptStatusPersisted {
@@ -98,7 +98,7 @@ pub enum AppEvent {
     SessionResumed {
         request_id: u64,
         session: SessionListItem,
-        result: Box<Result<Arc<cersei_memory::SessionProjectionSnapshot>, String>>,
+        result: Box<Result<Arc<mimir_memory::SessionProjectionSnapshot>, String>>,
     },
     LoginModelsFetched {
         request_id: u64,
@@ -155,7 +155,7 @@ pub enum AppEvent {
     TreeSnapshotLoaded {
         request_id: u64,
         session_id: String,
-        result: Result<Arc<cersei_memory::SessionTreeSnapshot>, String>,
+        result: Result<Arc<mimir_memory::SessionTreeSnapshot>, String>,
     },
     TreeForkFinished {
         request_id: u64,
@@ -171,13 +171,13 @@ pub enum AppEvent {
 #[derive(Debug)]
 pub struct TreeForkResult {
     pub target_session_id: String,
-    pub projection: Arc<cersei_memory::SessionProjectionSnapshot>,
+    pub projection: Arc<mimir_memory::SessionProjectionSnapshot>,
     pub editor_text: Option<String>,
     pub copied_plan_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
-pub struct FollowUpPromptAgent(pub Arc<cersei_agent::Agent>);
+pub struct FollowUpPromptAgent(pub Arc<mimir_agent::Agent>);
 
 impl fmt::Debug for FollowUpPromptAgent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -188,7 +188,7 @@ impl fmt::Debug for FollowUpPromptAgent {
     }
 }
 pub struct RebuiltAgent {
-    pub agent: Arc<cersei_agent::Agent>,
+    pub agent: Arc<mimir_agent::Agent>,
     pub connection: Connection,
     pub supports_thinking: bool,
     pub subagent_warnings: Vec<String>,

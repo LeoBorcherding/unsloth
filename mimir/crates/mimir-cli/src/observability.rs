@@ -6,8 +6,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cersei_agent::events::SessionEvent;
 use color_eyre::eyre::{Context, Result};
+use mimir_agent::events::SessionEvent;
 use serde_json::{Value, json};
 
 use crate::session::SessionConfig;
@@ -171,7 +171,7 @@ fn trace_enabled_value(value: &str) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use cersei_agent::events::{
+    use mimir_agent::events::{
         ContextSnapshot, ToolResultCompaction, ToolResultCompactionStage, ToolResultStats,
     };
 
@@ -206,18 +206,18 @@ mod tests {
     fn record_trace_fixture(recorder: &AgentTraceRecorder) {
         recorder.record_agent_rebuilt(
             &[
-                cersei_tools::tool_names::READ_FILE.to_string(),
-                cersei_tools::tool_names::GREP.to_string(),
-                cersei_tools::tool_names::SHELL.to_string(),
+                mimir_tools::tool_names::READ_FILE.to_string(),
+                mimir_tools::tool_names::GREP.to_string(),
+                mimir_tools::tool_names::SHELL.to_string(),
             ],
-            &[cersei_tools::tool_names::READ_FILE.to_string()],
+            &[mimir_tools::tool_names::READ_FILE.to_string()],
         );
         record_read_tool_fixture(recorder);
         record_grep_tool_fixture(recorder);
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
+            mimir_agent::events::ToolEvent::ResultCompacted(ToolResultCompaction::new(
                 ToolResultCompactionStage::OutputCap,
-                cersei_tools::tool_names::GREP,
+                mimir_tools::tool_names::GREP,
                 12_000,
                 1_200,
                 "structured-cap-profile",
@@ -225,7 +225,7 @@ mod tests {
             )),
         ));
         recorder.record(&SessionEvent::Turn(
-            cersei_agent::events::TurnEvent::ModelRequestStarted {
+            mimir_agent::events::TurnEvent::ModelRequestStarted {
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
@@ -247,10 +247,10 @@ mod tests {
             },
         ));
         recorder.record(&SessionEvent::Context(
-            cersei_agent::events::ContextEvent::Snapshot(ContextSnapshot {
+            mimir_agent::events::ContextEvent::Snapshot(ContextSnapshot {
                 turn: 1,
                 message_count: 4,
-                usage: cersei_agent::context_analyzer::PromptTokenUsage {
+                usage: mimir_agent::context_analyzer::PromptTokenUsage {
                     used_prompt_tokens: 120,
                     confirmed_prompt_tokens: 100,
                     estimated_tail_tokens: 20,
@@ -265,7 +265,7 @@ mod tests {
                 context_window: 200_000,
                 tool_result_chars: 32,
                 tool_results_by_tool: vec![ToolResultStats {
-                    tool_name: cersei_tools::tool_names::READ_FILE.to_string(),
+                    tool_name: mimir_tools::tool_names::READ_FILE.to_string(),
                     count: 1,
                     chars: 32,
                 }],
@@ -273,15 +273,15 @@ mod tests {
         ));
 
         recorder.record(&SessionEvent::Turn(
-            cersei_agent::events::TurnEvent::ModeSelected {
-                selected: cersei_agent::turn_mode::SelectedMode::new(
-                    cersei_agent::turn_mode::TurnMode::Build(
-                        cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            mimir_agent::events::TurnEvent::ModeSelected {
+                selected: mimir_agent::turn_mode::SelectedMode::new(
+                    mimir_agent::turn_mode::TurnMode::Build(
+                        mimir_agent::turn_mode::BuildSubmode::RunVerify,
                     ),
-                    cersei_agent::turn_mode::ModeSelectionOrigin::Router,
+                    mimir_agent::turn_mode::ModeSelectionOrigin::Router,
                 ),
-                previous_mode: Some(cersei_agent::turn_mode::TurnMode::Build(
-                    cersei_agent::turn_mode::BuildSubmode::Code,
+                previous_mode: Some(mimir_agent::turn_mode::TurnMode::Build(
+                    mimir_agent::turn_mode::BuildSubmode::Code,
                 )),
             },
         ));
@@ -289,23 +289,23 @@ mod tests {
 
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Started {
-                name: cersei_tools::tool_names::READ_FILE.to_string(),
+            mimir_agent::events::ToolEvent::Started {
+                name: mimir_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
                 input: json!({ "paths": ["src/lib.rs"] }),
-                presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileRead,
+                presentation: mimir_tools::ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::FileRead,
                 ),
             },
         ));
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Finished(crate::state::finished_tool_for_test(
+            mimir_agent::events::ToolEvent::Finished(crate::state::finished_tool_for_test(
                 "tool-1",
-                cersei_tools::tool_names::READ_FILE,
+                mimir_tools::tool_names::READ_FILE,
                 "hello",
                 false,
-                cersei_tools::ToolOutputProfile::default(),
-                cersei_tools::ToolPresentation::new(cersei_tools::ToolDisplayKind::FileRead),
+                mimir_tools::ToolOutputProfile::default(),
+                mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::FileRead),
                 Some(Duration::from_millis(12)),
             )),
         ));
@@ -313,29 +313,29 @@ mod tests {
 
     fn record_grep_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Started {
-                name: cersei_tools::tool_names::GREP.to_string(),
+            mimir_agent::events::ToolEvent::Started {
+                name: mimir_tools::tool_names::GREP.to_string(),
                 id: "tool-2".to_string(),
                 input: json!({
                     "pattern": "reconnect",
                     "path": "studio/frontend",
                     "limit": 10
                 }),
-                presentation: cersei_tools::ToolPresentation::new(
-                    cersei_tools::ToolDisplayKind::FileContentSearch,
+                presentation: mimir_tools::ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::FileContentSearch,
                 ),
             },
         ));
         recorder.record(&SessionEvent::Tool(
-            cersei_agent::events::ToolEvent::Finished({
+            mimir_agent::events::ToolEvent::Finished({
                 let mut tool = crate::state::finished_tool_for_test(
                     "tool-2",
-                    cersei_tools::tool_names::GREP,
+                    mimir_tools::tool_names::GREP,
                     "studio/frontend/app.ts:12: reconnect",
                     false,
-                    cersei_tools::ToolOutputProfile::default(),
-                    cersei_tools::ToolPresentation::new(
-                        cersei_tools::ToolDisplayKind::FileContentSearch,
+                    mimir_tools::ToolOutputProfile::default(),
+                    mimir_tools::ToolPresentation::new(
+                        mimir_tools::ToolDisplayKind::FileContentSearch,
                     ),
                     Some(Duration::from_millis(8)),
                 );
@@ -374,21 +374,21 @@ mod tests {
                 .as_array()
                 .expect("active tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei_tools::tool_names::SHELL)
+                .any(|tool| tool == mimir_tools::tool_names::SHELL)
         );
         assert!(
             records[1]["payload"]["available_tools"]
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .any(|tool| tool == cersei_tools::tool_names::READ_FILE)
+                .any(|tool| tool == mimir_tools::tool_names::READ_FILE)
         );
         assert!(
             records[1]["payload"]["available_tools"]
                 .as_array()
                 .expect("available tools should be an array")
                 .iter()
-                .all(|tool| tool != cersei_tools::tool_names::SHELL)
+                .all(|tool| tool != mimir_tools::tool_names::SHELL)
         );
         assert_eq!(records[2]["event"], "tool_start");
         assert_eq!(
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(records[6]["payload"]["stage"], "output_cap");
         assert_eq!(
             records[6]["payload"]["tool_name"],
-            cersei_tools::tool_names::GREP
+            mimir_tools::tool_names::GREP
         );
         assert_eq!(records[6]["payload"]["original_bytes"], 12_000);
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(records[8]["payload"]["attachments_tokens"], 0);
         assert_eq!(
             records[8]["payload"]["tool_results_by_tool"][0]["tool_name"],
-            cersei_tools::tool_names::READ_FILE
+            mimir_tools::tool_names::READ_FILE
         );
 
         assert_eq!(records[9]["event"], "mode_selected");

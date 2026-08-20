@@ -10,8 +10,8 @@ use agent_client_protocol::schema::v1::{
     ResourceLink as AcpResourceLink, TextResourceContents, ToolCall, ToolCallContent,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
-use cersei_agent::FinishedTool;
-use cersei_tools::{
+use mimir_agent::FinishedTool;
+use mimir_tools::{
     FileChangeFile, FileChangeLineKind, FileChangeStatus, MAX_FILE_CHANGE_CONTENT_BYTES,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation,
 };
@@ -68,17 +68,17 @@ pub(crate) fn interrupted_tool(id: &str, reason: &str) -> ToolCallUpdate {
 pub(crate) fn subagent_update(
     cwd: &Path,
     id: &str,
-    run: &cersei_types::SubagentRunPresentation,
-    completion: Option<&cersei_types::PromptCommandSubagentCompletion>,
+    run: &mimir_types::SubagentRunPresentation,
+    completion: Option<&mimir_types::PromptCommandSubagentCompletion>,
 ) -> ToolCallUpdate {
     let status = match run.status {
-        cersei_types::SubagentRunStatus::Queued | cersei_types::SubagentRunStatus::Running => {
+        mimir_types::SubagentRunStatus::Queued | mimir_types::SubagentRunStatus::Running => {
             ToolCallStatus::InProgress
         }
-        cersei_types::SubagentRunStatus::Completed => ToolCallStatus::Completed,
-        cersei_types::SubagentRunStatus::Failed
-        | cersei_types::SubagentRunStatus::Deadline
-        | cersei_types::SubagentRunStatus::Stopped => ToolCallStatus::Failed,
+        mimir_types::SubagentRunStatus::Completed => ToolCallStatus::Completed,
+        mimir_types::SubagentRunStatus::Failed
+        | mimir_types::SubagentRunStatus::Deadline
+        | mimir_types::SubagentRunStatus::Stopped => ToolCallStatus::Failed,
     };
     let mut fields = ToolCallUpdateFields::new()
         .title(subagent_title(run))
@@ -108,7 +108,7 @@ pub(crate) fn subagent_update(
     ToolCallUpdate::new(id.to_string(), fields)
 }
 
-fn subagent_title(run: &cersei_types::SubagentRunPresentation) -> String {
+fn subagent_title(run: &mimir_types::SubagentRunPresentation) -> String {
     let role = display_role(&run.agent);
     bounded(
         &redact_text(&format!("{role}: {}", run.description.trim())),
@@ -143,7 +143,7 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
             content.push(ToolCallContent::from(result));
         }
     }
-    let title = if tool.name == cersei_tools::tool_names::SHELL {
+    let title = if tool.name == mimir_tools::tool_names::SHELL {
         completed_shell_title(tool)
     } else {
         semantic_title(&tool.name, &tool.input, &tool.presentation)
@@ -157,7 +157,7 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
         })
         .content(content)
         .locations(combined_locations(cwd, &tool.input, &tool.output_profile));
-    if tool.name == cersei_tools::tool_names::SHELL {
+    if tool.name == mimir_tools::tool_names::SHELL {
         fields = fields.raw_output(external_raw_value(&tool.details));
     } else if tool.name == crate::mcp::TOOL_NAME {
         fields = fields.raw_output(external_raw_value(&crate::mcp::diagnostic_details(
@@ -243,7 +243,7 @@ fn semantic_title_unbounded(
     input: &serde_json::Value,
     presentation: &ToolPresentation,
 ) -> String {
-    use cersei_tools::tool_names;
+    use mimir_tools::tool_names;
 
     if presentation.display_kind == ToolDisplayKind::Agent
         && let Some(run) = presentation.subagent.as_ref()
@@ -319,7 +319,7 @@ fn semantic_title_unbounded(
 }
 
 fn completed_shell_title(tool: &FinishedTool) -> String {
-    let metadata = cersei_tools::ShellExecutionMetadata::from_details(&tool.details);
+    let metadata = mimir_tools::ShellExecutionMetadata::from_details(&tool.details);
     let command = tool
         .input
         .get("command")
@@ -327,7 +327,7 @@ fn completed_shell_title(tool: &FinishedTool) -> String {
         .filter(|command| !command.is_empty())
         .or_else(|| metadata.as_ref().map(|metadata| metadata.command.as_str()))
         .unwrap_or_default();
-    let metadata = cersei_tools::ShellExecutionMetadata::from_details(&tool.details);
+    let metadata = mimir_tools::ShellExecutionMetadata::from_details(&tool.details);
     let termination_reason = tool
         .details
         .get("terminationReason")
@@ -336,9 +336,7 @@ fn completed_shell_title(tool: &FinishedTool) -> String {
         Some(metadata) if metadata.timed_out || termination_reason == Some("timeout") => {
             "Timed out".to_string()
         }
-        Some(metadata)
-            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Running) =>
-        {
+        Some(metadata) if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Running) => {
             "Still running".to_string()
         }
         Some(_) if termination_reason == Some("cancelled") => "Cancelled".to_string(),
@@ -350,15 +348,15 @@ fn completed_shell_title(tool: &FinishedTool) -> String {
             }
         }
         Some(metadata)
-            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Terminated) =>
+            if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Terminated) =>
         {
             "Terminated".to_string()
         }
-        Some(metadata) if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Failed) => {
+        Some(metadata) if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Failed) => {
             "Failed (signal)".to_string()
         }
         Some(metadata)
-            if metadata.status == Some(cersei_tools::RetainedTerminalStatus::Completed) =>
+            if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Completed) =>
         {
             "Completed".to_string()
         }
@@ -422,7 +420,7 @@ fn path_title(action: &str, paths: &[&str], plural: &str) -> String {
 }
 
 pub(crate) fn inferred_presentation(name: &str) -> ToolPresentation {
-    use cersei_tools::tool_names;
+    use mimir_tools::tool_names;
     let kind = match name {
         tool_names::SHELL => ToolDisplayKind::Shell,
         tool_names::READ_FILE => ToolDisplayKind::FileRead,
@@ -727,7 +725,7 @@ pub(crate) fn external_raw_value(input: &serde_json::Value) -> serde_json::Value
 mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::ContentBlock;
-    use cersei_tools::{FileChangeFile, FileChangeProfile};
+    use mimir_tools::{FileChangeFile, FileChangeProfile};
 
     fn finished_file_change(file: FileChangeFile) -> FinishedTool {
         FinishedTool {
@@ -756,12 +754,12 @@ mod tests {
 
     fn finished_shell(
         command: &str,
-        status: cersei_tools::RetainedTerminalStatus,
+        status: mimir_tools::RetainedTerminalStatus,
         exit_code: Option<i32>,
         timed_out: bool,
         termination_reason: &str,
     ) -> FinishedTool {
-        let execution = cersei_tools::ShellExecutionMetadata {
+        let execution = mimir_tools::ShellExecutionMetadata {
             command: command.to_string(),
             exit_code,
             timed_out,
@@ -771,19 +769,19 @@ mod tests {
             duration_ms: Some(1),
             session_id: None,
             status: Some(status),
-            wait_outcome: Some(cersei_tools::ShellWaitOutcome::ProcessExited),
+            wait_outcome: Some(mimir_tools::ShellWaitOutcome::ProcessExited),
             requested_yield_time_ms: Some(10_000),
             effective_yield_time_ms: Some(10_000),
         };
         let mut details = serde_json::json!({"terminationReason": termination_reason});
         execution.write_to_details(&mut details);
         FinishedTool {
-            name: cersei_tools::tool_names::SHELL.into(),
+            name: mimir_tools::tool_names::SHELL.into(),
             id: "shell-call".into(),
             input: serde_json::json!({"command": command}),
             result: "output".into(),
             model_result: "output".into(),
-            is_error: status == cersei_tools::RetainedTerminalStatus::Failed,
+            is_error: status == mimir_tools::RetainedTerminalStatus::Failed,
             details,
             output_profile: ToolOutputProfile::Generic,
             presentation: ToolPresentation::new(ToolDisplayKind::Shell),
@@ -929,7 +927,7 @@ mod tests {
         );
         let started = started_tool(
             Path::new("/repo"),
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             "shell-call",
             &serde_json::json!({"command": command}),
             &ToolPresentation::new(ToolDisplayKind::Shell),
@@ -947,7 +945,7 @@ mod tests {
 
         let huge = "界".repeat(1_000);
         let title = semantic_title(
-            cersei_tools::tool_names::SHELL,
+            mimir_tools::tool_names::SHELL,
             &serde_json::json!({"command": huge}),
             &ToolPresentation::new(ToolDisplayKind::Shell),
         );
@@ -961,7 +959,7 @@ mod tests {
             (
                 finished_shell(
                     "echo ok",
-                    cersei_tools::RetainedTerminalStatus::Completed,
+                    mimir_tools::RetainedTerminalStatus::Completed,
                     Some(0),
                     false,
                     "completed",
@@ -971,7 +969,7 @@ mod tests {
             (
                 finished_shell(
                     "exit 7",
-                    cersei_tools::RetainedTerminalStatus::Failed,
+                    mimir_tools::RetainedTerminalStatus::Failed,
                     Some(7),
                     false,
                     "failed",
@@ -981,7 +979,7 @@ mod tests {
             (
                 finished_shell(
                     "sleep 30",
-                    cersei_tools::RetainedTerminalStatus::Terminated,
+                    mimir_tools::RetainedTerminalStatus::Terminated,
                     None,
                     true,
                     "timeout",
@@ -991,7 +989,7 @@ mod tests {
             (
                 finished_shell(
                     "sleep 30",
-                    cersei_tools::RetainedTerminalStatus::Terminated,
+                    mimir_tools::RetainedTerminalStatus::Terminated,
                     None,
                     false,
                     "cancelled",
@@ -1001,7 +999,7 @@ mod tests {
             (
                 finished_shell(
                     "sleep 30",
-                    cersei_tools::RetainedTerminalStatus::Running,
+                    mimir_tools::RetainedTerminalStatus::Running,
                     None,
                     false,
                     "running",
@@ -1011,7 +1009,7 @@ mod tests {
             (
                 finished_shell(
                     "kill -9 $$",
-                    cersei_tools::RetainedTerminalStatus::Failed,
+                    mimir_tools::RetainedTerminalStatus::Failed,
                     None,
                     false,
                     "failed",
@@ -1113,7 +1111,7 @@ mod tests {
                 presentation,
                 duration: std::time::Duration::ZERO,
             };
-            let completed_title = if name == cersei_tools::tool_names::SHELL {
+            let completed_title = if name == mimir_tools::tool_names::SHELL {
                 "Command completed: cargo test"
             } else {
                 expected
@@ -1249,7 +1247,7 @@ mod tests {
     #[test]
     fn shell_completion_exposes_redacted_authoritative_raw_output() {
         let tool = FinishedTool {
-            name: cersei_tools::tool_names::SHELL.into(),
+            name: mimir_tools::tool_names::SHELL.into(),
             id: "shell-call".into(),
             input: serde_json::json!({"command": "echo ok"}),
             result: "ok".into(),

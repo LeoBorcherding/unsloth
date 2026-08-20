@@ -1,8 +1,8 @@
-use cersei_agent::{OutputReduction, OutputReductionKind};
-use cersei_agent::{
+use mimir_agent::{OutputReduction, OutputReductionKind};
+use mimir_agent::{
     RestoredToolDisplaySource, ToolDisplayAvailability, events::ToolResultCompaction,
 };
-use cersei_tools::ToolDisplayKind;
+use mimir_tools::ToolDisplayKind;
 
 use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, ToolStatus};
 

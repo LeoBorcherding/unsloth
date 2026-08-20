@@ -1,20 +1,18 @@
 use std::time::Duration;
 
-use cersei_agent::{
+use mimir_agent::{
     AgentOutput, SessionMode,
     events::{
         ContextEvent, ContextSnapshot, PlanEvent, RunEvent, SessionEvent, ToolEvent,
         ToolResultCompaction, ToolResultCompactionStage, TurnEvent, UsageEvent,
     },
 };
-use cersei_memory::{
-    JsonlSessionStore, PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget,
-};
-use cersei_provider::registry::{
+use mimir_memory::{JsonlSessionStore, PlanLifecycleStatus, SessionDisplayItem, SessionLeafTarget};
+use mimir_provider::registry::{
     ApiFormat, AuthRequirement, AuthStore, CredentialKind, ModelSpec, ProviderSpec,
 };
-use cersei_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use cersei_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
+use mimir_types::{Message, PlanDeliveryStage, PlanProposal, PlanTab, StopReason, Usage};
 use serde_json::{Value, json};
 
 use super::{RunState, event_record, summary_record};
@@ -48,8 +46,8 @@ fn agent_output(text: &str, turns: u32, total_tokens: u64) -> AgentOutput {
         stop_reason: StopReason::EndTurn,
         turns,
         tool_calls: Vec::new(),
-        execution: cersei_agent::ExecutionController::new(None)
-            .finish(cersei_agent::ExecutionTerminalCause::Completed),
+        execution: mimir_agent::ExecutionController::new(None)
+            .finish(mimir_agent::ExecutionTerminalCause::Completed),
 
         goal_completion: None,
     }
@@ -66,7 +64,7 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
-        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model.to_string(),
         models: vec![ModelSpec::new(model)],
@@ -86,7 +84,7 @@ async fn plan_events_persist_review_pending_lifecycle() {
             "headless-plan-submitted"
         };
         let session = SessionConfig::with_id(temp.path(), session_id);
-        let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        let memory = mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
         memory
             .checkpoint(session_id, &[Message::user("create a plan")], &[])
             .await
@@ -134,7 +132,7 @@ async fn plan_events_persist_review_pending_lifecycle() {
         .await;
 
         let restored_memory =
-            cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+            mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
         let restored = restored_memory
             .project_session(session_id, SessionLeafTarget::Default)
             .await
@@ -158,9 +156,9 @@ async fn plan_events_persist_review_pending_lifecycle() {
         assert_eq!(
             lifecycle.notice_kind,
             if updated {
-                cersei_memory::PlanNoticeKind::Updated
+                mimir_memory::PlanNoticeKind::Updated
             } else {
-                cersei_memory::PlanNoticeKind::Submitted
+                mimir_memory::PlanNoticeKind::Submitted
             }
         );
         assert_eq!(lifecycle.source_tool_id.as_deref(), Some(tool_id));
@@ -177,7 +175,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session_id = "headless-existing-plan";
     let session = SessionConfig::with_id(temp.path(), session_id);
-    let memory = cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+    let memory = mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
     memory
         .checkpoint(session_id, &[Message::user("refine the plan")], &[])
         .await
@@ -199,11 +197,11 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     memory
         .append_entries(
             session_id,
-            cersei_memory::SessionAppendParent::Active,
-            &[cersei_memory::SessionAppendItem::PlanLifecycle(
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::PlanLifecycle(
                 original.lifecycle(
                     PlanLifecycleStatus::ReviewPending,
-                    cersei_memory::PlanNoticeKind::Submitted,
+                    mimir_memory::PlanNoticeKind::Submitted,
                     Some("initial".to_string()),
                 ),
             )],
@@ -241,7 +239,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     }
 
     let restored_memory =
-        cersei_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        mimir_memory::JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
     let restored = restored_memory
         .project_session(session_id, SessionLeafTarget::Default)
         .await
@@ -255,10 +253,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
     assert_eq!(lifecycle.artifact.path_in(&session.cwd), original.path);
     assert_eq!(lifecycle.source_tool_id.as_deref(), Some("plan-update-2"));
 
-    assert_eq!(
-        lifecycle.notice_kind,
-        cersei_memory::PlanNoticeKind::Updated
-    );
+    assert_eq!(lifecycle.notice_kind, mimir_memory::PlanNoticeKind::Updated);
     assert_eq!(
         restored
             .display_items
@@ -281,7 +276,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     let events = vec![
@@ -308,7 +303,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
         SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
             message_count: 3,
-            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+            usage: mimir_agent::context_analyzer::PromptTokenUsage {
                 used_prompt_tokens: 1_500,
                 confirmed_prompt_tokens: 1_200,
                 estimated_tail_tokens: 300,
@@ -367,8 +362,8 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             stop_reason: StopReason::EndTurn,
             turns: 2,
             tool_calls: Vec::new(),
-            execution: cersei_agent::ExecutionController::new(None)
-                .finish(cersei_agent::ExecutionTerminalCause::Completed),
+            execution: mimir_agent::ExecutionController::new(None)
+                .finish(mimir_agent::ExecutionTerminalCause::Completed),
 
             goal_completion: None,
         }))),
@@ -436,8 +431,8 @@ fn deadline_run_summary_is_an_error_with_an_honest_cause() {
             stop_reason: StopReason::Deadline,
             turns: 1,
             tool_calls: Vec::new(),
-            execution: cersei_agent::ExecutionController::new(None)
-                .finish(cersei_agent::ExecutionTerminalCause::Deadline),
+            execution: mimir_agent::ExecutionController::new(None)
+                .finish(mimir_agent::ExecutionTerminalCause::Deadline),
             goal_completion: None,
         }))),
         SessionMode::Build,
@@ -464,15 +459,15 @@ async fn run_summary_uses_recorded_final_mode() {
     let session = SessionConfig::with_id(temp.path(), "session-mode");
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     apply_event(
         &mut state,
         &SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected: cersei_agent::turn_mode::SelectedMode::new(
-                cersei_agent::turn_mode::TurnMode::Plan,
-                cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
+            selected: mimir_agent::turn_mode::SelectedMode::new(
+                mimir_agent::turn_mode::TurnMode::Plan,
+                mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
             ),
             previous_mode: None,
         }),
@@ -523,7 +518,7 @@ fn event_records_include_context_breakdown_fields() {
         &SessionEvent::Context(ContextEvent::Snapshot(ContextSnapshot {
             turn: 1,
             message_count: 3,
-            usage: cersei_agent::context_analyzer::PromptTokenUsage {
+            usage: mimir_agent::context_analyzer::PromptTokenUsage {
                 used_prompt_tokens: 1_500,
                 confirmed_prompt_tokens: 1_200,
                 estimated_tail_tokens: 300,
@@ -567,14 +562,14 @@ fn event_records_include_mode_selection() {
     let state = RunState::new();
     let selected = event_record(
         &SessionEvent::Turn(TurnEvent::ModeSelected {
-            selected: cersei_agent::turn_mode::SelectedMode::new(
-                cersei_agent::turn_mode::TurnMode::Build(
-                    cersei_agent::turn_mode::BuildSubmode::RunVerify,
+            selected: mimir_agent::turn_mode::SelectedMode::new(
+                mimir_agent::turn_mode::TurnMode::Build(
+                    mimir_agent::turn_mode::BuildSubmode::RunVerify,
                 ),
-                cersei_agent::turn_mode::ModeSelectionOrigin::Requested,
+                mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
             ),
-            previous_mode: Some(cersei_agent::turn_mode::TurnMode::Build(
-                cersei_agent::turn_mode::BuildSubmode::Investigate,
+            previous_mode: Some(mimir_agent::turn_mode::TurnMode::Build(
+                mimir_agent::turn_mode::BuildSubmode::Investigate,
             )),
         }),
         &state,
@@ -594,12 +589,12 @@ fn event_records_include_checkpoint_lifecycle_fields() {
     let state = RunState::new();
     let record = event_record(
         &SessionEvent::Context(ContextEvent::CheckpointMeasurement(
-            cersei_agent::events::HistoryCheckpointMeasurement {
-                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+            mimir_agent::events::HistoryCheckpointMeasurement {
+                trigger: mimir_memory::SessionCompactionTrigger::Automatic,
                 cause: "assembled request pressure".to_string(),
                 before_request_tokens: 120_000,
                 after_request_tokens: 40_000,
-                execution: cersei_agent::ExecutionController::new(None).snapshot(),
+                execution: mimir_agent::ExecutionController::new(None).snapshot(),
             },
         )),
         &state,
@@ -623,7 +618,7 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
     session.trace.enabled = true;
     let plan_store = PlanStore::for_cwd(temp.path());
 
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     for event in [
@@ -647,8 +642,8 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             Some(Duration::from_millis(1)),
         ))),
         SessionEvent::Run(RunEvent::ExecutionFinished(
-            cersei_agent::ExecutionController::new(None)
-                .finish(cersei_agent::ExecutionTerminalCause::ProviderFailure),
+            mimir_agent::ExecutionController::new(None)
+                .finish(mimir_agent::ExecutionTerminalCause::ProviderFailure),
         )),
         SessionEvent::Run(RunEvent::Error(
             "provider failed before completion".to_string(),
@@ -687,11 +682,11 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "pinned-success");
     let plan_store = PlanStore::for_cwd(temp.path());
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     for event in [
-        SessionEvent::Stream(cersei_agent::events::StreamEvent::TextDelta {
+        SessionEvent::Stream(mimir_agent::events::StreamEvent::TextDelta {
             index: 0,
             text: "primary".to_string(),
         }),
@@ -710,7 +705,7 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
     state.pin_primary_result();
 
     for event in [
-        SessionEvent::Stream(cersei_agent::events::StreamEvent::TextDelta {
+        SessionEvent::Stream(mimir_agent::events::StreamEvent::TextDelta {
             index: 0,
             text: "supplementary".to_string(),
         }),
@@ -775,7 +770,7 @@ async fn pinned_primary_success_survives_late_error() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "pinned-late-error");
     let plan_store = PlanStore::for_cwd(temp.path());
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     apply_event(
@@ -816,7 +811,7 @@ async fn refreshed_primary_result_promotes_a_successful_subagent_follow_up() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "refreshed-primary");
     let plan_store = PlanStore::for_cwd(temp.path());
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     apply_event(
@@ -861,7 +856,7 @@ async fn unpinned_state_retains_latest_terminal_behavior() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "unpinned");
     let plan_store = PlanStore::for_cwd(temp.path());
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut state = RunState::new();
 
     for output in [agent_output("first", 1, 10), agent_output("second", 2, 20)] {

@@ -1,0 +1,322 @@
+//! JSONL session store.
+
+use super::*;
+
+struct PreparedAppend {
+    header_present: bool,
+    entries: Vec<SessionEntry>,
+    cache_writes: bool,
+}
+
+struct PersistedAppend {
+    header: Option<SessionHeader>,
+    entry_ids: Vec<String>,
+}
+
+fn empty_append_error(source: MimirError) -> crate::SessionAppendError {
+    append_error(0, Vec::new(), source)
+}
+
+fn missing_cached_session(session_id: &str) -> crate::SessionAppendError {
+    empty_append_error(MimirError::Config(format!(
+        "Session '{session_id}' is not loaded"
+    )))
+}
+
+fn session_root_append_error() -> crate::SessionAppendError {
+    empty_append_error(MimirError::Config(
+        "Session root could not be created".to_string(),
+    ))
+}
+
+fn new_entry_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl JsonlSessionStore {
+    /// Append typed entries to a session transcript.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or written.
+    pub async fn append_entries(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        crate::validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let (path_existed, original_len) = self
+            .append_rollback_point(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        match self.append_entries_locked(session_id, parent, items).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                if let Err(rollback) = self
+                    .rollback_append(session_id, path_existed, original_len)
+                    .await
+                {
+                    return Err(append_error(
+                        error.appended_entries,
+                        error.entry_ids,
+                        MimirError::Config(format!(
+                            "Session append failed: {}; rollback failed: {rollback}",
+                            error.source
+                        )),
+                    ));
+                }
+                Err(append_error(0, Vec::new(), error.source))
+            }
+        }
+    }
+    /// Append a batch only if the live session revision still matches.
+    ///
+    /// # Errors
+    /// Returns an error if validation, persistence, or rollback fails.
+    pub async fn append_entries_if_revision(
+        &self,
+        session_id: &str,
+        expected: &SessionRevision,
+        items: &[SessionAppendItem],
+    ) -> std::result::Result<SessionRevisionAppendOutcome, crate::SessionAppendError> {
+        crate::validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _write_guard = self
+            .lock_session_write(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        self.refresh_cached_from_durable(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let current = self
+            .session_revision_locked(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        if &current != expected {
+            return Ok(SessionRevisionAppendOutcome::Stale { current });
+        }
+
+        let (path_existed, original_len) = self
+            .append_rollback_point(session_id)
+            .await
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        match self
+            .append_entries_locked(session_id, SessionAppendParent::Active, items)
+            .await
+        {
+            Ok(outcome) => Ok(SessionRevisionAppendOutcome::Appended(outcome)),
+            Err(error) => {
+                if let Err(source) = self
+                    .rollback_append(session_id, path_existed, original_len)
+                    .await
+                {
+                    return Err(append_error(
+                        error.appended_entries,
+                        error.entry_ids,
+                        MimirError::Config(format!(
+                            "Conditional session append rollback failed: {source}"
+                        )),
+                    ));
+                }
+                Err(append_error(0, Vec::new(), error.source))
+            }
+        }
+    }
+
+    /// Returns the current concrete live session revision.
+    ///
+    /// # Errors
+    /// Returns an error if the session cannot be read or parsed.
+    pub async fn session_revision(&self, session_id: &str) -> Result<SessionRevision> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.session_revision_locked(session_id).await
+    }
+
+    async fn append_entries_locked(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> SessionAppendResult {
+        let prepared = self.prepare_append(session_id, parent, items).await?;
+        if prepared.entries.is_empty() {
+            return Ok(SessionAppendOutcome::default());
+        }
+
+        let persisted = self.persist_append(session_id, &prepared).await?;
+        self.apply_append_to_cache(session_id, prepared, persisted.header);
+        Ok(SessionAppendOutcome {
+            entry_ids: persisted.entry_ids,
+        })
+    }
+
+    async fn prepare_append(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> std::result::Result<PreparedAppend, crate::SessionAppendError> {
+        if self.cached.lock().contains_key(session_id) {
+            return self.prepare_cached_append(session_id, parent, items);
+        }
+        if self
+            .session_metadata(session_id)
+            .await
+            .map_err(empty_append_error)?
+            .is_some()
+        {
+            return self.prepare_cold_append(session_id, parent, items).await;
+        }
+
+        self.ensure_cached(session_id)
+            .await
+            .map_err(empty_append_error)?;
+        self.prepare_cached_append(session_id, parent, items)
+    }
+
+    fn prepare_cached_append(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> std::result::Result<PreparedAppend, crate::SessionAppendError> {
+        let cached = self.cached.lock();
+        let session = cached
+            .get(session_id)
+            .ok_or_else(|| missing_cached_session(session_id))?;
+        let entries = build_append_entries(
+            session,
+            session.active_leaf.clone(),
+            parent,
+            items,
+            new_entry_id,
+            timestamp,
+        )
+        .map_err(empty_append_error)?;
+        Ok(PreparedAppend {
+            header_present: session.header.is_some(),
+            entries,
+            cache_writes: true,
+        })
+    }
+
+    async fn prepare_cold_append(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> std::result::Result<PreparedAppend, crate::SessionAppendError> {
+        let summary = self
+            .read_session_summary(session_id)
+            .await
+            .map_err(empty_append_error)?;
+        validate_summary_header_session_id(&summary.header, session_id)
+            .map_err(empty_append_error)?;
+        let active_leaf = active_summary_target(&summary.entries, summary.active_leaf.as_ref())
+            .map_err(empty_append_error)?;
+        let context = SessionSummaryAppendContext {
+            entries: &summary.entries,
+        };
+        let entries = build_append_entries(
+            &context,
+            active_leaf,
+            parent,
+            items,
+            new_entry_id,
+            timestamp,
+        )
+        .map_err(empty_append_error)?;
+        Ok(PreparedAppend {
+            header_present: true,
+            entries,
+            cache_writes: false,
+        })
+    }
+
+    async fn persist_append(
+        &self,
+        session_id: &str,
+        prepared: &PreparedAppend,
+    ) -> std::result::Result<PersistedAppend, crate::SessionAppendError> {
+        let root = self
+            .root(true)
+            .map_err(empty_append_error)?
+            .ok_or_else(session_root_append_error)?;
+        let mut file = self
+            .open_append_file(session_id)
+            .await
+            .map_err(empty_append_error)?;
+        let header = self
+            .write_append_header(session_id, prepared.header_present, &mut file)
+            .await?;
+        let entry_ids = Self::write_append_entries(&mut file, &prepared.entries).await?;
+        self.finalize_mutation(&root, file)
+            .await
+            .map_err(|source| append_error(entry_ids.len(), entry_ids.clone(), source))?;
+        Ok(PersistedAppend { header, entry_ids })
+    }
+
+    async fn write_append_header(
+        &self,
+        session_id: &str,
+        header_present: bool,
+        file: &mut tokio::fs::File,
+    ) -> std::result::Result<Option<SessionHeader>, crate::SessionAppendError> {
+        if header_present {
+            return Ok(None);
+        }
+        let header = self.new_header(session_id, None);
+        Self::write_json_line(file, &header)
+            .await
+            .map_err(empty_append_error)?;
+        Ok(Some(header))
+    }
+
+    async fn write_append_entries(
+        file: &mut tokio::fs::File,
+        entries: &[SessionEntry],
+    ) -> std::result::Result<Vec<String>, crate::SessionAppendError> {
+        let mut entry_ids = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if let Err(source) = Self::write_json_line(file, entry).await {
+                return Err(append_error(entry_ids.len(), entry_ids, source));
+            }
+            entry_ids.push(entry.id().to_string());
+        }
+        Ok(entry_ids)
+    }
+
+    fn apply_append_to_cache(
+        &self,
+        session_id: &str,
+        prepared: PreparedAppend,
+        header: Option<SessionHeader>,
+    ) {
+        if let Some(header) = header {
+            self.cache_header(session_id, header);
+        }
+        if prepared.cache_writes {
+            for entry in prepared.entries {
+                self.cache_entry(session_id, entry);
+            }
+        }
+    }
+}

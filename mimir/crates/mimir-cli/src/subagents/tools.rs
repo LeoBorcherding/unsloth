@@ -1,6 +1,6 @@
 //! Model-facing tools for launching and controlling Mimir subagents.
 
-use cersei_tools::{
+use mimir_tools::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
     ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
     explicit_contract,
@@ -51,7 +51,7 @@ pub(crate) struct SendSubagentMessageTool {
 #[serde(deny_unknown_fields)]
 struct AgentInput {
     operation: AgentOperation,
-    brief: cersei_types::SubagentBrief,
+    brief: mimir_types::SubagentBrief,
     description: String,
     #[serde(flatten)]
     relations: DelegationRelations,
@@ -120,7 +120,7 @@ impl AgentTool {
         let row_limit = CATALOG_CHARS.saturating_sub(CATALOG_OMITTED.chars().count());
         let mut shown = 0usize;
         for definition in definitions.iter().take(CATALOG_MAX_DEFINITIONS) {
-            let description = cersei_types::text::truncate_end_with_marker(
+            let description = mimir_types::text::truncate_end_with_marker(
                 &definition.description,
                 CATALOG_DESCRIPTION_CHARS,
                 "…",
@@ -133,7 +133,7 @@ impl AgentTool {
             if definition
                 .effective_tools
                 .iter()
-                .any(|name| name == cersei_tools::tool_names::SHELL)
+                .any(|name| name == mimir_tools::tool_names::SHELL)
             {
                 tags.push("shell");
             }
@@ -438,7 +438,7 @@ impl Tool for AgentTool {
         };
         let Some(parent_context) = ctx
             .extensions
-            .get::<cersei_agent::DelegationContextSnapshot>()
+            .get::<mimir_agent::DelegationContextSnapshot>()
         else {
             return contract_error("The active parent request did not provide delegation context")
                 .with_presentation(presentation);
@@ -467,7 +467,7 @@ impl Tool for AgentTool {
                 let request = SubagentRequest {
                     agent,
                     attempt,
-                    plan_mode: ctx.session_mode == cersei_types::SessionMode::Plan,
+                    plan_mode: ctx.session_mode == mimir_types::SessionMode::Plan,
                 };
                 match self.runs.launch_request(request) {
                     Ok(run_id) => run_id,
@@ -636,7 +636,7 @@ impl Tool for GetSubagentResultTool {
     }
 }
 
-async fn invocation_deadline(deadline: Option<cersei_tools::InvocationDeadline>) {
+async fn invocation_deadline(deadline: Option<mimir_tools::InvocationDeadline>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline.instant()).await,
         None => std::future::pending().await,
@@ -726,7 +726,7 @@ fn outcome_result(
             let review_label = outcome
                 .report
                 .as_ref()
-                .and_then(cersei_types::SubagentReport::review_label);
+                .and_then(mimir_types::SubagentReport::review_label);
             let summary = review_label.as_ref().map_or_else(
                 || outcome.snapshot.description.clone(),
                 |label| format!("{} · {label}", outcome.snapshot.description),
@@ -750,7 +750,7 @@ fn outcome_result(
             }
             if include_usage {
                 metadata.insert(
-                    cersei_types::SUBAGENT_USAGE_METADATA_KEY.to_string(),
+                    mimir_types::SUBAGENT_USAGE_METADATA_KEY.to_string(),
                     serde_json::json!(usage),
                 );
             }
@@ -772,7 +772,7 @@ fn outcome_result(
             let result = ToolResult::error(error).with_presentation(presentation);
             if include_usage {
                 result.with_metadata(serde_json::json!({
-                    cersei_types::SUBAGENT_USAGE_METADATA_KEY: usage,
+                    mimir_types::SUBAGENT_USAGE_METADATA_KEY: usage,
                 }))
             } else {
                 result
@@ -781,7 +781,7 @@ fn outcome_result(
         Err(error) => contract_error(error).with_presentation(presentation),
     }
 }
-fn render_latest_result(result: String, report: Option<&cersei_types::SubagentReport>) -> String {
+fn render_latest_result(result: String, report: Option<&mimir_types::SubagentReport>) -> String {
     let Some(report) = report else {
         return result;
     };
@@ -884,10 +884,10 @@ mod tests {
                     built_in: index < 4,
                     source: Some("internal source path".to_string()),
                     effective_tools: if index == 0 {
-                        vec![cersei_tools::tool_names::SHELL.to_string()]
+                        vec![mimir_tools::tool_names::SHELL.to_string()]
                     } else if index == 1 {
                         vec![
-                            cersei_tools::tool_names::SHELL.to_string(),
+                            mimir_tools::tool_names::SHELL.to_string(),
                             crate::mcp::TOOL_NAME.to_string(),
                             "secret_full_tool_name".to_string(),
                         ]
@@ -1234,7 +1234,7 @@ mod tests {
             result
                 .metadata
                 .as_ref()
-                .and_then(|metadata| metadata.get(cersei_types::SUBAGENT_USAGE_METADATA_KEY))
+                .and_then(|metadata| metadata.get(mimir_types::SUBAGENT_USAGE_METADATA_KEY))
                 .and_then(|usage| usage.get("input_tokens"))
                 .and_then(serde_json::Value::as_u64),
             Some(20)
@@ -1278,7 +1278,7 @@ mod tests {
             Some("Confirmed the runtime edge"),
             None,
         );
-        let report: cersei_types::SubagentReport = serde_json::from_value(json!({
+        let report: mimir_types::SubagentReport = serde_json::from_value(json!({
             "role": "explore",
             "summary": "Confirmed the runtime edge",
             "payload": {
@@ -1389,7 +1389,7 @@ mod tests {
                 elapsed: std::time::Duration::from_secs(2),
                 activity: "reading".to_string(),
             },
-            usage: cersei_types::Usage {
+            usage: mimir_types::Usage {
                 input_tokens: 20,
                 output_tokens: 5,
                 total_tokens: 25,

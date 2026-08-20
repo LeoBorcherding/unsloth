@@ -1,4 +1,4 @@
-use cersei_agent::{
+use mimir_agent::{
     AgentOutput,
     events::{
         ContextEvent, ContextSnapshot, LifecycleEvent, PlanEvent, RunEvent, SessionEvent,
@@ -81,7 +81,7 @@ fn content_block_start_payload(
     block_type: &str,
     id: Option<&str>,
     name: Option<&str>,
-    presentation: Option<&cersei_tools::ToolPresentation>,
+    presentation: Option<&mimir_tools::ToolPresentation>,
     provider_data: &Value,
 ) -> Value {
     let mut fields = Map::new();
@@ -225,7 +225,7 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
                 "mode": selected.label(),
                 "origin": selected.origin().as_str(),
 
-                "previous_mode": previous_mode.map(cersei_agent::turn_mode::TurnMode::as_str),
+                "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
                 "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
             }),
         ),
@@ -739,7 +739,7 @@ mod tests {
         let event = SessionEvent::Stream(StreamEvent::ThinkingDelta {
             index: 2,
             thinking: "summary".to_string(),
-            kind: cersei_types::ThinkingKind::Summary,
+            kind: mimir_types::ThinkingKind::Summary,
         });
 
         let (name, payload) = event_payload(&event);
@@ -771,12 +771,12 @@ mod tests {
     #[test]
     fn history_checkpoint_payload_preserves_typed_lifecycle_fields() {
         let event = SessionEvent::Context(ContextEvent::CheckpointMeasurement(
-            cersei_agent::events::HistoryCheckpointMeasurement {
-                trigger: cersei_memory::SessionCompactionTrigger::Automatic,
+            mimir_agent::events::HistoryCheckpointMeasurement {
+                trigger: mimir_memory::SessionCompactionTrigger::Automatic,
                 cause: "provider context overflow".to_string(),
                 before_request_tokens: 90_000,
                 after_request_tokens: 30_000,
-                execution: cersei_agent::ExecutionController::new(None).snapshot(),
+                execution: mimir_agent::ExecutionController::new(None).snapshot(),
             },
         ));
 
@@ -831,7 +831,7 @@ mod tests {
         let capture = tool_details_capture(&json!({
             "source": "local_search",
             "tool": "search_contents_by_grep",
-            "project": "cersei",
+            "project": "mimir",
             "total": 12,
             "shown": 12,
             "has_more": false,
@@ -851,7 +851,7 @@ mod tests {
 
         assert_eq!(capture["source"], "local_search");
         assert_eq!(capture["tool"], "search_contents_by_grep");
-        assert_eq!(capture["project"], "cersei");
+        assert_eq!(capture["project"], "mimir");
         assert_eq!(capture["total"], 12);
         assert_eq!(capture["arguments"]["query"], "tool output");
         assert!(capture["arguments"].get("api_key").is_none());

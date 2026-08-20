@@ -1,6 +1,6 @@
-use cersei_tools::ToolDisplayKind;
-use cersei_tools::ToolResultState;
-use cersei_tools::status_update::{StatusItem, StatusItemStatus};
+use mimir_tools::ToolDisplayKind;
+use mimir_tools::ToolResultState;
+use mimir_tools::status_update::{StatusItem, StatusItemStatus};
 
 use crate::state::{McpInvocation, ToolCall, ToolStatus};
 
@@ -214,26 +214,26 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
         };
     };
 
-    if shell.status == Some(cersei_tools::RetainedTerminalStatus::Running)
-        && shell.wait_outcome == Some(cersei_tools::ShellWaitOutcome::Cancelled)
+    if shell.status == Some(mimir_tools::RetainedTerminalStatus::Running)
+        && shell.wait_outcome == Some(mimir_tools::ShellWaitOutcome::Cancelled)
     {
         return "Background terminal wait cancelled".to_string();
     }
 
     match shell.status {
-        Some(cersei_tools::RetainedTerminalStatus::Running) => {
+        Some(mimir_tools::RetainedTerminalStatus::Running) => {
             "Waited for background terminal".to_string()
         }
-        Some(cersei_tools::RetainedTerminalStatus::Completed) => {
+        Some(mimir_tools::RetainedTerminalStatus::Completed) => {
             terminal_state_title("Background terminal completed", shell.duration_ms)
         }
-        Some(cersei_tools::RetainedTerminalStatus::Failed) => {
+        Some(mimir_tools::RetainedTerminalStatus::Failed) => {
             terminal_state_title("Background terminal failed", shell.duration_ms)
         }
-        Some(cersei_tools::RetainedTerminalStatus::Terminated) if shell.timed_out => {
+        Some(mimir_tools::RetainedTerminalStatus::Terminated) if shell.timed_out => {
             terminal_state_title("Background terminal timed out", shell.duration_ms)
         }
-        Some(cersei_tools::RetainedTerminalStatus::Terminated) => {
+        Some(mimir_tools::RetainedTerminalStatus::Terminated) => {
             terminal_state_title("Background terminal terminated", shell.duration_ms)
         }
         None => match tool.status {
@@ -273,7 +273,7 @@ fn terminal_command_summary(tool: &ToolCall) -> Option<String> {
 fn shell_process_failed(tool: &ToolCall) -> bool {
     tool.shell_execution
         .as_ref()
-        .is_some_and(|shell| shell.status == Some(cersei_tools::RetainedTerminalStatus::Failed))
+        .is_some_and(|shell| shell.status == Some(mimir_tools::RetainedTerminalStatus::Failed))
 }
 
 fn process_failure_title(tool: &ToolCall) -> String {

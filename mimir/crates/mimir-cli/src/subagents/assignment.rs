@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cersei_types::{
+use mimir_types::{
     DelegationAttemptRecord, DelegationAttemptRef, DelegationAttemptStatus,
     DelegationOperationKind, DelegationStep, SubagentBrief, SubagentReport, Usage,
 };
@@ -478,7 +478,7 @@ fn attempt_snapshot(attempt: &AttemptRecord) -> DelegationAttemptSnapshot {
 }
 
 fn new_assignment_id() -> String {
-    format!("assignment-{}", cersei_memory::new_session_id())
+    format!("assignment-{}", mimir_memory::new_session_id())
 }
 
 #[cfg(test)]

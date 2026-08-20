@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use cersei_agent::{TreeNavigationRequest, TreeNavigationTarget};
-use cersei_memory::{SessionLeafTarget, SessionProjectionSnapshot};
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget};
+use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot};
+use mimir_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::{self, Connection};
 use crate::session::{
@@ -525,7 +525,7 @@ impl App {
 
         self.cancel_pending_compression();
         self.session.detach_agent();
-        self.session_config.id = cersei_memory::new_session_id();
+        self.session_config.id = mimir_memory::new_session_id();
         self.subagents.reset(self.session_config.id.clone());
 
         self.rebind_subagent_journal();
@@ -789,7 +789,7 @@ impl App {
         &mut self,
         request_id: u64,
         session_id: &str,
-        result: Result<Arc<cersei_memory::SessionTreeSnapshot>, String>,
+        result: Result<Arc<mimir_memory::SessionTreeSnapshot>, String>,
     ) {
         if session_id != self.session_config.id {
             return;
@@ -1015,7 +1015,7 @@ impl App {
     pub(super) fn apply_live_session_projection(
         &mut self,
         projection: &SessionProjectionSnapshot,
-        usage: &cersei_agent::context_analyzer::PromptTokenUsage,
+        usage: &mimir_agent::context_analyzer::PromptTokenUsage,
         context_window: u64,
     ) {
         if projection.session_id != self.session_config.id {
@@ -1041,7 +1041,7 @@ impl App {
         if restore_input_mode {
             let session_mode = projection
                 .selected_mode
-                .map_or(cersei_agent::SessionMode::Build, |selected| {
+                .map_or(mimir_agent::SessionMode::Build, |selected| {
                     selected.session_mode()
                 });
             self.sync_input_mode_to_session_mode(session_mode);
@@ -1058,7 +1058,7 @@ impl App {
 
     pub(super) fn restore_pending_follow_ups(
         &mut self,
-        commands: &[cersei_memory::SessionPromptCommand],
+        commands: &[mimir_memory::SessionPromptCommand],
     ) {
         let follow_ups: Vec<_> = commands
             .iter()
@@ -1066,7 +1066,7 @@ impl App {
             .map(|command| {
                 QueuedFollowUp::restored(
                     self.session_config.id.clone(),
-                    self.hydrate_restored_follow_up(cersei_agent::RunInput::from_prompt_command(
+                    self.hydrate_restored_follow_up(mimir_agent::RunInput::from_prompt_command(
                         command,
                     )),
                 )
@@ -1075,15 +1075,13 @@ impl App {
         self.session.set_pending_follow_ups(follow_ups);
     }
 
-    fn hydrate_restored_follow_up(&self, input: cersei_agent::RunInput) -> cersei_agent::RunInput {
+    fn hydrate_restored_follow_up(&self, input: mimir_agent::RunInput) -> mimir_agent::RunInput {
         let Some(plan) = self.state.plan.document() else {
             return input;
         };
         let matches_plan = match input.task_intent() {
-            cersei_agent::TaskIntent::PlanRefine { artifact }
-            | cersei_agent::TaskIntent::PlanImplement { artifact, .. } => {
-                artifact.slug == plan.slug
-            }
+            mimir_agent::TaskIntent::PlanRefine { artifact }
+            | mimir_agent::TaskIntent::PlanImplement { artifact, .. } => artifact.slug == plan.slug,
             _ => false,
         };
         if matches_plan {
@@ -1095,14 +1093,14 @@ impl App {
 }
 
 async fn create_tree_fork(
-    memory: &cersei_memory::JsonlSessionStore,
+    memory: &mimir_memory::JsonlSessionStore,
     plan_store: &crate::plan::PlanStore,
     source_session_id: &str,
     selection: &TreeActionTarget,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> color_eyre::Result<TreeForkResult> {
     color_eyre::eyre::ensure!(!cancellation.is_cancelled(), "Tree fork cancelled");
-    let target_session_id = cersei_memory::new_session_id();
+    let target_session_id = mimir_memory::new_session_id();
     let resolved = memory
         .resolve_session_selection(source_session_id, &selection.selected_entry_id)
         .await?;
@@ -1141,7 +1139,7 @@ async fn create_tree_fork(
                 &lifecycle.artifact.display_name,
             )?;
             copied_plan_path = Some(forked_document.path.clone());
-            lifecycle.artifact = cersei_types::PlanArtifactIdentity::new(
+            lifecycle.artifact = mimir_types::PlanArtifactIdentity::new(
                 forked_document.slug.clone(),
                 forked_document.slug.clone(),
                 lifecycle.artifact.display_name,
@@ -1149,8 +1147,8 @@ async fn create_tree_fork(
             memory
                 .append_entries(
                     &target_session_id,
-                    cersei_memory::SessionAppendParent::Active,
-                    &[cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle)],
+                    mimir_memory::SessionAppendParent::Active,
+                    &[mimir_memory::SessionAppendItem::PlanLifecycle(lifecycle)],
                 )
                 .await?;
         }
@@ -1176,7 +1174,7 @@ async fn create_tree_fork(
 }
 
 async fn cleanup_tree_fork_result(
-    memory: &cersei_memory::JsonlSessionStore,
+    memory: &mimir_memory::JsonlSessionStore,
     result: &TreeForkResult,
 ) {
     if let Some(path) = result.copied_plan_path.as_ref() {

@@ -19,33 +19,31 @@ async fn compression_blocks_submit_without_clearing_the_draft() {
 #[tokio::test]
 async fn manual_compression_runs_immediately_while_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let session_id = app.session_config.id.clone();
     memory
         .append_entries(
             &session_id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::Message(Message::user("completed task")),
-                cersei_memory::SessionAppendItem::Message(Message::assistant("completed answer")),
-                cersei_memory::SessionAppendItem::RunLifecycle(
-                    cersei_memory::SessionRunLifecycle {
-                        run_id: "completed-run".to_string(),
-                        status: cersei_memory::RunLifecycleStatus::Completed,
-                        prompt_command_id: "prompt-test".to_string(),
-                        budget_source: cersei_types::ExecutionBudgetSource::InteractiveUnbounded,
-                        budget_limit_ms: None,
-                        started_at: "2026-07-11T00:00:00.000Z".to_string(),
-                        deadline_at: None,
-                        finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
+                mimir_memory::SessionAppendItem::Message(Message::user("completed task")),
+                mimir_memory::SessionAppendItem::Message(Message::assistant("completed answer")),
+                mimir_memory::SessionAppendItem::RunLifecycle(mimir_memory::SessionRunLifecycle {
+                    run_id: "completed-run".to_string(),
+                    status: mimir_memory::RunLifecycleStatus::Completed,
+                    prompt_command_id: "prompt-test".to_string(),
+                    budget_source: mimir_types::ExecutionBudgetSource::InteractiveUnbounded,
+                    budget_limit_ms: None,
+                    started_at: "2026-07-11T00:00:00.000Z".to_string(),
+                    deadline_at: None,
+                    finished_at: Some("2026-07-11T00:00:01.000Z".to_string()),
 
-                        terminal_cause: Some(cersei_types::ExecutionTerminalCause::Completed),
-                        consumed_ms: 1_000,
-                        model_calls: 1,
-                        tool_calls: 0,
-                        auxiliary_usage: cersei_types::Usage::default(),
-                    },
-                ),
+                    terminal_cause: Some(mimir_types::ExecutionTerminalCause::Completed),
+                    consumed_ms: 1_000,
+                    model_calls: 1,
+                    tool_calls: 0,
+                    auxiliary_usage: mimir_types::Usage::default(),
+                }),
             ],
         )
         .await
@@ -70,15 +68,15 @@ async fn manual_compression_runs_immediately_while_idle() {
     assert!(app.state.transcript.turns.iter().any(|turn| matches!(
         turn.parts.as_slice(),
         [TurnPart::Checkpoint(notice)]
-            if notice.trigger == cersei_memory::SessionCompactionTrigger::Manual
-                && notice.phase == cersei_agent::HistoryCheckpointPhase::Applied
+            if notice.trigger == mimir_memory::SessionCompactionTrigger::Manual
+                && notice.phase == mimir_agent::HistoryCheckpointPhase::Applied
     )));
 }
 
 #[tokio::test]
 async fn manual_compression_failure_is_visible() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let agent = cersei_agent::Agent::builder()
+    let agent = mimir_agent::Agent::builder()
         .provider(NoopProvider)
         .session_id(app.session_config.id.clone())
         .build()
@@ -122,7 +120,7 @@ async fn completed_manual_compression_releases_pending_subagent_follow_up() {
     app.handle_compression_finished(
         42,
         &session_id,
-        Ok(cersei_agent::HistoryCompressionOutcome::NoCompletedHistory),
+        Ok(mimir_agent::HistoryCompressionOutcome::NoCompletedHistory),
     );
 
     assert!(app.pending_subagent_completions.is_empty());
@@ -144,7 +142,7 @@ fn stale_manual_compression_completion_preserves_pending_request_and_reports_rev
     app.handle_compression_finished(
         41,
         &session_id,
-        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
+        Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_some());
     assert_eq!(app.state.view.status, "Compressing…");
@@ -152,7 +150,7 @@ fn stale_manual_compression_completion_preserves_pending_request_and_reports_rev
     app.handle_compression_finished(
         42,
         &session_id,
-        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
+        Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert!(app.pending_compression.is_none());
     assert_eq!(
@@ -167,7 +165,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
     let session_id = "session-a";
     let session_config = SessionConfig::with_id(temp.path(), session_id);
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let memory = cersei_memory::JsonlSessionStore::temporary();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
     let document = app
         .plan_store
         .save(
@@ -177,29 +175,29 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
         )
         .expect("saved plan should write");
     let lifecycle = document.lifecycle(
-        cersei_memory::PlanLifecycleStatus::SavedStopped,
-        cersei_memory::PlanNoticeKind::Submitted,
+        mimir_memory::PlanLifecycleStatus::SavedStopped,
+        mimir_memory::PlanNoticeKind::Submitted,
         None,
     );
     memory
         .append_entries(
             session_id,
-            cersei_memory::SessionAppendParent::Active,
+            mimir_memory::SessionAppendParent::Active,
             &[
-                cersei_memory::SessionAppendItem::SelectedMode(cersei_types::SelectedMode::new(
-                    cersei_types::TurnMode::Plan,
-                    cersei_types::ModeSelectionOrigin::Requested,
+                mimir_memory::SessionAppendItem::SelectedMode(mimir_types::SelectedMode::new(
+                    mimir_types::TurnMode::Plan,
+                    mimir_types::ModeSelectionOrigin::Requested,
                 )),
-                cersei_memory::SessionAppendItem::PlanLifecycle(lifecycle.clone()),
+                mimir_memory::SessionAppendItem::PlanLifecycle(lifecycle.clone()),
             ],
         )
         .await
         .expect("stale Plan mode and saved lifecycle should persist");
     let projection = memory
-        .project_session(session_id, cersei_memory::SessionLeafTarget::Default)
+        .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
         .expect("session should project");
-    let usage = cersei_agent::context_analyzer::reconcile_projected_prompt_tokens(
+    let usage = mimir_agent::context_analyzer::reconcile_projected_prompt_tokens(
         &projection.model_messages,
     );
 
@@ -214,7 +212,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
     app.handle_compression_finished(
         42,
         session_id,
-        Ok(cersei_agent::HistoryCompressionOutcome::Applied {
+        Ok(mimir_agent::HistoryCompressionOutcome::Applied {
             projection,
             used_prompt_tokens: usage.used_prompt_tokens,
         }),
@@ -243,7 +241,7 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
     app.handle_compression_finished(
         42,
         &old_session_id,
-        Ok(cersei_agent::HistoryCompressionOutcome::SessionChanged),
+        Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
     assert_eq!(app.session_config.id, new_session_id);
     assert_eq!(app.state.view.status, "New session · connect a model");

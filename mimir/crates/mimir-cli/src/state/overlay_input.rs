@@ -9,7 +9,7 @@ use crate::state::{
     SettingsChange, SettingsOverlay, TextEdit, TextEditKey, TextEditModifiers, TreeMode,
     TreeNavigationSelection, TreeOverlay,
 };
-use cersei_tools::web_search::WebSearchProvider;
+use mimir_tools::web_search::WebSearchProvider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OverlayInputAction {
@@ -673,8 +673,8 @@ fn handle_login_model_picker(
 }
 #[cfg(test)]
 mod tests {
-    use cersei_memory::{SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot};
-    use cersei_types::Message;
+    use mimir_memory::{SessionEntry, SessionLeafTarget, SessionTranscript, SessionTreeSnapshot};
+    use mimir_types::Message;
 
     use super::*;
 

@@ -4,13 +4,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use cersei_agent::turn_mode::{BuildSubmode, ModeCandidates, TurnMode};
-use cersei_provider::registry::{
+use mimir_agent::turn_mode::{BuildSubmode, ModeCandidates, TurnMode};
+use mimir_provider::registry::{
     ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderCredential, ProviderSpec,
 };
-use cersei_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
-use cersei_tools::{PermissionLevel, ToolUseScope};
-use cersei_types::{StopReason, StreamEvent, Usage};
+use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
+use mimir_tools::{PermissionLevel, ToolUseScope};
+use mimir_types::{StopReason, StreamEvent, Usage};
 
 use tokio::sync::mpsc;
 
@@ -50,7 +50,7 @@ fn custom_provider_with_cap(
         auth: AuthRequirement::None,
         env_keys: Vec::new(),
         headers: Vec::new(),
-        cache_hints: cersei_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
         cache_hints_configured: false,
         default_model: model_id.to_string(),
         models: vec![ModelSpec {
@@ -76,7 +76,7 @@ fn custom_provider_with_cap(
     }
 }
 
-fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn cersei_tools::Tool>> {
+fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn mimir_tools::Tool>> {
     mimir_toolset_for_test(session, true).tools
 }
 
@@ -103,14 +103,14 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     builder.tool_extensions.insert(41_u8);
 
     let parent_extensions = builder.agent_tool_extensions();
-    parent_extensions.insert(cersei_types::GoalTask::new(
-        cersei_types::GoalId::new("goal-parent"),
+    parent_extensions.insert(mimir_types::GoalTask::new(
+        mimir_types::GoalId::new("goal-parent"),
         None,
     ));
     let child_extensions = builder.agent_tool_extensions();
 
     assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));
-    assert!(child_extensions.get::<cersei_types::GoalTask>().is_none());
+    assert!(child_extensions.get::<mimir_types::GoalTask>().is_none());
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
     );
     provider.models[0].capabilities.thinking = true;
     provider.models[0].thinking_level_map =
-        Some(cersei_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]));
+        Some(mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]));
     session
         .custom_providers
         .insert(provider.id.clone(), provider);
@@ -167,7 +167,7 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
 
     assert_eq!(
         options.reasoning_effort,
-        Some(cersei_provider::registry::ReasoningEffort::High)
+        Some(mimir_provider::registry::ReasoningEffort::High)
     );
     assert_eq!(
         options.thinking_budget,
@@ -203,10 +203,10 @@ async fn built_mimir_agent_records_tools() {
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
-            mode: cersei_agent::SessionMode::Build,
+            mode: mimir_agent::SessionMode::Build,
             trace_recorder: Some(trace_recorder),
             interactive: false,
-            session_memory: std::sync::Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+            session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
                 session.dir.clone(),
                 &session.cwd,
             )),
@@ -247,7 +247,7 @@ fn summary_integration_fixture(
     );
     summary_provider.models[0].capabilities.thinking = true;
     summary_provider.models[0].thinking_level_map = Some(
-        cersei_provider::registry::ThinkingLevelMap::from_effort_values(["low", "medium", "high"]),
+        mimir_provider::registry::ThinkingLevelMap::from_effort_values(["low", "medium", "high"]),
     );
     for provider in [
         custom_provider_with_cap(
@@ -292,15 +292,15 @@ fn build_summary_parent_and_child(
     parent_connection: &crate::llm::connection::Connection,
     child_connection: crate::llm::connection::Connection,
     builder: &MimirAgentBuilder,
-) -> (cersei_agent::Agent, cersei_agent::Agent) {
+) -> (mimir_agent::Agent, mimir_agent::Agent) {
     let parent = builder
         .build_parent(ParentAgentBuild {
             connection: parent_connection,
             classifier_connection: None,
-            mode: cersei_agent::SessionMode::Build,
+            mode: mimir_agent::SessionMode::Build,
             trace_recorder: None,
             interactive: false,
-            session_memory: std::sync::Arc::new(cersei_memory::JsonlSessionStore::with_cwd(
+            session_memory: std::sync::Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
                 session.dir.clone(),
                 &session.cwd,
             )),
@@ -315,7 +315,7 @@ fn build_summary_parent_and_child(
                 role: None,
                 report_sink: None,
                 attempt: crate::subagents::runs::SubagentAttemptInput {
-                    brief: cersei_types::SubagentBrief {
+                    brief: mimir_types::SubagentBrief {
                         objective: "Inspect summary selection".to_string(),
                         scope: None,
                         known_findings: Vec::new(),
@@ -323,17 +323,17 @@ fn build_summary_parent_and_child(
                         acceptance_criteria: Vec::new(),
                         verification: Vec::new(),
                     },
-                    parent_context: cersei_agent::DelegationContextSnapshot {
+                    parent_context: mimir_agent::DelegationContextSnapshot {
                         current_request: "Inspect summary selection".to_string(),
                         references: Vec::new(),
                         skills: Vec::new(),
-                        task_intent: cersei_types::TaskIntent::CodeTask,
+                        task_intent: mimir_types::TaskIntent::CodeTask,
                         plan_markdown: None,
                         plan_artifact: None,
                         issue_updates: Vec::new(),
-                        parent_session_mode: cersei_types::SessionMode::Build,
-                        parent_turn_mode: cersei_types::TurnMode::Build(
-                            cersei_types::BuildSubmode::Code,
+                        parent_session_mode: mimir_types::SessionMode::Build,
+                        parent_turn_mode: mimir_types::TurnMode::Build(
+                            mimir_types::BuildSubmode::Code,
                         ),
                     },
                     description: "summary selection".to_string(),
@@ -341,9 +341,9 @@ fn build_summary_parent_and_child(
                     operation: crate::subagents::assignment::DelegationOperation::Launch,
                     relations: crate::subagents::assignment::DelegationRelations::default(),
                     handoff: None,
-                    execution_window: Some(cersei_agent::ExecutionWindow::new(
+                    execution_window: Some(mimir_agent::ExecutionWindow::new(
                         std::time::Duration::from_secs(60),
-                        cersei_agent::ExecutionBudgetSource::SubagentAllocation,
+                        mimir_agent::ExecutionBudgetSource::SubagentAllocation,
                     )),
                     run_in_background: false,
                     parent_tool_call_id: None,
@@ -352,7 +352,7 @@ fn build_summary_parent_and_child(
                 role_context: None,
                 working_dir: session.cwd.clone(),
                 role_prompt: "Inspect only.".to_string(),
-                mode_selection: cersei_agent::turn_mode::code_task_selection(),
+                mode_selection: mimir_agent::turn_mode::code_task_selection(),
                 connection: child_connection,
                 effective_tools: Vec::new(),
                 mcp_servers: crate::subagents::definition::McpServerScope::None,
@@ -404,7 +404,7 @@ impl Provider for SummaryCaptureProvider {
         }
     }
 
-    async fn complete(&self, request: CompletionRequest) -> cersei_types::Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> mimir_types::Result<CompletionStream> {
         self.requests
             .lock()
             .expect("summary request lock poisoned")
@@ -444,9 +444,9 @@ impl Provider for SummaryCaptureProvider {
     }
 }
 
-async fn exercise_main(agent: &cersei_agent::Agent) {
+async fn exercise_main(agent: &mimir_agent::Agent) {
     agent
-        .run(cersei_agent::RunInput::new(
+        .run(mimir_agent::RunInput::new(
             "Capture the configured main request.",
         ))
         .await
@@ -558,22 +558,22 @@ fn tools_include_skill_status_and_submission_contracts() {
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::SKILL)
+            .any(|tool| tool.name() == mimir_tools::tool_names::SKILL)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::UPDATE_STATUS)
+            .any(|tool| tool.name() == mimir_tools::tool_names::UPDATE_STATUS)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::SUBMIT)
+            .any(|tool| tool.name() == mimir_tools::tool_names::SUBMIT)
     );
     assert!(
         tools
             .iter()
-            .any(|tool| tool.name() == cersei_tools::tool_names::INTERMEDIATE_ANSWER)
+            .any(|tool| tool.name() == mimir_tools::tool_names::INTERMEDIATE_ANSWER)
     );
 }
 
@@ -582,10 +582,10 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     let tools = mimir_tools(&session);
 
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei_tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == mimir_tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
     }));
     assert!(tools.iter().any(|tool| {
-        tool.name() == cersei_tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == mimir_tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
     }));
 }
 
@@ -597,16 +597,16 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
     assert!(
         toolset
             .installed_tool_names
-            .contains(&cersei_tools::tool_names::SHELL.to_string())
+            .contains(&mimir_tools::tool_names::SHELL.to_string())
     );
 
-    let available_tools = model_visible_tool_names(cersei_agent::SessionMode::Plan, &toolset.tools);
+    let available_tools = model_visible_tool_names(mimir_agent::SessionMode::Plan, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei_tools::tool_names::READ_FILE.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
     assert!(!available_tools.contains(&"submit_plan".to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::SUBMIT.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::SHELL.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::SHELL.to_string()));
 }
 
 fn build_mode_visible_tools_include_source_edit_tools() {
@@ -614,11 +614,10 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     let session = SessionConfig::with_id(tmp.path(), "session-a");
     let toolset = mimir_toolset_for_test(&session, true);
 
-    let available_tools =
-        model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
+    let available_tools = model_visible_tool_names(mimir_agent::SessionMode::Build, &toolset.tools);
 
-    assert!(available_tools.contains(&cersei_tools::tool_names::CREATE.to_string()));
-    assert!(available_tools.contains(&cersei_tools::tool_names::EDIT_FILE.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::CREATE.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
 }
 
 fn parent_toolset_installs_mimir_subagent_tools() {
@@ -642,10 +641,10 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     assert!(
         general_tools
             .installed_tool_names
-            .contains(&cersei_tools::tool_names::EDIT_FILE.to_string())
+            .contains(&mimir_tools::tool_names::EDIT_FILE.to_string())
     );
     for forbidden in [
-        cersei_tools::tool_names::ASK_USER,
+        mimir_tools::tool_names::ASK_USER,
         crate::subagents::definition::AGENT_TOOL_NAME,
         crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
         crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
@@ -666,9 +665,9 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     assert!(!explore_tools.installed_tool_names.iter().any(|name| {
         matches!(
             name.as_str(),
-            cersei_tools::tool_names::CREATE
-                | cersei_tools::tool_names::EDIT_FILE
-                | cersei_tools::tool_names::SHELL
+            mimir_tools::tool_names::CREATE
+                | mimir_tools::tool_names::EDIT_FILE
+                | mimir_tools::tool_names::SHELL
         )
     }));
 }
@@ -722,12 +721,12 @@ fn ask_user_is_interactive_only_in_mimir_toolset() {
     assert!(
         interactive
             .installed_tool_names
-            .contains(&cersei_tools::tool_names::ASK_USER.to_string())
+            .contains(&mimir_tools::tool_names::ASK_USER.to_string())
     );
     assert!(
         !headless
             .installed_tool_names
-            .contains(&cersei_tools::tool_names::ASK_USER.to_string())
+            .contains(&mimir_tools::tool_names::ASK_USER.to_string())
     );
 }
 
@@ -760,20 +759,20 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         .map(|tool| tool.name().to_string())
         .collect::<HashSet<_>>();
     let expected_interactive = [
-        cersei_tools::tool_names::READ_FILE,
-        cersei_tools::tool_names::CREATE,
-        cersei_tools::tool_names::EDIT_FILE,
-        cersei_tools::tool_names::GLOB,
-        cersei_tools::tool_names::GREP,
-        cersei_tools::tool_names::SHELL,
-        cersei_tools::tool_names::WEB_FETCH,
-        cersei_tools::tool_names::WEB_SEARCH,
-        cersei_tools::tool_names::UPDATE_STATUS,
-        cersei_tools::tool_names::SUBMIT,
-        cersei_tools::tool_names::FINISH_GOAL,
-        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
-        cersei_tools::tool_names::ASK_USER,
-        cersei_tools::tool_names::SKILL,
+        mimir_tools::tool_names::READ_FILE,
+        mimir_tools::tool_names::CREATE,
+        mimir_tools::tool_names::EDIT_FILE,
+        mimir_tools::tool_names::GLOB,
+        mimir_tools::tool_names::GREP,
+        mimir_tools::tool_names::SHELL,
+        mimir_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_SEARCH,
+        mimir_tools::tool_names::UPDATE_STATUS,
+        mimir_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::FINISH_GOAL,
+        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
+        mimir_tools::tool_names::ASK_USER,
+        mimir_tools::tool_names::SKILL,
         crate::mcp::TOOL_NAME,
     ]
     .iter()
@@ -781,14 +780,14 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     .collect::<HashSet<_>>();
     let expected_headless = expected_interactive
         .iter()
-        .filter(|name| name.as_str() != cersei_tools::tool_names::ASK_USER)
+        .filter(|name| name.as_str() != mimir_tools::tool_names::ASK_USER)
         .cloned()
         .collect::<HashSet<_>>();
     let expected_vision = expected_interactive
         .iter()
         .cloned()
         .chain(std::iter::once(
-            cersei_tools::tool_names::VIEW_IMAGE.to_string(),
+            mimir_tools::tool_names::VIEW_IMAGE.to_string(),
         ))
         .collect::<HashSet<_>>();
 
@@ -800,12 +799,12 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
 fn subagent_build_catalog_excludes_plan_only_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let toolset = mimir_toolset_for_test(&session, false);
-    let visible = model_visible_tool_names(cersei_agent::SessionMode::Build, &toolset.tools);
+    let visible = model_visible_tool_names(mimir_agent::SessionMode::Build, &toolset.tools);
 
-    assert!(visible.contains(&cersei_tools::tool_names::READ_FILE.to_string()));
-    assert!(visible.contains(&cersei_tools::tool_names::CREATE.to_string()));
-    assert!(!visible.contains(&cersei_tools::tool_names::SUBMIT.to_string()));
-    assert!(!visible.contains(&cersei_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
+    assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
+    assert!(visible.contains(&mimir_tools::tool_names::CREATE.to_string()));
+    assert!(!visible.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
+    assert!(!visible.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
 }
 
 fn mimir_tool_contract_tiers_have_exact_membership() {
@@ -838,18 +837,18 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
     }
 
     let expected_compact = [
-        cersei_tools::tool_names::READ_FILE,
-        cersei_tools::tool_names::CREATE,
-        cersei_tools::tool_names::GLOB,
-        cersei_tools::tool_names::GREP,
-        cersei_tools::tool_names::WEB_FETCH,
-        cersei_tools::tool_names::WEB_SEARCH,
-        cersei_tools::tool_names::UPDATE_STATUS,
-        cersei_tools::tool_names::INTERMEDIATE_ANSWER,
-        cersei_tools::tool_names::FINISH_GOAL,
-        cersei_tools::tool_names::ASK_USER,
-        cersei_tools::tool_names::SKILL,
-        cersei_tools::tool_names::VIEW_IMAGE,
+        mimir_tools::tool_names::READ_FILE,
+        mimir_tools::tool_names::CREATE,
+        mimir_tools::tool_names::GLOB,
+        mimir_tools::tool_names::GREP,
+        mimir_tools::tool_names::WEB_FETCH,
+        mimir_tools::tool_names::WEB_SEARCH,
+        mimir_tools::tool_names::UPDATE_STATUS,
+        mimir_tools::tool_names::INTERMEDIATE_ANSWER,
+        mimir_tools::tool_names::FINISH_GOAL,
+        mimir_tools::tool_names::ASK_USER,
+        mimir_tools::tool_names::SKILL,
+        mimir_tools::tool_names::VIEW_IMAGE,
     ]
     .into_iter()
     .map(str::to_string)
@@ -858,9 +857,9 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         crate::subagents::definition::AGENT_TOOL_NAME,
         crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
         crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
-        cersei_tools::tool_names::EDIT_FILE,
-        cersei_tools::tool_names::SHELL,
-        cersei_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::EDIT_FILE,
+        mimir_tools::tool_names::SHELL,
+        mimir_tools::tool_names::SUBMIT,
         crate::mcp::TOOL_NAME,
     ]
     .into_iter()

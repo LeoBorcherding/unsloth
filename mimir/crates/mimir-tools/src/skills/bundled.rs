@@ -1,0 +1,27 @@
+//! Bundled skills: compile-time skill definitions shipped with Mimir.
+
+use super::{LoadedSkill, SkillMeta};
+
+/// A bundled skill definition.
+pub struct BundledSkill {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub body: &'static str,
+}
+
+/// All bundled skills.
+pub const BUNDLED_SKILLS: &[BundledSkill] = &[];
+
+/// Convert a bundled skill to a `LoadedSkill`.
+#[must_use]
+pub fn load_bundled(skill: &BundledSkill) -> LoadedSkill {
+    LoadedSkill {
+        meta: SkillMeta {
+            name: skill.name.to_string(),
+            description: skill.description.to_string(),
+            path: None,
+            bundled: true,
+        },
+        content: skill.body.to_string(),
+    }
+}
