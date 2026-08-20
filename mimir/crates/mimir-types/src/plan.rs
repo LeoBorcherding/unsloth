@@ -94,6 +94,15 @@ pub struct PromptCommandLineRange {
     pub end: usize,
 }
 
+/// A zero-based byte range identifying one selected mention in prompt text.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCommandTextRange {
+    pub start: usize,
+    pub end: usize,
+}
+
 /// A selected Agent Skill persisted with a prompt command.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +111,8 @@ pub struct PromptCommandSkill {
     pub visible_text: String,
     pub name: String,
     pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_range: Option<PromptCommandTextRange>,
 }
 
 /// A selected subagent mention persisted with a prompt command.
@@ -112,6 +123,8 @@ pub struct PromptCommandSubagentMention {
     pub visible_text: String,
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_range: Option<PromptCommandTextRange>,
 }
 
 /// Lifecycle state for a Mimir subagent run.

@@ -2,7 +2,10 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use mimir_types::{ImageSource, SubagentRunPresentation, SubagentRunStatus, ThinkingKind};
+use mimir_types::{
+    ImageSource, Message, SubagentRunPresentation, SubagentRunStatus, ThinkingKind,
+    USER_SELECTED_MENTION_RANGES_KEY,
+};
 
 use mimir_agent::HistoryCheckpointPhase;
 use mimir_agent::events::StreamEvent;
@@ -15,7 +18,8 @@ use mimir_tools::{
 use crate::{
     app::App,
     state::{
-        ThinkingPart, ToolCall, ToolStartedUpdate, Turn, TurnPart, TurnRole, finished_tool_for_test,
+        ThinkingPart, ToolCall, ToolStartedUpdate, Turn, TurnPart, TurnRole,
+        finished_tool_for_test, turns_from_messages,
     },
     ui::theme,
 };
@@ -52,6 +56,38 @@ fn line_text(line: &Line<'_>) -> String {
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+#[test]
+fn persisted_user_mention_range_replays_and_renders_exact_occurrence() {
+    let messages = [Message::user_with_details(
+        "first @explore then @explore",
+        serde_json::json!({
+            USER_SELECTED_MENTION_RANGES_KEY: [{ "start": 20, "end": 28 }]
+        }),
+    )];
+    let turns = turns_from_messages(&messages);
+    let [turn] = turns.as_slice() else {
+        panic!("one replayed user turn");
+    };
+    let [TurnPart::Text(text)] = turn.parts.as_slice() else {
+        panic!("replayed text part");
+    };
+    assert_eq!(text.selected_mention_ranges(), &[20..28]);
+
+    let lines = turn_lines(turn, 100);
+    let selected = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.as_ref() == "@explore")
+        .expect("selected occurrence span");
+    assert_eq!(selected.style, theme::reference_mention_style());
+    let unselected = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains("first @explore then "))
+        .expect("unselected duplicate span");
+    assert_eq!(unselected.style, theme::body_style());
 }
 
 fn streaming_assistant_lines(
@@ -1050,7 +1086,7 @@ fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
             } else {
                 TurnRole::Assistant
             },
-            parts: vec![TurnPart::Text(format!("turn {index}"))],
+            parts: vec![TurnPart::Text(format!("turn {index}").into())],
         })
         .collect();
     let mut cache = TranscriptRenderCache::default();
@@ -1075,7 +1111,7 @@ fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
             } else {
                 TurnRole::Assistant
             },
-            parts: vec![TurnPart::Text(format!("turn {index}"))],
+            parts: vec![TurnPart::Text(format!("turn {index}").into())],
         })
         .collect();
     app.state.start_tool(ToolStartedUpdate::from_arguments(
@@ -1252,7 +1288,7 @@ async fn transcript_cache_invalidates_styled_turn_lines_on_theme_change() {
     let mut cache = TranscriptRenderCache::default();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("cached assistant answer".to_string())],
+        parts: vec![TurnPart::Text("cached assistant answer".into())],
     });
 
     let default_lines = all_viewport_lines(&app, 80, &mut cache);
@@ -1404,7 +1440,7 @@ fn turn_lines_keep_committed_thinking_collapsed() {
                 ThinkingKind::Hidden,
                 3_000,
             )),
-            TurnPart::Text("done".to_string()),
+            TurnPart::Text("done".into()),
         ],
     };
 
@@ -1427,13 +1463,13 @@ fn turn_lines_keep_committed_thinking_between_text_parts() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("before".to_string()),
+            TurnPart::Text("before".into()),
             TurnPart::Thinking(ThinkingPart::completed(
                 "checking context",
                 ThinkingKind::Hidden,
                 2_000,
             )),
-            TurnPart::Text("after".to_string()),
+            TurnPart::Text("after".into()),
         ],
     };
 
@@ -1464,7 +1500,7 @@ fn live_turn_lines_show_active_thinking_timer() {
             ThinkingKind::Hidden,
             1_000,
         )),
-        TurnPart::Text("after old".to_string()),
+        TurnPart::Text("after old".into()),
         TurnPart::Thinking(ThinkingPart::streaming(
             "still checking",
             ThinkingKind::Hidden,
@@ -1562,24 +1598,24 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
     }
 
     let initial_parts = vec![
-        TurnPart::Text("Before the tool.".to_string()),
+        TurnPart::Text("Before the tool.".into()),
         TurnPart::Tool(finished_tool(
             "shell-1",
             "shell",
             &serde_json::json!({ "command": "echo ok" }),
             "ok",
         )),
-        TurnPart::Text("After **stream".to_string()),
+        TurnPart::Text("After **stream".into()),
     ];
     let final_parts = vec![
-        TurnPart::Text("Before the tool.".to_string()),
+        TurnPart::Text("Before the tool.".into()),
         TurnPart::Tool(finished_tool(
             "shell-1",
             "shell",
             &serde_json::json!({ "command": "echo ok" }),
             "ok",
         )),
-        TurnPart::Text("After **streamed** text.".to_string()),
+        TurnPart::Text("After **streamed** text.".into()),
     ];
     let mut cache = LivePartsRenderCache::default();
     let _ = render_live_parts_segments_with_cache(
@@ -1645,14 +1681,14 @@ fn turn_lines_preserves_text_tool_text_order() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("before".to_string()),
+            TurnPart::Text("before".into()),
             TurnPart::Tool(finished_tool(
                 "tool-1",
                 "shell",
                 &serde_json::json!({ "command": "echo ok" }),
                 "ok",
             )),
-            TurnPart::Text("after".to_string()),
+            TurnPart::Text("after".into()),
         ],
     };
 
@@ -1951,9 +1987,9 @@ fn text_between_exploration_tools_breaks_groups() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("first note".to_string()),
+            TurnPart::Text("first note".into()),
             TurnPart::Tool(file_read_tool("read-1", "src/a.rs", 1, 1, "a")),
-            TurnPart::Text("second note".to_string()),
+            TurnPart::Text("second note".into()),
             TurnPart::Tool(search_tool("search-1", "needle", "src")),
         ],
     };
@@ -2230,7 +2266,7 @@ fn turn_lines_render_work_duration_as_final_footer() {
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("Final assistant text".to_string()),
+            TurnPart::Text("Final assistant text".into()),
             TurnPart::WorkDuration(Duration::from_mins(2)),
         ],
     };
@@ -2289,13 +2325,13 @@ fn work_duration_footer_separates_next_assistant_turn() {
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("done".to_string()),
+            TurnPart::Text("done".into()),
             TurnPart::WorkDuration(Duration::from_mins(2)),
         ],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("new turn".to_string())],
+        parts: vec![TurnPart::Text("new turn".into())],
     });
 
     let rendered = all_viewport_lines(&app, 80, &mut TranscriptRenderCache::default())
@@ -2324,15 +2360,15 @@ fn committed_assistant_turns_keep_spacing_until_user_turn() {
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("found one".to_string())],
+        parts: vec![TurnPart::Text("found one".into())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::User,
-        parts: vec![TurnPart::Text("next request".to_string())],
+        parts: vec![TurnPart::Text("next request".into())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("new turn".to_string())],
+        parts: vec![TurnPart::Text("new turn".into())],
     });
 
     let rendered = all_viewport_lines(&app, 80, &mut TranscriptRenderCache::default())
@@ -2421,7 +2457,7 @@ async fn live_assistant_progress_does_not_reopen_closed_work_duration_footer() {
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
         parts: vec![
-            TurnPart::Text("done".to_string()),
+            TurnPart::Text("done".into()),
             TurnPart::WorkDuration(Duration::from_mins(2)),
         ],
     });
@@ -2851,7 +2887,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     let mut cache = TranscriptRenderCache::default();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("old answer".to_string())],
+        parts: vec![TurnPart::Text("old answer".into())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
@@ -2859,7 +2895,7 @@ async fn ctrl_t_transcript_expands_latest_assistant_after_compaction() {
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("new answer".to_string())],
+        parts: vec![TurnPart::Text("new answer".into())],
     });
 
     let normal = all_viewport_lines(&app, 100, &mut cache)
@@ -2915,7 +2951,7 @@ async fn ctrl_t_transcript_expands_latest_compaction_without_new_assistant() {
     let mut cache = TranscriptRenderCache::default();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Text("old answer".to_string())],
+        parts: vec![TurnPart::Text("old answer".into())],
     });
     app.state.transcript.turns.push(Turn {
         role: TurnRole::System,
@@ -3083,7 +3119,7 @@ fn long_session_profile() {
                 } else {
                     TurnRole::Assistant
                 },
-                parts: vec![TurnPart::Text(format!("turn {index}"))],
+                parts: vec![TurnPart::Text(format!("turn {index}").into())],
             })
             .collect();
         let mut cache = TranscriptRenderCache::default();

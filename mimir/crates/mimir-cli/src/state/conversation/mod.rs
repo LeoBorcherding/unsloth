@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use mimir_agent::events::ToolResultCompaction;
 use mimir_agent::{FinishedTool, RestoredToolDisplaySource, ToolOutputProjection};
@@ -10,7 +10,10 @@ use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot, SessionTranscri
 use mimir_tools::ask_user::{AskUserQuestion, AskUserResponse};
 use mimir_tools::status_update::StatusItem;
 use mimir_tools::{ShellExecutionMetadata, ToolDisplayKind, ToolOutputProfile, ToolPresentation};
-use mimir_types::{ContentBlock, Message, Role, ThinkingKind};
+use mimir_types::{
+    ContentBlock, Message, PromptCommandTextRange, Role, ThinkingKind,
+    USER_SELECTED_MENTION_RANGES_KEY,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,13 +32,87 @@ pub struct Turn {
     pub parts: Vec<TurnPart>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextPart {
+    content: String,
+    selected_mention_ranges: Vec<Range<usize>>,
+}
+
+impl TextPart {
+    pub fn new(
+        content: impl Into<String>,
+        selected_mention_ranges: impl IntoIterator<Item = Range<usize>>,
+    ) -> Self {
+        let content = content.into();
+        let mut selected_mention_ranges = selected_mention_ranges
+            .into_iter()
+            .filter(|range| valid_selected_mention_range(&content, range))
+            .collect::<Vec<_>>();
+        selected_mention_ranges.sort_unstable_by_key(|range| (range.start, range.end));
+        selected_mention_ranges.dedup();
+        let mut previous_end = 0;
+        selected_mention_ranges.retain(|range| {
+            if range.start < previous_end {
+                return false;
+            }
+            previous_end = range.end;
+            true
+        });
+        Self {
+            content,
+            selected_mention_ranges,
+        }
+    }
+
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn selected_mention_ranges(&self) -> &[Range<usize>] {
+        &self.selected_mention_ranges
+    }
+
+    pub(crate) fn push_str(&mut self, text: &str) {
+        self.content.push_str(text);
+    }
+}
+
+impl From<String> for TextPart {
+    fn from(content: String) -> Self {
+        Self::new(content, [])
+    }
+}
+
+impl From<&str> for TextPart {
+    fn from(content: &str) -> Self {
+        Self::from(content.to_string())
+    }
+}
+
+impl std::ops::Deref for TextPart {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.content()
+    }
+}
+
+fn valid_selected_mention_range(content: &str, range: &Range<usize>) -> bool {
+    range.start < range.end
+        && content.is_char_boundary(range.start)
+        && content.is_char_boundary(range.end)
+        && content
+            .get(range.clone())
+            .is_some_and(|mention| mention.starts_with('@') && mention.len() > 1)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
     reason = "transcript state keeps tool calls inline for straightforward mutation and matching"
 )]
 pub enum TurnPart {
-    Text(String),
+    Text(TextPart),
     Thinking(ThinkingPart),
     Tool(ToolCall),
     PlanReady(PlanReadyPreview),
@@ -416,7 +493,7 @@ impl Turn {
         let mut content = String::new();
         for part in &self.parts {
             match part {
-                TurnPart::Text(text) => content.push_str(text),
+                TurnPart::Text(text) => content.push_str(text.content()),
                 TurnPart::Thinking(_)
                 | TurnPart::Tool(_)
                 | TurnPart::PlanReady(_)
@@ -436,7 +513,7 @@ impl Turn {
             .count()
     }
 
-    pub(crate) fn text(role: TurnRole, content: impl Into<String>) -> Self {
+    pub(crate) fn text(role: TurnRole, content: impl Into<TextPart>) -> Self {
         Self {
             role,
             parts: vec![TurnPart::Text(content.into())],
@@ -1009,7 +1086,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::BranchSummary(_),
         )
         | None => {
-            parts.push(TurnPart::Text(text.to_string()));
+            parts.push(TurnPart::Text(text.into()));
         }
     }
 }
@@ -1202,7 +1279,25 @@ fn push_user_message_turn(turns: &mut Vec<Turn>, message: &Message, artifact_roo
         return;
     };
     let Some(details) = DirectShellMessageDetails::from_details(&user.details) else {
-        push_text_message_turn(turns, TurnRole::User, message);
+        let content = message.display_text();
+        if content.is_empty() {
+            return;
+        }
+        let selected_mention_ranges = user
+            .details
+            .get(USER_SELECTED_MENTION_RANGES_KEY)
+            .cloned()
+            .and_then(|ranges| serde_json::from_value::<Vec<PromptCommandTextRange>>(ranges).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|range| range.start..range.end);
+        turns.push(Turn {
+            role: TurnRole::User,
+            parts: vec![TurnPart::Text(TextPart::new(
+                content,
+                selected_mention_ranges,
+            ))],
+        });
         return;
     };
 

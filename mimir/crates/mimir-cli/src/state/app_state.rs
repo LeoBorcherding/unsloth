@@ -13,7 +13,7 @@ use crate::file_reference::MentionPicker;
 
 use super::{
     ActiveTaskMetrics, HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface,
-    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, ToolStartedUpdate,
+    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, TextPart, ToolStartedUpdate,
     TranscriptExpansion, TranscriptState, ViewState, input_mode::InputModeState,
     status::StatusState,
 };
@@ -83,7 +83,7 @@ impl AppState {
         )
     }
 
-    pub fn push_user(&mut self, content: impl Into<String>) {
+    pub fn push_user(&mut self, content: impl Into<TextPart>) {
         self.transcript.push_user(content);
         self.view.dirty = true;
     }
@@ -91,7 +91,7 @@ impl AppState {
     pub fn push_optimistic_user(
         &mut self,
         command_id: impl Into<String>,
-        content: impl Into<String>,
+        content: impl Into<TextPart>,
     ) {
         self.transcript.push_optimistic_user(command_id, content);
         self.view.dirty = true;

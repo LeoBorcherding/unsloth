@@ -55,6 +55,29 @@ fn submit_trims_and_records_history() {
 }
 
 #[test]
+fn whitespace_only_submission_returns_none_without_clearing() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str(" \t\n  ");
+
+    assert!(prompt.prepare_submission().is_none());
+    assert!(prompt.submit().is_none());
+    assert_eq!(prompt.text(), " \t\n  ");
+}
+
+#[test]
+fn whitespace_only_large_paste_submission_returns_none_without_clearing() {
+    let mut prompt = PromptComposer::new();
+    let whitespace = large_paste(' ');
+    prompt.insert_paste(&whitespace);
+    let placeholder = prompt.text();
+
+    assert!(prompt.prepare_submission().is_none());
+    assert!(prompt.submit().is_none());
+    assert_eq!(prompt.text(), placeholder);
+    assert_eq!(prompt.payloads.len(), 1);
+}
+
+#[test]
 fn multiline_submit_preserves_internal_newline() {
     let mut prompt = PromptComposer::new();
     prompt.insert_str("first");
@@ -644,6 +667,93 @@ fn selected_subagent_submits_typed_metadata() {
         input.subagent_mentions()[0].description(),
         "Search and analyze the codebase"
     );
+}
+
+#[test]
+fn selected_subagent_range_accounts_for_multibyte_leading_trim() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("\u{2003}  @explore then @xpl");
+    let token = prompt
+        .active_reference_token()
+        .expect("second mention token should be active");
+    prompt.insert_subagent_mention(
+        &token,
+        &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
+    );
+
+    let input = prompt
+        .submit()
+        .expect("submitted prompt")
+        .into_agent_input();
+    let expected = "@explore then ".len().."@explore then @explore".len();
+
+    assert_eq!(input.visible_text(), "@explore then @explore");
+    assert_eq!(input.subagent_mentions().len(), 1);
+    assert_eq!(input.subagent_mentions()[0].text_range(), Some(&expected));
+    assert_eq!(
+        input.visible_text().get(expected),
+        Some(input.subagent_mentions()[0].visible_text())
+    );
+}
+
+#[test]
+fn selected_skill_range_accounts_for_large_paste_expansion_before_duplicate() {
+    let mut prompt = PromptComposer::new();
+    let large = large_paste('x');
+    prompt.insert_paste(&large);
+    prompt.insert_str(" @deploy then @dep");
+    let token = prompt
+        .active_reference_token()
+        .expect("second mention token should be active");
+    prompt.insert_skill_mention(
+        &token,
+        &SkillMeta {
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
+            path: None,
+            bundled: false,
+        },
+    );
+
+    let input = prompt
+        .submit()
+        .expect("submitted prompt")
+        .into_agent_input();
+    let expected_start = large.len() + " @deploy then ".len();
+    let expected = expected_start..expected_start + "@deploy".len();
+
+    assert_eq!(input.skills().len(), 1);
+    assert_eq!(input.skills()[0].text_range(), Some(&expected));
+    assert_eq!(
+        input.visible_text().get(expected),
+        Some(input.skills()[0].visible_text())
+    );
+}
+
+#[test]
+fn command_argument_lowering_preserves_reference_context() {
+    let mut prompt = PromptComposer::new();
+    prompt.insert_str("/plan inspect @sam");
+    let token = prompt
+        .active_reference_token()
+        .expect("reference token should be active");
+    prompt.insert_reference(
+        &token,
+        PathBuf::from("sample.txt"),
+        RunReferenceKind::File,
+        "",
+    );
+
+    let submitted = prompt.prepare_submission().expect("submitted prompt");
+    let argument = submitted
+        .lower_command_argument("inspect @sample.txt", "")
+        .expect("structured command argument");
+    let input = argument.into_agent_input();
+
+    assert_eq!(input.visible_text(), "inspect @sample.txt");
+    assert_eq!(input.references().len(), 1);
+    assert_eq!(input.references()[0].visible_text(), "@sample.txt");
+    assert_eq!(input.references()[0].path(), Path::new("sample.txt"));
 }
 
 #[test]

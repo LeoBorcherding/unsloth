@@ -289,6 +289,7 @@ impl CatalogRuntime {
                     format!("@{name}"),
                     name,
                     self.skill_paths.get(name).cloned().flatten(),
+                    None,
                 )
             })
             .collect();

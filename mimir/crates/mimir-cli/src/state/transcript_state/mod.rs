@@ -14,7 +14,7 @@ use super::conversation::turns_from_transcript_target;
 use super::{
     PlanReadyPreview, ShellTranscript, ToolCall, ToolStatus, Turn, TurnPart, TurnRole,
     conversation::{
-        SubagentAnimationOwner, SubagentTaskNotice, SubagentToolInput, ThinkingPart,
+        SubagentAnimationOwner, SubagentTaskNotice, SubagentToolInput, TextPart, ThinkingPart,
         ToolFinishRestoration, ToolInput, ToolStartedUpdate, decode_tool_finish_restoration,
         find_preparing_tool_mut, find_subagent_launch_mut, find_subagent_task_mut,
         find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
@@ -425,7 +425,7 @@ impl TranscriptState {
             .update_dimensions(content_height, viewport_height);
     }
 
-    pub(crate) fn push_user(&mut self, content: impl Into<String>) {
+    pub(crate) fn push_user(&mut self, content: impl Into<TextPart>) {
         let cleared_requests = self.active_requests.dismiss();
         self.push_turn(TurnRole::User, vec![TurnPart::Text(content.into())]);
         if cleared_requests {
@@ -436,7 +436,7 @@ impl TranscriptState {
     pub(crate) fn push_optimistic_user(
         &mut self,
         command_id: impl Into<String>,
-        content: impl Into<String>,
+        content: impl Into<TextPart>,
     ) {
         self.optimistic_user_turns.push(OptimisticUserTurn {
             command_id: command_id.into(),
@@ -471,7 +471,10 @@ impl TranscriptState {
     }
 
     pub(crate) fn push_system(&mut self, content: impl Into<String>) {
-        self.push_turn(TurnRole::System, vec![TurnPart::Text(content.into())]);
+        self.push_turn(
+            TurnRole::System,
+            vec![TurnPart::Text(TextPart::from(content.into()))],
+        );
     }
 
     pub(crate) fn push_subagent_completion(
@@ -591,9 +594,7 @@ impl TranscriptState {
             }
             true
         });
-        self.progressing
-            .parts
-            .push(TurnPart::Text(text.to_string()));
+        self.progressing.parts.push(TurnPart::Text(text.into()));
         self.mark_progressing_changed();
     }
 
@@ -1360,7 +1361,7 @@ impl ProgressingTranscript {
         }
 
         let part_index = self.parts.len();
-        self.parts.push(TurnPart::Text(String::new()));
+        self.parts.push(TurnPart::Text(String::new().into()));
         self.stream_blocks.insert(
             index,
             ProgressingBlock {

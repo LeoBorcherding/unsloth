@@ -541,6 +541,7 @@ async fn goal_stop_is_parsed_while_the_goal_is_streaming() {
                 objective: "keep working".to_string(),
                 duration: mimir_types::GoalDuration::from_seconds(1_800),
             },
+            Some(mimir_agent::RunInput::new("keep working")),
             None,
         )
         .expect("goal should start");
@@ -675,6 +676,89 @@ async fn slash_opens_inline_command_menu() {
     };
     assert_eq!(commands.filter.text(), "/");
     assert!(app.state.prompt.is_empty());
+}
+
+fn assert_selected_mention_echo(app: &App, mention: &str, literal: &str) {
+    let turn = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .rev()
+        .find(|turn| turn.role == crate::state::TurnRole::User)
+        .expect("user command echo");
+    let [crate::state::TurnPart::Text(content)] = turn.parts.as_slice() else {
+        panic!("structured user text");
+    };
+    let [range] = content.selected_mention_ranges() else {
+        panic!("one selected mention range");
+    };
+    assert_eq!(content.content().get(range.clone()), Some(mention));
+    assert!(content.content().contains(literal));
+}
+
+#[test]
+fn argument_commands_preserve_selected_mentions() {
+    let mut init = App::new_with_events(EventHandler::new_for_test());
+    init.state
+        .prompt
+        .insert_str("/init leave @missing literal then @dep");
+    let token = init
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("skill token");
+    init.state.prompt.insert_skill_mention(
+        &token,
+        &mimir_tools::skills::SkillMeta {
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
+            path: None,
+            bundled: false,
+        },
+    );
+    let prompt = init.state.submit_input().expect("init submission");
+    init.submit_prompt(prompt);
+    assert_selected_mention_echo(&init, "@deploy", "@missing");
+
+    let mut plan = App::new_with_events(EventHandler::new_for_test());
+    plan.state
+        .prompt
+        .insert_str("/plan leave @missing literal then @xpl");
+    let token = plan
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("subagent token");
+    plan.state.prompt.insert_subagent_mention(
+        &token,
+        &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
+    );
+    let prompt = plan.state.submit_input().expect("plan submission");
+    plan.submit_prompt(prompt);
+    assert_selected_mention_echo(&plan, "@explore", "@missing");
+
+    let mut goal = App::new_with_events(EventHandler::new_for_test());
+    goal.state
+        .prompt
+        .insert_str("/goal 30m leave @missing literal then @dep");
+    let token = goal
+        .state
+        .prompt
+        .active_reference_token()
+        .expect("skill token");
+    goal.state.prompt.insert_skill_mention(
+        &token,
+        &mimir_tools::skills::SkillMeta {
+            name: "deploy".to_string(),
+            description: "Deploy application".to_string(),
+            path: None,
+            bundled: false,
+        },
+    );
+    let prompt = goal.state.submit_input().expect("goal submission");
+    goal.submit_prompt(prompt);
+    assert_selected_mention_echo(&goal, "@deploy", "@missing");
 }
 
 #[test]

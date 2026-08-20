@@ -638,7 +638,7 @@ fn stream_text_and_thinking_blocks_commit_without_empty_placeholders() {
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(
         transcript.turns[0].parts,
-        vec![TurnPart::Text("answer".to_string())]
+        vec![TurnPart::Text("answer".into())]
     );
 }
 

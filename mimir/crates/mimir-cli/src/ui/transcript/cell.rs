@@ -2,7 +2,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::{ops::Range, sync::Arc};
 
-use crate::state::{PlanReadyPreview, ShellTranscript, ToolCall};
+use crate::state::{PlanReadyPreview, ShellTranscript, TextPart, ToolCall};
 
 use super::super::{
     markdown,
@@ -29,9 +29,6 @@ pub(super) enum ThinkingState {
 }
 
 pub(super) enum TranscriptCell<'a> {
-    User {
-        content: &'a str,
-    },
     Assistant {
         content: &'a str,
     },
@@ -79,7 +76,6 @@ struct StableAssistantMessageKey {
 impl TranscriptCell<'_> {
     pub(super) fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
-            Self::User { content } => user_message_lines(content, width),
             Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
@@ -169,15 +165,30 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
     lines
 }
 
-fn user_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+pub(super) fn user_message_lines(content: &TextPart, width: u16) -> Vec<Line<'static>> {
     let Some(content_width) = usable_content_width(width, 2) else {
         return vec![Line::from(Span::styled(">", theme::user_marker_style()))];
     };
     let options = WrapOptions::new(content_width).preserve_break_spaces();
+    let mut source_offset = 0;
     let lines = content
+        .content()
         .split('\n')
         .flat_map(|text| {
+            let line_start = source_offset;
+            let line_end = line_start + text.len();
+            source_offset = line_end.saturating_add(1);
+            let ranges = content
+                .selected_mention_ranges()
+                .iter()
+                .filter_map(|range| {
+                    let start = range.start.max(line_start);
+                    let end = range.end.min(line_end);
+                    (start < end).then_some(start - line_start..end - line_start)
+                })
+                .collect::<Vec<_>>();
             let line = Line::from(Span::styled(text.to_string(), theme::body_style()));
+            let line = style_reference_ranges(line, &ranges);
             wrap::adaptive_wrap_line(&style_image_placeholders(line), &options)
         })
         .collect::<Vec<_>>();
@@ -228,13 +239,16 @@ fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
     Line::from(spans).style(theme::prompt_style())
 }
 
-fn style_image_placeholders(mut line: Line<'static>) -> Line<'static> {
+fn style_image_placeholders(line: Line<'static>) -> Line<'static> {
     let text = line
         .spans
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
-    let ranges = image_placeholder_ranges(&text);
+    style_reference_ranges(line, &image_placeholder_ranges(&text))
+}
+
+fn style_reference_ranges(mut line: Line<'static>, ranges: &[Range<usize>]) -> Line<'static> {
     if ranges.is_empty() {
         return line;
     }
@@ -245,7 +259,7 @@ fn style_image_placeholders(mut line: Line<'static>) -> Line<'static> {
         let text = span.content.into_owned();
         let mut cursor = 0;
         let span_end = span_start + text.len();
-        for range in &ranges {
+        for range in ranges {
             let start = range.start.max(span_start);
             let end = range.end.min(span_end);
             if start >= end {
@@ -563,7 +577,7 @@ mod tests {
             "assistant prose has no chrome"
         );
 
-        let user = user_message_lines("hello", 40);
+        let user = user_message_lines(&TextPart::from("hello"), 40);
         assert_eq!(user.len(), 1, "user row count");
         assert_eq!(line_text(&user[0]), "> hello", "user marker text");
         assert_eq!(user[0].style.bg, None, "user row has no background");
@@ -622,7 +636,7 @@ mod tests {
     #[test]
     fn user_message_renders_markdown_and_at_text_literally() {
         let lines = user_message_lines(
-            "# Heading\n\n- **item** with [docs](https://example.com)\n@missing",
+            &TextPart::from("# Heading\n\n- **item** with [docs](https://example.com)\n@missing"),
             100,
         );
         let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
@@ -651,9 +665,33 @@ mod tests {
     }
 
     #[test]
+    fn user_message_styles_only_exact_selected_mention_occurrence() {
+        let content = TextPart::new("review @explore then @explore but not @missing", [21..29]);
+        let lines = user_message_lines(&content, 100);
+        let selected = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.as_ref() == "@explore")
+            .expect("selected occurrence span");
+        assert_eq!(selected.style, theme::reference_mention_style());
+        let unselected = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("review @explore then "))
+            .expect("unselected duplicate span");
+        assert_eq!(unselected.style, theme::body_style());
+        let missing = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("@missing"))
+            .expect("unselected mention span");
+        assert_eq!(missing.style, theme::body_style());
+    }
+
+    #[test]
     fn user_message_plain_text_wraps_to_available_width() {
         const WIDTH: u16 = 8;
-        let lines = user_message_lines("abcdefghijkl", WIDTH);
+        let lines = user_message_lines(&TextPart::from("abcdefghijkl"), WIDTH);
 
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|line| line.width() <= usize::from(WIDTH)));
@@ -663,7 +701,7 @@ mod tests {
 
     #[test]
     fn user_message_styles_image_placeholders_like_references() {
-        let lines = user_message_lines("[Image #1] whats on the image?", 100);
+        let lines = user_message_lines(&TextPart::from("[Image #1] whats on the image?"), 100);
 
         let placeholder = lines[0]
             .spans

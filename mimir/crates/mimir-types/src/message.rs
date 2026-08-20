@@ -5,6 +5,9 @@ use crate::usage::Usage;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+/// User-message details key for exact selected mention byte ranges.
+pub const USER_SELECTED_MENTION_RANGES_KEY: &str = "selected_mention_ranges";
+
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]

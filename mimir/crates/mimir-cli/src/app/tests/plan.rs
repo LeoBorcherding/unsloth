@@ -120,7 +120,7 @@ fn plan_progress_update_does_not_open_actions_or_save_plan() {
     app.state.transcript.turns.push(crate::state::Turn {
         role: crate::state::TurnRole::Assistant,
         parts: vec![crate::state::TurnPart::Text(
-            "I am still investigating the codebase.".to_string(),
+            "I am still investigating the codebase.".into(),
         )],
     });
 
@@ -157,7 +157,8 @@ fn assert_submitted_transcript_contract(app: &App) {
     );
     assert!(parts.iter().any(|part| matches!(
         part,
-        crate::state::TurnPart::Text(text) if text == "draft text that stays transcript text"
+        crate::state::TurnPart::Text(text)
+            if text.content() == "draft text that stays transcript text"
     )));
     assert!(parts.iter().any(|part| matches!(
         part,
@@ -166,7 +167,8 @@ fn assert_submitted_transcript_contract(app: &App) {
     )));
     assert!(!parts.iter().any(|part| matches!(
         part,
-        crate::state::TurnPart::Text(text) if text.contains("should be discarded")
+        crate::state::TurnPart::Text(text)
+            if text.content().contains("should be discarded")
     )));
     assert!(!parts.iter().any(|part| matches!(
         part,

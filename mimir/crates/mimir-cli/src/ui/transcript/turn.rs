@@ -6,7 +6,8 @@ use ratatui::text::{Line, Span};
 use super::{
     super::theme,
     cell::{
-        StreamingAssistantMessageCache, ThinkingState, TranscriptCell, active_thinking_header_lines,
+        StreamingAssistantMessageCache, ThinkingState, TranscriptCell,
+        active_thinking_header_lines, user_message_lines,
     },
     compaction::compaction_lines,
     tool::{
@@ -44,7 +45,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
     for (index, part) in turn.parts.iter().enumerate() {
         match part {
             TurnPart::Text(content) => {
-                lines.extend(TranscriptCell::User { content }.display_lines(width));
+                lines.extend(user_message_lines(content, width));
             }
             TurnPart::Shell(transcript) => {
                 lines.extend(TranscriptCell::Shell { transcript }.display_lines(width));
@@ -68,7 +69,12 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
     for (index, part) in turn.parts.iter().enumerate() {
         match part {
             TurnPart::Text(content) => {
-                lines.extend(TranscriptCell::System { content }.display_lines(width));
+                lines.extend(
+                    TranscriptCell::System {
+                        content: content.content(),
+                    }
+                    .display_lines(width),
+                );
             }
             TurnPart::Checkpoint(notice) => {
                 lines.extend(compaction_lines(notice, width, output_mode));
@@ -178,7 +184,9 @@ fn render_part_segments(
             && is_final_part;
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
-                let cell = TranscriptCell::Assistant { content };
+                let cell = TranscriptCell::Assistant {
+                    content: content.content(),
+                };
                 match live_cache.as_deref_mut() {
                     Some(cache) => {
                         cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
@@ -187,7 +195,10 @@ fn render_part_segments(
                 }
             }
             TurnPart::Text(content) => vec![shared_lines(
-                TranscriptCell::Assistant { content }.display_lines(width),
+                TranscriptCell::Assistant {
+                    content: content.content(),
+                }
+                .display_lines(width),
             )],
             TurnPart::Thinking(thinking) if render_active_thinking => active_thinking_segments(
                 &thinking.content,

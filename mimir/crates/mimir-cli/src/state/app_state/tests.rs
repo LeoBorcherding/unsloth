@@ -97,7 +97,7 @@ fn streaming_text_commits_to_assistant_turn() {
     assert!(matches!(
         state.transcript.turns[0].parts.as_slice(),
         [TurnPart::Text(text), TurnPart::Thinking(thinking)]
-            if text == "hello"
+            if text.content() == "hello"
                 && thinking.content == "thinking"
                 && thinking.kind == ThinkingKind::Hidden
                 && !thinking.is_active()

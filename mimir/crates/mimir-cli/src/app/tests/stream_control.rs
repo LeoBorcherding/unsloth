@@ -50,6 +50,43 @@ async fn only_parent_agent_runs_activate_task_metrics() {
     assert!(app.state.active_task_metrics().is_none());
 }
 
+#[test]
+fn user_echo_preserves_selected_skill_and_subagent_mentions() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let input =
+        mimir_agent::RunInput::new("review @code-review with @explore but leave @missing literal")
+            .with_skills(vec![mimir_agent::RunSkill::new(
+                "@code-review",
+                "code-review",
+                None,
+                Some(7..19),
+            )])
+            .with_subagent_mentions(vec![mimir_agent::RunSubagentMention::new(
+                "@explore",
+                "explore",
+                "Read-only codebase exploration",
+                Some(25..33),
+            )]);
+
+    assert!(!app.start_agent_input(input));
+
+    let user_turn = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .find(|turn| turn.role == crate::state::TurnRole::User)
+        .expect("user echo");
+    let [crate::state::TurnPart::Text(content)] = user_turn.parts.as_slice() else {
+        panic!("selected mention metadata");
+    };
+    assert_eq!(
+        content.content(),
+        "review @code-review with @explore but leave @missing literal"
+    );
+    assert_eq!(content.selected_mention_ranges(), &[7..19, 25..33]);
+}
+
 #[tokio::test]
 async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
     let temp = tempfile::tempdir().expect("tempdir should open");
@@ -858,7 +895,7 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
             } else {
                 crate::state::TurnRole::Assistant
             },
-            parts: vec![crate::state::TurnPart::Text(format!("turn {index}"))],
+            parts: vec![crate::state::TurnPart::Text(format!("turn {index}").into())],
         })
         .collect();
     app.state

@@ -147,9 +147,10 @@ impl MimirSession {
     pub(crate) fn lower_goal(
         &mut self,
         command: crate::commands::GoalCommand,
+        start_input: Option<mimir_agent::RunInput>,
         outer_timeout: Option<std::time::Duration>,
     ) -> Result<crate::goal::GoalAction, &'static str> {
-        crate::goal::lower(&mut self.goal, command, outer_timeout)
+        crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)
     }
 
     pub(crate) fn commit_goal(&mut self, goal: crate::goal::PreparedGoal) {
@@ -580,7 +581,7 @@ mod tests {
         ] {
             let prepared = session
                 .goal
-                .prepare("deliver".to_string(), None, None)
+                .prepare(mimir_agent::RunInput::new("deliver"), None, None)
                 .expect("goal should prepare");
             session.commit_goal(prepared);
             let goal_id = session.active_goal_id().cloned().unwrap();

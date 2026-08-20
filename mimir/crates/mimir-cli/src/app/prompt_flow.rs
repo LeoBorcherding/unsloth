@@ -2,7 +2,7 @@ use crate::app::events::AppEvent;
 use crate::commands::{
     McpCommand, SessionCommand, TuiCommand, init_run_input, parse_inline_command,
 };
-use crate::state::{InputMode, SubmittedPrompt};
+use crate::state::{InputMode, SubmittedPrompt, TextPart};
 use std::fmt::Write as _;
 
 use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence, ThinkingEffort};
@@ -34,7 +34,8 @@ impl App {
             return;
         }
 
-        if self.handle_inline_command(prompt.text()) {
+        if let Some(command) = parse_inline_command(prompt.text()) {
+            self.handle_inline_command(command, prompt);
             return;
         }
 
@@ -80,8 +81,11 @@ impl App {
         self.clear_stream_control();
         let input = input.with_active_subagents(self.subagents.active_background_presentations());
         if echo_user {
-            let prompt = input.visible_text().to_string();
-            self.state.push_user(&prompt);
+            let prompt = TextPart::new(
+                input.visible_text(),
+                input.selected_mention_ranges().cloned(),
+            );
+            self.state.push_user(prompt);
         }
         if !self.session.has_agent() {
             self.state
@@ -126,8 +130,11 @@ impl App {
             return;
         };
 
-        self.state
-            .push_optimistic_user(command_id.clone(), input.visible_text());
+        let prompt = TextPart::new(
+            input.visible_text(),
+            input.selected_mention_ranges().cloned(),
+        );
+        self.state.push_optimistic_user(command_id.clone(), prompt);
         self.session.push_follow_up(QueuedFollowUp::new(
             session_id.clone(),
             command_id.clone(),
@@ -632,23 +639,27 @@ impl App {
         }
     }
 
-    fn handle_inline_command(&mut self, prompt: &str) -> bool {
-        let Some(command) = parse_inline_command(prompt) else {
-            return false;
-        };
+    fn handle_inline_command(
+        &mut self,
+        command: Result<TuiCommand, String>,
+        prompt: SubmittedPrompt,
+    ) {
         match command {
-            Ok(command) => self.execute_tui_command(command),
+            Ok(command) => self.execute_tui_command(command, Some(prompt)),
             Err(message) => {
                 self.state.push_system(message);
                 self.state.set_status("Command rejected");
             }
         }
-        true
     }
 
-    pub(super) fn execute_tui_command(&mut self, command: TuiCommand) {
+    pub(super) fn execute_tui_command(
+        &mut self,
+        command: TuiCommand,
+        prompt: Option<SubmittedPrompt>,
+    ) {
         match command {
-            TuiCommand::Session(command) => self.execute_session_command(command),
+            TuiCommand::Session(command) => self.execute_session_command(command, prompt),
             TuiCommand::New => self.events.send(AppEvent::NewSession),
             TuiCommand::Sessions => self.open_sessions(),
             TuiCommand::Agents => self.open_agents(),
@@ -661,32 +672,60 @@ impl App {
         }
     }
 
-    fn execute_session_command(&mut self, command: SessionCommand) {
+    fn execute_session_command(
+        &mut self,
+        command: SessionCommand,
+        prompt: Option<SubmittedPrompt>,
+    ) {
         match command {
             SessionCommand::Compress => self.queue_context_compression(),
 
-            SessionCommand::Goal(command) => match self.session.lower_goal(command, None) {
-                Ok(crate::goal::GoalAction::Start(goal)) => {
-                    self.set_input_mode(InputMode::Chat);
-                    if self.start_agent_input(goal.input()) {
-                        self.session.commit_goal(goal);
+            SessionCommand::Goal(command) => {
+                let input = command.start_objective().map(|objective| {
+                    prompt
+                        .expect("inline goal start has a submitted prompt")
+                        .lower_command_argument(objective, "")
+                        .expect("parsed goal objective is the submitted prompt suffix")
+                        .into_agent_input()
+                });
+                match self.session.lower_goal(command, input, None) {
+                    Ok(crate::goal::GoalAction::Start(goal)) => {
+                        self.set_input_mode(InputMode::Chat);
+                        if self.start_agent_input(goal.input()) {
+                            self.session.commit_goal(goal);
+                        }
+                    }
+                    Ok(crate::goal::GoalAction::Stop(goal_id)) => {
+                        self.subagents.settle_goal(&goal_id);
+                        self.pending_subagent_completions
+                            .retain(|run_id| self.subagents.completion_is_pending(run_id));
+                        self.session.cancel();
+                        self.state.cancel_stream();
+                        self.state.set_status("Goal stopped");
+                    }
+                    Err(message) => {
+                        self.state.push_system(message);
+                        self.state.set_status("Command rejected");
                     }
                 }
-                Ok(crate::goal::GoalAction::Stop(goal_id)) => {
-                    self.subagents.settle_goal(&goal_id);
-                    self.pending_subagent_completions
-                        .retain(|run_id| self.subagents.completion_is_pending(run_id));
-                    self.session.cancel();
-                    self.state.cancel_stream();
-                    self.state.set_status("Goal stopped");
-                }
-                Err(message) => {
-                    self.state.push_system(message);
-                    self.state.set_status("Command rejected");
-                }
-            },
+            }
             SessionCommand::Init { focus } => {
-                self.submit_init_prompt(focus.as_deref().unwrap_or_default())
+                let input = if let Some(focus) = focus {
+                    let template = init_run_input(Some(&focus));
+                    let prefix = template
+                        .visible_text()
+                        .strip_suffix(&focus)
+                        .expect("init template ends with user focus");
+                    prompt
+                        .expect("inline init focus has a submitted prompt")
+                        .lower_command_argument(&focus, prefix)
+                        .expect("parsed init focus is the submitted prompt suffix")
+                        .into_agent_input()
+                        .with_task_intent(mimir_agent::TaskIntent::CodeTask)
+                } else {
+                    init_run_input(None)
+                };
+                self.submit_init_input(input);
             }
             SessionCommand::Plan { task } => {
                 if self.session.has_active_goal() {
@@ -701,7 +740,11 @@ impl App {
                     self.state.plan.begin_planning();
                 }
                 if let Some(task) = task {
-                    self.start_agent_prompt(SubmittedPrompt::new(task, Vec::new(), Vec::new()));
+                    let prompt = prompt
+                        .expect("inline plan task has a submitted prompt")
+                        .lower_command_argument(&task, "")
+                        .expect("parsed plan task is the submitted prompt suffix");
+                    self.start_agent_prompt(prompt);
                 }
             }
         }
@@ -835,10 +878,10 @@ impl App {
         )
     }
 
-    pub(super) fn submit_init_prompt(&mut self, focus: &str) {
+    fn submit_init_input(&mut self, input: mimir_agent::RunInput) {
         self.set_input_mode(InputMode::Chat);
         self.state.plan.finish_planning();
-        self.start_agent_input(init_run_input((!focus.trim().is_empty()).then_some(focus)));
+        self.start_agent_input(input);
     }
 
     pub(super) fn toggle_plan_mode(&mut self) {

@@ -70,7 +70,7 @@ impl App {
             OverlayEffect::ExecuteCommand(command) => {
                 let command_palette_return = self.current_command_palette_return();
                 self.state.view.overlay = Overlay::None;
-                self.execute_tui_command(command);
+                self.execute_tui_command(command, None);
                 self.state.view.command_palette_return = if matches!(
                     self.state.view.overlay,
                     Overlay::Model(_)

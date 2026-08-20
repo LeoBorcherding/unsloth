@@ -82,7 +82,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(command) = command {
-                    self.execute_tui_command(command);
+                    self.execute_tui_command(command, Some(prompt));
                 } else {
                     self.enqueue_realtime_follow_up(prompt);
                 }

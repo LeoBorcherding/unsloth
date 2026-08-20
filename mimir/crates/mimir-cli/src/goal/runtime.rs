@@ -44,7 +44,7 @@ impl GoalRuntime {
 
     pub(crate) fn prepare(
         &self,
-        objective: String,
+        input: RunInput,
         duration: Option<GoalDuration>,
         outer_timeout: Option<Duration>,
     ) -> Result<PreparedGoal, &'static str> {
@@ -56,7 +56,7 @@ impl GoalRuntime {
             duration,
         );
         let window = execution_window(duration, outer_timeout);
-        let mut input = RunInput::goal(objective.clone(), task.clone());
+        let mut input = input.with_task_intent(TaskIntent::Goal { goal: task.clone() });
         if let Some(window) = &window {
             input = input.with_execution_window(window.clone());
         }
@@ -125,7 +125,7 @@ mod tests {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(
-                "deliver".to_string(),
+                RunInput::new("deliver"),
                 GoalDuration::from_seconds(1_800),
                 Some(Duration::from_secs(30)),
             )
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(follow_up.execution_window(), input.execution_window());
         assert!(
             runtime
-                .prepare("duplicate".to_string(), None, None)
+                .prepare(RunInput::new("duplicate"), None, None)
                 .unwrap_err()
                 .contains("already active")
         );

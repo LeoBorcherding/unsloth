@@ -855,6 +855,7 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
         "@deploy",
         "deploy",
         Some(PathBuf::from("/skills/deploy/SKILL.md")),
+        None,
     );
     let input = mimir_agent::RunInput::plan_implementation_artifact(
         "tighten scope",

@@ -25,13 +25,16 @@ pub(crate) use choice_index::{
 pub(crate) use conversation::PlanPreviewSection;
 #[cfg(test)]
 pub(crate) use conversation::ThinkingPart;
+
+#[cfg(test)]
+pub(crate) use conversation::turns_from_messages;
 pub(crate) use conversation::{
     DirectShellMessageDetails, McpInvocation, SubagentAnimationOwner, SubagentTaskNotice,
     SubagentToolInput, ToolStartedUpdate, shell_transcript_output,
 };
 pub use conversation::{
-    PlanReadyPreview, ShellTranscript, ToolCall, ToolContextVisibility, ToolContextVisibilityState,
-    ToolStatus, Turn, TurnPart, TurnRole,
+    PlanReadyPreview, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
+    ToolContextVisibilityState, ToolStatus, Turn, TurnPart, TurnRole,
 };
 pub use history_checkpoint::{HistoryCheckpointNotice, HistoryCheckpointState};
 pub use input_mode::InputMode;

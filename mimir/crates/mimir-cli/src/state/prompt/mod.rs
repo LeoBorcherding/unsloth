@@ -84,6 +84,8 @@ pub struct SubmittedPrompt {
 }
 
 impl SubmittedPrompt {
+    #[cfg(test)]
+
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
         Self::with_attachments(text, references, skills, Vec::new(), Vec::new(), None)
     }
@@ -118,6 +120,63 @@ impl SubmittedPrompt {
         !self.images().is_empty()
     }
 
+    pub(crate) fn lower_command_argument(self, argument: &str, prefix: &str) -> Option<Self> {
+        let source_start = self.text.len().checked_sub(argument.len())?;
+        if self.text.get(source_start..) != Some(argument) {
+            return None;
+        }
+        let text = format!("{prefix}{argument}");
+        let output_offset = prefix.len();
+        let skills = self
+            .skills
+            .into_iter()
+            .filter_map(|skill| {
+                let range = remap_command_argument_range(
+                    skill.text_range()?,
+                    source_start,
+                    argument.len(),
+                    output_offset,
+                )?;
+                (text.get(range.clone()) == Some(skill.visible_text())).then(|| {
+                    RunSkill::new(
+                        skill.visible_text(),
+                        skill.name(),
+                        skill.path().map(PathBuf::from),
+                        Some(range),
+                    )
+                })
+            })
+            .collect();
+        let subagents = self
+            .subagents
+            .into_iter()
+            .filter_map(|subagent| {
+                let range = remap_command_argument_range(
+                    subagent.text_range()?,
+                    source_start,
+                    argument.len(),
+                    output_offset,
+                )?;
+                (text.get(range.clone()) == Some(subagent.visible_text())).then(|| {
+                    RunSubagentMention::new(
+                        subagent.visible_text(),
+                        subagent.name(),
+                        subagent.description(),
+                        Some(range),
+                    )
+                })
+            })
+            .collect();
+        Some(Self::with_attachments(
+            text,
+            self.references,
+            skills,
+            subagents,
+            Vec::new(),
+            None,
+        ))
+    }
+
     pub(crate) fn into_agent_input(self) -> mimir_agent::RunInput {
         mimir_agent::RunInput::new(self.text)
             .with_references(self.references)
@@ -125,6 +184,22 @@ impl SubmittedPrompt {
             .with_subagent_mentions(self.subagents)
             .with_images(self.images.into_iter().map(SubmittedImage::into_run_image))
     }
+}
+
+fn remap_command_argument_range(
+    range: &Range<usize>,
+    source_start: usize,
+    source_len: usize,
+    output_offset: usize,
+) -> Option<Range<usize>> {
+    let source_end = source_start.checked_add(source_len)?;
+    if range.start < source_start || range.end > source_end {
+        return None;
+    }
+    Some(
+        output_offset.checked_add(range.start - source_start)?
+            ..output_offset.checked_add(range.end - source_start)?,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -431,14 +506,14 @@ impl PromptComposer {
 
     pub fn prepare_submission(&self) -> Option<SubmittedPrompt> {
         let text = self.text();
-        let submitted = self.expanded_text().trim().to_string();
-        if submitted.is_empty() {
+        let projection = PromptTextProjection::new(&text, &self.payloads);
+        if projection.submitted_text().is_empty() {
             return None;
         }
 
         let references = references_for_submission(&text, &self.references);
-        let skills = skills_for_submission(&text, &self.skills);
-        let subagents = subagents_for_submission(&text, &self.subagents);
+        let skills = skills_for_submission(&projection, &self.skills);
+        let subagents = subagents_for_submission(&projection, &self.subagents);
         let images = images_for_submission(&self.payloads);
         let draft = PromptDraft {
             text,
@@ -448,7 +523,7 @@ impl PromptComposer {
             subagents: self.subagents.clone(),
         };
         Some(SubmittedPrompt::with_attachments(
-            submitted,
+            projection.submitted_text().to_string(),
             references,
             skills,
             subagents,
@@ -831,13 +906,14 @@ struct PromptSkillMention {
 }
 
 impl PromptSkillMention {
-    fn to_run_skill(&self, text: &str) -> Option<RunSkill> {
-        let visible_text = text.get(self.range.clone())?;
+    fn to_run_skill(&self, text: &str, range: Range<usize>) -> Option<RunSkill> {
+        let visible_text = text.get(range.clone())?;
         (visible_text == self.visible_text).then(|| {
             RunSkill::new(
                 visible_text.to_string(),
                 self.name.clone(),
                 self.path.clone(),
+                Some(range),
             )
         })
     }
@@ -857,13 +933,14 @@ struct PromptSubagentMention {
 }
 
 impl PromptSubagentMention {
-    fn to_run_subagent(&self, text: &str) -> Option<RunSubagentMention> {
-        let visible_text = text.get(self.range.clone())?;
+    fn to_run_subagent(&self, text: &str, range: Range<usize>) -> Option<RunSubagentMention> {
+        let visible_text = text.get(range.clone())?;
         (visible_text == self.visible_text).then(|| {
             RunSubagentMention::new(
                 visible_text.to_string(),
                 self.name.clone(),
                 self.description.clone(),
+                Some(range),
             )
         })
     }
@@ -1022,24 +1099,33 @@ fn images_for_submission(payloads: &[PromptPayload]) -> Vec<SubmittedImage> {
         .collect()
 }
 
-fn skills_for_submission(text: &str, skills: &[PromptSkillMention]) -> Vec<RunSkill> {
+fn skills_for_submission(
+    projection: &PromptTextProjection,
+    skills: &[PromptSkillMention],
+) -> Vec<RunSkill> {
     let mut skills = skills.iter().collect::<Vec<_>>();
     skills.sort_unstable_by_key(|skill| skill.range.start);
     skills
         .into_iter()
-        .filter_map(|skill| skill.to_run_skill(text))
+        .filter_map(|skill| {
+            let range = projection.project_range(&skill.range)?;
+            skill.to_run_skill(projection.submitted_text(), range)
+        })
         .collect()
 }
 
 fn subagents_for_submission(
-    text: &str,
+    projection: &PromptTextProjection,
     subagents: &[PromptSubagentMention],
 ) -> Vec<RunSubagentMention> {
     let mut subagents = subagents.iter().collect::<Vec<_>>();
     subagents.sort_unstable_by_key(|subagent| subagent.range.start);
     subagents
         .into_iter()
-        .filter_map(|subagent| subagent.to_run_subagent(text))
+        .filter_map(|subagent| {
+            let range = projection.project_range(&subagent.range)?;
+            subagent.to_run_subagent(projection.submitted_text(), range)
+        })
         .collect()
 }
 
@@ -1049,22 +1135,80 @@ impl Default for PromptComposer {
     }
 }
 
-fn expand_inline_payloads(text: &str, payloads: &[PromptPayload]) -> String {
-    let mut expanded = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    for payload in payloads {
-        let PromptPayloadKind::LargePaste { text: pasted, .. } = &payload.kind else {
-            continue;
-        };
-        let Some(prefix) = text.get(cursor..payload.range.start) else {
-            continue;
-        };
-        expanded.push_str(prefix);
-        expanded.push_str(pasted);
-        cursor = payload.range.end;
+#[derive(Debug)]
+struct PromptTextProjection {
+    expanded: String,
+    submitted_range: Range<usize>,
+    payload_expansions: Vec<PayloadExpansion>,
+}
+
+#[derive(Debug)]
+struct PayloadExpansion {
+    source_range: Range<usize>,
+    expanded_len: usize,
+}
+
+impl PromptTextProjection {
+    fn new(text: &str, payloads: &[PromptPayload]) -> Self {
+        let mut expanded = String::with_capacity(text.len());
+        let mut payload_expansions = Vec::new();
+        let mut cursor = 0usize;
+        for payload in payloads {
+            let PromptPayloadKind::LargePaste { text: pasted, .. } = &payload.kind else {
+                continue;
+            };
+            let Some(prefix) = text.get(cursor..payload.range.start) else {
+                continue;
+            };
+            expanded.push_str(prefix);
+            expanded.push_str(pasted);
+            payload_expansions.push(PayloadExpansion {
+                source_range: payload.range.clone(),
+                expanded_len: pasted.len(),
+            });
+            cursor = payload.range.end;
+        }
+        expanded.push_str(text.get(cursor..).unwrap_or_default());
+
+        let trimmed = expanded.trim();
+        let submitted_start = expanded.len() - expanded.trim_start().len();
+        let submitted_end = submitted_start + trimmed.len();
+        Self {
+            expanded,
+            submitted_range: submitted_start..submitted_end,
+            payload_expansions,
+        }
     }
-    expanded.push_str(text.get(cursor..).unwrap_or_default());
-    expanded
+
+    fn submitted_text(&self) -> &str {
+        &self.expanded[self.submitted_range.clone()]
+    }
+
+    fn project_range(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        let mut expansion = 0usize;
+        for payload in &self.payload_expansions {
+            if ranges_intersect(source, &payload.source_range) {
+                return None;
+            }
+            if payload.source_range.end <= source.start {
+                expansion = expansion.checked_add(
+                    payload
+                        .expanded_len
+                        .checked_sub(payload.source_range.end - payload.source_range.start)?,
+                )?;
+            }
+        }
+        let expanded_start = source.start.checked_add(expansion)?;
+        let expanded_end = source.end.checked_add(expansion)?;
+        if expanded_start < self.submitted_range.start || expanded_end > self.submitted_range.end {
+            return None;
+        }
+        Some(expanded_start - self.submitted_range.start..expanded_end - self.submitted_range.start)
+    }
+}
+
+fn expand_inline_payloads(text: &str, payloads: &[PromptPayload]) -> String {
+    PromptTextProjection::new(text, payloads).expanded
 }
 
 fn shift_offset(offset: usize, delta: isize) -> usize {

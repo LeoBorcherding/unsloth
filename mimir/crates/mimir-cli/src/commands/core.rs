@@ -99,6 +99,15 @@ pub enum GoalCommand {
     Stop,
 }
 
+impl GoalCommand {
+    pub fn start_objective(&self) -> Option<&str> {
+        match self {
+            Self::Start { objective, .. } => Some(objective),
+            Self::Stop => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCommand {
     Plan { task: Option<String> },

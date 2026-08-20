@@ -451,6 +451,7 @@ mod tests {
                 "typed skill body",
                 "parser-skill",
                 Some(PathBuf::from("skills/parser/SKILL.md")),
+                None,
             )],
             task_intent: TaskIntent::CodeTask,
             plan_markdown: Some("# Accepted plan\nReplace the parser".to_string()),

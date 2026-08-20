@@ -7,8 +7,9 @@ use std::{
 };
 
 use mimir_types::{
-    ContentBlock, Message, MimirError, PromptCommandSubagentCompletion, Result,
-    SubagentRunPresentation,
+    ContentBlock, Message, MessageContent, MimirError, PromptCommandSubagentCompletion,
+    PromptCommandTextRange, Result, SubagentRunPresentation, USER_SELECTED_MENTION_RANGES_KEY,
+    UserMessage,
 };
 
 use crate::{LineRange, RunInput, RunReference, RunReferenceKind, RunSkill, RunSubagentMention};
@@ -98,7 +99,22 @@ fn user_message_with_model_context(
     for image in input.images() {
         blocks.push(crate::images::prepare_image_block(agent, image.source())?);
     }
-    Ok(Message::user_blocks(blocks))
+    let ranges = input
+        .selected_mention_ranges()
+        .map(|range| PromptCommandTextRange {
+            start: range.start,
+            end: range.end,
+        })
+        .collect::<Vec<_>>();
+    let details = if ranges.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::json!({ USER_SELECTED_MENTION_RANGES_KEY: ranges })
+    };
+    Ok(Message::User(UserMessage {
+        content: MessageContent::Blocks(blocks),
+        details,
+    }))
 }
 
 fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
@@ -793,6 +809,30 @@ mod tests {
     }
 
     #[test]
+    fn selected_mention_ranges_are_persisted_in_user_message_details() {
+        let temp = tempdir().expect("temp dir");
+        let agent = agent(temp.path());
+        let input = RunInput::new("first @explore then @explore").with_subagent_mention(
+            RunSubagentMention::new(
+                "@explore",
+                "explore",
+                "Search and analyze the codebase",
+                Some(20..28),
+            ),
+        );
+
+        let message = user_message_for_input(&agent, &input).expect("message");
+        let Message::User(user) = message else {
+            panic!("user message");
+        };
+        let ranges = serde_json::from_value::<Vec<PromptCommandTextRange>>(
+            user.details[USER_SELECTED_MENTION_RANGES_KEY].clone(),
+        )
+        .expect("selected mention ranges");
+
+        assert_eq!(ranges, vec![PromptCommandTextRange { start: 20, end: 28 }]);
+    }
+    #[test]
     fn delegated_aggregate_budget_preserves_role_evidence_tail() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
@@ -813,7 +853,12 @@ mod tests {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let input = RunInput::new("ask @explore to find the parser").with_subagent_mention(
-            RunSubagentMention::new("@explore", "explore", "Search and analyze the codebase"),
+            RunSubagentMention::new(
+                "@explore",
+                "explore",
+                "Search and analyze the codebase",
+                None,
+            ),
         );
 
         let message = user_message_for_input(&agent, &input).expect("message");
@@ -1193,7 +1238,7 @@ mod tests {
             "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill\n\nFollow this.",
         )
         .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()));
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
 
         let allowed = vec![crate::contract::SkillSummary {
             name: "test-skill".to_string(),
@@ -1220,7 +1265,7 @@ mod tests {
             "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
         )
         .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()));
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
 
         let allowed = vec![crate::contract::SkillSummary {
             name: "test-skill".to_string(),
@@ -1244,7 +1289,7 @@ mod tests {
             "---\nname: test-skill\ndescription: Test skill\n---\n\n# Test Skill",
         )
         .expect("write skill");
-        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path));
+        let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path), None);
 
         let context = resolve_skills_from_catalog(temp.path(), &[skill], &[]);
 
@@ -1258,6 +1303,7 @@ mod tests {
             "@explore",
             "explore",
             "Search the codebase without making changes",
+            None,
         );
 
         let context = resolve_subagent_mentions(&[mention]);
@@ -1274,7 +1320,8 @@ mod tests {
 
     #[test]
     fn selected_subagents_are_deduped_and_xml_escaped() {
-        let mention = RunSubagentMention::new("@review", "review&check", "Review <carefully>");
+        let mention =
+            RunSubagentMention::new("@review", "review&check", "Review <carefully>", None);
 
         let context = resolve_subagent_mentions(&[mention.clone(), mention]);
 

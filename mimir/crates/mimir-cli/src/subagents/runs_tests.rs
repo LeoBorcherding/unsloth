@@ -2548,7 +2548,8 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
         "target.rs",
         RunReferenceKind::File,
     )];
-    child.attempt.parent_context.skills = vec![RunSkill::new("@probe", "probe", Some(skill_path))];
+    child.attempt.parent_context.skills =
+        vec![RunSkill::new("@probe", "probe", Some(skill_path), None)];
     child.attempt.parent_context.plan_markdown =
         Some("# Accepted plan\nReplace the parser".to_string());
     child.attempt.parent_context.plan_artifact = Some(mimir_types::PlanArtifactIdentity::new(
@@ -2827,6 +2828,7 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
         "@probe-skill",
         "probe-skill",
         Some(skill_path),
+        None,
     )];
 
     let run_id = runs.launch(launch).expect("skill run should launch");

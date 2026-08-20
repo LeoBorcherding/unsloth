@@ -281,7 +281,7 @@ mod tests {
         assert!(app.state.view.is_streaming);
         assert_eq!(
             app.state.transcript.progressing_parts(),
-            [TurnPart::Text("hello".to_string())]
+            [TurnPart::Text("hello".into())]
         );
         assert_eq!(app.state.view.status, "Streaming");
     }

@@ -442,9 +442,11 @@ impl SessionActor {
                 }
 
                 crate::commands::SessionCommand::Goal(command) => {
+                    let start_input = command.start_objective().map(RunInput::new);
                     let action = crate::goal::lower(
                         &mut self.goal.lock().expect("ACP goal mutex poisoned"),
                         command,
+                        start_input,
                         None,
                     )
                     .map_err(|message| invalid_request(message))?;

@@ -1,11 +1,11 @@
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{fmt, ops::Range, path::PathBuf, str::FromStr};
 
 use mimir_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use mimir_types::{
     AcceptedPlanContext, GoalTask, ImageDetail, ImageSource, PlanArtifactIdentity,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
-    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptIntent,
-    SubagentRunPresentation, TaskIntent,
+    PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptCommandTextRange,
+    PromptIntent, SubagentRunPresentation, TaskIntent,
 };
 
 const MAX_ACTIVE_SUBAGENT_CONTEXT: usize = 8;
@@ -57,6 +57,7 @@ pub struct RunSkill {
     visible_text: String,
     name: String,
     path: Option<PathBuf>,
+    text_range: Option<Range<usize>>,
 }
 
 /// A selected subagent resolved as model-only context.
@@ -65,6 +66,7 @@ pub struct RunSubagentMention {
     visible_text: String,
     name: String,
     description: String,
+    text_range: Option<Range<usize>>,
 }
 
 /// An image attachment selected in the prompt.
@@ -337,6 +339,15 @@ impl RunInput {
     #[must_use]
     pub fn subagent_mentions(&self) -> &[RunSubagentMention] {
         &self.subagent_mentions
+    }
+
+    /// Returns exact selected skill and subagent occurrence ranges.
+    pub fn selected_mention_ranges(&self) -> impl Iterator<Item = &Range<usize>> {
+        self.skills.iter().filter_map(RunSkill::text_range).chain(
+            self.subagent_mentions
+                .iter()
+                .filter_map(RunSubagentMention::text_range),
+        )
     }
 
     /// Returns background subagent completions supplied to the model.
@@ -637,11 +648,13 @@ impl RunSkill {
         visible_text: impl Into<String>,
         name: impl Into<String>,
         path: Option<PathBuf>,
+        text_range: Option<Range<usize>>,
     ) -> Self {
         Self {
             visible_text: visible_text.into(),
             name: name.into(),
             path,
+            text_range,
         }
     }
 
@@ -662,6 +675,12 @@ impl RunSkill {
     pub fn path(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
     }
+
+    /// Returns the exact byte range selected in the visible prompt, when present.
+    #[must_use]
+    pub fn text_range(&self) -> Option<&Range<usize>> {
+        self.text_range.as_ref()
+    }
 }
 
 impl RunSubagentMention {
@@ -671,11 +690,13 @@ impl RunSubagentMention {
         visible_text: impl Into<String>,
         name: impl Into<String>,
         description: impl Into<String>,
+        text_range: Option<Range<usize>>,
     ) -> Self {
         Self {
             visible_text: visible_text.into(),
             name: name.into(),
             description: description.into(),
+            text_range,
         }
     }
 
@@ -695,6 +716,12 @@ impl RunSubagentMention {
     #[must_use]
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// Returns the exact byte range selected in the visible prompt, when present.
+    #[must_use]
+    pub fn text_range(&self) -> Option<&Range<usize>> {
+        self.text_range.as_ref()
     }
 }
 
@@ -784,13 +811,22 @@ impl From<&RunSkill> for PromptCommandSkill {
             visible_text: skill.visible_text().to_string(),
             name: skill.name().to_string(),
             path: skill.path().map(std::path::Path::to_path_buf),
+            text_range: skill.text_range().map(|range| PromptCommandTextRange {
+                start: range.start,
+                end: range.end,
+            }),
         }
     }
 }
 
 impl From<PromptCommandSkill> for RunSkill {
     fn from(skill: PromptCommandSkill) -> Self {
-        Self::new(skill.visible_text, skill.name, skill.path)
+        Self::new(
+            skill.visible_text,
+            skill.name,
+            skill.path,
+            skill.text_range.map(|range| range.start..range.end),
+        )
     }
 }
 
@@ -800,13 +836,22 @@ impl From<&RunSubagentMention> for PromptCommandSubagentMention {
             visible_text: mention.visible_text().to_string(),
             name: mention.name().to_string(),
             description: mention.description().to_string(),
+            text_range: mention.text_range().map(|range| PromptCommandTextRange {
+                start: range.start,
+                end: range.end,
+            }),
         }
     }
 }
 
 impl From<PromptCommandSubagentMention> for RunSubagentMention {
     fn from(mention: PromptCommandSubagentMention) -> Self {
-        Self::new(mention.visible_text, mention.name, mention.description)
+        Self::new(
+            mention.visible_text,
+            mention.name,
+            mention.description,
+            mention.text_range.map(|range| range.start..range.end),
+        )
     }
 }
 
@@ -1110,9 +1155,11 @@ mod tests {
             "@deploy",
             "deploy",
             Some(PathBuf::from("/skills/deploy/SKILL.md")),
+            Some(5..12),
         );
-        let subagent = RunSubagentMention::new("@explore", "explore", "Find relevant code");
-        let input = RunInput::new("ship it")
+        let subagent =
+            RunSubagentMention::new("@explore", "explore", "Find relevant code", Some(18..26));
+        let input = RunInput::new("ship @deploy with @explore")
             .with_reference(reference.clone())
             .with_skill(skill.clone())
             .with_subagent_mention(subagent.clone())
@@ -1128,7 +1175,7 @@ mod tests {
             input.prompt_command("prompt-1", PromptCommandStatus::Queued),
         );
 
-        assert_eq!(restored.visible_text(), "ship it");
+        assert_eq!(restored.visible_text(), "ship @deploy with @explore");
         assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
         assert_eq!(restored.prompt_intent(), PromptIntent::RealtimeFollowUp);
         assert_eq!(restored.references(), &[reference]);
@@ -1217,6 +1264,7 @@ mod tests {
             "@deploy",
             "deploy",
             Some(PathBuf::from(".mimir/skills/deploy/SKILL.md")),
+            Some(4..11),
         );
         let input = RunInput::new("use @deploy").with_skill(skill.clone());
 
@@ -1231,8 +1279,12 @@ mod tests {
 
     #[test]
     fn input_records_selected_subagents() {
-        let mention =
-            RunSubagentMention::new("@explore", "explore", "Search and analyze the codebase");
+        let mention = RunSubagentMention::new(
+            "@explore",
+            "explore",
+            "Search and analyze the codebase",
+            Some(4..12),
+        );
         let input = RunInput::new("use @explore").with_subagent_mention(mention.clone());
 
         assert_eq!(input.subagent_mentions(), &[mention]);

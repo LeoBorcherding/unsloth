@@ -110,9 +110,10 @@ async fn run_prepared_headless(
     output.write_start()?;
     let (input, use_outer_window) = match crate::commands::parse_session_command(&prompt) {
         Some(Ok(crate::commands::SessionCommand::Goal(command))) => {
+            let start_input = command.start_objective().map(RunInput::new);
             let mut goal = crate::goal::GoalRuntime::default();
             let outer_remaining = execution_window.as_ref().map(ExecutionWindow::remaining);
-            match crate::goal::lower(&mut goal, command, outer_remaining)
+            match crate::goal::lower(&mut goal, command, start_input, outer_remaining)
                 .map_err(|message| eyre!(message))?
             {
                 crate::goal::GoalAction::Start(goal) => (goal.input(), false),

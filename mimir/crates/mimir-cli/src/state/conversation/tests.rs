@@ -204,7 +204,7 @@ fn user_messages_with_unrelated_details_remain_plain_text() {
     let turns = turns_from_messages(&[Message::user_with_details("ordinary prompt", details)]);
     assert!(matches!(
         turns[0].parts.as_slice(),
-        [TurnPart::Text(text)] if text == "ordinary prompt"
+        [TurnPart::Text(text)] if text.content() == "ordinary prompt"
     ));
 }
 
