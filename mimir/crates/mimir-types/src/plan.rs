@@ -175,6 +175,9 @@ impl SubagentRunStatus {
 pub struct SubagentRunPresentation {
     pub agent_id: String,
     pub agent: String,
+    /// Resolved `provider/model` identity used by this run, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub description: String,
     pub status: SubagentRunStatus,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -213,6 +216,7 @@ impl SubagentRunPresentation {
         Self {
             agent_id: agent_id.into(),
             agent: agent.into(),
+            model: None,
             description: description.into(),
             status,
             continued: false,
@@ -234,6 +238,7 @@ impl SubagentRunPresentation {
     pub fn same_semantic_progress(&self, other: &Self) -> bool {
         self.agent_id == other.agent_id
             && self.agent == other.agent
+            && self.model == other.model
             && self.description == other.description
             && self.status == other.status
             && self.continued == other.continued

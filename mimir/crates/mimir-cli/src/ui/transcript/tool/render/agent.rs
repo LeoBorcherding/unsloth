@@ -158,7 +158,14 @@ fn single_sections(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<Deta
     let run = entry.run;
     match run.status {
         SubagentRunStatus::Queued => {
-            let mut sections = vec![DetailSection::Text("queued".to_string())];
+            let state = if output_mode == ToolOutputMode::Full
+                && let Some(identity) = agent_model_identity(run)
+            {
+                format!("{identity} · queued")
+            } else {
+                "queued".to_string()
+            };
+            let mut sections = vec![DetailSection::Text(state)];
             let telemetry = telemetry_variants(run);
             if output_mode == ToolOutputMode::Full && !telemetry.is_empty() {
                 sections.push(DetailSection::Candidates(telemetry));
@@ -167,6 +174,13 @@ fn single_sections(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<Deta
         }
         SubagentRunStatus::Running => {
             let activity = control_failure(entry).unwrap_or_else(|| activity(entry.tool));
+            let activity = if output_mode == ToolOutputMode::Full
+                && let Some(identity) = agent_model_identity(run)
+            {
+                format!("{identity} · {activity}")
+            } else {
+                activity
+            };
             let mut sections = vec![
                 DetailSection::Text(activity),
                 DetailSection::Candidates(metric_variants(run).to_vec()),
@@ -200,6 +214,9 @@ fn terminal_single_sections(
             }
         }
         ToolOutputMode::Full => {
+            if let Some(identity) = agent_model_identity(run) {
+                sections.push(DetailSection::Text(identity));
+            }
             if has_work_metrics(run) {
                 sections.push(DetailSection::Candidates(metric_variants(run).to_vec()));
             }
@@ -300,10 +317,10 @@ fn parallel_member_candidates(entry: AgentRun<'_>, output_mode: ToolOutputMode) 
 
 fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
     let run = entry.run;
-    let agent = display_agent_name(&run.agent);
+    let identity = agent_identity(run);
     match run.status {
         SubagentRunStatus::Queued => {
-            let prefix = format!("{agent} · queued");
+            let prefix = format!("{identity} · queued");
             let telemetry = telemetry_variants(run);
             if telemetry.is_empty() {
                 vec![DetailSection::Text(prefix)]
@@ -328,7 +345,7 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
                 ""
             };
             let mut sections = vec![DetailSection::Text(format!(
-                "{agent} · {activity}{steered}"
+                "{identity} · {activity}{steered}"
             ))];
             let telemetry = telemetry_variants(run);
             if !telemetry.is_empty() {
@@ -342,13 +359,13 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
         | SubagentRunStatus::Stopped => {
             let telemetry = telemetry_variants(run);
             let mut sections = if telemetry.is_empty() {
-                vec![DetailSection::Text(agent.clone())]
+                vec![DetailSection::Text(identity.clone())]
             } else {
                 vec![DetailSection::Candidates(
                     telemetry
                         .into_iter()
-                        .map(|telemetry| format!("{agent} · {telemetry}"))
-                        .chain(std::iter::once(agent.clone()))
+                        .map(|telemetry| format!("{identity} · {telemetry}"))
+                        .chain(std::iter::once(identity.clone()))
                         .collect(),
                 )]
             };
@@ -358,6 +375,21 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
             sections
         }
     }
+}
+fn agent_model_identity(run: &SubagentRunPresentation) -> Option<String> {
+    let agent = display_agent_name(&run.agent);
+    run.model
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .map(|model| format!("{agent} · {model}"))
+}
+
+fn agent_identity(run: &SubagentRunPresentation) -> String {
+    let agent = display_agent_name(&run.agent);
+    run.model
+        .as_deref()
+        .filter(|model| !model.trim().is_empty())
+        .map_or(agent.clone(), |model| format!("{agent} · {model}"))
 }
 
 struct ParallelHeader {

@@ -257,6 +257,7 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
         SubagentRunStatus::Running,
     );
     let review_run = review.presentation.subagent.as_mut().expect("review run");
+    review_run.model = Some("chatgpt/gpt-5.6-terra".to_string());
     review_run.turns = 9;
     review_run.tool_uses = 32;
     review_run.tokens = 412_900;
@@ -273,6 +274,7 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
         SubagentRunStatus::Running,
     );
     let explore_run = explore.presentation.subagent.as_mut().expect("explore run");
+    explore_run.model = Some("anthropic/claude-sonnet-4.5".to_string());
     explore_run.turns = 3;
     explore_run.tool_uses = 8;
     explore_run.tokens = 54_100;
@@ -282,12 +284,18 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
         "3 turns · 8 tools · 54.1k tokens\n└─ searching call sites...".to_string(),
     );
 
-    let queued = inline_agent_tool(
+    let mut queued = inline_agent_tool(
         "agent-private-plan",
         "plan",
         "Draft fix",
         SubagentRunStatus::Queued,
     );
+    queued
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("plan run")
+        .model = Some("chatgpt/gpt-5.6-sol".to_string());
     let turn = Turn {
         role: TurnRole::Assistant,
         parts: vec![
@@ -327,13 +335,13 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
         [
             "⠋ Waiting for 3 agents",
             "  ├ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
-            "  │  ├ Review · waiting for model…",
+            "  │  ├ Review · chatgpt/gpt-5.6-terra · waiting for model…",
             "  │  └ validate · 12s left · 41% context · 2 compactions",
             "  ├ Trace auth flow · 3 turns · 8 tools · 54.1k tokens",
-            "  │  ├ Explore · searching call sites…",
+            "  │  ├ Explore · anthropic/claude-sonnet-4.5 · searching call sites…",
             "  │  └ inspect · 12s left · 18% context",
             "  └ Draft fix · queued",
-            "     └ Plan · queued · 12s left",
+            "     └ Plan · chatgpt/gpt-5.6-sol · queued · 12s left",
         ]
     );
     assert_eq!(
@@ -742,6 +750,7 @@ fn single_inline_agent_uses_waiting_activity_and_metric_rows() {
         SubagentRunStatus::Running,
     );
     let run = tool.presentation.subagent.as_mut().expect("single run");
+    run.model = Some("chatgpt/gpt-5.6-terra".to_string());
     run.turns = 1;
     run.tool_uses = 1;
     run.tokens = 1;
@@ -761,6 +770,19 @@ fn single_inline_agent_uses_waiting_activity_and_metric_rows() {
             "⠋ Waiting for Review · Inspect TUI",
             "  ├ model responding…",
             "  └ 1 turn · 1 tool · 1 token",
+        ]
+    );
+    let expanded = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expanded,
+        [
+            "⠋ Waiting for Review · Inspect TUI",
+            "  ├ Review · chatgpt/gpt-5.6-terra · model responding…",
+            "  ├ 1 turn · 1 tool · 1 token",
+            "  └ 12s left",
         ]
     );
 }
@@ -792,6 +814,71 @@ fn continued_agent_keeps_private_identity_out_of_the_semantic_card() {
     );
     assert!(!rendered.join("\n").contains("attempt"));
     assert!(!rendered.join("\n").contains("agent-private"));
+}
+
+#[test]
+fn continued_agent_renders_below_immutable_history_with_one_spinner() {
+    let mut historical = inline_agent_tool(
+        "agent-private",
+        "explore",
+        "Inspect auth",
+        SubagentRunStatus::Completed,
+    );
+    historical.set_complete_output("Initial result");
+
+    let mut continuation = inline_agent_tool(
+        "agent-private",
+        "explore",
+        "Verify auth",
+        SubagentRunStatus::Running,
+    );
+    continuation
+        .presentation
+        .subagent
+        .as_mut()
+        .expect("continuation presentation")
+        .continued = true;
+    continuation.set_live_output("1 tool\n⎿ testing…");
+    assert!(
+        continuation.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline)
+    );
+
+    let rendered = [historical, continuation]
+        .into_iter()
+        .flat_map(|tool| {
+            turn_lines(
+                &Turn {
+                    role: TurnRole::Assistant,
+                    parts: vec![TurnPart::Tool(tool)],
+                },
+                100,
+            )
+        })
+        .map(|line| line_text(&line))
+        .collect::<Vec<_>>();
+    let history_index = rendered
+        .iter()
+        .position(|line| line.contains("Inspect auth"))
+        .expect("historical row");
+    let continuation_index = rendered
+        .iter()
+        .position(|line| line.contains("Verify auth · continued"))
+        .expect("continuation row");
+
+    assert!(history_index < continuation_index);
+    assert_eq!(
+        rendered.iter().filter(|line| line.starts_with('⠋')).count(),
+        1
+    );
+    assert!(rendered[history_index].starts_with('✓'));
+    assert!(rendered[continuation_index].starts_with('⠋'));
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|line| line.contains(" · continued"))
+            .count(),
+        1
+    );
 }
 
 #[test]

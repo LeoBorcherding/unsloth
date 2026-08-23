@@ -82,10 +82,18 @@ type AgentBuilder = dyn Fn(SubagentBuildRequest) -> AgentFuture + Send + Sync;
 type LaunchResolver = dyn Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync;
 type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 
+/// Optional model configuration for a fresh launch or replacement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SubagentLaunchOverrides {
+    pub model: Option<String>,
+    pub reasoning_level: Option<crate::session::ThinkingEffort>,
+}
+
 /// Model-facing request before catalog and model resolution.
 #[derive(Debug, Clone)]
 pub(crate) struct SubagentRequest {
     pub agent: String,
+    pub launch_overrides: SubagentLaunchOverrides,
     pub attempt: SubagentAttemptRequest,
     pub plan_mode: bool,
 }
@@ -211,6 +219,7 @@ impl SubagentStatus {
 pub(crate) struct SubagentSnapshot {
     pub id: String,
     pub agent: String,
+    pub model: Option<String>,
     pub description: String,
     pub continued: bool,
     pub status: SubagentStatus,
@@ -238,6 +247,7 @@ impl SubagentSnapshot {
         SubagentRunPresentation {
             agent_id: self.id.clone(),
             agent: self.agent.clone(),
+            model: self.model.clone(),
             description: self.description.clone(),
             status: self.status.into(),
             continued: self.continued,
@@ -421,6 +431,7 @@ struct StoredSnapshot {
     ordinal: u64,
     id: String,
     agent: String,
+    model: Option<String>,
     description: String,
     continued: bool,
     status: SubagentStatus,
@@ -555,6 +566,7 @@ impl SubagentRuns {
                         ordinal,
                         id: record.worker_id,
                         agent: record.agent,
+                        model: None,
                         description: record.description,
                         continued: record.attempt > 1,
                         status,
@@ -827,6 +839,7 @@ impl SubagentRuns {
                         ordinal,
                         id: run_id.clone(),
                         agent: launch.agent.clone(),
+                        model: Some(launch.connection.display_label()),
                         description: launch.attempt.description.clone(),
                         continued: false,
                         status: SubagentStatus::Queued,
@@ -958,6 +971,7 @@ impl SubagentRuns {
                     })?;
                     let request = SubagentRequest {
                         agent: record.snapshot.agent.clone(),
+                        launch_overrides: SubagentLaunchOverrides::default(),
                         attempt: attempt.clone(),
                         plan_mode: false,
                     };
@@ -998,6 +1012,7 @@ impl SubagentRuns {
                 record.carried_usage.merge(&record.snapshot.usage);
             }
             record.snapshot.continued = true;
+            record.snapshot.model = Some(launch.connection.display_label());
             record.snapshot.description = launch.attempt.description.clone();
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
@@ -1398,6 +1413,7 @@ impl SubagentRuns {
                     ordinal,
                     id: snapshot.id,
                     agent: snapshot.agent,
+                    model: snapshot.model,
                     description: snapshot.description,
                     continued: snapshot.continued,
                     status: snapshot.status,
@@ -2610,6 +2626,7 @@ impl StoredSnapshot {
         SubagentSnapshot {
             id: self.id.clone(),
             agent: self.agent.clone(),
+            model: self.model.clone(),
             continued: self.continued,
             description: self.description.clone(),
             status: self.status,

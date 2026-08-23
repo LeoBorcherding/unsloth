@@ -528,6 +528,216 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
 }
 
 #[test]
+fn continued_agent_progress_updates_the_latest_attempt_card() {
+    let mut transcript = TranscriptState::default();
+    let mut initial = mimir_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Inspect auth",
+        mimir_types::SubagentRunStatus::Completed,
+    );
+    initial.tool_uses = 2;
+    let launch_input = serde_json::json!({
+        "operation": {"kind": "launch", "agent": "explore"},
+        "brief": {"objective": "Inspect auth"},
+        "description": "Inspect auth",
+        "run_in_background": false
+    });
+    transcript.start_tool(started(
+        "launch-call",
+        "agent",
+        &launch_input,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(initial.clone()),
+    ));
+    transcript.finish_tool(&finished(
+        "launch-call",
+        "agent",
+        "Initial result",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(initial.clone()),
+    ));
+    assert!(transcript.commit_assistant());
+
+    let mut stale = initial.clone();
+    stale.description = "Verify auth".to_string();
+    stale.continued = true;
+    let continuation_input = serde_json::json!({
+        "operation": {"kind": "continue", "handle": "agent-1"},
+        "brief": {"objective": "Verify auth"},
+        "description": "Verify auth",
+        "run_in_background": false
+    });
+    transcript.start_tool(started(
+        "continue-call",
+        "agent",
+        &continuation_input,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(stale),
+    ));
+
+    let mut running = mimir_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Verify auth",
+        mimir_types::SubagentRunStatus::Running,
+    );
+    running.continued = true;
+    running.tool_uses = 3;
+    assert!(update_live_subagent(
+        &mut transcript,
+        Some("continue-call"),
+        "3 tools\n⎿ testing…",
+        &running,
+    ));
+
+    let historical = tool_part(&transcript.turns[0].parts[0]);
+    assert_eq!(historical.presentation.subagent.as_ref(), Some(&initial));
+    assert_eq!(historical.output(), Some("Initial result".into()));
+
+    assert_eq!(
+        historical.subagent_animation_owner(),
+        SubagentAnimationOwner::None
+    );
+
+    let latest = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(latest.presentation.subagent.as_ref(), Some(&running));
+    assert_eq!(latest.output(), Some("3 tools\n⎿ testing…".into()));
+    assert_eq!(
+        latest.subagent_animation_owner(),
+        SubagentAnimationOwner::Inline
+    );
+
+    let mut completed = running.clone();
+    completed.status = mimir_types::SubagentRunStatus::Completed;
+    transcript.push_subagent_completion(mimir_types::PromptCommandSubagentCompletion::from_run(
+        completed.clone(),
+        "Verification complete",
+    ));
+
+    let historical = tool_part(&transcript.turns[0].parts[0]);
+    assert_eq!(historical.presentation.subagent.as_ref(), Some(&initial));
+    assert_eq!(historical.output(), Some("Initial result".into()));
+
+    assert_eq!(
+        historical.subagent_animation_owner(),
+        SubagentAnimationOwner::None
+    );
+    let latest = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(latest.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(latest.output(), Some("Verification complete".into()));
+    assert_eq!(
+        latest.subagent_animation_owner(),
+        SubagentAnimationOwner::None
+    );
+    assert!(transcript.finish_tool(&finished(
+        "continue-call",
+        "agent",
+        "Verification complete",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed.clone()),
+    )));
+    assert!(transcript.commit_assistant());
+
+    transcript.start_tool(started(
+        "control-call",
+        "send_subagent_message",
+        &serde_json::json!({
+            "agent_id": "agent-1",
+            "message": "Check one more edge"
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed.clone()),
+    ));
+    assert!(transcript.finish_tool(&finished(
+        "control-call",
+        "send_subagent_message",
+        "Subagent 'agent-1' is not running",
+        true,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed),
+    )));
+
+    let historical = tool_part(&transcript.turns[0].parts[0]);
+    assert!(historical.subagent_task_notice.is_none());
+    let continuation = tool_part(&transcript.turns[1].parts[0]);
+    assert!(matches!(
+        continuation.subagent_task_notice,
+        Some(SubagentTaskNotice::Error(ref error)) if error.contains("not running")
+    ));
+}
+
+#[test]
+fn background_continuation_animates_only_the_latest_attempt() {
+    let mut transcript = TranscriptState::default();
+    let mut historical = mimir_types::SubagentRunPresentation::new(
+        "agent-background",
+        "explore",
+        "Inspect background work",
+        mimir_types::SubagentRunStatus::Completed,
+    );
+    historical.background = true;
+    transcript.start_tool(started(
+        "background-launch",
+        "agent",
+        &serde_json::json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "brief": {"objective": "Inspect background work"},
+            "description": "Inspect background work",
+            "run_in_background": true
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(historical.clone()),
+    ));
+    transcript.finish_tool(&finished(
+        "background-launch",
+        "agent",
+        "Initial result",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(historical.clone()),
+    ));
+    assert!(transcript.commit_assistant());
+
+    let mut running = historical.clone();
+    running.description = "Verify background work".to_string();
+    running.status = mimir_types::SubagentRunStatus::Running;
+    running.continued = true;
+    transcript.start_tool(started(
+        "background-continue",
+        "agent",
+        &serde_json::json!({
+            "operation": {"kind": "continue", "handle": "agent-background"},
+            "brief": {"objective": "Verify background work"},
+            "description": "Verify background work",
+            "run_in_background": true
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(running.clone()),
+    ));
+    assert!(update_live_subagent(
+        &mut transcript,
+        Some("background-continue"),
+        "1 tool\n⎿ verifying…",
+        &running,
+    ));
+
+    let historical = tool_part(&transcript.turns[0].parts[0]);
+    assert_eq!(
+        historical.subagent_animation_owner(),
+        SubagentAnimationOwner::None
+    );
+    assert_eq!(
+        historical
+            .presentation
+            .subagent
+            .as_ref()
+            .map(|run| run.status),
+        Some(mimir_types::SubagentRunStatus::Completed)
+    );
+    let latest = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(
+        latest.subagent_animation_owner(),
+        SubagentAnimationOwner::Inline
+    );
+    assert_eq!(latest.presentation.subagent.as_ref(), Some(&running));
+    assert!(running.background);
+}
+
+#[test]
 fn stream_semantic_tool_waits_for_displayable_arguments() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);

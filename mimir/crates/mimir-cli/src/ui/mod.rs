@@ -573,6 +573,7 @@ mod tests {
             .insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: "agent-ui-test".to_string(),
                 agent: "explore".to_string(),
+                model: None,
                 description: description.to_string(),
 
                 continued: false,

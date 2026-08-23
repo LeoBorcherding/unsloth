@@ -951,7 +951,7 @@ fn typed_completion_updates_the_existing_background_launch() {
 }
 
 #[test]
-fn restored_continuation_completion_updates_the_original_visible_launch() {
+fn restored_continuation_completion_updates_the_latest_attempt() {
     fn details(run: mimir_types::SubagentRunPresentation) -> serde_json::Value {
         let mut details = serde_json::Value::Null;
         ToolPresentation::new(ToolDisplayKind::Agent)
@@ -970,6 +970,9 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
         mimir_types::SubagentRunStatus::Completed,
     );
     initial.background = true;
+
+    let initial_completion =
+        mimir_types::PromptCommandSubagentCompletion::from_run(initial.clone(), "Initial result");
     let mut continued = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
@@ -1007,6 +1010,7 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
                 false,
                 details(initial.clone()),
             )),
+            SessionDisplayItem::SubagentCompletions(vec![initial_completion]),
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
@@ -1062,13 +1066,72 @@ fn restored_continuation_completion_updates_the_original_visible_launch() {
         })
         .expect("continuation call should be restored");
 
-    assert_eq!(fresh.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(fresh.output(), Some("Restore path verified".into()));
+    assert_eq!(fresh.presentation.subagent.as_ref(), Some(&initial));
+    assert_eq!(fresh.output(), Some("Initial result".into()));
     assert_eq!(
         continuation.presentation.subagent.as_ref(),
-        None,
-        "hidden continuation must not retain a second task row"
+        Some(&completed),
+        "completion should remain on the latest continuation row"
     );
+    assert_eq!(continuation.output(), Some("Restore path verified".into()));
+}
+
+#[test]
+fn restored_completion_prefers_typed_identity_before_legacy_agent_fallback() {
+    let mut continued = mimir_types::SubagentRunPresentation::new(
+        "agent-42",
+        "explore",
+        "Verify restore path",
+        mimir_types::SubagentRunStatus::Running,
+    );
+    continued.continued = true;
+    let exact = ToolCall::running(
+        "continue-call",
+        "agent",
+        &serde_json::json!({
+            "operation": {"kind": "continue", "handle": "agent-42"},
+            "brief": {"objective": "Verify restore"},
+            "description": "Verify restore path",
+            "run_in_background": true
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(continued.clone()),
+    );
+    let legacy = ToolCall::running(
+        "legacy-call",
+        "agent",
+        &serde_json::json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "brief": {"objective": "Unrelated legacy work"},
+            "description": "Unrelated legacy work",
+            "run_in_background": true
+        }),
+        ToolPresentation::default(),
+    );
+    let mut turns = vec![
+        Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Tool(exact)],
+        },
+        Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Tool(legacy)],
+        },
+    ];
+    let mut completed = continued;
+    completed.status = mimir_types::SubagentRunStatus::Completed;
+    let completion = mimir_types::PromptCommandSubagentCompletion::from_run(
+        completed.clone(),
+        "Restore path verified",
+    );
+
+    update_restored_subagent(&mut turns, &completion);
+
+    let exact = tool_part(&turns[0].parts[0]);
+    assert_eq!(exact.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(exact.output(), Some("Restore path verified".into()));
+    let legacy = tool_part(&turns[1].parts[0]);
+    assert!(legacy.presentation.subagent.is_none());
+    assert!(legacy.output().is_none());
 }
 
 #[test]

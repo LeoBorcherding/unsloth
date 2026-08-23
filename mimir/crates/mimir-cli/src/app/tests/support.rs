@@ -463,6 +463,7 @@ pub(super) fn completed_subagent_snapshot(
     crate::subagents::runs::SubagentSnapshot {
         id: id.to_string(),
         agent: "explore".to_string(),
+        model: None,
         description: description.to_string(),
 
         continued: false,

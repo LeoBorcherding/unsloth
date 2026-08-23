@@ -237,6 +237,7 @@ mod tests {
             runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: id.to_string(),
                 agent: "explore".to_string(),
+                model: None,
                 description: "Inspect code".to_string(),
 
                 continued: false,
@@ -264,6 +265,7 @@ mod tests {
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
             id: "agent-still-running".to_string(),
             agent: "explore".to_string(),
+            model: None,
             description: "Inspect sibling work".to_string(),
 
             continued: false,
@@ -332,6 +334,7 @@ mod tests {
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
             id: "agent-late".to_string(),
             agent: "explore".to_string(),
+            model: None,
             description: "Late result".to_string(),
             continued: false,
             status: crate::subagents::runs::SubagentStatus::Completed,

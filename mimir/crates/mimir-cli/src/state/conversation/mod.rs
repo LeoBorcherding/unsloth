@@ -1155,12 +1155,9 @@ pub(crate) fn find_subagent_task_mut<'a>(
     parts: &'a mut [TurnPart],
     agent_id: &str,
 ) -> Option<&'a mut ToolCall> {
-    find_tool_matching_first_mut(parts, |tool| {
+    find_tool_matching_mut(parts, |tool| {
         tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-            && matches!(
-                tool.input.subagent,
-                Some(SubagentToolInput::Launch { handle: None, .. })
-            )
+            && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
             && tool
                 .presentation
                 .subagent
@@ -1173,43 +1170,51 @@ fn update_restored_subagent(
     turns: &mut [Turn],
     completion: &mimir_types::PromptCommandSubagentCompletion,
 ) {
-    for turn in turns.iter_mut().rev() {
-        let has_task = turn.parts.iter().any(|part| {
-            matches!(
-                part,
-                TurnPart::Tool(tool)
-                    if tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-                        && matches!(
-                            tool.input.subagent,
-                            Some(SubagentToolInput::Launch { handle: None, .. })
-                        )
-                        && tool.presentation.subagent.as_ref().is_some_and(|run| {
-                            run.agent_id == completion.agent_id()
-                        })
-            )
-        });
-        let tool = if has_task {
-            find_subagent_task_mut(&mut turn.parts, completion.agent_id())
-        } else {
-            find_tool_matching_first_mut(&mut turn.parts, |tool| {
-                tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-                    && matches!(
-                        tool.input.subagent.as_ref(),
-                        Some(SubagentToolInput::Launch {
-                            agent: Some(agent),
-                            handle: None,
-                            ..
-                        }) if agent == completion.agent()
-                    )
-            })
-        };
-        let Some(tool) = tool else {
-            continue;
-        };
+    fn apply(tool: &mut ToolCall, completion: &mimir_types::PromptCommandSubagentCompletion) {
         tool.presentation.subagent = Some(completion.run.clone());
         tool.set_complete_output(completion.result_preview.clone());
         tool.subagent_animation_owner = SubagentAnimationOwner::None;
-        return;
+    }
+
+    let matches_exact_attempt = |tool: &ToolCall| {
+        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+            && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
+            && (tool
+                .presentation
+                .subagent
+                .as_ref()
+                .is_some_and(|run| run.agent_id == completion.agent_id())
+                || completion.run.continued
+                    && matches!(
+                        tool.input.subagent.as_ref(),
+                        Some(SubagentToolInput::Launch {
+                            handle: Some(handle),
+                            ..
+                        }) if handle == completion.agent_id()
+                    ))
+    };
+    for turn in turns.iter_mut().rev() {
+        if let Some(tool) = find_tool_matching_mut(&mut turn.parts, matches_exact_attempt) {
+            apply(tool, completion);
+            return;
+        }
+    }
+
+    for turn in turns.iter_mut().rev() {
+        if let Some(tool) = find_tool_matching_mut(&mut turn.parts, |tool| {
+            tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+                && matches!(
+                    tool.input.subagent.as_ref(),
+                    Some(SubagentToolInput::Launch {
+                        agent: Some(agent),
+                        handle: None,
+                        ..
+                    }) if agent == completion.agent()
+                )
+        }) {
+            apply(tool, completion);
+            return;
+        }
     }
 }
 

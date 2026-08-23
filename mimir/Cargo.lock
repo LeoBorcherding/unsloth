@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-agent"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "agent-client-protocol",
  "arboard",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-hooks"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "mimir-types",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-memory"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-provider"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "base64",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-tools"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "base64",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-types"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "chrono",

@@ -1,4 +1,4 @@
-//! Configured-model matching for subagent definitions.
+//! Configured-model matching for subagent definitions and launch requests.
 
 use std::{cmp::Ordering, collections::HashMap};
 

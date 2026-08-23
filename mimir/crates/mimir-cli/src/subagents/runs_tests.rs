@@ -221,11 +221,53 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
     );
 }
 
+#[test]
+fn fresh_replacement_routes_launch_overrides_to_the_resolver() {
+    let runs = SubagentRuns::new("replacement-overrides", 1, |_| {});
+    let observed = Arc::new(Mutex::new(None));
+    let resolver_observed = Arc::clone(&observed);
+    runs.set_resolver(move |request| {
+        *resolver_observed.lock().expect("override observation lock") =
+            Some((request.attempt.operation, request.launch_overrides));
+        Err("stop after observing replacement".to_string())
+    });
+    let mut attempt = continuation_request(launch("replacement override", false, 10));
+    attempt.operation = DelegationOperation::Replace {
+        worker: "agent-old".to_string(),
+    };
+
+    let error = runs
+        .launch_request(SubagentRequest {
+            agent: "general-purpose".to_string(),
+            launch_overrides: SubagentLaunchOverrides {
+                model: Some("chatgpt/gpt-5.6-terra".to_string()),
+                reasoning_level: Some(crate::session::ThinkingEffort::High),
+            },
+            attempt,
+            plan_mode: false,
+        })
+        .expect_err("test resolver should stop the launch");
+
+    assert_eq!(error, "stop after observing replacement");
+    let observed = observed
+        .lock()
+        .expect("override observation lock")
+        .clone()
+        .expect("replacement request should reach resolver");
+    assert!(matches!(observed.0, DelegationOperation::Replace { .. }));
+    assert_eq!(observed.1.model.as_deref(), Some("chatgpt/gpt-5.6-terra"));
+    assert_eq!(
+        observed.1.reasoning_level,
+        Some(crate::session::ThinkingEffort::High)
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn cold_continuation_uses_current_definition_timing() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
     runs.set_resolver(|request| {
+        assert_eq!(request.launch_overrides, SubagentLaunchOverrides::default());
         let mut resolved = launch(&request.attempt.description, false, 120);
         resolved.agent = request.agent;
         resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
@@ -966,6 +1008,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     SubagentSnapshot {
         id: id.to_string(),
         agent: "general-purpose".to_string(),
+        model: None,
         description: "Lifecycle probe".to_string(),
 
         continued: false,
@@ -2099,14 +2142,25 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let runs = SubagentRuns::new("continuation-session", 1, |_| {});
     let provider = ReleasingCaptureProvider::default();
     let observed_provider = provider.clone();
-    runs.set_builder(move |_| {
+    let launch_configurations = Arc::new(Mutex::new(Vec::new()));
+    let observed_configurations = Arc::clone(&launch_configurations);
+    runs.set_builder(move |request| {
+        observed_configurations
+            .lock()
+            .expect("launch configuration lock")
+            .push((
+                request.launch.connection.model().to_string(),
+                request.launch.reasoning_level.clone(),
+            ));
         let provider = provider.clone();
         async move { build_test_agent(provider) }
     });
 
-    let run_id = runs
-        .launch(launch("inspect original path", false, 10))
-        .expect("first attempt should launch");
+    let mut initial = launch("inspect original path", false, 10);
+    initial.reasoning_level = Some("high".to_string());
+    let expected_model = initial.connection.model().to_string();
+    let expected_display = initial.connection.display_label();
+    let run_id = runs.launch(initial).expect("first attempt should launch");
     while observed_provider.call_count() == 0 {
         tokio::task::yield_now().await;
     }
@@ -2121,6 +2175,10 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let first = wait_outcome(&runs, &run_id).await;
     assert!(!first.snapshot.continued);
     assert_eq!(first.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(
+        first.snapshot.model.as_deref(),
+        Some(expected_display.as_str())
+    );
     assert_eq!(first.usage.input_tokens, 10);
     assert_eq!(first.usage.output_tokens, 5);
 
@@ -2141,11 +2199,21 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     let second = wait_outcome(&runs, &run_id).await;
     assert!(second.snapshot.continued);
     assert_eq!(second.snapshot.status, SubagentStatus::Completed);
+    assert_eq!(
+        second.snapshot.model.as_deref(),
+        Some(expected_display.as_str())
+    );
     assert_eq!(second.usage.input_tokens, 10);
     assert_eq!(second.usage.output_tokens, 5);
 
     let requests = observed_provider.requests();
     assert_eq!(requests.len(), 2);
+
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.model == expected_model)
+    );
     let second_text = requests[1]
         .messages
         .iter()
@@ -2155,6 +2223,13 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
     assert!(second_text.contains("Complete inspect refreshed path"));
     assert!(second_text.contains("The first pass located the owning module"));
     assert!(second_text.contains("The parent changed the target to the restore path"));
+    assert_eq!(
+        *launch_configurations
+            .lock()
+            .expect("launch configuration lock"),
+        vec![(expected_model, Some("high".to_string()))],
+        "retained continuation should reuse the originally built agent configuration"
+    );
 }
 
 #[tokio::test]

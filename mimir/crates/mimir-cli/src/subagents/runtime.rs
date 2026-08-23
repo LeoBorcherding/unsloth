@@ -127,6 +127,7 @@ fn configure_catalog(
     runs.set_catalog_warnings(catalog_warnings);
     let runtime = CatalogRuntime {
         catalog,
+        resolver,
         definition_models,
         plan_eligibility,
         installed_tools: child_tools,
@@ -225,6 +226,7 @@ fn catalog_rows(
 
 struct CatalogRuntime {
     catalog: AgentCatalog,
+    resolver: ModelResolver,
     definition_models: DefinitionModels,
     plan_eligibility: PlanEligibility,
     installed_tools: Vec<String>,
@@ -263,6 +265,8 @@ impl CatalogRuntime {
         }
         let connection = resolve_connection(
             &definition,
+            &request,
+            &self.resolver,
             &self.definition_models,
             &self.parent_connection,
             &self.session,
@@ -270,6 +274,7 @@ impl CatalogRuntime {
         )?;
         let reasoning_level = definition
             .reasoning_level
+            .or(request.launch_overrides.reasoning_level)
             .map(|effort| effort.as_str().to_string());
         let definition_timeout = definition.timeout_seconds;
         let effective_tools = definition
@@ -325,6 +330,8 @@ fn child_mode_selection(plan_eligible: bool) -> ModeCandidates {
 
 fn resolve_connection(
     definition: &AgentDefinition,
+    request: &SubagentRequest,
+    resolver: &ModelResolver,
     definition_models: &HashMap<String, Option<ModelTarget>>,
     parent: &Connection,
     session: &SessionConfig,
@@ -332,6 +339,12 @@ fn resolve_connection(
 ) -> Result<Connection, String> {
     let target = if definition.model.is_some() {
         definition_models.get(&definition.name).cloned().flatten()
+    } else if let Some(query) = request.launch_overrides.model.as_deref() {
+        Some(
+            resolver
+                .resolve(query, Some(parent.provider_id()))
+                .map_err(|error| error.to_string())?,
+        )
     } else {
         None
     };
@@ -375,6 +388,7 @@ mod tests {
     fn test_request(agent: &str, objective: &str, plan_mode: bool) -> SubagentRequest {
         SubagentRequest {
             agent: agent.to_string(),
+            launch_overrides: crate::subagents::runs::SubagentLaunchOverrides::default(),
             attempt: crate::subagents::runs::SubagentAttemptRequest {
                 brief: mimir_types::SubagentBrief {
                     objective: objective.to_string(),
@@ -457,6 +471,7 @@ mod tests {
         let name = "ue-project-cartographer".to_string();
         let runtime = CatalogRuntime {
             catalog,
+            resolver: ModelResolver::from_selectable_rows([], &HashMap::new()),
             definition_models: HashMap::from([(name.clone(), None)]),
             plan_eligibility: HashMap::from([(name.clone(), true)]),
             installed_tools,
@@ -478,6 +493,122 @@ mod tests {
             .resolve(test_request("missing-type", "Map project ownership", false))
             .expect_err("unknown type should be rejected");
         assert!(fallback.contains("Unknown subagent type 'missing-type'"));
+    }
+
+    #[test]
+    fn launch_configuration_resolves_fuzzy_models_and_preserves_definition_precedence() {
+        let temp = tempfile::tempdir().expect("temporary catalog");
+        let user_agents_dir = temp.path().join("agents");
+        std::fs::create_dir_all(&user_agents_dir).expect("agent directory");
+        std::fs::write(
+            user_agents_dir.join("pinned-worker.md"),
+            "---\ndescription: Runs pinned work\ntools: [read_file]\nmodel: terra\nreasoningLevel: medium\n---\nComplete the requested work.\n",
+        )
+        .expect("agent definition");
+
+        let provider_id = "test-chatgpt";
+        let luna = "gpt-5.6-luna";
+        let terra = "gpt-5.6-terra";
+        let provider = ProviderSpec {
+            id: provider_id.to_string(),
+            name: "Test ChatGPT".to_string(),
+            base_url: "http://127.0.0.1".to_string(),
+            api_format: ApiFormat::OpenAiChatCompletions,
+            credential_kind: CredentialKind::ApiKey,
+            auth: AuthRequirement::Required,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints_configured: false,
+            default_model: luna.to_string(),
+            models: vec![ModelSpec::new(luna), ModelSpec::new(terra)],
+        };
+        let mut session = SessionConfig::with_id(temp.path(), "subagent-launch-selection");
+        session
+            .custom_providers
+            .insert(provider_id.to_string(), provider);
+        let credentials = HashMap::from([(
+            provider_id.to_string(),
+            ProviderCredential::api_key("test-key"),
+        )]);
+        let parent_connection =
+            connection_for_saved_model(provider_id, luna, &session, &credentials)
+                .expect("parent connection should resolve");
+        let resolver = ModelResolver::from_selectable_rows(
+            selectable_model_rows(&session, &credentials),
+            &session.hidden_models,
+        );
+        let installed_tools = vec![mimir_tools::tool_names::READ_FILE.to_string()];
+        let catalog = AgentCatalog::from_roots(
+            CatalogRoots {
+                user_agents_dir,
+                project_agents_dir: None,
+            },
+            &installed_tools,
+            &[],
+            &[],
+        );
+        let (definition_models, _, warnings) =
+            resolve_definition_models(&catalog, &resolver, provider_id);
+        assert!(
+            warnings.is_empty(),
+            "unexpected model warnings: {warnings:?}"
+        );
+        let runtime = CatalogRuntime {
+            catalog,
+            resolver,
+            definition_models,
+            plan_eligibility: HashMap::new(),
+            installed_tools,
+            skill_paths: HashMap::new(),
+            parent_connection,
+            session,
+            credentials,
+        };
+
+        let inherited = runtime
+            .resolve(test_request(
+                "general-purpose",
+                "Inherit parent configuration",
+                false,
+            ))
+            .expect("omitted overrides should inherit");
+        assert_eq!(inherited.connection.provider_id(), provider_id);
+        assert_eq!(inherited.connection.model(), luna);
+        assert!(inherited.reasoning_level.is_none());
+
+        let mut exact = test_request("general-purpose", "Use exact model", false);
+        exact.launch_overrides.model = Some(format!("{provider_id}/{terra}"));
+        exact.launch_overrides.reasoning_level = Some(crate::session::ThinkingEffort::High);
+        let exact = runtime
+            .resolve(exact)
+            .expect("provider/model selector should resolve");
+        assert_eq!(exact.connection.model(), terra);
+        assert_eq!(exact.reasoning_level.as_deref(), Some("high"));
+
+        let mut fuzzy = test_request("general-purpose", "Use fuzzy model", false);
+        fuzzy.launch_overrides.model = Some("tera".to_string());
+        let fuzzy = runtime
+            .resolve(fuzzy)
+            .expect("fuzzy model selector should resolve");
+        assert_eq!(fuzzy.connection.model(), terra);
+
+        let mut missing = test_request("general-purpose", "Reject missing model", false);
+        missing.launch_overrides.model = Some("definitely-missing".to_string());
+        let error = runtime
+            .resolve(missing)
+            .expect_err("unknown explicit model should fail");
+        assert!(error.contains("available models include"));
+
+        let mut pinned = test_request("pinned-worker", "Keep definition pins", false);
+        pinned.launch_overrides.model = Some(luna.to_string());
+        pinned.launch_overrides.reasoning_level = Some(crate::session::ThinkingEffort::Max);
+
+        let pinned = runtime
+            .resolve(pinned)
+            .expect("definition-owned configuration should resolve");
+        assert_eq!(pinned.connection.model(), terra);
+        assert_eq!(pinned.reasoning_level.as_deref(), Some("medium"));
     }
 
     #[test]
@@ -535,6 +666,7 @@ mod tests {
         assert_eq!(eligibility.get("review"), Some(&true));
         let runtime = CatalogRuntime {
             catalog,
+            resolver: ModelResolver::from_selectable_rows([], &HashMap::new()),
             definition_models: HashMap::new(),
             plan_eligibility: eligibility,
             installed_tools: installed,

@@ -56,6 +56,8 @@ struct AgentInput {
     #[serde(flatten)]
     relations: DelegationRelations,
     run_in_background: bool,
+    model: Option<String>,
+    reasoning_level: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +66,39 @@ enum AgentOperation {
     Launch { agent: String },
     Continue { handle: String },
     Replace { handle: String, agent: String },
+}
+
+impl AgentInput {
+    fn launch_overrides(&self) -> Result<super::runs::SubagentLaunchOverrides, String> {
+        if matches!(&self.operation, AgentOperation::Continue { .. })
+            && (self.model.is_some() || self.reasoning_level.is_some())
+        {
+            return Err(
+                "model and reasoning_level apply only to launch or replace; continue keeps the retained launch configuration"
+                    .to_string(),
+            );
+        }
+        let reasoning_level = self
+            .reasoning_level
+            .as_deref()
+            .map(|value| {
+                let value = value.trim().to_ascii_lowercase();
+                if !REASONING_LEVELS.contains(&value.as_str()) {
+                    return Err(format!(
+                        "Unknown reasoning level '{}'; expected one of: {}",
+                        value,
+                        REASONING_LEVELS.join(", ")
+                    ));
+                }
+                crate::session::ThinkingEffort::parse(&value)
+                    .ok_or_else(|| format!("Unsupported reasoning level '{value}'"))
+            })
+            .transpose()?;
+        Ok(super::runs::SubagentLaunchOverrides {
+            model: self.model.clone(),
+            reasoning_level,
+        })
+    }
 }
 
 enum SelectedOperation {
@@ -90,6 +125,8 @@ const CATALOG_DESCRIPTION_CHARS: usize = 140;
 const CATALOG_CHARS: usize = 2_500;
 const CATALOG_OMITTED: &str =
     "- [additional definitions omitted; an explicit @agent mention remains authoritative]\n";
+
+const REASONING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 impl AgentTool {
     pub(crate) fn new(runs: SubagentRuns) -> Self {
@@ -261,12 +298,11 @@ impl Tool for AgentTool {
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        let presentation = Self::execution_presentation(
-            input
-                .get("run_in_background")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        );
+        let background = input
+            .get("run_in_background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let presentation = Self::execution_presentation(background);
         let is_continuation =
             input.pointer("/operation/kind").and_then(Value::as_str) == Some("continue");
         let Some(handle) = is_continuation
@@ -279,6 +315,9 @@ impl Tool for AgentTool {
             .snapshot(handle)
             .map_or(presentation.clone(), |snapshot| {
                 let mut run = snapshot.presentation();
+                run.status = mimir_types::SubagentRunStatus::Queued;
+                run.continued = true;
+                run.background = background;
                 if let Some(description) = input.get("description").and_then(Value::as_str) {
                     run.description = description.to_string();
                 }
@@ -364,6 +403,15 @@ impl Tool for AgentTool {
                     "type": "string",
                     "description": "Short 3-5 word activity label shown in the TUI."
                 },
+                "model": {
+                    "type": "string",
+                    "description": "Optional configured model name, fuzzy selector, or provider/model selector for a fresh launch or replacement. Omit to use definition or parent defaults."
+                },
+                "reasoning_level": {
+                    "type": "string",
+                    "enum": REASONING_LEVELS,
+                    "description": "Optional reasoning level for a fresh launch or replacement when the selected definition does not pin one."
+                },
                 "run_in_background": {
                     "type": "boolean",
                     "description": "Whether to return immediately while the child continues. Use false to wait for the child's result."
@@ -380,7 +428,8 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. A cached continue reuses the terminal worker conversation; a retired, build-failed, or restarted continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. A cached continue reuses the terminal worker conversation; a retired, build-failed, or restarted continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
+            REASONING_LEVELS.join(", "),
             self.capability_catalog()
         );
         explicit_contract(
@@ -390,9 +439,10 @@ impl Tool for AgentTool {
             &[
                 r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
                 r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"model":"chatgpt/gpt-5.6-terra","reasoning_level":"high","brief":{"objective":"Implement the isolated validation refactor","verification":["Run the focused regression"]},"description":"Refactor validation","run_in_background":false}"#,
                 r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation","run_in_background":false}"#,
             ],
-            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction where retained evidence remains useful; conversation reuse is conditional on that handle still being cached. Replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. In Plan Mode choose a Plan-eligible definition.",
+            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction where retained evidence remains useful, and conversation reuse is conditional on that handle still being cached. Continue does not accept model or reasoning_level; it keeps the retained launch configuration, while a cold rebuild uses current definition and parent defaults. Replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. If an explicit model cannot be resolved, use a configured suggestion or omit it to inherit. In Plan Mode choose a Plan-eligible definition.",
         )
     }
 
@@ -409,6 +459,11 @@ impl Tool for AgentTool {
         if input.description.trim().is_empty() {
             return contract_error("description must not be empty").with_presentation(presentation);
         }
+
+        let launch_overrides = match input.launch_overrides() {
+            Ok(configuration) => configuration,
+            Err(error) => return contract_error(error).with_presentation(presentation),
+        };
         let operation = match input.operation {
             AgentOperation::Launch { agent } if !agent.trim().is_empty() => {
                 SelectedOperation::Launch(agent.trim().to_string())
@@ -466,6 +521,7 @@ impl Tool for AgentTool {
             SelectedOperation::Launch(agent) | SelectedOperation::Replace { agent, .. } => {
                 let request = SubagentRequest {
                     agent,
+                    launch_overrides,
                     attempt,
                     plan_mode: ctx.session_mode == mimir_types::SessionMode::Plan,
                 };
@@ -914,29 +970,82 @@ mod tests {
     }
 
     #[test]
-    fn agent_input_rejects_launch_owned_configuration() {
-        for (field, value) in [
-            ("model", json!("sonnet")),
-            ("reasoning_level", json!("high")),
-            ("timeout_seconds", json!(120)),
-        ] {
-            let mut input = json!({
-                "operation": {"kind": "launch", "agent": "explore"},
-                "brief": {"objective": "Trace the runtime budget path."},
-                "description": "Trace runtime budget",
-                "run_in_background": false,
-            });
-            input[field] = value;
-            assert!(
-                serde_json::from_value::<AgentInput>(input).is_err(),
-                "{field} must remain definition-owned"
-            );
-        }
+    fn agent_input_accepts_optional_launch_configuration() {
+        let without_overrides = json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "brief": {"objective": "Trace the runtime budget path."},
+            "description": "Trace runtime budget",
+            "run_in_background": false,
+        });
+        let parsed = serde_json::from_value::<AgentInput>(without_overrides)
+            .expect("launch overrides should be optional");
+        assert!(parsed.model.is_none());
+        assert!(parsed.reasoning_level.is_none());
+
+        let with_overrides = json!({
+            "operation": {"kind": "replace", "handle": "agent-old", "agent": "general-purpose"},
+            "brief": {"objective": "Retry the runtime budget path."},
+            "description": "Retry runtime budget",
+            "run_in_background": false,
+            "model": "chatgpt/gpt-5.6-terra",
+            "reasoning_level": "high",
+        });
+        let parsed = serde_json::from_value::<AgentInput>(with_overrides)
+            .expect("fresh replacements should accept launch overrides");
+        let overrides = parsed
+            .launch_overrides()
+            .expect("fresh replacements should validate launch overrides");
+        assert_eq!(overrides.model.as_deref(), Some("chatgpt/gpt-5.6-terra"));
+        assert_eq!(
+            overrides.reasoning_level,
+            Some(crate::session::ThinkingEffort::High)
+        );
+
+        let continued_with_override = json!({
+            "operation": {"kind": "continue", "handle": "agent-old"},
+            "brief": {"objective": "Continue the runtime budget path."},
+            "description": "Continue runtime budget",
+            "run_in_background": false,
+            "model": "terra",
+        });
+        let parsed = serde_json::from_value::<AgentInput>(continued_with_override)
+            .expect("operation-specific validation follows deserialization");
+        assert!(parsed.launch_overrides().is_err());
+
+        let invalid_reasoning = json!({
+            "operation": {"kind": "launch", "agent": "general-purpose"},
+            "brief": {"objective": "Retry the runtime budget path."},
+            "description": "Retry runtime budget",
+            "run_in_background": false,
+            "reasoning_level": "ultra",
+        });
+        let parsed = serde_json::from_value::<AgentInput>(invalid_reasoning)
+            .expect("reasoning validation follows deserialization");
+        let error = parsed
+            .launch_overrides()
+            .expect_err("unknown reasoning should fail before launch");
+        assert!(error.contains("expected one of: off, minimal, low, medium, high, xhigh, max"));
+
+        let mut stale_timeout = json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "brief": {"objective": "Trace the runtime budget path."},
+            "description": "Trace runtime budget",
+            "run_in_background": false,
+        });
+        stale_timeout["timeout_seconds"] = json!(120);
+        assert!(serde_json::from_value::<AgentInput>(stale_timeout).is_err());
 
         let schema = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {})).input_schema();
-        for field in ["model", "reasoning_level", "timeout_seconds"] {
-            assert!(schema.pointer(&format!("/properties/{field}")).is_none());
+        for field in ["model", "reasoning_level"] {
+            assert!(schema.pointer(&format!("/properties/{field}")).is_some());
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .expect("agent schema should declare required fields")
+                    .contains(&json!(field))
+            );
         }
+        assert!(schema.pointer("/properties/timeout_seconds").is_none());
     }
 
     #[test]
@@ -1082,6 +1191,8 @@ mod tests {
             "workspace revalidation",
             "Replace uses a fresh conversation",
             "anchored approach",
+            "reasoning_level accepts one of: off, minimal, low, medium, high, xhigh, max",
+            "invalid values are rejected before launch",
         ] {
             assert!(
                 contract.usage.contains(required),
@@ -1107,6 +1218,49 @@ mod tests {
             .iter()
             .map(|example| serde_json::from_str::<Value>(example).expect("valid example"))
             .collect::<Vec<_>>();
+
+        assert!(examples[0].get("model").is_none());
+        assert!(examples[0].get("reasoning_level").is_none());
+        let configured = examples
+            .iter()
+            .find(|example| example.get("model").is_some())
+            .expect("opt-in launch configuration example");
+        assert_eq!(configured["model"], "chatgpt/gpt-5.6-terra");
+        assert_eq!(configured["reasoning_level"], "high");
+        let schema = tool.input_schema();
+        let properties = schema["properties"]
+            .as_object()
+            .expect("agent schema properties");
+        let required = schema["required"]
+            .as_array()
+            .expect("agent schema required fields");
+        for example in &examples {
+            let object = example.as_object().expect("contract example object");
+            for field in required {
+                let field = field.as_str().expect("required field name");
+                assert!(object.contains_key(field), "example lacks required {field}");
+            }
+            for field in object.keys() {
+                assert!(
+                    properties.contains_key(field),
+                    "schema rejects field {field}"
+                );
+            }
+            if let Some(reasoning_level) = example.get("reasoning_level") {
+                assert!(
+                    schema["properties"]["reasoning_level"]["enum"]
+                        .as_array()
+                        .expect("reasoning enum")
+                        .contains(reasoning_level),
+                    "schema rejects reasoning_level {reasoning_level}"
+                );
+            }
+            let input: AgentInput = serde_json::from_value(example.clone())
+                .expect("contract example should match nested input types");
+            input
+                .launch_overrides()
+                .expect("contract example should use valid launch configuration");
+        }
         let continuation = examples
             .iter()
             .find(|example| example["operation"]["kind"] == "continue")
@@ -1118,7 +1272,6 @@ mod tests {
             .expect("independent review example");
         assert_eq!(review["reviews"], "agent-3f8b2c");
 
-        let schema = tool.input_schema();
         assert!(schema.pointer("/properties/operation").is_some());
         assert!(schema.pointer("/properties/agent").is_none());
         assert!(schema.pointer("/properties/handle").is_none());
@@ -1189,6 +1342,30 @@ mod tests {
         assert!(!contract.recovery.contains("fallback"));
     }
     #[test]
+    fn continuation_presentation_resets_retained_terminal_state() {
+        let runs = SubagentRuns::new("presentation-test", 1, |_| {});
+        runs.insert_snapshot_for_test(
+            test_outcome(SubagentStatus::Completed, Some("old result"), None).snapshot,
+        );
+        let presentation = AgentTool::new(runs).presentation(&json!({
+            "operation": {"kind": "continue", "handle": "agent-opaque"},
+            "brief": {"objective": "Verify the latest renderer"},
+            "description": "Verify latest renderer",
+            "run_in_background": false
+        }));
+        let run = presentation
+            .subagent
+            .expect("continuation should project the retained run");
+
+        assert_eq!(run.agent_id, "agent-opaque");
+        assert_eq!(run.status, mimir_types::SubagentRunStatus::Queued);
+        assert!(run.continued);
+        assert!(!run.background);
+        assert_eq!(run.description, "Verify latest renderer");
+    }
+
+    #[test]
+
     fn background_launch_has_distinct_lifecycle_labels() {
         let foreground = AgentTool::execution_presentation(false);
         let background = AgentTool::execution_presentation(true);
@@ -1372,6 +1549,7 @@ mod tests {
             snapshot: super::super::runs::SubagentSnapshot {
                 id: "agent-opaque".to_string(),
                 agent: "explore".to_string(),
+                model: None,
                 description: "Map runtime contracts".to_string(),
 
                 continued: false,

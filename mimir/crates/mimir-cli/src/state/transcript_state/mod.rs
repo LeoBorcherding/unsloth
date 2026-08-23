@@ -725,37 +725,19 @@ impl TranscriptState {
             parent_tool_call_id: Option<&str>,
             run: &SubagentRunPresentation,
         ) -> Option<&'a mut ToolCall> {
-            let has_launch = parts.iter().any(|part| {
-                matches!(
-                    part,
-                    TurnPart::Tool(tool)
-                        if tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-                            && tool.presentation.subagent.as_ref().is_some_and(|current| {
-                                current.agent_id == run.agent_id
-                            })
-                )
-            });
-            if has_launch {
-                find_subagent_launch_mut(parts, &run.agent_id)
-            } else {
-                parent_tool_call_id.and_then(|id| find_tool_by_id_mut(parts, id))
+            if let Some(parent_tool_call_id) = parent_tool_call_id
+                && parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        TurnPart::Tool(tool)
+                            if tool.id == parent_tool_call_id
+                                && tool.name == crate::subagents::definition::AGENT_TOOL_NAME
+                    )
+                })
+            {
+                return find_tool_by_id_mut(parts, parent_tool_call_id);
             }
-        }
-
-        if run.continued {
-            for index in (0..self.turns.len()).rev() {
-                if let Some(tool) = find(&mut self.turns[index].parts, parent_tool_call_id, run) {
-                    let changed = update_live_subagent_tool(tool, output, run, animation_owner);
-                    if changed {
-                        self.mark_turn_render_changed(index);
-                        self.mark_transcript_changed();
-                    }
-                    return LiveSubagentUpdate {
-                        matched: true,
-                        changed,
-                    };
-                }
-            }
+            find_subagent_launch_mut(parts, &run.agent_id)
         }
         if let Some(tool) = find(&mut self.progressing.parts, parent_tool_call_id, run) {
             let changed = update_live_subagent_tool(tool, output, run, animation_owner);

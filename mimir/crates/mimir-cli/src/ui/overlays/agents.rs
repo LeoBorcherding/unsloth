@@ -387,6 +387,7 @@ mod tests {
         SubagentSnapshot {
             id: "agent-123".to_string(),
             agent: "general-purpose".to_string(),
+            model: None,
             description: "Refactor auth module".to_string(),
 
             continued: false,
