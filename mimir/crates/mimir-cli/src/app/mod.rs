@@ -206,6 +206,8 @@ pub struct App {
     pending_subagent_completions: Vec<String>,
     subagent_animation_active: bool,
 
+    goal_view: Option<crate::goal::GoalViewState>,
+
     resize_redraw: frame_schedule::ResizeRedraw,
 
     stream_control: StreamControl,
@@ -519,6 +521,8 @@ impl App {
             subagents,
             pending_subagent_completions: Vec::new(),
             subagent_animation_active: false,
+
+            goal_view: None,
 
             resize_redraw: frame_schedule::ResizeRedraw::default(),
 
@@ -1245,12 +1249,19 @@ impl App {
             self.subagents.settle_goal(&goal_id);
         }
 
+        let pause_error = self.session.pause_goal_for_manual_cancel().await.err();
+
         self.subagents.stop_all();
         self.session.hard_cancel();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
 
         self.state.end_parent_agent_execution();
         self.state.abort_stream();
+
+        if let Some(error) = pause_error {
+            self.state
+                .set_status(format!("Goal pause could not be persisted: {error}"));
+        }
     }
 
     pub(super) fn cancel_pending_compression(&mut self) {
@@ -1271,6 +1282,28 @@ impl App {
 
     pub(crate) fn has_active_goal(&self) -> bool {
         self.session.has_active_goal()
+    }
+
+    pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
+        self.session.goal_record()
+    }
+
+    pub(crate) const fn goal_view(&self) -> Option<&crate::goal::GoalViewState> {
+        self.goal_view.as_ref()
+    }
+
+    pub(crate) fn goal_view_mut(&mut self) -> Option<&mut crate::goal::GoalViewState> {
+        self.goal_view.as_mut()
+    }
+
+    pub(crate) fn open_goal_view(&mut self, record: mimir_types::GoalRecord) {
+        self.goal_view = Some(crate::goal::GoalViewState::new(record));
+        self.state.set_status("Goal view");
+    }
+
+    pub(crate) fn close_goal_view(&mut self) {
+        self.goal_view = None;
+        self.state.request_redraw();
     }
 
     pub(crate) fn active_goal_remaining(&self) -> Option<Duration> {

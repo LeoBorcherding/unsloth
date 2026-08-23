@@ -69,20 +69,21 @@ impl App {
                 let command = parse_inline_command(prompt.text());
                 self.state.commit_input_submission(&prompt);
                 let command = match command {
+                    Some(Err(message)) => Some(Err(message)),
                     Some(Ok(
                         command @ crate::commands::TuiCommand::Session(
                             crate::commands::SessionCommand::Goal(_),
                         ),
-                    )) => Some(command),
+                    )) => Some(Ok(command)),
                     Some(Ok(
                         command @ crate::commands::TuiCommand::Session(
                             crate::commands::SessionCommand::Plan { .. },
                         ),
-                    )) if self.session.has_active_goal() => Some(command),
+                    )) if self.session.has_active_goal() => Some(Ok(command)),
                     _ => None,
                 };
                 if let Some(command) = command {
-                    self.execute_tui_command(command, Some(prompt));
+                    self.handle_inline_command(command, prompt);
                 } else {
                     self.enqueue_realtime_follow_up(prompt);
                 }

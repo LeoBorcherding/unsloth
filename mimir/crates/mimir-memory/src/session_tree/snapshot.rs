@@ -44,6 +44,8 @@ pub struct SessionProjectionSnapshot {
     pub latest_plan_lifecycle: Option<SessionPlanLifecycle>,
     pub pending_prompt_commands: Vec<SessionPromptCommand>,
 
+    pub goal: Option<mimir_types::GoalRecord>,
+
     pub prompt_commands: Vec<SessionPromptCommand>,
     pub run_lifecycles: Vec<SessionRunLifecycle>,
     pub latest_completed_run: Option<CompletedRun>,
@@ -198,6 +200,12 @@ impl SessionProjectionSnapshot {
         let latest_plan_lifecycle = latest_plan_lifecycle_from_path(active_path);
         let pending_prompt_commands = pending_prompt_commands_from_path(active_path);
 
+        let goal = active_path
+            .iter()
+            .rev()
+            .find_map(|entry| entry.goal_change())
+            .map(|change| change.goal.clone());
+
         let prompt_commands = prompt_commands_from_path(active_path);
         let run_lifecycles = run_lifecycles_from_path(active_path);
         let latest_completed_run = completed_run(active_path);
@@ -216,6 +224,8 @@ impl SessionProjectionSnapshot {
             plan_lifecycle,
             latest_plan_lifecycle,
             pending_prompt_commands,
+
+            goal,
 
             prompt_commands,
             run_lifecycles,

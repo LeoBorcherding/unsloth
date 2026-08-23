@@ -66,7 +66,40 @@ impl App {
             return;
         }
         let input = self.agent_input_for_current_mode(prompt);
-        self.start_agent_input(input);
+        match self.session.route_goal_prompt(input.clone(), None) {
+            Ok(crate::goal::GoalPromptDisposition::Continue(input)) => {
+                self.start_agent_input(input);
+            }
+            Ok(crate::goal::GoalPromptDisposition::Reconcile(goal)) => {
+                let text = TextPart::new(
+                    input.visible_text(),
+                    input.selected_mention_ranges().cloned(),
+                );
+                self.state.push_user(text);
+                self.state
+                    .set_status("Reconciling goal amendment before confirmation");
+                if self.start_agent_input_with_user_echo(goal.input(), false) {
+                    self.session.commit_goal(goal);
+                }
+            }
+            Ok(crate::goal::GoalPromptDisposition::Saved(record)) => {
+                let text = TextPart::new(
+                    input.visible_text(),
+                    input.selected_mention_ranges().cloned(),
+                );
+                self.persist_goal_changes();
+                self.state.push_user(text);
+                self.state.push_system(format!(
+                    "Goal amendment saved at revision {}. Use /goal resume to continue.",
+                    record.revision
+                ));
+                self.state.set_status("Goal amendment saved");
+            }
+            Err(message) => {
+                self.state.push_system(message);
+                self.state.set_status("Goal amendment rejected");
+            }
+        }
     }
 
     pub(super) fn start_agent_input(&mut self, input: mimir_agent::RunInput) -> bool {
@@ -117,7 +150,16 @@ impl App {
         let command_id = format!("prompt-{request_id}");
         let session_id = self.session_config.id.clone();
         let input = self.agent_input_for_current_mode(prompt);
-        let input = if self.session.has_active_goal() {
+        let active_goal = self.session.has_active_goal();
+        let input = if active_goal {
+            if let Err(message) = self
+                .session
+                .amend_active_goal(input.visible_text().trim().to_string())
+            {
+                self.state.push_system(message);
+                self.state.set_status("Goal amendment rejected");
+                return;
+            }
             self.session.preserve_active_goal(input)
         } else {
             input.realtime_follow_up()
@@ -135,33 +177,41 @@ impl App {
             input.selected_mention_ranges().cloned(),
         );
         self.state.push_optimistic_user(command_id.clone(), prompt);
-        self.session.push_follow_up(QueuedFollowUp::new(
-            session_id.clone(),
-            command_id.clone(),
-            input.clone(),
-        ));
-        self.active_agent_turn_interruption = if matches!(
-            self.session.active_stream_kind(),
-            Some(crate::session::ActiveStreamKind::AgentTurn)
-        ) {
-            AgentTurnInterruption::LiveSteering
-        } else {
-            AgentTurnInterruption::None
-        };
-        self.state.end_parent_agent_execution();
 
-        self.session.cancel();
-        self.state.cancel_stream();
-        self.state.set_status("Follow-up queued");
+        let steered = active_goal && self.session.steer_active(input.visible_text().to_string());
+        if steered {
+            self.state.set_status("Goal amendment queued");
+        } else {
+            self.session.push_follow_up(QueuedFollowUp::new(
+                session_id.clone(),
+                command_id.clone(),
+                input.clone(),
+            ));
+            self.active_agent_turn_interruption = if matches!(
+                self.session.active_stream_kind(),
+                Some(crate::session::ActiveStreamKind::AgentTurn)
+            ) {
+                AgentTurnInterruption::LiveSteering
+            } else {
+                AgentTurnInterruption::None
+            };
+            self.state.end_parent_agent_execution();
+            self.session.cancel();
+            self.state.cancel_stream();
+            self.state.set_status("Follow-up queued");
+        }
 
         let command = input.prompt_command(
             command_id.clone(),
-            mimir_memory::PromptCommandStatus::Queued,
+            if steered {
+                mimir_memory::PromptCommandStatus::Completed
+            } else {
+                mimir_memory::PromptCommandStatus::Queued
+            },
         );
         let sender = self.events.sender();
         tokio::spawn(async move {
             let event_agent = agent.clone();
-
             let result = agent
                 .append_prompt_command(command)
                 .await
@@ -379,10 +429,13 @@ impl App {
                 continue;
             }
             let status = integration_status(completions.len());
-            self.start_agent_input_with_user_echo(
-                mimir_agent::RunInput::subagent_completion_follow_up(completions),
-                false,
-            );
+            let input = mimir_agent::RunInput::subagent_completion_follow_up(completions);
+            let input = if self.session.has_active_goal() {
+                self.session.preserve_active_goal(input)
+            } else {
+                input
+            };
+            self.start_agent_input_with_user_echo(input, false);
             if self.session.is_streaming() {
                 self.state.set_status(status);
             }
@@ -639,7 +692,7 @@ impl App {
         }
     }
 
-    fn handle_inline_command(
+    pub(super) fn handle_inline_command(
         &mut self,
         command: Result<TuiCommand, String>,
         prompt: SubmittedPrompt,
@@ -672,7 +725,20 @@ impl App {
         }
     }
 
-    fn execute_session_command(
+    fn persist_goal_changes(&self) {
+        let Some(context) = self.session.goal_context() else {
+            return;
+        };
+        let memory = self.memory.clone();
+        let session_id = self.session_config.id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = crate::goal::persist_changes(&memory, &session_id, &context).await {
+                tracing::warn!(%error, "failed to persist goal command");
+            }
+        });
+    }
+
+    pub(super) fn execute_session_command(
         &mut self,
         command: SessionCommand,
         prompt: Option<SubmittedPrompt>,
@@ -689,19 +755,32 @@ impl App {
                         .into_agent_input()
                 });
                 match self.session.lower_goal(command, input, None) {
-                    Ok(crate::goal::GoalAction::Start(goal)) => {
+                    Ok(
+                        crate::goal::GoalAction::Start(goal)
+                        | crate::goal::GoalAction::Resume(goal),
+                    ) => {
+                        self.close_goal_view();
                         self.set_input_mode(InputMode::Chat);
+
+                        self.state.set_status_items(Vec::new());
                         if self.start_agent_input(goal.input()) {
                             self.session.commit_goal(goal);
                         }
                     }
-                    Ok(crate::goal::GoalAction::Stop(goal_id)) => {
-                        self.subagents.settle_goal(&goal_id);
-                        self.pending_subagent_completions
-                            .retain(|run_id| self.subagents.completion_is_pending(run_id));
-                        self.session.cancel();
-                        self.state.cancel_stream();
-                        self.state.set_status("Goal stopped");
+                    Ok(crate::goal::GoalAction::Show(Some(record))) => {
+                        self.open_goal_view(record);
+                    }
+                    Ok(crate::goal::GoalAction::Show(None)) => {
+                        self.state.push_system("No goal exists in this session.");
+                        self.state.set_status("No goal");
+                    }
+                    Ok(crate::goal::GoalAction::Amended(record)) => {
+                        self.persist_goal_changes();
+                        self.state.push_system(format!(
+                            "Goal amendment accepted at revision {}.",
+                            record.revision
+                        ));
+                        self.state.set_status("Goal amended");
                     }
                     Err(message) => {
                         self.state.push_system(message);
@@ -729,9 +808,8 @@ impl App {
             }
             SessionCommand::Plan { task } => {
                 if self.session.has_active_goal() {
-                    self.state.push_system(
-                        "Stop the active goal with /goal stop before entering Plan mode.",
-                    );
+                    self.state
+                        .push_system("Open /goal and choose Abandon before entering Plan mode.");
                     self.state.set_status("Command rejected");
                     return;
                 }
@@ -785,6 +863,23 @@ impl App {
                 },
             ));
         });
+    }
+
+    pub(super) fn abandon_goal(&mut self) {
+        match self.session.abandon_goal() {
+            Ok(record) => {
+                self.persist_goal_changes();
+                self.subagents.settle_goal(&record.id);
+                self.session.settle_terminal_goal();
+                self.state
+                    .push_system(format!("Goal abandoned at revision {}.", record.revision));
+                self.state.set_status("Goal abandoned");
+            }
+            Err(message) => {
+                self.state.push_system(message);
+                self.state.set_status("Command rejected");
+            }
+        }
     }
 
     pub(super) fn handle_mcp_command_finished(

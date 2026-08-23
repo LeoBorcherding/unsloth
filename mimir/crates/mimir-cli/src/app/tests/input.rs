@@ -531,7 +531,7 @@ async fn enter_submits_buffered_input() {
 }
 
 #[tokio::test]
-async fn goal_stop_is_parsed_while_the_goal_is_streaming() {
+async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
     let action = app
@@ -562,14 +562,6 @@ async fn goal_stop_is_parsed_while_the_goal_is_streaming() {
         assert!(app.session.is_streaming());
         assert_eq!(app.state.view.status, "Command rejected");
     }
-
-    app.state.insert_str("/goal stop");
-    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .await
-        .unwrap();
-
-    assert!(!app.session.has_active_goal());
-    assert_eq!(app.state.view.status, "Goal stopped");
     assert!(app.state.input_is_empty());
 }
 
@@ -584,35 +576,62 @@ fn failed_goal_start_does_not_commit_active_state() {
 }
 
 #[tokio::test]
-async fn accepted_goal_completion_drains_queued_steering() {
+async fn goal_amendment_steers_without_cancelling_or_follow_up_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     app.submit_prompt(prompt_submission("/goal 30m finish cleanly"));
     assert!(app.session.has_active_goal());
-    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
-    let goal_id = match app
-        .session
-        .pending_follow_up()
-        .expect("goal steering should be queued")
-        .input()
-        .task_intent()
-    {
-        mimir_types::TaskIntent::Goal { goal } => goal.id.clone(),
-        intent => panic!("expected goal intent, got {intent:?}"),
-    };
-    let mut output = *cancelled_output();
-    output.message = Message::assistant("Done");
-    output.stop_reason = StopReason::ToolUse;
-    output.goal_completion = Some(mimir_agent::goal::GoalCompletion {
-        goal_id,
-        summary: "Done".to_string(),
-    });
 
-    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(Box::new(
-        output,
-    )))));
+    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
 
     assert_eq!(app.session.pending_follow_up_count(), 0);
+    assert!(app.session.is_streaming());
+    assert!(app.session.has_active_goal());
+    assert_eq!(
+        app.active_agent_turn_interruption,
+        AgentTurnInterruption::None
+    );
+    assert_eq!(app.state.view.status, "Goal amendment queued");
+}
+
+#[tokio::test]
+async fn paused_goal_prompt_is_saved_as_amendment_without_starting_work() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let action = app
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "wait for a decision".to_string(),
+                duration: mimir_types::GoalDuration::from_seconds(1_800),
+            },
+            Some(mimir_agent::RunInput::new("wait for a decision")),
+            None,
+        )
+        .expect("goal should start");
+    let crate::goal::GoalAction::Start(goal) = action else {
+        panic!("expected goal start");
+    };
+    app.session.commit_goal(goal);
+    let context = app.session.goal_context().expect("goal context");
+    let revision = context.controller.snapshot().expect("goal record").revision;
+    context
+        .controller
+        .change(revision, |record| {
+            record.phase = mimir_types::GoalPhase::Paused;
+            record.last_stop_reason = Some(mimir_types::GoalStopReason::UserInput);
+            Ok(())
+        })
+        .expect("goal should pause");
+
+    app.submit_prompt(prompt_submission("Use JSON output"));
+
+    assert!(!app.session.is_streaming());
+    let record = app.session.goal_record().expect("goal remains available");
+    assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
+    assert_eq!(record.pending_amendments.len(), 1);
+    assert_eq!(record.pending_amendments[0].text, "Use JSON output");
+    assert_eq!(app.state.view.status, "Goal amendment saved");
 }
 
 #[test]

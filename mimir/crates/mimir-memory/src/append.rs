@@ -9,7 +9,7 @@ use crate::session_tree::{
     validate_branch_summary, validate_compaction, validate_file_context, validate_plan_lifecycle,
     validate_prompt_command, validate_run_lifecycle,
 };
-use mimir_types::{Message, MimirError, Result, SelectedMode};
+use mimir_types::{GoalChange, Message, MimirError, Result, SelectedMode};
 use std::{
     collections::HashSet,
     fmt::{Display, Formatter},
@@ -46,6 +46,8 @@ pub enum SessionAppendItem {
     RunLifecycle(SessionRunLifecycle),
     /// Append a plan lifecycle record.
     PlanLifecycle(SessionPlanLifecycle),
+    /// Append a bounded persistent goal mutation.
+    GoalChange(GoalChange),
 }
 
 /// Result returned by a session append batch.
@@ -216,6 +218,9 @@ fn append_item_entry(
         }
         SessionAppendItem::PlanLifecycle(lifecycle) => {
             SessionEntry::new_plan_lifecycle(id, parent_id, timestamp, lifecycle.clone())
+        }
+        SessionAppendItem::GoalChange(change) => {
+            SessionEntry::new_goal_change(id, parent_id, timestamp, change.clone())
         }
     }
 }

@@ -111,6 +111,9 @@ pub struct ExecutionSnapshot {
     pub hard_deadline_reached: bool,
     pub model_calls: u32,
     pub tool_calls: u32,
+
+    pub budget_source: ExecutionBudgetSource,
+    pub finalization_reserve_active: bool,
 }
 
 /// Serializable terminal accounting for one agent run.
@@ -154,6 +157,9 @@ pub(crate) struct RunnerGrant {
 const CHECKPOINT_MIN_ALLOWANCE: Duration = Duration::from_secs(5);
 /// A retry must leave enough time for provider setup and useful response progress.
 const PROVIDER_ATTEMPT_ALLOWANCE: Duration = Duration::from_secs(5);
+
+/// Goal work uses this fixed tail for integration, verification, and reporting.
+const FINALIZATION_RESERVE: Duration = Duration::from_secs(30);
 
 /// Owns deadline and call-count accounting for one execution window.
 #[derive(Debug)]
@@ -267,6 +273,9 @@ impl ExecutionController {
                 hard_deadline_reached: false,
                 model_calls,
                 tool_calls,
+
+                budget_source: self.source,
+                finalization_reserve_active: false,
             };
         };
         ExecutionSnapshot {
@@ -275,6 +284,9 @@ impl ExecutionController {
             hard_deadline_reached: elapsed >= total,
             model_calls,
             tool_calls,
+
+            budget_source: self.source,
+            finalization_reserve_active: total.saturating_sub(elapsed) <= FINALIZATION_RESERVE,
         }
     }
 

@@ -46,6 +46,24 @@ pub(super) fn assemble(
         snapshot.model_calls, snapshot.tool_calls
     );
 
+    if agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .is_some()
+    {
+        let _ = writeln!(
+            text,
+            "- Goal budget: {:?}; finalization reserve {}",
+            snapshot.budget_source,
+            if snapshot.finalization_reserve_active {
+                "active"
+            } else {
+                "inactive"
+            }
+        );
+    }
+
     if !agent.runtime.is_git_worktree {
         text.push_str("- Git: working directory is not in a Git worktree\n");
     }
@@ -59,6 +77,14 @@ pub(super) fn assemble(
 }
 
 fn append_status_fact(text: &mut String, agent: &Agent) {
+    if agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .is_some()
+    {
+        return;
+    }
     let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
         return;
     };

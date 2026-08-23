@@ -1,5 +1,5 @@
 use crate::FinishedTool;
-use mimir_types::{GoalId, Message};
+use mimir_types::GoalId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalCompletion {
@@ -8,18 +8,19 @@ pub struct GoalCompletion {
 }
 
 pub(crate) fn completion(tool_calls: &[FinishedTool]) -> Option<GoalCompletion> {
-    let call = tool_calls
-        .iter()
-        .rev()
-        .find(|call| call.name == mimir_tools::tool_names::FINISH_GOAL && !call.is_error)?;
+    let call = tool_calls.iter().rev().find(|call| {
+        call.name == mimir_tools::tool_names::FINISH_GOAL
+            && !call.is_error
+            && call
+                .details
+                .get("accepted")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+    })?;
     Some(GoalCompletion {
         goal_id: GoalId::new(call.details.get("goalId")?.as_str()?),
         summary: call.details.get("summary")?.as_str()?.to_string(),
     })
 }
 
-pub(crate) fn authoritative_message(completion: &GoalCompletion) -> Message {
-    Message::assistant(completion.summary.clone())
-}
-
-pub(crate) const CONTINUE_GUIDANCE: &str = "The goal remains active. Continue coordinating the objective, or call finish_goal with the complete user-facing summary when it is satisfied.";
+pub(crate) const CONTINUE_GUIDANCE: &str = "[GOAL_CONTINUATION] The goal remains active. Continue direct root work from canonical goal state, reconcile amendments, and update criterion evidence. Do not merely summarize or stop early.";

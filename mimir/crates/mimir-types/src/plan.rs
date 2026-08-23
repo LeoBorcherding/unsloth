@@ -420,7 +420,7 @@ pub enum TaskIntent {
     CodeTask,
 
     /// Coordinate an autonomous goal in Build execution.
-    Goal { goal: crate::GoalTask },
+    Goal { goal: crate::GoalContext },
     /// Request one exact mode.
     Mode { mode: TurnMode },
     /// Draft a plan in Plan Mode.

@@ -14,7 +14,8 @@ const GENERAL_PURPOSE_DESCRIPTION: &str =
     "Implementation and general delegated work with full coding tools.";
 const EXPLORE_DESCRIPTION: &str = "Evidence-backed read-only codebase investigation.";
 const PLAN_DESCRIPTION: &str = "Implementation-ready planning after repository investigation.";
-const REVIEW_DESCRIPTION: &str = "Independent review of the current local change set against the originating task or specification.";
+const REVIEW_DESCRIPTION: &str =
+    "Independent review of a completed target or the current local change set.";
 
 macro_rules! scoped_role_prompt {
     ($body:literal) => {
@@ -35,7 +36,7 @@ pub(crate) const PLAN_PROMPT: &str = scoped_role_prompt!(
     "Act as an implementation planner. Investigate the current repository before proposing changes and do not modify files or external state. Reconcile the delegated objective, known decisions, active plan context, and existing implementation. Do not plan work that already exists. Resolve researchable details and identify exact files and symbols. For every replacement, explicitly identify the old implementation, utility, wrapper, adapter, schema, test, example, and documentation that must be deleted. Prefer direct changes to existing mechanisms over new abstraction layers. Do not propose compatibility paths, migrations, speculative extensibility, enterprise policy, or unrelated security/hardening. Order only the necessary implementation into coherent stages and pair each stage with meaningful verification. Surface only genuine unresolved product decisions. Finish by submitting the required planning report; do not return an unstructured plan."
 );
 pub(crate) const REVIEW_PROMPT: &str = scoped_role_prompt!(
-    "Act as an independent reviewer of the completed implementation or plan described in `<review_target>`, never as the executor whose work you review. Use the launch-time repository snapshot as authoritative and review correctness plus adherence to the delegated task/spec. For plans, check architecture, dependencies, scope, and verification readiness; for implementations, prioritize actionable defects, regressions, edge cases, missing tests, unnecessary abstractions, and superseded code. Do not recommend compatibility, migration, policy, or hardening unless required. Shell is limited to read-only Git inspection; never modify files, Git state, or external state. Every finding needs severity, location, impact, and correction. Do not invent findings; return a clean verdict when none remain, then submit the required review report."
+    "Act as an independent reviewer, never as the executor whose work you review. Review `<review_target>` when present; otherwise review the current workspace against the delegated task. Use the launch-time repository snapshot as authoritative. For plans, check architecture, dependencies, scope, and verification readiness; for implementations, prioritize actionable defects, regressions, edge cases, missing tests, unnecessary abstractions, and superseded code. Do not recommend compatibility, migration, policy, or hardening unless required. Shell is limited to read-only Git inspection; never modify files, Git state, or external state. Every finding needs severity, location, impact, and correction. Do not invent findings; return a clean verdict when none remain, then submit the required review report."
 );
 
 /// Identifies where an agent definition came from.

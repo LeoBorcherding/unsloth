@@ -2358,6 +2358,8 @@ mod tests {
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
+
+            goal: None,
             prompt_commands: vec![command],
             run_lifecycles: Vec::new(),
             latest_completed_run: None,
@@ -2441,6 +2443,8 @@ mod tests {
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
+
+            goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
             latest_completed_run: None,
@@ -3327,6 +3331,8 @@ mod tests {
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
+
+            goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
             latest_completed_run: None,
@@ -3743,6 +3749,8 @@ mod tests {
             plan_lifecycle: None,
             latest_plan_lifecycle: None,
             pending_prompt_commands: Vec::new(),
+
+            goal: None,
             prompt_commands: Vec::new(),
             run_lifecycles: Vec::new(),
             latest_completed_run: None,

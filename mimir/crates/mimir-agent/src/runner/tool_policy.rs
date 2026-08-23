@@ -22,7 +22,7 @@ pub(super) fn availability_denial(
                 &selection,
                 tool,
                 has_existing_plan,
-                ctx.extensions.get::<mimir_types::GoalTask>().is_some(),
+                ctx.extensions.get::<mimir_types::GoalContext>().is_some(),
             ) {
                 None
             } else if !tool.is_available() {
@@ -69,7 +69,7 @@ pub(super) fn model_execution_denial(
         &selection,
         tool,
         has_existing_plan,
-        ctx.extensions.get::<mimir_types::GoalTask>().is_some(),
+        ctx.extensions.get::<mimir_types::GoalContext>().is_some(),
     ) {
         return Some(format!(
             "Tool '{}' is not visible in {} mode",

@@ -161,6 +161,8 @@ impl SubagentReport {
         };
         let verdict = match review.verdict {
             ReviewVerdict::Clean => "clean",
+
+            ReviewVerdict::PassWithConcerns => "pass with concerns",
             ReviewVerdict::ChangesRequested => "changes requested",
         };
         let highest = review.findings.iter().map(|finding| finding.severity).max();
@@ -394,6 +396,8 @@ pub struct ReviewReport {
 pub enum ReviewVerdict {
     Clean,
     ChangesRequested,
+
+    PassWithConcerns,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -442,9 +446,19 @@ impl ReviewReport {
             {
                 "properties": {
                     "verdict": {"const": "clean"},
-                    "findings": {"maxItems": 0}
+                    "findings": {"maxItems": 0},
+                    "specGaps": {"maxItems": 0},
+                    "testGaps": {"maxItems": 0}
                 }
             },
+            {
+                "properties": {
+                    "verdict": {"const": "pass_with_concerns"},
+                    "findings": {"minItems": 1}
+                },
+                "required": ["findings"]
+            },
+
             {
                 "properties": {
                     "verdict": {"const": "changes_requested"},
@@ -458,9 +472,17 @@ impl ReviewReport {
 
     fn validate(&self) -> Result<(), String> {
         validate_len(&self.findings, "findings")?;
-        if self.verdict == ReviewVerdict::Clean && !self.findings.is_empty() {
-            return Err("a clean review cannot contain findings".to_string());
+        if self.verdict == ReviewVerdict::Clean
+            && (!self.findings.is_empty()
+                || !self.spec_gaps.is_empty()
+                || !self.test_gaps.is_empty())
+        {
+            return Err("a clean review cannot contain findings or gaps".to_string());
         }
+        if self.verdict == ReviewVerdict::PassWithConcerns && self.findings.is_empty() {
+            return Err("pass_with_concerns requires at least one finding".to_string());
+        }
+
         if self.verdict == ReviewVerdict::ChangesRequested && self.findings.is_empty() {
             return Err("changes_requested requires at least one finding".to_string());
         }
@@ -621,8 +643,8 @@ mod tests {
     }
 
     #[test]
-    fn clean_review_cannot_hide_findings() {
-        let report = SubagentReport {
+    fn clean_review_cannot_hide_findings_or_gaps() {
+        let mut report = SubagentReport {
             role: SubagentRole::Review,
             summary: "review complete".to_string(),
             payload: SubagentReportPayload::Review(ReviewReport {
@@ -639,6 +661,22 @@ mod tests {
                 test_gaps: Vec::new(),
             }),
         };
+        assert!(report.validate().is_err());
+
+        let SubagentReportPayload::Review(review) = &mut report.payload else {
+            unreachable!("review payload")
+        };
+        review.findings.clear();
+        review
+            .spec_gaps
+            .push("missing lifecycle behavior".to_string());
+        assert!(report.validate().is_err());
+
+        let SubagentReportPayload::Review(review) = &mut report.payload else {
+            unreachable!("review payload")
+        };
+        review.spec_gaps.clear();
+        review.test_gaps.push("missing deadline test".to_string());
         assert!(report.validate().is_err());
     }
 

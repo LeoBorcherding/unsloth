@@ -443,6 +443,8 @@ impl App {
         provider: &Connection,
         projection: &SessionProjectionSnapshot,
     ) -> color_eyre::Result<()> {
+        self.session
+            .restore_goal_projection(projection.goal.clone());
         let agent = self.build_agent_for_connection(provider)?;
         agent.restore_session_projection(projection);
         self.session.attach_agent(Arc::new(agent));
@@ -1037,6 +1039,11 @@ impl App {
         restore_agent_messages: bool,
     ) {
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
+
+        if restore_agent_messages {
+            self.session
+                .restore_goal_projection(projection.goal.clone());
+        }
         self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         if restore_input_mode {
             let session_mode = projection
@@ -1053,7 +1060,11 @@ impl App {
     }
 
     pub(super) fn refresh_status_from_session(&mut self) {
-        self.state.set_status_items(self.session.status_items());
+        if self.session.has_active_goal() {
+            self.state.set_status_items(Vec::new());
+        } else {
+            self.state.set_status_items(self.session.status_items());
+        }
     }
 
     pub(super) fn restore_pending_follow_ups(

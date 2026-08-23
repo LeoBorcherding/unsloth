@@ -19,6 +19,9 @@ pub const AGENT: &str = "agent";
 pub const GET_SUBAGENT_RESULT: &str = "get_subagent_result";
 pub const SEND_SUBAGENT_MESSAGE: &str = "send_subagent_message";
 
+pub const SET_GOAL_PLAN: &str = "set_goal_plan";
+pub const UPDATE_GOAL: &str = "update_goal";
+
 pub const FINISH_GOAL: &str = "finish_goal";
 pub const SUBMIT: &str = "submit";
 pub const INTERMEDIATE_ANSWER: &str = "intermediate_answer";

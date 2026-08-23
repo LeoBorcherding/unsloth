@@ -22,8 +22,8 @@ pub mod file_context;
 
 pub mod file_create;
 pub mod file_read;
-pub mod finish_goal;
 pub mod glob_tool;
+pub mod goal;
 pub mod grep_tool;
 pub mod intermediate_answer;
 pub mod line_anchors;

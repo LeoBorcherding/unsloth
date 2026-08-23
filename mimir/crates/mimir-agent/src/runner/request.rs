@@ -109,7 +109,7 @@ pub(super) fn build_completion_request_with_guidance(
     let active_goal = agent
         .runtime
         .tool_extensions
-        .get::<mimir_types::GoalTask>()
+        .get::<mimir_types::GoalContext>()
         .is_some();
     let visible_tools = agent
         .tools
@@ -810,13 +810,42 @@ fn contract_options_for_turn(
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
         subordinate_guidelines: subordinate_guidelines(agent),
-        dynamic_context: plan_lifecycle_context(agent).into_iter().collect(),
+        dynamic_context: {
+            let mut context = plan_lifecycle_context(agent)
+                .into_iter()
+                .collect::<Vec<_>>();
+            if let Some(task) = agent
+                .runtime
+                .tool_extensions
+                .get::<mimir_types::GoalContext>()
+                && let Some(record) = task.controller.snapshot()
+            {
+                let text = format!(
+                    "[GOAL_STATE]\n{}",
+                    serde_json::json!({
+                        "id": record.id.as_str(),
+                        "revision": record.revision,
+                        "objective": record.objective,
+                        "phase": record.phase,
+                        "plan": record.plan,
+                        "acceptance": record.acceptance,
+                        "checkpoint": record.checkpoint,
+                        "workRound": record.work_rounds_started,
+                        "pendingAmendments": record.pending_amendments,
+                        "blocker": record.blocker,
+                        "stopReason": record.last_stop_reason,
+                    })
+                );
+                context.push(ContractBlock::new("goal_state", text));
+            }
+            context
+        },
         execution_state: Some(execution_state::assemble(agent, execution, messages)),
 
         goal: agent
             .runtime
             .tool_extensions
-            .get::<mimir_types::GoalTask>()
+            .get::<mimir_types::GoalContext>()
             .is_some(),
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
@@ -1534,42 +1563,131 @@ mod tests {
     }
 
     #[test]
-    fn goal_request_exposes_only_coordinator_tools_without_forced_finalization() {
+    fn goal_request_exposes_three_tools_full_state_and_stable_cache_prefix() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .tool(mimir_tools::finish_goal::FinishGoalTool)
+            .tool(mimir_tools::goal::SetGoalPlanTool)
+            .tool(mimir_tools::goal::UpdateGoalTool)
+            .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
             .tool(mimir_tools::file_read::ReadFileTool)
             .build()
             .expect("goal request agent should build");
+        let id = mimir_types::GoalId::new("goal-test");
+        let duration = mimir_types::GoalDuration::from_seconds(300);
+        let controller = mimir_types::GoalController::restored(mimir_types::GoalRecord {
+            id: id.clone(),
+            revision: 7,
+            objective: "Implement compact goal state".to_string(),
+            pending_amendments: vec![mimir_types::PendingGoalAmendment {
+                text: "Also cover restore".to_string(),
+            }],
+            phase: mimir_types::GoalPhase::Active,
+            plan: Some(mimir_types::GoalPlan {
+                kind: mimir_types::PlanKind::Planned,
+                steps: vec![
+                    mimir_types::DeliveryStep {
+                        text: "Rewire runtime".to_string(),
+                        status: mimir_types::DeliveryStepStatus::Done,
+                    },
+                    mimir_types::DeliveryStep {
+                        text: "Verify cache".to_string(),
+                        status: mimir_types::DeliveryStepStatus::InProgress,
+                    },
+                ],
+            }),
+            acceptance: vec![
+                mimir_types::GoalAcceptance {
+                    text: "Restores compact state".to_string(),
+                    status: mimir_types::AcceptanceStatus::Met,
+                    evidence: Some("restore test passed".to_string()),
+                },
+                mimir_types::GoalAcceptance {
+                    text: "Cache prefix remains stable".to_string(),
+                    status: mimir_types::AcceptanceStatus::Pending,
+                    evidence: None,
+                },
+            ],
+            checkpoint: "Runtime is rewired".to_string(),
+            work_rounds_started: 2,
+            blocker: None,
+            last_stop_reason: None,
+            completion: None,
+            requested_duration: duration,
+        });
         agent
             .runtime
             .tool_extensions
-            .insert(mimir_types::GoalTask::new(
-                mimir_types::GoalId::new("goal-test"),
-                None,
+            .insert(mimir_types::GoalContext::with_controller(
+                id,
+                duration,
+                controller.clone(),
             ));
-        let request = build_completion_request_with_guidance(
-            &agent,
-            vec![Message::user("finish the goal")],
-            Vec::new(),
-            selection_for(TurnMode::Build(BuildSubmode::Code)),
-            &ExecutionController::new(None),
-        )
-        .request;
+        let build_request = || {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("finish the goal")],
+                Vec::new(),
+                selection_for(TurnMode::Build(BuildSubmode::Code)),
+                &ExecutionController::new(None),
+            )
+            .request
+        };
+        let first = build_request();
 
-        assert_eq!(request.tools.len(), 1);
-        assert_eq!(request.tools[0].name, mimir_tools::tool_names::FINISH_GOAL);
+        assert_eq!(first.tools.len(), 4);
+        for expected in [
+            mimir_tools::tool_names::SET_GOAL_PLAN,
+            mimir_tools::tool_names::UPDATE_GOAL,
+            mimir_tools::tool_names::FINISH_GOAL,
+            mimir_tools::tool_names::READ_FILE,
+        ] {
+            assert!(first.tools.iter().any(|tool| tool.name == expected));
+        }
+        assert_eq!(first.options.tool_choice, mimir_provider::ToolChoice::Auto);
+        let local = first
+            .instructions
+            .request_local
+            .as_deref()
+            .expect("goal state should be request-local");
+        for expected in [
+            "<goal_execution>",
+            "<goal_state>",
+            "Implement compact goal state",
+            "Rewire runtime",
+            "Verify cache",
+            "Restores compact state",
+            "restore test passed",
+            "Cache prefix remains stable",
+            "Runtime is rewired",
+            "Also cover restore",
+            "\"workRound\":2",
+        ] {
+            assert!(local.contains(expected), "missing {expected}");
+        }
+
+        controller
+            .change(7, |record| {
+                record.checkpoint = "Cache verified".to_string();
+                Ok(())
+            })
+            .unwrap();
+        let second = build_request();
         assert_eq!(
-            request.options.tool_choice,
-            mimir_provider::ToolChoice::Auto
+            first.options.cache_affinity.prompt_cache_key,
+            second.options.cache_affinity.prompt_cache_key
+        );
+        assert_eq!(first.instructions.stable, second.instructions.stable);
+        assert_eq!(first.tools, second.tools);
+        assert_ne!(
+            first.instructions.request_local,
+            second.instructions.request_local
         );
         assert!(
-            request
+            second
                 .instructions
                 .request_local
                 .as_deref()
-                .is_some_and(|prompt| prompt.contains("<goal_orchestration>")
-                    && !prompt.contains("<goal_finalization>"))
+                .is_some_and(|text| text.contains("Cache verified"))
         );
     }
 

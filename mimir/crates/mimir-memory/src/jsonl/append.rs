@@ -34,6 +34,33 @@ fn new_entry_id() -> String {
 }
 
 impl JsonlSessionStore {
+    /// Persist and acknowledge every pending mutation in a goal controller.
+    ///
+    /// # Errors
+    /// Returns an error if the goal changes cannot be appended atomically.
+    pub async fn append_goal_changes(
+        &self,
+        session_id: &str,
+        context: &mimir_types::GoalContext,
+    ) -> std::result::Result<(), crate::SessionAppendError> {
+        crate::validate_session_id(session_id)
+            .map_err(|source| append_error(0, Vec::new(), source))?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let changes = context.controller.pending_changes();
+        let Some(last_revision) = changes.last().map(|change| change.goal.revision) else {
+            return Ok(());
+        };
+        let items = changes
+            .into_iter()
+            .map(SessionAppendItem::GoalChange)
+            .collect::<Vec<_>>();
+        self.append_entries_for_locked_session(session_id, SessionAppendParent::Active, &items)
+            .await?;
+        context.controller.acknowledge_through(last_revision);
+        Ok(())
+    }
+
     /// Append typed entries to a session transcript.
     ///
     /// # Errors
@@ -48,7 +75,16 @@ impl JsonlSessionStore {
             .map_err(|source| append_error(0, Vec::new(), source))?;
         let session_lock = self.session_lock(session_id);
         let _guard = session_lock.lock().await;
+        self.append_entries_for_locked_session(session_id, parent, items)
+            .await
+    }
 
+    async fn append_entries_for_locked_session(
+        &self,
+        session_id: &str,
+        parent: SessionAppendParent,
+        items: &[SessionAppendItem],
+    ) -> SessionAppendResult {
         let _write_guard = self
             .lock_session_write(session_id)
             .await

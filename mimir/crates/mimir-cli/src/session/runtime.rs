@@ -153,17 +153,64 @@ impl MimirSession {
         crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)
     }
 
+    pub(crate) fn abandon_goal(&mut self) -> Result<mimir_types::GoalRecord, &'static str> {
+        self.goal.abandon()
+    }
+
+    pub(crate) async fn pause_goal_for_manual_cancel(&self) -> Result<()> {
+        self.goal
+            .pause_for_manual_cancel()
+            .map_err(|error| eyre!(error))?;
+        if let Some(agent) = &self.agent {
+            agent.flush_goal_changes().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_goal_projection(&mut self, record: Option<mimir_types::GoalRecord>) {
+        self.goal.restore_projection(record);
+    }
+
     pub(crate) fn commit_goal(&mut self, goal: crate::goal::PreparedGoal) {
         self.finished_goal = None;
         self.goal.commit(goal);
     }
 
-    pub(crate) const fn has_active_goal(&self) -> bool {
+    pub(crate) fn has_active_goal(&self) -> bool {
         self.goal.is_active()
+    }
+
+    pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
+        self.goal.record()
+    }
+
+    pub(crate) fn route_goal_prompt(
+        &self,
+        input: RunInput,
+        outer_timeout: Option<std::time::Duration>,
+    ) -> Result<crate::goal::GoalPromptDisposition, &'static str> {
+        self.goal.route_prompt(input, outer_timeout)
+    }
+
+    pub(crate) fn goal_context(&self) -> Option<mimir_types::GoalContext> {
+        self.goal.context()
+    }
+
+    pub(crate) fn amend_active_goal(
+        &self,
+        text: String,
+    ) -> Result<mimir_types::GoalRecord, &'static str> {
+        self.goal.amend(text)
     }
 
     pub(crate) fn active_goal_id(&self) -> Option<&mimir_types::GoalId> {
         self.goal.active_id()
+    }
+
+    pub(crate) fn settle_terminal_goal(&mut self) -> Option<mimir_types::GoalId> {
+        let goal_id = self.goal.finish();
+        self.finished_goal = goal_id.clone();
+        goal_id
     }
 
     pub(crate) fn take_finished_goal(&mut self) -> Option<mimir_types::GoalId> {
@@ -240,6 +287,12 @@ impl MimirSession {
 
     pub(crate) fn push_follow_up(&mut self, follow_up: QueuedFollowUp) {
         self.pending_follow_ups.push_back(follow_up);
+    }
+
+    pub(crate) fn steer_active(&self, message: impl Into<String>) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.steer(message))
     }
 
     pub(crate) fn set_pending_follow_ups(
@@ -571,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_error_and_eof_preserve_finished_goal_for_settlement() {
+    fn terminal_error_and_eof_preserve_nonterminal_goal_for_resume() {
         let mut session = MimirSession::new();
         for event in [
             Some(SessionEvent::Run(RunEvent::Error(
@@ -588,8 +641,10 @@ mod tests {
 
             session.clear_if_stream_finished(event.as_ref());
 
-            assert!(!session.has_active_goal());
-            assert_eq!(session.take_finished_goal(), Some(goal_id));
+            assert!(session.has_active_goal());
+            assert_eq!(session.active_goal_id(), Some(&goal_id));
+            assert_eq!(session.take_finished_goal(), None);
+            session.goal.clear();
         }
     }
 

@@ -149,9 +149,25 @@ async fn explicit_follow_up_runs_before_pending_subagent_completions() {
 }
 
 #[tokio::test]
-async fn automatic_completion_follow_up_keeps_integration_status_visible() {
+async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&captured));
+    let action = app
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "integrate delegated work".to_string(),
+                duration: mimir_types::GoalDuration::from_seconds(1_800),
+            },
+            Some(mimir_agent::RunInput::new("integrate delegated work")),
+            None,
+        )
+        .expect("goal should prepare");
+    let crate::goal::GoalAction::Start(goal) = action else {
+        panic!("expected goal start");
+    };
+    app.session.commit_goal(goal);
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-ready", "Inspect auth"));
     app.handle_subagent_completed(&app.session_config.id.clone(), "agent-ready");
@@ -160,6 +176,19 @@ async fn automatic_completion_follow_up_keeps_integration_status_visible() {
 
     assert!(app.session.is_streaming());
     assert_eq!(app.state.view.status, "Integrating agent result…");
+    while app.session.next_event().await.is_some() {}
+    let request = captured
+        .lock()
+        .expect("recorded request mutex should not be poisoned")
+        .take()
+        .expect("completion follow-up should reach the provider");
+    for tool in [
+        mimir_tools::tool_names::SET_GOAL_PLAN,
+        mimir_tools::tool_names::UPDATE_GOAL,
+        mimir_tools::tool_names::FINISH_GOAL,
+    ] {
+        assert!(request.tool_names.iter().any(|name| name == tool), "{tool}");
+    }
 }
 
 #[tokio::test]

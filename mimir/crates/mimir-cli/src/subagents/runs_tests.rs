@@ -203,6 +203,9 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
                 hard_deadline_reached: false,
                 model_calls: 0,
                 tool_calls: 0,
+
+                budget_source: mimir_types::ExecutionBudgetSource::SubagentAllocation,
+                finalization_reserve_active: false,
             },
         )),
     );
@@ -2720,17 +2723,18 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
     assert!(system[guidelines..].contains("project guideline marker"));
     assert!(!system[guidelines..].contains("explore role marker"));
 }
-#[test]
-fn builtin_review_requires_a_completed_target_relation() {
-    let runs = SubagentRuns::new("review-target-required", 1, |_| {});
-    runs.set_builder(|_| async { Err("builder must not run".to_string()) });
-    let mut child = launch("review without target", false, 5);
+#[tokio::test]
+async fn builtin_review_accepts_a_current_workspace_brief_without_target_relation() {
+    let runs = SubagentRuns::new("workspace-review", 1, |_| {});
+    runs.set_builder(|_| async { Err("builder reached".to_string()) });
+    let mut child = launch("review current workspace", false, 5);
     child.role = Some(mimir_types::SubagentRole::Review);
 
-    assert_eq!(
-        runs.launch(child).unwrap_err(),
-        "The built-in review agent requires `reviews` with a completed target handle"
-    );
+    let run_id = runs
+        .launch(child)
+        .expect("workspace review should be admitted");
+    let outcome = wait_outcome(&runs, &run_id).await;
+    assert_eq!(outcome.snapshot.status, SubagentStatus::Failed);
 }
 
 #[tokio::test]
@@ -3186,7 +3190,7 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     let goal_id = mimir_types::GoalId::new("goal-retirement");
     let mut owned = launch("goal owned", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: mimir_types::GoalTask::new(goal_id.clone(), None),
+        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
     };
     let owned_id = runs.launch(owned).unwrap();
     wait_outcome(&runs, &owned_id).await;
@@ -3225,7 +3229,7 @@ async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first
     let goal_id = mimir_types::GoalId::new("goal-build-race");
     let mut owned = launch("goal build race", false, 10);
     owned.attempt.parent_context.task_intent = TaskIntent::Goal {
-        goal: mimir_types::GoalTask::new(goal_id.clone(), None),
+        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
     };
     let run_id = runs.launch(owned).unwrap();
     let (_, _, release) = next_build_start(&mut starts).await;

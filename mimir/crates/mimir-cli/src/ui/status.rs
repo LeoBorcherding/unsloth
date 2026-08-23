@@ -198,6 +198,20 @@ fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
     if app.state.view.is_streaming || app.is_compressing_context() {
         return working_spans(app);
     }
+    if app.has_active_goal() {
+        let mut band = app.goal_record().map_or_else(
+            || "Goal active".to_string(),
+            |record| crate::goal::band(&record),
+        );
+        if let Some(remaining) = app.active_goal_remaining() {
+            use std::fmt::Write as _;
+            let _ = write!(band, " · {:.0}s left", remaining.as_secs_f64());
+        }
+        return vec![Span::styled(
+            band,
+            Style::default().fg(accent_color()).bg(app_bg()),
+        )];
+    }
     if app.state.view.status == "Ready" {
         return vec![
             Span::styled("· ", Style::default().fg(success_color()).bg(app_bg())),
@@ -240,9 +254,9 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
     } else if app.state.view.is_cancelling_stream() {
         "Cancelling…".to_string()
     } else if app.has_active_goal() {
-        app.active_goal_remaining().map_or_else(
-            || format!("Goal {seconds:.1}s"),
-            |remaining| format!("Goal {seconds:.1}s · {:.0}s left", remaining.as_secs_f64()),
+        app.goal_record().map_or_else(
+            || "Goal active".to_string(),
+            |record| crate::goal::band(&record),
         )
     } else {
         format!("Working {seconds:.1}s")

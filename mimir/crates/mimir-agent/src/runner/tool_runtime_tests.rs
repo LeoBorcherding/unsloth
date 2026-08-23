@@ -838,23 +838,27 @@ mod tests {
             .build()
             .expect("agent should build");
         let mut state = tool_state(&agent);
-        let input = json!({ "files": "src/lib.rs" });
+        let first_input = json!({ "files": "[{\"path\":\"src/lib.rs\"}]" });
+        let second_input = json!({ "files": "[{\"path\":\"src/main.rs\"}]" });
 
         let mut first = ToolResult::error("Invalid input: invalid type: string")
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
             mimir_tools::tool_names::EDIT_FILE,
-            &input,
+            &first_input,
             &mut first,
         );
+        let first_guidance = first.model_guidance.as_deref().expect("guidance");
+        assert!(first_guidance.contains("native JSON array"));
+        assert!(first_guidance.contains("do not delete or recreate"));
 
         let mut second = ToolResult::error("Invalid input: invalid type: string")
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         annotate_tool_error_counts(
             &mut state,
             mimir_tools::tool_names::EDIT_FILE,
-            &input,
+            &second_input,
             &mut second,
         );
 
@@ -862,9 +866,8 @@ mod tests {
             .model_guidance
             .as_deref()
             .expect("guidance should be present");
-        assert!(guidance.contains("rejected the call contract 2 time(s)"));
-        assert!(guidance.contains("Required JSON shape"));
-        assert!(guidance.contains(r#""files":[{"path":"src/lib.rs""#));
+        assert!(guidance.contains("2 failure(s)"));
+        assert!(guidance.contains("native JSON array"));
     }
 
     #[test]

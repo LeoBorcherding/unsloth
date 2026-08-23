@@ -107,22 +107,67 @@ async fn run_prepared_headless(
         .ok_or_else(|| eyre!("agent trace did not start"))?;
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
-    output.write_start()?;
     let (input, use_outer_window) = match crate::commands::parse_session_command(&prompt) {
         Some(Ok(crate::commands::SessionCommand::Goal(command))) => {
             let start_input = command.start_objective().map(RunInput::new);
-            let mut goal = crate::goal::GoalRuntime::default();
             let outer_remaining = execution_window.as_ref().map(ExecutionWindow::remaining);
-            match crate::goal::lower(&mut goal, command, start_input, outer_remaining)
+            match host
+                .session_mut()
+                .lower_goal(command, start_input, outer_remaining)
                 .map_err(|message| eyre!(message))?
             {
-                crate::goal::GoalAction::Start(goal) => (goal.input(), false),
-                crate::goal::GoalAction::Stop(_) => return Err(eyre!("No goal is active")),
+                crate::goal::GoalAction::Start(goal) | crate::goal::GoalAction::Resume(goal) => {
+                    let input = goal.input();
+                    host.session_mut().commit_goal(goal);
+                    (input, false)
+                }
+                crate::goal::GoalAction::Show(record) => {
+                    write_headless_goal(args.output, record.as_ref())?;
+                    return Ok(());
+                }
+                crate::goal::GoalAction::Amended(record) => {
+                    let context = host
+                        .session()
+                        .goal_context()
+                        .ok_or_else(|| eyre!("Goal state is unavailable"))?;
+                    crate::goal::persist_changes(host.memory(), &session_config.id, &context)
+                        .await?;
+                    write_headless_goal_outcome(args.output, &session_config.id, &record)?;
+                    return Ok(());
+                }
             }
         }
         Some(Err(error)) => return Err(eyre!(error.to_string())),
-        _ => (RunInput::new(prompt), true),
+        _ => {
+            let input = RunInput::new(prompt);
+            match host
+                .session()
+                .route_goal_prompt(
+                    input,
+                    execution_window.as_ref().map(ExecutionWindow::remaining),
+                )
+                .map_err(|message| eyre!(message))?
+            {
+                crate::goal::GoalPromptDisposition::Continue(input) => (input, true),
+                crate::goal::GoalPromptDisposition::Reconcile(goal) => {
+                    let input = goal.input();
+                    host.session_mut().commit_goal(goal);
+                    (input, false)
+                }
+                crate::goal::GoalPromptDisposition::Saved(record) => {
+                    let context = host
+                        .session()
+                        .goal_context()
+                        .ok_or_else(|| eyre!("Goal state is unavailable"))?;
+                    crate::goal::persist_changes(host.memory(), &session_config.id, &context)
+                        .await?;
+                    write_headless_goal_outcome(args.output, &session_config.id, &record)?;
+                    return Ok(());
+                }
+            }
+        }
     };
+    output.write_start()?;
     host.start(
         input,
         use_outer_window
@@ -164,10 +209,98 @@ async fn run_prepared_headless(
         subagent_follow_up_started = started;
     }
 
-    let summary = summary_record(&session_config, args.mode, &connection, &state);
+    let mut summary = summary_record(&session_config, args.mode, &connection, &state);
+
+    summary["sessionId"] = Value::String(session_config.id.clone());
+    let goal_record = host.session().goal_record();
+    let interaction = goal_record.as_ref().and_then(crate::goal::interaction);
+    let interaction_required = interaction.is_some();
+    if let Some((kind, question)) = interaction {
+        summary["outcome"] = Value::String("interaction-required".to_string());
+        summary["interaction"] = json!({
+            "kind": kind,
+            "question": question,
+            "command": "/goal resume"
+        });
+    }
     trace_recorder.record_run_finished(&summary);
     output.write_finish(&summary, &state)?;
-    validate_terminal_state(&state)
+    if interaction_required {
+        if args.output == OutputFormat::Text {
+            if let Some((_, Some(question))) = interaction {
+                println!("Interaction required: {question}");
+            } else {
+                println!("Interaction required: continue with /goal resume");
+            }
+        }
+        Ok(())
+    } else {
+        validate_terminal_state(&state)
+    }
+}
+fn write_headless_goal_outcome(
+    format: OutputFormat,
+    session_id: &str,
+    record: &mimir_types::GoalRecord,
+) -> Result<()> {
+    let Some((kind, question)) = crate::goal::interaction(record) else {
+        return write_headless_goal(format, Some(record));
+    };
+    let value = json!({
+        "sessionId": session_id,
+        "outcome": "interaction-required",
+        "goal": record,
+        "interaction": {
+            "kind": kind,
+            "question": question,
+            "command": "/goal resume"
+        }
+    });
+    let mut stdout = io::stdout().lock();
+    match format {
+        OutputFormat::Text => {
+            writeln!(stdout, "{}", crate::goal::render(record))?;
+            if let Some(question) = question {
+                writeln!(stdout, "Interaction required: {question}")?;
+            } else {
+                writeln!(stdout, "Interaction required: continue with /goal resume")?;
+            }
+            writeln!(stdout, "Session: {session_id}")?;
+        }
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut stdout, &value)?;
+            writeln!(stdout)?;
+        }
+        OutputFormat::Jsonl => {
+            serde_json::to_writer(&mut stdout, &value)?;
+            writeln!(stdout)?;
+        }
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
+fn write_headless_goal(
+    format: OutputFormat,
+    record: Option<&mimir_types::GoalRecord>,
+) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    match format {
+        OutputFormat::Text => match record {
+            Some(record) => writeln!(stdout, "{}", crate::goal::render(record))?,
+            None => writeln!(stdout, "No goal")?,
+        },
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut stdout, &record)?;
+            writeln!(stdout)?;
+        }
+        OutputFormat::Jsonl => {
+            serde_json::to_writer(&mut stdout, &record)?;
+            writeln!(stdout)?;
+        }
+    }
+    stdout.flush()?;
+    Ok(())
 }
 
 pub(super) fn validate_terminal_state(state: &RunState) -> Result<()> {

@@ -40,7 +40,7 @@ pub use error::{
 pub use execution::{ExecutionBudgetSource, ExecutionTerminalCause};
 
 #[doc(inline)]
-pub use goal::{GoalDuration, GoalId, GoalTask};
+pub use goal::*;
 #[doc(inline)]
 pub use message::{
     AssistantMessage, ContentBlock, IMAGE_SOURCE_TYPE_BASE64, IMAGE_SOURCE_TYPE_LOCAL_PATH,

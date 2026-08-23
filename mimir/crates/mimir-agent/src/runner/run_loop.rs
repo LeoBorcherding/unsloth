@@ -76,7 +76,7 @@ struct GoalExtensionScope {
 }
 
 impl GoalExtensionScope {
-    fn new(extensions: mimir_tools::Extensions, goal: Option<mimir_types::GoalTask>) -> Self {
+    fn new(extensions: mimir_tools::Extensions, goal: Option<mimir_types::GoalContext>) -> Self {
         let installed = goal.is_some();
         if let Some(goal) = goal {
             extensions.insert(goal);
@@ -91,7 +91,7 @@ impl GoalExtensionScope {
 impl Drop for GoalExtensionScope {
     fn drop(&mut self) {
         if self.installed {
-            self.extensions.remove::<mimir_types::GoalTask>();
+            self.extensions.remove::<mimir_types::GoalContext>();
         }
     }
 }
@@ -107,8 +107,14 @@ pub async fn run_agent_streaming(
 ) -> Result<AgentOutput> {
     let _goal_scope = GoalExtensionScope::new(
         agent.runtime.tool_extensions.clone(),
-        input.goal_task().cloned(),
+        input.goal_context().cloned(),
     );
+
+    if input.goal_context().is_some() {
+        agent.runtime.tool_runtime.clear_status_update();
+    }
+
+    agent.flush_goal_changes().await?;
     let execution = ExecutionController::new(input.execution_window());
     emit_agent_event(
         agent,
@@ -327,6 +333,8 @@ async fn run_turn_loop(
         }
     }
 
+    pause_goal_after_interruption(agent, &state.last_stop_reason).await?;
+
     history::emit_session_saved(agent, event_tx);
     let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason);
     Ok(build_output(
@@ -336,6 +344,37 @@ async fn run_turn_loop(
         state.tool_calls,
         execution.finish(terminal_cause),
     ))
+}
+async fn pause_goal_after_interruption(agent: &Agent, stop_reason: &StopReason) -> Result<()> {
+    let reason = match stop_reason {
+        StopReason::Deadline => mimir_types::GoalStopReason::TimeLimit,
+        StopReason::Cancelled => mimir_types::GoalStopReason::Manual,
+        _ => return Ok(()),
+    };
+    let Some(task) = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+    else {
+        return Ok(());
+    };
+    let Some(record) = task.controller.snapshot() else {
+        return Ok(());
+    };
+    if !matches!(
+        record.phase,
+        mimir_types::GoalPhase::Planning | mimir_types::GoalPhase::Active
+    ) {
+        return Ok(());
+    }
+    task.controller
+        .change(record.revision, |record| {
+            record.phase = mimir_types::GoalPhase::Paused;
+            record.last_stop_reason = Some(reason);
+            Ok(())
+        })
+        .map_err(MimirError::Config)?;
+    agent.flush_goal_changes().await
 }
 
 async fn finish_streaming_run(
@@ -410,6 +449,8 @@ async fn apply_pending_steering(
         return Ok(false);
     }
 
+    agent.flush_goal_changes().await?;
+
     emit_status(agent, event_tx, "applying guidance").await;
     history::append_messages_and_pending_file_contexts(
         agent,
@@ -428,6 +469,8 @@ struct StreamingRunState {
     stop_policy: StopPolicy,
     tool_calls: Vec<FinishedTool>,
     last_stop_reason: StopReason,
+
+    goal_round_start_pending: bool,
     turn: u32,
     selection: SelectedMode,
 }
@@ -461,6 +504,8 @@ impl StreamingRunState {
             stop_policy: StopPolicy::new(),
             tool_calls: Vec::new(),
             last_stop_reason: StopReason::EndTurn,
+
+            goal_round_start_pending: false,
             turn: 0,
             selection,
         }
@@ -554,7 +599,7 @@ fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
                 agent
                     .runtime
                     .tool_extensions
-                    .get::<mimir_types::GoalTask>()
+                    .get::<mimir_types::GoalContext>()
                     .is_some(),
             )
     })
@@ -949,6 +994,30 @@ async fn prepare_next_turn(
         return Ok(None);
     }
 
+    if state.goal_round_start_pending {
+        let Some(goal) = agent
+            .runtime
+            .tool_extensions
+            .get::<mimir_types::GoalContext>()
+        else {
+            return Ok(None);
+        };
+        let Some(record) = goal.controller.snapshot() else {
+            return Ok(None);
+        };
+        if record.phase != mimir_types::GoalPhase::Active {
+            return Ok(None);
+        }
+        goal.controller
+            .change(record.revision, |record| {
+                record.work_rounds_started = record.work_rounds_started.saturating_add(1);
+                Ok(())
+            })
+            .map_err(MimirError::Config)?;
+        agent.flush_goal_changes().await?;
+        state.goal_round_start_pending = false;
+    }
+
     let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
     tool_hooks::run_turn_start_hooks(agent, turn, current_message_count(agent)).await;
@@ -977,17 +1046,38 @@ async fn handle_stop_reason(
 ) -> Result<TurnAction> {
     state.last_stop_reason = response.stop_reason.clone();
     match response.stop_reason {
-        StopReason::EndTurn
-            if agent
+        StopReason::EndTurn => {
+            let Some(task) = agent
                 .runtime
                 .tool_extensions
-                .get::<mimir_types::GoalTask>()
-                .is_some() =>
-        {
-            state.guidance.push_goal_continuation();
-            Ok(TurnAction::ContinueImmediately)
+                .get::<mimir_types::GoalContext>()
+            else {
+                return Ok(stop_decision_action(StopPolicy::handle_end_turn()));
+            };
+            let Some(record) = task.controller.snapshot() else {
+                return Ok(TurnAction::Break);
+            };
+            match record.phase {
+                mimir_types::GoalPhase::Active => {
+                    if execution.snapshot().hard_deadline_reached {
+                        state.last_stop_reason = StopReason::Deadline;
+                        return Ok(TurnAction::Break);
+                    }
+                    state.goal_round_start_pending = true;
+                    state.guidance.push_goal_continuation();
+                    Ok(TurnAction::ContinueImmediately)
+                }
+                mimir_types::GoalPhase::Planning => {
+                    state.guidance.push_goal_continuation();
+                    Ok(TurnAction::ContinueImmediately)
+                }
+                mimir_types::GoalPhase::AwaitingConfirmation
+                | mimir_types::GoalPhase::Paused
+                | mimir_types::GoalPhase::Blocked
+                | mimir_types::GoalPhase::Complete
+                | mimir_types::GoalPhase::Abandoned => Ok(TurnAction::Break),
+            }
         }
-        StopReason::EndTurn => Ok(stop_decision_action(StopPolicy::handle_end_turn())),
         StopReason::ToolUse => {
             handle_tool_use_stop(agent, event_tx, state, turn, response, execution).await
         }

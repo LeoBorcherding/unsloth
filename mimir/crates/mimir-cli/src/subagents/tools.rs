@@ -487,6 +487,7 @@ impl Tool for AgentTool {
                     .with_presentation(presentation);
             }
         };
+
         let brief = match input.brief.normalize() {
             Ok(brief) => brief,
             Err(error) => return contract_error(error).with_presentation(presentation),
@@ -566,6 +567,7 @@ impl Tool for AgentTool {
                     .with_presentation(presentation.clone());
             }
         };
+
         cancellation_guard.disarm();
         let resolution_note = format!(
             "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."

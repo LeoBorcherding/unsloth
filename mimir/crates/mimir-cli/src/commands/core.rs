@@ -73,7 +73,7 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
         name: "goal",
         description: "Run an autonomous objective",
         argument: SessionCommandArgument::Optional {
-            hint: "[duration] objective|stop",
+            hint: "[duration] objective|resume [duration]|amend edits",
         },
     },
     SessionCommandSpec {
@@ -92,18 +92,24 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GoalCommand {
+    Show,
     Start {
         objective: String,
         duration: Option<GoalDuration>,
     },
-    Stop,
+    Resume {
+        duration: Option<GoalDuration>,
+    },
+    Amend {
+        edits: String,
+    },
 }
 
 impl GoalCommand {
     pub fn start_objective(&self) -> Option<&str> {
         match self {
             Self::Start { objective, .. } => Some(objective),
-            Self::Stop => None,
+            _ => None,
         }
     }
 }
@@ -157,12 +163,37 @@ pub fn parse_session_command(
 }
 fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseError> {
     if tail.is_empty() {
+        return Ok(GoalCommand::Show);
+    }
+
+    if tail == "abandon" {
         return Err(SessionCommandParseError {
-            message: "Usage: /goal [<duration>] <objective> | /goal stop",
+            message: "Abandon a goal from the Goal view",
         });
     }
-    if tail == "stop" {
-        return Ok(GoalCommand::Stop);
+
+    if tail == "resume" {
+        return Ok(GoalCommand::Resume { duration: None });
+    }
+    if let Some(token) = tail.strip_prefix("resume ").map(str::trim) {
+        return Ok(GoalCommand::Resume {
+            duration: Some(parse_goal_duration(token)?),
+        });
+    }
+    if let Some(edits) = tail.strip_prefix("amend ").map(str::trim) {
+        if edits.is_empty() {
+            return Err(SessionCommandParseError {
+                message: "Goal amendment must not be empty",
+            });
+        }
+        return Ok(GoalCommand::Amend {
+            edits: edits.to_string(),
+        });
+    }
+    if tail == "amend" {
+        return Err(SessionCommandParseError {
+            message: "Goal amendment must not be empty",
+        });
     }
     if let Some(objective) = tail.strip_prefix("--").and_then(|rest| {
         rest.chars()
@@ -172,13 +203,11 @@ fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseErro
     }) {
         return nonempty_goal(objective, None);
     }
-
     let (first, rest) = tail
         .split_once(char::is_whitespace)
         .map_or((tail, ""), |(first, rest)| (first, rest.trim()));
     if first.starts_with(|ch: char| ch.is_ascii_digit()) {
-        let duration = parse_goal_duration(first)?;
-        return nonempty_goal(rest, Some(duration));
+        return nonempty_goal(rest, Some(parse_goal_duration(first)?));
     }
     nonempty_goal(tail, None)
 }
@@ -273,39 +302,42 @@ mod tests {
     }
 
     #[test]
-    fn goal_parser_covers_duration_escape_stop_and_rejections() {
+    fn goal_parser_covers_show_resume_amend_duration_and_rejections() {
         assert_eq!(
-            parse_session_command("/goal 2h finish parser"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
-                objective: "finish parser".into(),
-                duration: GoalDuration::from_seconds(7_200),
+            parse_session_command("/goal"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Show)))
+        );
+        assert_eq!(
+            parse_session_command("/goal resume"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Resume {
+                duration: None
             })))
         );
         assert_eq!(
-            parse_session_command("/goal -- 2h is objective text"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
-                objective: "2h is objective text".into(),
-                duration: None,
+            parse_session_command("/goal resume 2h"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Resume {
+                duration: GoalDuration::from_seconds(7_200)
             })))
         );
         assert_eq!(
-            parse_session_command("/goal stop"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Stop)))
+            parse_session_command("/goal amend also test cancellation"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Amend {
+                edits: "also test cancellation".into()
+            })))
         );
+
+        assert!(parse_session_command("/goal abandon").unwrap().is_err());
         assert_eq!(
             parse_session_command("/goal 30m finish parser"),
             Some(Ok(SessionCommand::Goal(GoalCommand::Start {
                 objective: "finish parser".into(),
-                duration: GoalDuration::from_seconds(1_800),
+                duration: GoalDuration::from_seconds(1_800)
             })))
         );
         for invalid in [
-            "/goal",
+            "/goal amend",
+            "/goal resume 2m",
             "/goal 1s task",
-            "/goal 1800s task",
-            "/goal 2m task",
-            "/goal 29m task",
-            "/goal 2d task",
             "/goal 2h",
         ] {
             assert!(

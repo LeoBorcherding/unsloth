@@ -25,6 +25,10 @@ impl App {
             return Ok(());
         }
 
+        if self.handle_goal_view_key(key_event) {
+            return Ok(());
+        }
+
         let input_surface = self.state.input_surface();
         let local_escape = key_event.code == KeyCode::Escape
             && match input_surface {
@@ -51,6 +55,63 @@ impl App {
 
         let action = UiAction::from_key(input_surface, key_event);
         self.handle_ui_action(action).await
+    }
+
+    fn handle_goal_view_key(&mut self, key_event: KeyEvent) -> bool {
+        if self.goal_view().is_none()
+            || self.state.view.is_streaming
+            || self.state.view.overlay.is_open()
+        {
+            return false;
+        }
+
+        let mut activate = None;
+        match key_event.code {
+            KeyCode::Escape => self.close_goal_view(),
+            KeyCode::Up => self
+                .goal_view_mut()
+                .expect("goal view is open")
+                .select_previous_action(),
+            KeyCode::Down => self
+                .goal_view_mut()
+                .expect("goal view is open")
+                .select_next_action(),
+            KeyCode::PageUp => self
+                .goal_view_mut()
+                .expect("goal view is open")
+                .scroll_up(usize::from(MOUSE_SCROLL_ROWS)),
+            KeyCode::PageDown => self
+                .goal_view_mut()
+                .expect("goal view is open")
+                .scroll_down(usize::from(MOUSE_SCROLL_ROWS)),
+            KeyCode::Enter if key_event.modifiers.is_empty() => {
+                activate = self
+                    .goal_view()
+                    .expect("goal view is open")
+                    .selected_action_value();
+            }
+            _ => return false,
+        }
+
+        if let Some(action) = activate {
+            self.close_goal_view();
+            match action {
+                crate::goal::GoalViewAction::Confirm => self.execute_session_command(
+                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Resume {
+                        duration: None,
+                    }),
+                    None,
+                ),
+                crate::goal::GoalViewAction::Amend => {
+                    self.state.restore_prompt_text("/goal amend ");
+                    self.state.set_status("Describe the goal amendment");
+                }
+                crate::goal::GoalViewAction::Abandon => self.abandon_goal(),
+            }
+        } else {
+            self.state.request_redraw();
+        }
+        true
     }
 
     async fn handle_ui_action(&mut self, action: UiAction) -> color_eyre::Result<()> {

@@ -10,20 +10,15 @@ pub(super) fn build_output(
     execution: ExecutionSummary,
 ) -> AgentOutput {
     let goal_completion = crate::goal::termination::completion(&tool_calls);
-    let last_message = goal_completion.as_ref().map_or_else(
-        || {
-            agent
-                .conversation
-                .messages
-                .lock()
-                .iter()
-                .rev()
-                .find(|message| message.role() == Role::Assistant)
-                .cloned()
-                .unwrap_or_else(|| Message::assistant(""))
-        },
-        crate::goal::termination::authoritative_message,
-    );
+    let last_message = agent
+        .conversation
+        .messages
+        .lock()
+        .iter()
+        .rev()
+        .find(|message| message.role() == Role::Assistant)
+        .cloned()
+        .unwrap_or_else(|| Message::assistant(""));
 
     AgentOutput {
         message: last_message,

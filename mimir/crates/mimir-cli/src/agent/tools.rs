@@ -31,7 +31,15 @@ pub(crate) fn mimir_toolset(
             session.web_search_provider,
         )),
         Box::new(mimir_tools::status_update::StatusUpdateTool),
-        Box::new(mimir_tools::finish_goal::FinishGoalTool),
+        Box::new(mimir_tools::goal::SetGoalPlanTool),
+        Box::new(mimir_tools::goal::UpdateGoalTool),
+        Box::new(mimir_tools::goal::FinishGoalTool::new({
+            let runs = subagents.clone();
+            move |goal_id| {
+                runs.as_ref()
+                    .map_or_else(Vec::new, |runs| runs.incomplete_goal_runs(goal_id))
+            }
+        })),
         Box::new(mimir_tools::submit::SubmitTool),
         Box::new(mimir_tools::intermediate_answer::IntermediateAnswerTool),
     ];

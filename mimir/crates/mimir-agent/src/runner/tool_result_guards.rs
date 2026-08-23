@@ -56,19 +56,26 @@ pub(super) fn annotate_tool_error_counts(
             append_model_guidance(result, guidance);
         }
         ToolRetryPolicy::ContractRejected if tool_name == mimir_tools::tool_names::EDIT_FILE => {
+            let malformed_shape = edit_file_shape_is_bad(tool_input);
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
-            append_model_guidance(
-                result,
-                format!(
-                    "Tool '{tool_name}' rejected the call contract {count} time(s). Use corrected arguments or refresh anchors; do not retry the same call unchanged."
-                ),
-            );
-            if *count >= 2 {
+            if malformed_shape {
                 append_model_guidance(
                     result,
-                    edit_file_recovery_guidance(tool_input, result, *count),
+                    format!(
+                        "Malformed edit_file argument shape ({count} failure(s)). `files` must be a native JSON array of file objects, not a string. Correct the call arguments; do not delete or recreate an existing file to work around this error."
+                    ),
                 );
+            } else {
+                append_model_guidance(
+                    result,
+                    format!(
+                        "Tool '{tool_name}' rejected the call contract {count} time(s). Use corrected arguments or refresh anchors; do not retry the same call unchanged."
+                    ),
+                );
+                if *count >= 2 {
+                    append_model_guidance(result, edit_file_recovery_guidance(tool_input, result));
+                }
             }
         }
         ToolRetryPolicy::ContractRejected => {
@@ -117,17 +124,7 @@ fn append_model_guidance(result: &mut ToolResult, guidance: String) {
     };
 }
 
-fn edit_file_recovery_guidance(
-    tool_input: &serde_json::Value,
-    result: &ToolResult,
-    count: u32,
-) -> String {
-    if edit_file_shape_is_bad(tool_input) {
-        return format!(
-            "Repeated malformed edit_file call ({count} failures). Required JSON shape: {{\"files\":[{{\"path\":\"src/lib.rs\",\"edits\":[{{\"edit_type\":\"replace\",\"anchor\":\"Beacon§old line\",\"end_anchor\":\"Beacon§old line\",\"text\":\"new line\"}}]}}]}}. The top-level `files` value must be an array, each file must include `path`, and each edit must include `edit_type`, `anchor`, and `text`."
-        );
-    }
-
+fn edit_file_recovery_guidance(tool_input: &serde_json::Value, result: &ToolResult) -> String {
     if edit_file_anchor_schema_is_bad(tool_input, result) {
         return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a new file, use create with complete final content; otherwise split the work into smaller anchored edits."
             .to_string();
@@ -197,6 +194,9 @@ fn tool_error_count_key(
     tool_input: &serde_json::Value,
     working_dir: &Path,
 ) -> String {
+    if tool_name == mimir_tools::tool_names::EDIT_FILE && edit_file_shape_is_bad(tool_input) {
+        return format!("{tool_name}:malformed-shape");
+    }
     if tool_name == mimir_tools::tool_names::EDIT_FILE
         && let Some(paths) = edit_file_input_paths_key(tool_input, working_dir)
     {

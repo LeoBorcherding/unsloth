@@ -1,6 +1,8 @@
 mod action_chooser;
 pub(crate) mod clipboard;
 mod file_reference;
+
+mod goal_view;
 mod highlight;
 mod hyperlink;
 mod layout;
@@ -31,6 +33,11 @@ use crate::state::SelectionSnapshot;
 
 use self::file_reference::{mention_picker_height, render_mention_picker};
 use self::layout::{STATUS_HEIGHT, inset_x};
+
+use self::goal_view::{
+    PreparedGoalView, prepare as prepare_goal_view, prepare_readonly as prepare_goal_view_readonly,
+    render as render_goal_view,
+};
 use self::overlays::{command_menu_height, render_overlay};
 use self::plan_view::{
     PreparedPlanView, prepare_plan_view, prepare_plan_view_readonly, render_plan_view,
@@ -97,6 +104,7 @@ pub(crate) struct PreparedAppFrame {
 }
 
 enum PreparedContent {
+    Goal(PreparedGoalView),
     Plan(PreparedPlanView),
     Transcript(PreparedTranscriptViewport),
 }
@@ -131,7 +139,9 @@ pub(crate) fn prepare_app_view(
     let navigation_width = prompt::prompt_navigation_width(app, areas.input.width);
     app.state.prompt.set_visual_width(navigation_width);
 
-    let content = if app.state.plan.is_view_open() {
+    let content = if app.goal_view().is_some() {
+        PreparedContent::Goal(prepare_goal_view(app, areas.messages))
+    } else if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view(app, areas.messages))
     } else {
         let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
@@ -176,6 +186,10 @@ pub(crate) fn update_selection_snapshot(
         SelectionSnapshot::from_buffer(buffer, prepared.areas.root)
     } else {
         match &prepared.content {
+            PreparedContent::Goal(_) => {
+                SelectionSnapshot::from_buffer(buffer, prepared.areas.messages)
+            }
+
             PreparedContent::Plan(_) => {
                 SelectionSnapshot::from_buffer(buffer, prepared.areas.messages)
             }
@@ -206,6 +220,18 @@ fn render_app(
     render_header(app, prepared.areas.header, buf);
 
     match &prepared.content {
+        PreparedContent::Goal(goal) => {
+            render_goal_view(app, goal, buf);
+            render_composer(app, prepared.areas, prompt_cache, buf);
+            render_overlay(
+                &app.state.view.overlay,
+                prepared.areas.root,
+                prepared.areas.inline_menu,
+                true,
+                buf,
+            );
+        }
+
         PreparedContent::Plan(plan) => {
             render_plan_view(app, plan, buf);
             render_prepared_agents(prepared, buf);
@@ -234,7 +260,9 @@ fn prepare_app_view_readonly(
 ) -> PreparedAppFrame {
     let (areas, agents) = prepare_app_layout(app, area, prompt_cache);
 
-    let content = if app.state.plan.is_view_open() {
+    let content = if app.goal_view().is_some() {
+        PreparedContent::Goal(prepare_goal_view_readonly(app, areas.messages))
+    } else if app.state.plan.is_view_open() {
         PreparedContent::Plan(prepare_plan_view_readonly(app, areas.messages))
     } else {
         let total_height = transcript_total_height(app, areas.messages.width, transcript_cache);
@@ -387,7 +415,7 @@ fn inline_menu_open(app: &App) -> bool {
 }
 
 fn work_status_height(app: &App) -> u16 {
-    if app.state.plan.is_view_open() {
+    if app.goal_view().is_some() || app.state.plan.is_view_open() {
         0
     } else {
         status_band_height(&app.state.status)
@@ -1336,7 +1364,7 @@ mod tests {
             (
                 "eight by four",
                 Rect::new(0, 0, 8, 4),
-                vec!["  ↑0 ↓0 ", "   ew   ", "        ", " ┌─>  ┐ "],
+                vec!["  ↑0 ↓0 ", "   cli  ", "        ", " ┌─>  ┐ "],
             ),
         ];
         for (case, area, expected_rows) in cases {

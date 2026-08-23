@@ -19,14 +19,11 @@ pub fn model_visible_tool(
     let scope = tool.use_scope();
     if active_goal {
         return session_mode == SessionMode::Build
-            && matches!(
+            && !matches!(
                 tool.name(),
-                mimir_tools::tool_names::AGENT
-                    | mimir_tools::tool_names::GET_SUBAGENT_RESULT
-                    | mimir_tools::tool_names::SEND_SUBAGENT_MESSAGE
-                    | mimir_tools::tool_names::UPDATE_STATUS
-                    | mimir_tools::tool_names::FINISH_GOAL
-            );
+                mimir_tools::tool_names::UPDATE_STATUS | mimir_tools::tool_names::ASK_USER
+            )
+            && (scope == mimir_tools::ToolUseScope::GoalOnly || scope.visible_in_build_mode());
     }
     if scope == mimir_tools::ToolUseScope::GoalOnly {
         return false;
@@ -157,35 +154,27 @@ mod tests {
     }
 
     #[test]
-    fn active_goal_exposes_only_coordination_tools() {
+    fn active_goal_keeps_build_tools_and_suppresses_generic_status() {
         let selection = selected(TurnMode::Build(BuildSubmode::Code));
-        for name in [
-            tool_names::AGENT,
-            tool_names::GET_SUBAGENT_RESULT,
-            tool_names::SEND_SUBAGENT_MESSAGE,
-            tool_names::UPDATE_STATUS,
-            tool_names::FINISH_GOAL,
+        for (name, scope, expected) in [
+            (tool_names::READ_FILE, ToolUseScope::AllModes, true),
+            (tool_names::SHELL, ToolUseScope::AllModes, true),
+            (tool_names::AGENT, ToolUseScope::AllModes, true),
+            (tool_names::FINISH_GOAL, ToolUseScope::GoalOnly, true),
+            (tool_names::UPDATE_STATUS, ToolUseScope::AllModes, false),
+            (tool_names::ASK_USER, ToolUseScope::AllModes, false),
         ] {
             let tool = NamedTool {
                 name,
                 available: true,
-                scope: if name == tool_names::FINISH_GOAL {
-                    ToolUseScope::GoalOnly
-                } else {
-                    ToolUseScope::AllModes
-                },
+                scope,
                 permission: PermissionLevel::ReadOnly,
             };
-            assert!(model_visible_tool(&selection, &tool, false, true), "{name}");
+            assert_eq!(
+                model_visible_tool(&selection, &tool, false, true),
+                expected,
+                "{name}"
+            );
         }
-
-        let read = NamedTool {
-            name: tool_names::READ_FILE,
-            available: true,
-            scope: ToolUseScope::AllModes,
-            permission: PermissionLevel::ReadOnly,
-        };
-        assert!(!model_visible_tool(&selection, &read, false, true));
-        assert!(model_visible_tool(&selection, &read, false, false));
     }
 }

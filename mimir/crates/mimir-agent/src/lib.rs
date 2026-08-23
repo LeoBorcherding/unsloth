@@ -247,6 +247,32 @@ impl Agent {
             .ok_or_else(|| MimirError::Config("Session append did not write an entry".to_string()))
     }
 
+    pub async fn flush_goal_changes(&self) -> mimir_types::Result<()> {
+        let Some(task) = self
+            .runtime
+            .tool_extensions
+            .get::<mimir_types::GoalContext>()
+        else {
+            return Ok(());
+        };
+        let Some(memory) = &self.integrations.memory else {
+            if let Some(last_revision) = task
+                .controller
+                .pending_changes()
+                .last()
+                .map(|change| change.goal.revision)
+            {
+                task.controller.acknowledge_through(last_revision);
+            }
+            return Ok(());
+        };
+        memory
+            .append_goal_changes(self.session_id(), &task)
+            .await
+            .map_err(MimirError::from)?;
+        Ok(())
+    }
+
     #[must_use]
     pub fn builder() -> AgentBuilder {
         AgentBuilder::default()

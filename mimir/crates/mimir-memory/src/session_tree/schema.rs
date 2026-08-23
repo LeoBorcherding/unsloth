@@ -1,7 +1,7 @@
 //! Persisted session JSONL schema types.
 
 use mimir_types::{
-    ExecutionBudgetSource, ExecutionTerminalCause, Message, PlanArtifactIdentity,
+    ExecutionBudgetSource, ExecutionTerminalCause, GoalChange, Message, PlanArtifactIdentity,
     PromptCommandReference, PromptCommandSkill, PromptCommandSubagentCompletion,
     PromptCommandSubagentMention, PromptIntent, Role, SelectedMode, SessionBranchState, TaskIntent,
 };
@@ -51,6 +51,8 @@ pub(crate) enum SessionEntryPayload {
     PromptCommand(SessionPromptCommand),
     RunLifecycle(SessionRunLifecycle),
     PlanLifecycle(SessionPlanLifecycle),
+    GoalChange(GoalChange),
+
     ActiveLeaf(Option<String>),
 }
 
@@ -66,6 +68,8 @@ enum SessionEntryKind {
     PromptCommand,
     RunLifecycle,
     PlanLifecycle,
+    GoalChange,
+
     ActiveLeaf,
 }
 
@@ -124,6 +128,10 @@ impl Serialize for SessionEntry {
             SessionEntryPayload::PlanLifecycle(value) => {
                 (SessionEntryKind::PlanLifecycle, serde_json::to_value(value))
             }
+            SessionEntryPayload::GoalChange(value) => {
+                (SessionEntryKind::GoalChange, serde_json::to_value(value))
+            }
+
             SessionEntryPayload::ActiveLeaf(value) => {
                 (SessionEntryKind::ActiveLeaf, serde_json::to_value(value))
             }
@@ -174,6 +182,10 @@ impl<'de> Deserialize<'de> for SessionEntry {
             SessionEntryKind::PlanLifecycle => SessionEntryPayload::PlanLifecycle(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
+            SessionEntryKind::GoalChange => SessionEntryPayload::GoalChange(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+
             SessionEntryKind::ActiveLeaf => SessionEntryPayload::ActiveLeaf(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
@@ -341,6 +353,22 @@ impl SessionEntry {
         }
     }
 
+    /// Creates a persistent goal mutation entry.
+    #[must_use]
+    pub fn new_goal_change(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        change: GoalChange,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::GoalChange(change),
+        }
+    }
+
     /// Returns this entry's stable id.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -449,6 +477,15 @@ impl SessionEntry {
     pub fn plan_lifecycle(&self) -> Option<&SessionPlanLifecycle> {
         match &self.payload {
             SessionEntryPayload::PlanLifecycle(lifecycle) => Some(lifecycle),
+            _ => None,
+        }
+    }
+
+    /// Returns this entry's persistent goal mutation when present.
+    #[must_use]
+    pub fn goal_change(&self) -> Option<&GoalChange> {
+        match &self.payload {
+            SessionEntryPayload::GoalChange(change) => Some(change),
             _ => None,
         }
     }

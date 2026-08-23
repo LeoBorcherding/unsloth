@@ -2,7 +2,7 @@ use std::{fmt, ops::Range, path::PathBuf, str::FromStr};
 
 use mimir_memory::{PromptCommandImage, PromptCommandStatus, SessionPromptCommand};
 use mimir_types::{
-    AcceptedPlanContext, GoalTask, ImageDetail, ImageSource, PlanArtifactIdentity,
+    AcceptedPlanContext, GoalContext, ImageDetail, ImageSource, PlanArtifactIdentity,
     PromptCommandLineRange, PromptCommandReference, PromptCommandReferenceKind, PromptCommandSkill,
     PromptCommandSubagentCompletion, PromptCommandSubagentMention, PromptCommandTextRange,
     PromptIntent, SubagentRunPresentation, TaskIntent,
@@ -256,15 +256,9 @@ impl RunInput {
         Self::new(visible_text).with_task_intent(TaskIntent::CodeTask)
     }
 
-    /// Creates an autonomous goal request in Build execution.
-    #[must_use]
-    pub fn goal(visible_text: impl Into<String>, goal: GoalTask) -> Self {
-        Self::new(visible_text).with_task_intent(TaskIntent::Goal { goal })
-    }
-
     /// Returns goal metadata when this input belongs to a goal.
     #[must_use]
-    pub const fn goal_task(&self) -> Option<&GoalTask> {
+    pub const fn goal_context(&self) -> Option<&GoalContext> {
         match &self.task_intent {
             TaskIntent::Goal { goal } => Some(goal),
             _ => None,

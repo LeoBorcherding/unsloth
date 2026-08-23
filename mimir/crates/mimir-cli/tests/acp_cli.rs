@@ -483,7 +483,10 @@ fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
         vec!["plan", "goal", "compress", "init"]
     );
     assert_eq!(commands[0]["input"]["hint"], "task");
-    assert_eq!(commands[1]["input"]["hint"], "[duration] objective|stop");
+    assert_eq!(
+        commands[1]["input"]["hint"],
+        "[duration] objective|resume [duration]|amend edits"
+    );
     assert!(commands[2].get("input").is_none());
     assert_eq!(commands[3]["input"]["hint"], "focus");
 }
@@ -849,15 +852,50 @@ fn finished_goal_publishes_summary_and_returns_end_turn() {
     assert!(
         request.body["tools"].as_array().is_some_and(|tools| tools
             .iter()
-            .any(|tool| { tool["function"]["name"] == mimir_tools::tool_names::FINISH_GOAL })),
-        "goal request must expose finish_goal: {}",
+            .any(|tool| tool["function"]["name"] == mimir_tools::tool_names::SET_GOAL_PLAN)),
+        "planning request must expose set_goal_plan: {}",
         request.body
     );
     request.respond(&tool_completion(
+        "goal-plan",
+        mimir_tools::tool_names::SET_GOAL_PLAN,
+        json!({
+            "revision": 1,
+            "kind": "direct",
+            "acceptance": ["The fixture is healthy."],
+            "steps": ["Inspect the fixture."]
+        }),
+    ));
+
+    provider.request().respond(&tool_completion(
+        "goal-update",
+        mimir_tools::tool_names::UPDATE_GOAL,
+        json!({
+            "revision": 2,
+            "action": "progress",
+            "stepIndex": 0,
+            "stepStatus": "done",
+            "acceptanceUpdates": [{
+                "index": 0,
+                "status": "met",
+                "evidence": "fixture inspection: healthy"
+            }],
+            "checkpoint": "Fixture inspected."
+        }),
+    ));
+
+    provider.request().respond(&tool_completion(
         "goal-finish",
         mimir_tools::tool_names::FINISH_GOAL,
-        json!({"summary": "The fixture is healthy."}),
+        json!({
+            "revision": 3,
+            "summary": "The fixture is healthy."
+        }),
     ));
+
+    provider
+        .request()
+        .respond(&text_completion("The fixture is healthy."));
 
     assert_agent_chunk(&acp, &session_id, "The fixture is healthy.");
     assert_prompt_end_turn(&acp.response(3), 3);

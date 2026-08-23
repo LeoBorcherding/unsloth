@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 authors = ["Wasim Said"]
 license = "MIT"
@@ -100,12 +100,12 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
-mimir-types = { path = "crates/mimir-types", version = "0.2.2" }
-mimir-provider = { path = "crates/mimir-provider", version = "0.2.2" }
-mimir-tools = { path = "crates/mimir-tools", version = "0.2.2" }
-mimir-agent = { path = "crates/mimir-agent", version = "0.2.2" }
-mimir-memory = { path = "crates/mimir-memory", version = "0.2.2" }
-mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.2" }
+mimir-types = { path = "crates/mimir-types", version = "0.2.3" }
+mimir-provider = { path = "crates/mimir-provider", version = "0.2.3" }
+mimir-tools = { path = "crates/mimir-tools", version = "0.2.3" }
+mimir-agent = { path = "crates/mimir-agent", version = "0.2.3" }
+mimir-memory = { path = "crates/mimir-memory", version = "0.2.3" }
+mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.3" }
 
 [profile.release]
 strip = true

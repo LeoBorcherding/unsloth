@@ -798,20 +798,6 @@ impl SubagentRuns {
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
 
-            let has_review_target = match &launch.attempt.operation {
-                DelegationOperation::Launch => launch.attempt.relations.reviews.is_some(),
-                DelegationOperation::Continue { worker }
-                | DelegationOperation::Replace { worker } => {
-                    state.assignments.review_target(worker).is_some()
-                }
-            };
-            if launch.role == Some(mimir_types::SubagentRole::Review) && !has_review_target {
-                return Err(
-                    "The built-in review agent requires `reviews` with a completed target handle"
-                        .to_string(),
-                );
-            }
-
             let handoff = state.assignments.begin(
                 &run_id,
                 &launch.agent,
@@ -986,12 +972,6 @@ impl SubagentRuns {
                 .flatten();
 
             let review_target = state.assignments.review_target(run_id);
-            if launch.role == Some(mimir_types::SubagentRole::Review) && review_target.is_none() {
-                return Err(
-                    "The built-in review agent requires its original completed review target"
-                        .to_string(),
-                );
-            }
             let handoff = state.assignments.begin(
                 run_id,
                 &launch.agent,
@@ -1212,6 +1192,23 @@ impl SubagentRuns {
             }
         }
         stopped
+    }
+
+    pub(crate) fn incomplete_goal_runs(&self, goal_id: &mimir_types::GoalId) -> Vec<String> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        state
+            .records
+            .iter()
+            .filter(|(_, record)| {
+                record.snapshot.goal_owner.as_ref() == Some(goal_id)
+                    && !record.snapshot.status.is_terminal()
+            })
+            .map(|(run_id, _)| run_id.clone())
+            .collect()
     }
 
     /// Cancels active work owned by one goal and suppresses its unclaimed completions.

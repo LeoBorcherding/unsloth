@@ -103,14 +103,14 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     builder.tool_extensions.insert(41_u8);
 
     let parent_extensions = builder.agent_tool_extensions();
-    parent_extensions.insert(mimir_types::GoalTask::new(
+    parent_extensions.insert(mimir_types::GoalContext::new(
         mimir_types::GoalId::new("goal-parent"),
         None,
     ));
     let child_extensions = builder.agent_tool_extensions();
 
     assert_eq!(child_extensions.get::<u8>().as_deref(), Some(&41));
-    assert!(child_extensions.get::<mimir_types::GoalTask>().is_none());
+    assert!(child_extensions.get::<mimir_types::GoalContext>().is_none());
 }
 
 #[test]
@@ -769,6 +769,8 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::SUBMIT,
+        mimir_tools::tool_names::SET_GOAL_PLAN,
+        mimir_tools::tool_names::UPDATE_GOAL,
         mimir_tools::tool_names::FINISH_GOAL,
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::ASK_USER,
@@ -845,6 +847,8 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
+        mimir_tools::tool_names::SET_GOAL_PLAN,
+        mimir_tools::tool_names::UPDATE_GOAL,
         mimir_tools::tool_names::FINISH_GOAL,
         mimir_tools::tool_names::ASK_USER,
         mimir_tools::tool_names::SKILL,

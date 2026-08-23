@@ -119,6 +119,9 @@ impl SessionActor {
         let memory = host.memory().clone();
         let session_id = host.config().id.clone();
 
+        let mut goal = crate::goal::GoalRuntime::default();
+        goal.restore_projection(restored_projection.and_then(|projection| projection.goal.clone()));
+
         let activity = EventTranslator::new(
             host.config().cwd.clone(),
             host.connection().context_window(),
@@ -138,7 +141,7 @@ impl SessionActor {
             subagents: StdMutex::new(subagents),
             session_mcp: mcp_servers,
 
-            goal: StdMutex::new(crate::goal::GoalRuntime::default()),
+            goal: StdMutex::new(goal),
 
             terminal,
         })
@@ -414,7 +417,9 @@ impl SessionActor {
         let mut command_mode = None;
 
         let mut pending_goal = None;
-        if let Some(command) = crate::commands::parse_session_command(input.visible_text()) {
+        let session_command = crate::commands::parse_session_command(input.visible_text());
+        let ordinary_prompt = session_command.is_none();
+        if let Some(command) = session_command {
             let command = command.map_err(|error| invalid_params(error.to_string()))?;
             match command {
                 crate::commands::SessionCommand::Compress => {
@@ -451,19 +456,31 @@ impl SessionActor {
                     )
                     .map_err(|message| invalid_request(message))?;
                     match action {
-                        crate::goal::GoalAction::Start(goal) => {
+                        crate::goal::GoalAction::Start(goal)
+                        | crate::goal::GoalAction::Resume(goal) => {
                             command_mode = Some(SessionMode::Build);
                             input = goal.input();
                             pending_goal = Some(goal);
                         }
-                        crate::goal::GoalAction::Stop(goal_id) => {
-                            self.subagents
-                                .lock()
-                                .expect("ACP subagent mutex poisoned")
-                                .settle_goal(&goal_id);
-                            token.cancel();
-                            send_agent_text(&connection, &request.session_id, "Goal stopped.")?;
-                            return Ok(PromptResponse::new(StopReason::Cancelled));
+                        crate::goal::GoalAction::Show(record) => {
+                            let text = record.as_ref().map_or_else(
+                                || "No goal exists in this session.".to_string(),
+                                crate::goal::render,
+                            );
+                            send_agent_text(&connection, &request.session_id, &text)?;
+                            return Ok(PromptResponse::new(StopReason::EndTurn));
+                        }
+                        crate::goal::GoalAction::Amended(record) => {
+                            self.persist_goal_changes().await?;
+                            send_agent_text(
+                                &connection,
+                                &request.session_id,
+                                &format!(
+                                    "Goal amendment persisted at revision {}.",
+                                    record.revision
+                                ),
+                            )?;
+                            return Ok(PromptResponse::new(StopReason::EndTurn));
                         }
                     }
                 }
@@ -488,6 +505,32 @@ impl SessionActor {
                 }
             }
         }
+        if ordinary_prompt {
+            let disposition = {
+                self.goal
+                    .lock()
+                    .expect("ACP goal mutex poisoned")
+                    .route_prompt(input, None)
+                    .map_err(invalid_request)?
+            };
+            match disposition {
+                crate::goal::GoalPromptDisposition::Continue(next) => input = next,
+                crate::goal::GoalPromptDisposition::Reconcile(goal) => {
+                    input = goal.input();
+                    pending_goal = Some(goal);
+                }
+                crate::goal::GoalPromptDisposition::Saved(record) => {
+                    self.persist_goal_changes().await?;
+                    send_agent_text(
+                        &connection,
+                        &request.session_id,
+                        "Goal amendment saved. Resume the goal explicitly to continue work.",
+                    )?;
+                    return Ok(interaction_required_response(&record));
+                }
+            }
+        }
+
         if let Some(mode) = command_mode {
             let selected = self
                 .config
@@ -512,7 +555,7 @@ impl SessionActor {
             let lifecycle = self.lifecycle.lock().expect("ACP lifecycle mutex poisoned");
             lifecycle.ensure_active()?;
             if token.is_cancelled() {
-                self.settle_active_goal();
+                self.settle_terminal_goal();
                 return Ok(PromptResponse::new(StopReason::Cancelled));
             }
             host.start(input, None)
@@ -618,12 +661,20 @@ impl SessionActor {
                         } else if !streamed && !output.text().is_empty() {
                             send_agent_text(&connection, &request.session_id, output.text())?;
                         }
-                        self.goal
-                            .lock()
-                            .expect("ACP goal mutex poisoned")
-                            .clear();
                         if cancel_deadline.is_some() {
                             return Ok(PromptResponse::new(StopReason::Cancelled));
+                        }
+
+                        if let Some(record) = self
+                            .goal
+                            .lock()
+                            .expect("ACP goal mutex poisoned")
+                            .record()
+                            .filter(|record| {
+                                crate::goal::interaction(record).is_some()
+                            })
+                        {
+                            return Ok(interaction_required_response(&record));
                         }
                         let stop_reason = if output.goal_completion.is_some() {
                             StopReason::EndTurn
@@ -695,7 +746,7 @@ impl SessionActor {
         .await;
         drop(locked);
 
-        self.settle_active_goal();
+        self.settle_terminal_goal();
 
         let reason = match &result {
             Ok(response) if matches!(&response.stop_reason, StopReason::Cancelled) => {
@@ -717,13 +768,20 @@ impl SessionActor {
         }
     }
 
-    fn settle_active_goal(&self) {
-        let goal_id = {
-            let mut goal = self.goal.lock().expect("ACP goal mutex poisoned");
-            let goal_id = goal.active_id().cloned();
-            goal.clear();
-            goal_id
-        };
+    async fn persist_goal_changes(&self) -> agent_client_protocol::Result<()> {
+        let context = self
+            .goal
+            .lock()
+            .expect("ACP goal mutex poisoned")
+            .context()
+            .ok_or_else(|| invalid_request("Goal state is unavailable"))?;
+        crate::goal::persist_changes(&self.memory, &self.session_id, &context)
+            .await
+            .map_err(|error| internal(format!("failed to persist goal command: {error}")))
+    }
+
+    fn settle_terminal_goal(&self) {
+        let goal_id = self.goal.lock().expect("ACP goal mutex poisoned").finish();
         if let Some(goal_id) = goal_id {
             self.subagents
                 .lock()
@@ -867,6 +925,24 @@ fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'st
             "Session changed while compressing context."
         }
     }
+}
+fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptResponse {
+    let (kind, question) = crate::goal::interaction(record).unwrap_or(("goal-resume", None));
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "mimir".to_string(),
+        serde_json::json!({
+            "outcome": "interaction-required",
+            "interaction": {
+                "kind": kind,
+                "question": question,
+                "goalId": record.id.as_str(),
+                "revision": record.revision,
+                "command": "/goal resume"
+            }
+        }),
+    );
+    PromptResponse::new(StopReason::EndTurn).meta(meta)
 }
 
 fn map_stop_reason(

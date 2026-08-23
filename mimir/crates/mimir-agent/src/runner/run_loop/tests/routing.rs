@@ -1119,38 +1119,19 @@ async fn unavailable_tools_are_hidden_from_model_requests() {
 }
 
 
-#[tokio::test]
-async fn finish_goal_is_terminal_and_its_summary_is_authoritative() {
-    let provider = StaticToolCallProvider::new(
-        mimir_tools::tool_names::FINISH_GOAL,
-        serde_json::json!({ "summary": "Goal delivered and verified." }),
-    );
-    let captured = provider.clone();
+#[test]
+fn finish_goal_allows_the_root_closing_turn() {
     let agent = Agent::builder()
-        .provider(provider)
-        .tool(mimir_tools::finish_goal::FinishGoalTool)
+        .provider(StaticToolCallProvider::new(
+            mimir_tools::tool_names::FINISH_GOAL,
+            serde_json::json!({}),
+        ))
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
         .build()
         .expect("goal agent should build");
-    let goal = mimir_types::GoalTask::new(mimir_types::GoalId::new("goal-routing"), None);
 
-    let output = run_agent(&agent, RunInput::goal("deliver it", goal.clone()))
-        .await
-        .expect("goal should finish");
-
-    assert_eq!(output.text(), "Goal delivered and verified.");
-    assert_eq!(
-        output.goal_completion,
-        Some(crate::goal::GoalCompletion {
-            goal_id: goal.id,
-            summary: "Goal delivered and verified.".to_string(),
-        })
-    );
-    assert_eq!(
-        captured
-            .requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .len(),
-        1
-    );
+    assert!(!agent
+        .runtime
+        .terminal_tool_names
+        .contains(mimir_tools::tool_names::FINISH_GOAL));
 }

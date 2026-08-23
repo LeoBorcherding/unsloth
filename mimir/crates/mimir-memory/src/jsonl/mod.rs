@@ -1329,6 +1329,8 @@ enum SessionSummaryEntryKind {
     PromptCommand,
     RunLifecycle,
     PlanLifecycle,
+
+    GoalChange,
 }
 
 #[derive(Debug)]
@@ -1523,6 +1525,13 @@ impl SessionSummaryParser {
                 parent_id,
                 timestamp,
                 SessionSummaryEntryKind::PlanLifecycle,
+            ),
+
+            SessionEntryPayload::GoalChange(_) => self.push_non_projected(
+                id,
+                parent_id,
+                timestamp,
+                SessionSummaryEntryKind::GoalChange,
             ),
         }
     }

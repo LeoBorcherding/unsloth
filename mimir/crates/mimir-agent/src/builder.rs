@@ -89,7 +89,6 @@ impl Default for AgentBuilder {
                 terminal_tool_names: [
                     mimir_tools::tool_names::SUBMIT.to_string(),
                     mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
-                    mimir_tools::tool_names::FINISH_GOAL.to_string(),
                 ]
                 .into_iter()
                 .collect(),

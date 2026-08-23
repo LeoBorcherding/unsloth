@@ -68,6 +68,13 @@ impl App {
         }
 
         self.finish_agent_turn();
+        if let Some(record) = self
+            .session
+            .goal_record()
+            .filter(|record| record.phase == mimir_types::GoalPhase::AwaitingConfirmation)
+        {
+            self.open_goal_view(record);
+        }
         if cancelled {
             self.state.set_status("Operation aborted");
             self.mark_agent_turn_cancelled();

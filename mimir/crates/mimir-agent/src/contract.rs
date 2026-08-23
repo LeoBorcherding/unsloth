@@ -353,8 +353,8 @@ fn build_request_local_prompt_blocks(
     if opts.goal {
         push_xml_block(
             &mut dynamic_blocks,
-            "goal_orchestration",
-            crate::goal::prompt::COORDINATOR_PROMPT,
+            "goal_execution",
+            crate::goal::prompt::GOAL_PROMPT,
         );
     }
 
