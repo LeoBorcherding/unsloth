@@ -62,7 +62,6 @@ pub(crate) fn available_theme_names() -> Vec<String> {
     let mut names = available_themes()
         .into_iter()
         .map(|theme| theme.name)
-        .filter(|name| app_theme(name).is_some_and(|theme| !theme.is_light()))
         .collect::<Vec<_>>();
     if names.is_empty() {
         names.push(DEFAULT_THEME_NAME.to_string());
@@ -612,13 +611,14 @@ mod tests {
     }
 
     #[test]
-    fn theme_picker_excludes_light_themes() {
+    fn theme_picker_includes_light_themes() {
         let names = available_theme_names();
         assert!(!names.is_empty());
         assert!(
             names
                 .iter()
-                .all(|name| { app_theme(name).is_some_and(|theme| !theme.is_light()) })
+                .any(|name| app_theme(name).is_some_and(|theme| theme.is_light())),
+            "light themes must be selectable in the settings picker"
         );
     }
 
