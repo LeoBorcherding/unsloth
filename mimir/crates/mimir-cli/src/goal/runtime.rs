@@ -83,19 +83,6 @@ impl GoalRuntime {
         });
     }
 
-    pub(crate) fn remaining(&self) -> Option<Duration> {
-        if !self
-            .record()
-            .is_some_and(|record| matches!(record.phase, GoalPhase::Planning | GoalPhase::Active))
-        {
-            return None;
-        }
-        self.active
-            .as_ref()
-            .and_then(|active| active.window.as_ref())
-            .map(ExecutionWindow::remaining)
-    }
-
     pub(crate) fn prepare(
         &self,
         input: RunInput,
@@ -461,7 +448,6 @@ mod tests {
         assert_eq!(record.phase, GoalPhase::Active);
         assert_eq!(record.work_rounds_started, 1);
         assert!(resumed.input().visible_text().contains("[GOAL_RESUME]"));
-        assert!(runtime.remaining().is_some());
     }
 
     #[test]

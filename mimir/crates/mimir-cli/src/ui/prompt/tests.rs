@@ -367,6 +367,21 @@ async fn prompt_bottom_border_shows_right_aligned_input_mode() {
     }
 }
 
+#[test]
+fn active_goal_overrides_only_the_chat_badge() {
+    let area = Rect::new(0, 0, 40, 3);
+    for (mode, label) in [
+        (InputMode::Chat, " Goal "),
+        (InputMode::Plan, " Plan "),
+        (InputMode::Shell, " Shell "),
+    ] {
+        let mut buffer = Buffer::empty(area);
+        super::editor::render_full_prompt_border(area, mode, true, &mut buffer);
+        let bottom = row_text(&buffer, area, area.bottom() - 1);
+        assert!(bottom.ends_with(&format!("{label}┘")), "{bottom:?}");
+    }
+}
+
 #[tokio::test]
 async fn prompt_input_mode_render_matrix() {
     let cases = [

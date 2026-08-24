@@ -14,13 +14,14 @@ use crate::{
 use super::{
     cancel,
     context_events::{
-        emit_context_snapshot, emit_model_request_start, emit_status, record_completed_model_turn,
+        emit_agent_event, emit_context_snapshot, emit_model_request_start, emit_status,
+        record_completed_model_turn,
     },
     context_frame,
     guidance::{GuidanceQueue, guidance_trace_names},
     request,
     retry::{self, RetryRequest},
-    tool_hooks,
+    tool_hooks, tool_output,
     tool_state::ToolExecutionState,
 };
 
@@ -305,19 +306,68 @@ fn initial_cancellation(
         .then(|| ModelTurnPreparation::Complete(Box::new(request::cancelled_response(model)))))
 }
 
-fn fit_assembled_request(
+async fn fit_assembled_request(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
     request_bundle: &mut request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
+    analysis: &mut ContextAnalysis,
+    context_outcome: &mut super::context::ContextFrameOutcome,
     context_window: u64,
 ) -> Result<()> {
-    let input_tokens = request_input_tokens(request_bundle, analysis);
-    if !fit_request_output_budget(request_bundle, input_tokens, context_window) {
-        return Err(MimirError::Provider(
-            "Assembled request exceeds the model context window and has no legal reducing active-run checkpoint"
-                .to_string(),
-        ));
+    loop {
+        let input_tokens = request_input_tokens(request_bundle, analysis);
+        if fit_request_output_budget(request_bundle, input_tokens, context_window) {
+            context_outcome.ledger.replace_from_messages(
+                &request_bundle.request.messages,
+                &agent.runtime.working_dir,
+            );
+            return Ok(());
+        }
+
+        let required_tokens = input_tokens
+            .saturating_add(CONTEXT_SAFETY_TOKENS)
+            .saturating_sub(context_window)
+            .max(1);
+        let required_chars = usize::try_from(required_tokens.saturating_mul(4))
+            .unwrap_or(usize::MAX)
+            .saturating_add(16);
+        match tool_output::project_largest_file_read_for_pressure(
+            &mut request_bundle.request.messages,
+            agent.runtime.artifact_filesystem.as_ref(),
+            required_chars,
+        ) {
+            Ok(Some(compaction)) => {
+                emit_agent_event(
+                    agent,
+                    event_tx,
+                    SessionEvent::Tool(crate::events::ToolEvent::ResultCompacted(compaction)),
+                )
+                .await;
+                *analysis =
+                    super::context_events::request_context_analysis(&request_bundle.request);
+            }
+            Ok(None) => {
+                return Err(assembled_overflow_error(
+                    input_tokens,
+                    context_window,
+                    "no recoverable oversized file reads remain",
+                ));
+            }
+            Err(reason) => {
+                return Err(assembled_overflow_error(
+                    input_tokens,
+                    context_window,
+                    &reason,
+                ));
+            }
+        }
     }
-    Ok(())
+}
+
+fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str) -> MimirError {
+    MimirError::Provider(format!(
+        "Assembled request needs an estimated {input_tokens} input tokens plus {CONTEXT_SAFETY_TOKENS} safety tokens, exceeding the {context_window}-token context window; recovery stopped because {reason}"
+    ))
 }
 
 #[expect(
@@ -424,7 +474,15 @@ async fn prepare_model_turn(
             &mut context_window,
         )?;
     }
-    fit_assembled_request(&mut request_bundle, &analysis, context_window)?;
+    fit_assembled_request(
+        agent,
+        event_tx,
+        &mut request_bundle,
+        &mut analysis,
+        &mut context_outcome,
+        context_window,
+    )
+    .await?;
     activate_request_frame(
         agent,
         event_tx,

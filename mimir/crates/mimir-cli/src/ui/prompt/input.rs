@@ -127,7 +127,9 @@ fn render_prompt_input(
     let input_mode = app.state.input_mode();
     match frame {
         PromptFrame::LeftBorder => render_prompt_border(area, input_mode, buf),
-        PromptFrame::FullBorder => render_full_prompt_border(area, input_mode, buf),
+        PromptFrame::FullBorder => {
+            render_full_prompt_border(area, input_mode, app.has_active_goal(), buf);
+        }
     }
     let marker = prompt_marker(input_mode);
     let prepared = prepare_prompt_input(app, area.width, cursor_enabled, frame, cache);

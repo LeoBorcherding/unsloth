@@ -217,10 +217,6 @@ impl MimirSession {
         self.finished_goal.take()
     }
 
-    pub(crate) fn active_goal_remaining(&self) -> Option<std::time::Duration> {
-        self.goal.remaining()
-    }
-
     pub(crate) fn preserve_active_goal(&self, input: RunInput) -> RunInput {
         self.goal.preserve(input)
     }

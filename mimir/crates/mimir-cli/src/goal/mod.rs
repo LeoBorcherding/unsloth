@@ -80,28 +80,64 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
 }
 
 pub(crate) fn band(record: &mimir_types::GoalRecord) -> String {
-    let objective = record
+    const MAX_WORDS: usize = 6;
+    const MAX_CHARS: usize = 48;
+
+    let line = record
         .objective
         .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(36)
-        .collect::<String>();
-    let current = record
-        .plan
-        .as_ref()
-        .and_then(|plan| plan.steps.iter().find(|step| !step.status.is_terminal()))
-        .map_or("planning", |step| step.text.as_str());
-    let met = record
-        .acceptance
-        .iter()
-        .filter(|item| item.status == mimir_types::AcceptanceStatus::Met)
-        .count();
-    format!(
-        "Goal {:?} · {objective} · {current} · {met}/{} · round {}",
-        record.phase,
-        record.acceptance.len(),
-        record.work_rounds_started
-    )
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("Active goal");
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    let mut slug_words = words.iter().take(MAX_WORDS).copied().collect::<Vec<_>>();
+    let truncated = words.len() > MAX_WORDS || slug_words.join(" ").chars().count() > MAX_CHARS;
+    while slug_words.len() > 1 && slug_words.join(" ").chars().count() >= MAX_CHARS {
+        slug_words.pop();
+    }
+    let mut slug = slug_words.join(" ");
+    if slug.chars().count() >= MAX_CHARS {
+        slug = slug.chars().take(MAX_CHARS - 1).collect();
+    }
+    if truncated {
+        slug.push('…');
+    }
+    format!("Goal · {slug}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimir_types::{GoalId, GoalPhase, GoalRecord};
+
+    fn record(objective: &str) -> GoalRecord {
+        GoalRecord {
+            id: GoalId::new("goal-test"),
+            revision: 9,
+            objective: objective.to_string(),
+            pending_amendments: Vec::new(),
+            phase: GoalPhase::Active,
+            plan: None,
+            acceptance: Vec::new(),
+            checkpoint: String::new(),
+            work_rounds_started: 4,
+            blocker: None,
+            last_stop_reason: None,
+            completion: None,
+            requested_duration: None,
+        }
+    }
+
+    #[test]
+    fn compact_band_is_only_a_bounded_objective_slug() {
+        let record = record(
+            "\n  Recover oversized context requests without reducing normal source quality or adding fallback bloat",
+        );
+
+        let text = band(&record);
+
+        assert_eq!(text, "Goal · Recover oversized context requests without…");
+        assert!(!text.contains("Active"));
+        assert!(!text.contains("revision"));
+        assert!(!text.contains("round"));
+    }
 }

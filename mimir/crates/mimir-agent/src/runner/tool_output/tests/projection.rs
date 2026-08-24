@@ -447,8 +447,9 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
         content_fingerprint: "result".to_string(),
     });
     let result = ToolResult::success(raw.clone()).with_output_profile(profile);
+    let agent = test_agent(temp.path());
     let projection = project_tool_output(
-        &test_agent(temp.path()),
+        &agent,
         mimir_tools::tool_names::READ_FILE,
         &serde_json::json!({"paths": ["src/lib.rs"], "include_anchors": true}),
         &result,
@@ -459,19 +460,19 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
     assert_eq!(projection.display.text, raw);
     assert_eq!(projection.model_text, raw);
     assert!(projection.reductions.is_empty());
-    assert!(projection.raw_artifact.is_none());
+    assert!(projection.raw_artifact.is_some());
     assert!(projection.retention.source_reads[0].include_anchors);
 
-    let mut details = serde_json::Value::Null;
+    let mut details = result.details();
     projection.write_to_details(&mut details);
     let persisted_details = &details[ToolOutputProjection::DETAILS_KEY];
     assert!(persisted_details.get("display_fallback").is_none());
     assert!(persisted_details.get("model_text").is_none());
     assert_eq!(
         persisted_details["display_availability"],
-        "canonical_message"
+        "raw_artifact_preferred"
     );
-    assert!(persisted_details["raw_artifact"].is_null());
+    assert!(persisted_details["raw_artifact"].is_object());
 
     let jsonl = serde_json::to_string(&mimir_types::Message::tool_result_with_details(
         "read-1",
@@ -491,10 +492,34 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
         restored_result.display_content_text(),
     )
     .unwrap();
-    let restored = persisted.restored_display_text(None);
+    let restored = persisted.restored_display_text(Some(temp.path()));
     assert_eq!(restored.text, raw);
-    assert_eq!(restored.source, RestoredToolDisplaySource::ModelProjection);
-    assert!(persisted.raw_artifact.is_none());
+    assert_eq!(restored.source, RestoredToolDisplaySource::RawArtifact);
+    assert!(persisted.raw_artifact.is_some());
+
+    let mut request_messages = vec![
+        restored_message,
+        mimir_types::Message::tool_result("shell-1", "shell", "unrelated result", false),
+    ];
+    let compaction = project_largest_file_read_for_pressure(
+        &mut request_messages,
+        agent.runtime.artifact_filesystem.as_ref(),
+        30_000,
+    )
+    .expect("verified artifact should allow request-only projection")
+    .expect("large read should be reduced");
+    assert_eq!(compaction.tool_call_id.as_deref(), Some("read-1"));
+    let projected = request_messages[0]
+        .as_tool_result()
+        .unwrap()
+        .display_content_text();
+    assert_ne!(projected, raw);
+    assert!(
+        projected.contains("VERIFIED ARTIFACT RECOVERY")
+            || projected.contains("Full raw tool output artifact")
+    );
+    assert!(projected.contains("chars omitted"));
+    assert_eq!(request_messages[1].display_text(), "unrelated result");
 }
 
 #[tokio::test]

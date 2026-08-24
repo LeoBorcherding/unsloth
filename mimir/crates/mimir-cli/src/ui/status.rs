@@ -199,14 +199,10 @@ fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
         return working_spans(app);
     }
     if app.has_active_goal() {
-        let mut band = app.goal_record().map_or_else(
-            || "Goal active".to_string(),
+        let band = app.goal_record().map_or_else(
+            || "Goal · Active goal".to_string(),
             |record| crate::goal::band(&record),
         );
-        if let Some(remaining) = app.active_goal_remaining() {
-            use std::fmt::Write as _;
-            let _ = write!(band, " · {:.0}s left", remaining.as_secs_f64());
-        }
         return vec![Span::styled(
             band,
             Style::default().fg(accent_color()).bg(app_bg()),
@@ -255,7 +251,7 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
         "Cancelling…".to_string()
     } else if app.has_active_goal() {
         app.goal_record().map_or_else(
-            || "Goal active".to_string(),
+            || "Goal · Active goal".to_string(),
             |record| crate::goal::band(&record),
         )
     } else {

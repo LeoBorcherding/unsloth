@@ -17,6 +17,7 @@ use super::retention::{ToolRetentionFacts, retention_facts};
 use crate::{Agent, ArtifactFilesystem};
 
 pub(super) const MAX_MODEL_TEXT_CHARS: usize = 20_000;
+const MIN_PRESSURE_READ_BODY_CHARS: usize = 2_000;
 /// Why a model-visible result differs from the exact tool output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -244,9 +245,16 @@ pub(in crate::runner) async fn project_tool_output(
 ) -> ToolOutputProjection {
     let raw = result.content.as_str();
     let retention = retention_facts(tool_name, tool_input, result, duration);
-    if matches!(result.output_profile, ToolOutputProfile::FileRead(_))
-        || raw.chars().count() <= MAX_MODEL_TEXT_CHARS
-    {
+    if matches!(result.output_profile, ToolOutputProfile::FileRead(_)) {
+        if raw.chars().count() <= MAX_MODEL_TEXT_CHARS {
+            return unchanged_projection(raw, retention);
+        }
+        return match write_raw_output_artifact(agent, raw).await {
+            Some(artifact) => exact_recoverable_projection(raw, artifact, retention),
+            None => unchanged_projection(raw, retention),
+        };
+    }
+    if raw.chars().count() <= MAX_MODEL_TEXT_CHARS {
         return unchanged_projection(raw, retention);
     }
 
@@ -276,6 +284,22 @@ pub(in crate::runner) async fn project_tool_output(
         model_text,
         raw_artifact: Some(written_artifact),
         reductions: vec![reduction],
+        retention,
+    }
+}
+fn exact_recoverable_projection(
+    raw: &str,
+    artifact: RawOutputArtifact,
+    retention: ToolRetentionFacts,
+) -> ToolOutputProjection {
+    ToolOutputProjection {
+        display: ToolDisplayProjection {
+            text: raw.to_string(),
+            availability: ToolDisplayAvailability::RawArtifactPreferred,
+        },
+        model_text: raw.to_string(),
+        raw_artifact: Some(artifact),
+        reductions: Vec::new(),
         retention,
     }
 }
@@ -328,6 +352,104 @@ fn unchanged_projection(raw: &str, retention: ToolRetentionFacts) -> ToolOutputP
         reductions: Vec::new(),
         retention,
     }
+}
+
+pub(in crate::runner) fn project_largest_file_read_for_pressure(
+    messages: &mut [mimir_types::Message],
+    artifact_root: Option<&ArtifactFilesystem>,
+    required_savings_chars: usize,
+) -> Result<Option<crate::events::ToolResultCompaction>, String> {
+    let Some(filesystem) = artifact_root else {
+        return Err("raw-output artifact storage is unavailable".to_string());
+    };
+
+    let mut best = None::<(usize, usize, ToolOutputProjection, String, String)>;
+    let mut unavailable = false;
+    for (index, message) in messages.iter().enumerate() {
+        let mimir_types::Message::ToolResult(result) = message else {
+            continue;
+        };
+        if !matches!(
+            ToolOutputProfile::from_details(&result.details),
+            Some(ToolOutputProfile::FileRead(_))
+        ) {
+            continue;
+        }
+        let current = result.display_content_text();
+        let Some(projection) = ToolOutputProjection::from_details(&result.details, current.clone())
+        else {
+            unavailable = true;
+            continue;
+        };
+        if projection.model_text != current || current.chars().count() <= MAX_MODEL_TEXT_CHARS {
+            continue;
+        }
+        let Some(artifact) = projection.raw_artifact.as_ref() else {
+            unavailable = true;
+            continue;
+        };
+        if verified_artifact(&filesystem.root, artifact).is_none() {
+            unavailable = true;
+            continue;
+        }
+        let candidate = (
+            current.chars().count(),
+            index,
+            projection,
+            result.tool_call_id.clone(),
+            result.tool_name.clone(),
+        );
+        if best.as_ref().is_none_or(|best| candidate.0 > best.0) {
+            best = Some(candidate);
+        }
+    }
+
+    let Some((original_chars, index, projection, tool_call_id, tool_name)) = best else {
+        return if unavailable {
+            Err("an oversized file read has no verified raw-output artifact".to_string())
+        } else {
+            Ok(None)
+        };
+    };
+    let artifact = projection
+        .raw_artifact
+        .as_ref()
+        .expect("candidate was verified");
+    let hint = runtime_artifact_hint_at_root(&filesystem.root, artifact)
+        .ok_or_else(|| "an oversized file-read artifact could not be verified".to_string())?;
+    let minimum = hint
+        .chars()
+        .count()
+        .saturating_add(MIN_PRESSURE_READ_BODY_CHARS + 2);
+    let target = original_chars
+        .saturating_sub(required_savings_chars.max(1))
+        .max(minimum)
+        .min(original_chars.saturating_sub(1));
+    if target <= hint.chars().count().saturating_add(2) {
+        return Ok(None);
+    }
+    let body_budget = target - hint.chars().count() - 2;
+    let excerpt = generic_excerpt(&projection.model_text, body_budget);
+    let replacement = format!("{}\n\n{hint}", excerpt.trim_end());
+    let reduction = OutputReduction::new(
+        OutputReductionKind::GenericExcerpt,
+        "request-pressure-excerpt",
+        "assembled request still exceeded context after checkpoint recovery",
+        projection.model_text.len(),
+        replacement.len(),
+        true,
+    );
+    let mimir_types::Message::ToolResult(result) = &mut messages[index] else {
+        unreachable!("candidate remains a tool result");
+    };
+    replace_tool_result_text(&mut result.content, &projection.model_text, &replacement);
+    Ok(Some(crate::events::ToolResultCompaction::from_reduction(
+        &tool_call_id,
+        &tool_name,
+        "file_read",
+        &reduction,
+        Some(artifact),
+    )))
 }
 
 #[cfg(test)]

@@ -45,7 +45,12 @@ pub(super) fn render_prompt_border(area: Rect, input_mode: InputMode, buf: &mut 
     }
 }
 
-pub(super) fn render_full_prompt_border(area: Rect, input_mode: InputMode, buf: &mut Buffer) {
+pub(super) fn render_full_prompt_border(
+    area: Rect,
+    input_mode: InputMode,
+    active_goal: bool,
+    buf: &mut Buffer,
+) {
     if area.is_empty() {
         return;
     }
@@ -56,7 +61,11 @@ pub(super) fn render_full_prompt_border(area: Rect, input_mode: InputMode, buf: 
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(area, buf);
 
-    let label = input_mode_label(input_mode);
+    let label = if active_goal && input_mode == InputMode::Chat {
+        "Goal"
+    } else {
+        input_mode_label(input_mode)
+    };
     let badge = format!(" {label} ");
     let badge_width = badge.cell_width();
     if area.height > 1 && badge_width.saturating_add(2) <= area.width {

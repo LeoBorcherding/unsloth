@@ -1306,10 +1306,6 @@ impl App {
         self.state.request_redraw();
     }
 
-    pub(crate) fn active_goal_remaining(&self) -> Option<Duration> {
-        self.session.active_goal_remaining()
-    }
-
     pub(super) fn next_background_request_id(&mut self) -> u64 {
         self.next_background_request_id = self.next_background_request_id.saturating_add(1);
         self.next_background_request_id
