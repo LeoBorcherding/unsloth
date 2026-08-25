@@ -1,4 +1,6 @@
 use super::*;
+
+use mimir_memory::{JsonlSessionStore, SessionAppendItem, SessionAppendParent};
 use mimir_types::{ThinkingKind, ToolResultContent};
 
 #[test]
@@ -378,6 +380,71 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
         tool.output(),
         Some("Tool interrupted before completion.".into())
     );
+}
+
+#[tokio::test]
+async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path().canonicalize().unwrap(), "/workspace/app");
+    let calls = Message::assistant_blocks(
+        ["read-a", "read-b"]
+            .into_iter()
+            .map(|id| ContentBlock::ToolCall {
+                id: id.to_string(),
+                name: mimir_tools::tool_names::READ_FILE.to_string(),
+                arguments: serde_json::json!({ "paths": [format!("{id}.rs")] }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            })
+            .collect(),
+    );
+
+    let result = |id: &str, text: &str, is_error: bool| {
+        let mut details = serde_json::Value::Null;
+        ToolPresentation::new(ToolDisplayKind::FileRead).write_to_details(&mut details);
+        ToolOutputProfile::Generic.write_to_details(&mut details);
+        persisted_projection(text, text, None).write_to_details(&mut details);
+        details["duration_ms"] = serde_json::json!(0);
+
+        details["transcript_group_id"] = serde_json::json!("tool-round-test");
+        Message::tool_result_with_details(
+            id,
+            mimir_tools::tool_names::READ_FILE,
+            ToolResultContent::Text(text.to_string()),
+            is_error,
+            details,
+        )
+    };
+    let appended = memory
+        .append_entries(
+            "tree-status",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(calls),
+                SessionAppendItem::Message(result("read-a", "a", false)),
+                SessionAppendItem::Message(result("read-b", "b", true)),
+            ],
+        )
+        .await
+        .unwrap();
+    let selection = memory
+        .resolve_session_selection("tree-status", &appended.entry_ids[1])
+        .await
+        .unwrap();
+    let projection = memory
+        .project_session("tree-status", selection.target_leaf)
+        .await
+        .unwrap();
+
+    let statuses = turns_from_messages(&projection.model_messages)
+        .iter()
+        .flat_map(|turn| &turn.parts)
+        .filter_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool.status),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, [ToolStatus::Done, ToolStatus::Error]);
 }
 
 #[test]

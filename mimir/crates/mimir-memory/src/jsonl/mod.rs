@@ -25,7 +25,7 @@ use crate::{
     contained_fs::ContainedDir,
     is_valid_session_id,
 };
-use mimir_types::{Message, MimirError, Result, Role, SessionInfo, Usage};
+use mimir_types::{ContentBlock, Message, MimirError, Result, Role, SessionInfo, Usage};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -1102,10 +1102,14 @@ impl CachedSession {
         })?;
         if entry.is_tree_selectable() {
             let editor_text = entry.user_prompt_text();
-            let target_leaf = editor_text.as_ref().map_or_else(
-                || SessionLeafTarget::Entry(entry.id().to_string()),
-                |text| self.editable_user_target(entry, text),
-            );
+            let target_leaf = if let Some(text) = editor_text.as_ref() {
+                self.editable_user_target(entry, text)
+            } else {
+                SessionLeafTarget::Entry(
+                    self.completed_tool_round_leaf(entry)
+                        .unwrap_or_else(|| entry.id().to_string()),
+                )
+            };
             return Ok(SessionSelection {
                 selected_entry_id: entry.id().to_string(),
                 target_leaf,
@@ -1124,6 +1128,54 @@ impl CachedSession {
             editor_text: None,
         })
     }
+    fn completed_tool_round_leaf(&self, selected: &SessionEntry) -> Option<String> {
+        let selected_result = selected.message()?.as_tool_result()?;
+        let selected_path = self
+            .active_path_entries(&SessionLeafTarget::Entry(selected.id().to_string()))
+            .ok()?;
+        let assistant = selected_path.iter().rev().find(|entry| {
+            entry.message().is_some_and(|message| {
+                message.get_tool_call_blocks().iter().any(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::ToolCall { id, .. }
+                            if id == &selected_result.tool_call_id
+                    )
+                })
+            })
+        })?;
+        let mut pending = HashSet::new();
+        for block in assistant.message()?.get_tool_call_blocks() {
+            let ContentBlock::ToolCall { id, .. } = block else {
+                continue;
+            };
+            if id.is_empty() || !pending.insert(id.as_str()) {
+                return None;
+            }
+        }
+
+        let mut leaf_id = assistant.id();
+        let mut includes_selected = false;
+        while !pending.is_empty() {
+            let mut children = self.entries.iter().filter(|entry| {
+                entry.parent_id() == Some(leaf_id)
+                    && entry
+                        .message()
+                        .and_then(Message::as_tool_result)
+                        .is_some_and(|result| pending.contains(result.tool_call_id.as_str()))
+            });
+            let child = children.next()?;
+            if children.next().is_some() {
+                return None;
+            }
+            let result = child.message()?.as_tool_result()?;
+            pending.remove(result.tool_call_id.as_str());
+            includes_selected |= child.id() == selected.id();
+            leaf_id = child.id();
+        }
+        includes_selected.then(|| leaf_id.to_string())
+    }
+
     fn editable_user_target(&self, entry: &SessionEntry, text: &str) -> SessionLeafTarget {
         let direct_parent = entry.parent_id().map(ToString::to_string);
         let mut current = entry

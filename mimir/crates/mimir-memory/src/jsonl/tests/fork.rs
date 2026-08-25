@@ -319,6 +319,164 @@ async fn selectable_non_user_entries_ignore_hidden_lifecycle_ancestors() {
 }
 
 #[tokio::test]
+async fn tool_result_selection_keeps_a_complete_parallel_round() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path().canonicalize().unwrap(), "/workspace/app");
+
+    write_test_message_entry(
+        &memory,
+        "complete-round",
+        Message::user("inspect files"),
+        None,
+    )
+    .await
+    .unwrap();
+    write_test_message_entry(
+        &memory,
+        "incomplete-round",
+        Message::user("inspect files"),
+        None,
+    )
+    .await
+    .unwrap();
+    let calls = Message::assistant_blocks(
+        ["read-a", "read-b", "read-c"]
+            .into_iter()
+            .map(|id| mimir_types::ContentBlock::ToolCall {
+                id: id.to_string(),
+                name: "read_file".to_string(),
+                arguments: json!({ "paths": [format!("{id}.rs")] }),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            })
+            .collect(),
+    );
+    let complete = memory
+        .append_entries(
+            "complete-round",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(calls.clone()),
+                SessionAppendItem::Message(Message::tool_result("read-a", "read_file", "a", false)),
+                SessionAppendItem::Message(Message::tool_result("read-b", "read_file", "b", true)),
+                SessionAppendItem::Message(Message::tool_result("read-c", "read_file", "c", false)),
+            ],
+        )
+        .await
+        .unwrap();
+
+    for selected in &complete.entry_ids[1..] {
+        let selection = memory
+            .resolve_session_selection("complete-round", selected)
+            .await
+            .unwrap();
+        assert_eq!(selection.selected_entry_id, *selected);
+        assert_eq!(
+            selection.target_leaf,
+            SessionLeafTarget::Entry(complete.entry_ids[3].clone())
+        );
+    }
+
+    let single = memory
+        .append_entries(
+            "single-round",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(Message::assistant_blocks(vec![
+                    calls.get_tool_call_blocks()[0].clone(),
+                ])),
+                SessionAppendItem::Message(Message::tool_result("read-a", "read_file", "a", false)),
+            ],
+        )
+        .await
+        .unwrap();
+    let single_result = &single.entry_ids[1];
+    let selection = memory
+        .resolve_session_selection("single-round", single_result)
+        .await
+        .unwrap();
+    assert_eq!(
+        selection.target_leaf,
+        SessionLeafTarget::Entry(single_result.clone())
+    );
+
+    let incomplete = memory
+        .append_entries(
+            "incomplete-round",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(calls),
+                SessionAppendItem::Message(Message::tool_result("read-a", "read_file", "a", false)),
+            ],
+        )
+        .await
+        .unwrap();
+    let selected = &incomplete.entry_ids[1];
+    let selection = memory
+        .resolve_session_selection("incomplete-round", selected)
+        .await
+        .unwrap();
+    assert_eq!(
+        selection.target_leaf,
+        SessionLeafTarget::Entry(selected.clone())
+    );
+}
+
+#[tokio::test]
+async fn tool_result_selection_does_not_cross_ambiguous_result_branches() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path().canonicalize().unwrap(), "/workspace/app");
+    let root = write_test_message_entry(
+        &memory,
+        "ambiguous-round",
+        Message::user("inspect files"),
+        None,
+    )
+    .await
+    .unwrap();
+    let calls = Message::assistant_blocks(
+        ["read-a", "read-b"]
+            .into_iter()
+            .map(|id| mimir_types::ContentBlock::ToolCall {
+                id: id.to_string(),
+                name: "read_file".to_string(),
+                arguments: json!({}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            })
+            .collect(),
+    );
+    let assistant = write_test_message_entry(&memory, "ambiguous-round", calls, Some(&root))
+        .await
+        .unwrap();
+    let first = write_test_message_entry(
+        &memory,
+        "ambiguous-round",
+        Message::tool_result("read-a", "read_file", "a", false),
+        Some(&assistant),
+    )
+    .await
+    .unwrap();
+    let second = write_test_message_entry(
+        &memory,
+        "ambiguous-round",
+        Message::tool_result("read-b", "read_file", "b", false),
+        Some(&assistant),
+    )
+    .await
+    .unwrap();
+
+    for selected in [first, second] {
+        let selection = memory
+            .resolve_session_selection("ambiguous-round", &selected)
+            .await
+            .unwrap();
+        assert_eq!(selection.selected_entry_id, selected);
+        assert_eq!(selection.target_leaf, SessionLeafTarget::Entry(selected));
+    }
+}
+
+#[tokio::test]
 async fn stream_rewind_crosses_persisted_assistant_and_tool_entries_to_run_prompt() {
     let temp = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
