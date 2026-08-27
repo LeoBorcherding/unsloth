@@ -354,6 +354,11 @@ impl UsageEvent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelAttemptReset {
+    pub turn: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRetryScheduled {
     pub attempt: u32,
@@ -366,6 +371,7 @@ pub struct ModelRetryScheduled {
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Status(String),
+    ModelAttemptReset(ModelAttemptReset),
     ModelRetryScheduled(ModelRetryScheduled),
     ExecutionStarted(ExecutionSnapshot),
     ExecutionFinished(ExecutionSummary),
@@ -378,6 +384,7 @@ impl RunEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
+            Self::ModelAttemptReset(_) => "model_attempt_reset",
             Self::ModelRetryScheduled(_) => "model_retry_scheduled",
             Self::ExecutionStarted(_) => "execution_started",
             Self::ExecutionFinished(_) => "execution_finished",
@@ -624,28 +631,6 @@ impl AgentStream {
             }
         }
         Err(MimirError::Cancelled)
-    }
-
-    /// Collect only text deltas into a single string.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the stream emits an error event.
-    pub async fn collect_text(mut self) -> mimir_types::Result<String> {
-        let mut text = String::new();
-        while let Some(event) = self.rx.recv().await {
-            match event {
-                SessionEvent::Stream(StreamEvent::TextDelta { text: delta, .. }) => {
-                    text.push_str(&delta);
-                }
-                SessionEvent::Run(RunEvent::Complete(_)) => return Ok(text),
-                SessionEvent::Run(RunEvent::Error(e)) => {
-                    return Err(MimirError::Other(anyhow::anyhow!(e)));
-                }
-                _ => {}
-            }
-        }
-        Ok(text)
     }
 }
 

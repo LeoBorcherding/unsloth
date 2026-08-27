@@ -248,6 +248,11 @@ pub(in crate::headless) fn event_record(
             "event": "status",
             "status": status,
         }),
+        EventOutcome::ModelAttemptReset(reset) => json!({
+            "event": "model_attempt_reset",
+            "turn": reset.turn,
+        }),
+
         EventOutcome::ModelRetryScheduled(retry) => json!({
             "event": "model_retry_scheduled",
             "attempt": retry.attempt,

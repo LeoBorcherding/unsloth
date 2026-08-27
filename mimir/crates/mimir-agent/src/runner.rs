@@ -34,8 +34,11 @@ use std::future::Future;
 
 use mimir_types::Result;
 
+pub(crate) use context_events::record_auxiliary_usage_event;
+
 use crate::{Agent, FinishedTool};
 
+pub(crate) use request::assistant_retry_wait_duration;
 pub use run_loop::{run_agent, run_agent_streaming};
 
 pub(crate) use tree_navigation::navigate_tree_streaming;

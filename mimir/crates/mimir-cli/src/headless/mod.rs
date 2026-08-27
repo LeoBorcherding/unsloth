@@ -21,14 +21,11 @@ use args::{OutputFormat, PromptSource, parse_args};
 #[cfg(test)]
 use events::RunState;
 #[cfg(test)]
-use mimir_agent::{
-    ExecutionBudgetSource, ExecutionWindow, RunInput,
-    events::{SessionEvent, StreamEvent},
-};
+use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput, events::SessionEvent};
 pub(crate) use runner::run;
 
 #[cfg(test)]
-use runner::{RunOutput, validate_terminal_state};
+use runner::validate_terminal_state;
 use runner::{mode_name, path_string};
 #[cfg(test)]
 use tokio::sync::mpsc;
@@ -171,18 +168,6 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    #[test]
-    fn text_output_suppresses_deltas_after_primary_pin() {
-        let event = SessionEvent::Stream(StreamEvent::TextDelta {
-            index: 0,
-            text: "answer".to_string(),
-        });
-        let mut state = RunState::new();
-
-        assert_eq!(RunOutput::text_delta(&event, &state), Some("answer"));
-        state.pin_primary_result();
-        assert_eq!(RunOutput::text_delta(&event, &state), None);
-    }
     #[test]
     fn headless_session_start_reports_missing_agent_exactly() {
         let mut session = MimirSession::new();

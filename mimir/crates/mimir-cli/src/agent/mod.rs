@@ -136,7 +136,7 @@ impl MimirAgentBuilder {
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
             session_id: self.session.id.clone(),
-            cache_scope_id: self.session.id.clone(),
+            cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
 
@@ -178,7 +178,7 @@ impl MimirAgentBuilder {
             thinking_effort,
             artifact_dir,
             session_id: run_id,
-            cache_scope_id: self.session.id.clone(),
+            cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
 
@@ -482,6 +482,13 @@ fn with_hooks_and_trace(
         builder = builder.on_event(move |event| trace.record(event));
     }
     builder
+}
+
+fn workspace_cache_scope(cwd: &Path) -> String {
+    cwd.canonicalize()
+        .unwrap_or_else(|_| cwd.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) fn guideline_context(cwd: &Path) -> String {

@@ -476,6 +476,7 @@ async fn settle_pending_goal_check(
     let verification = crate::goal::verifier::verify(
         agent,
         execution,
+        event_tx,
         &record.objective,
         &proposal,
         run_cancel,
@@ -522,8 +523,6 @@ async fn settle_pending_goal_check(
 
     match verification {
         Ok(verification) => {
-            record_auxiliary_usage_event(agent, event_tx, &verification.usage).await;
-
             if !goal_check_is_current(goal.as_ref(), &record) {
                 return Ok(TurnAction::ContinueImmediately);
             }

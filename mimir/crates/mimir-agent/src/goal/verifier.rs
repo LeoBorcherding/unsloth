@@ -1,7 +1,12 @@
 use std::fmt::Write as _;
 
-use mimir_provider::{CompletionInstructions, CompletionRequest};
-use mimir_types::{GoalCompletionProposal, Message, MimirError, Usage};
+use crate::events::SessionEvent;
+use mimir_provider::{
+    CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
+    StreamAccumulator,
+};
+use mimir_types::{GoalCompletionProposal, Message, MimirError, StreamEvent};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ExecutionController};
@@ -18,12 +23,13 @@ pub(crate) enum GoalVerdict {
 
 pub(crate) struct GoalVerification {
     pub(crate) verdict: Result<GoalVerdict, MimirError>,
-    pub(crate) usage: Usage,
 }
 
 pub(crate) async fn verify(
     agent: &Agent,
     execution: &ExecutionController,
+
+    event_tx: &mpsc::Sender<SessionEvent>,
     objective: &str,
     proposal: &GoalCompletionProposal,
     run_cancel: &CancellationToken,
@@ -71,23 +77,108 @@ pub(crate) async fn verify(
         },
     };
 
-    let grant = execution.grant();
-    let response = tokio::select! {
-        biased;
-        () = agent.runtime.cancel_token.cancelled() => return Err(MimirError::Cancelled),
-        () = run_cancel.cancelled() => return Err(MimirError::Cancelled),
-        () = graceful_cancel.cancelled() => return Err(MimirError::Cancelled),
-        () = wait_for_deadline(grant) => return Err(MimirError::Provider("Goal completion check reached the execution deadline".to_string())),
-        result = async {
-            execution.record_model_call();
-            crate::collect_completion(agent.provider.as_ref(), request).await
-        } => result?,
+    let mut stream_retried = false;
+    let response = loop {
+        let grant = execution.grant();
+        let result = tokio::select! {
+            biased;
+            () = agent.runtime.cancel_token.cancelled() => return Err(MimirError::Cancelled),
+            () = run_cancel.cancelled() => return Err(MimirError::Cancelled),
+            () = graceful_cancel.cancelled() => return Err(MimirError::Cancelled),
+            () = wait_for_deadline(grant) => return Err(MimirError::Provider("Goal completion check reached the execution deadline".to_string())),
+            result = async {
+                execution.record_model_call();
+                collect_verifier_attempt(agent, event_tx, request.clone()).await
+            } => result,
+        };
+        match result {
+            Ok(response) => break response,
+            Err(failure) => {
+                let retryable_stream = !stream_retried
+                    && failure.error.is_retryable()
+                    && matches!(failure.error, MimirError::ProviderStream { .. });
+                if !retryable_stream {
+                    return Ok(GoalVerification {
+                        verdict: Err(failure.error),
+                    });
+                }
+
+                let delay = crate::runner::assistant_retry_wait_duration(&failure.error, 1);
+                if !execution.retry_fits(delay) {
+                    return Ok(GoalVerification {
+                        verdict: Err(failure.error),
+                    });
+                }
+                wait_before_verifier_retry(agent, execution, run_cancel, graceful_cancel, delay)
+                    .await?;
+                stream_retried = true;
+            }
+        }
     };
 
     Ok(GoalVerification {
         verdict: parse_verdict(&response.message.display_text()),
-        usage: response.usage,
     })
+}
+#[derive(Debug)]
+struct VerifierAttemptFailure {
+    error: MimirError,
+}
+
+async fn collect_verifier_attempt(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    request: CompletionRequest,
+) -> Result<CompletionResponse, VerifierAttemptFailure> {
+    let mut stream = agent
+        .provider
+        .complete(request)
+        .await
+        .map_err(|error| VerifierAttemptFailure { error })?;
+    collect_verifier_stream(agent, event_tx, &mut stream).await
+}
+
+async fn collect_verifier_stream(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    stream: &mut CompletionStream,
+) -> Result<CompletionResponse, VerifierAttemptFailure> {
+    let mut accumulator = StreamAccumulator::new();
+    while let Some(event) = stream.recv().await {
+        if let StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        } = &event
+        {
+            crate::runner::record_auxiliary_usage_event(agent, event_tx, usage).await;
+        }
+
+        if let StreamEvent::Error { failure } = event {
+            return Err(VerifierAttemptFailure {
+                error: MimirError::ProviderStream { failure },
+            });
+        }
+        accumulator.process_event(event);
+    }
+    accumulator
+        .into_response()
+        .map_err(|error| VerifierAttemptFailure { error })
+}
+
+async fn wait_before_verifier_retry(
+    agent: &Agent,
+    execution: &ExecutionController,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    delay: std::time::Duration,
+) -> Result<(), MimirError> {
+    tokio::select! {
+        biased;
+        () = agent.runtime.cancel_token.cancelled() => Err(MimirError::Cancelled),
+        () = run_cancel.cancelled() => Err(MimirError::Cancelled),
+        () = graceful_cancel.cancelled() => Err(MimirError::Cancelled),
+        () = wait_for_deadline(execution.grant()) => Err(MimirError::Provider("Goal completion check reached the execution deadline while reconnecting".to_string())),
+        () = tokio::time::sleep(delay) => Ok(()),
+    }
 }
 
 async fn wait_for_deadline(grant: Option<crate::execution::RunnerGrant>) {
@@ -182,6 +273,29 @@ fn parse_verdict(text: &str) -> Result<GoalVerdict, MimirError> {
 mod tests {
     use super::*;
 
+    use mimir_types::Usage;
+
+    struct NoopProvider;
+
+    #[async_trait::async_trait]
+    impl mimir_provider::Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities::default()
+        }
+
+        async fn complete(&self, _: CompletionRequest) -> mimir_types::Result<CompletionStream> {
+            Err(MimirError::Provider("noop provider should not run".into()))
+        }
+    }
+
     #[test]
     fn verifier_protocol_accepts_only_two_structured_outcomes() {
         assert_eq!(
@@ -194,6 +308,54 @@ mod tests {
         );
         assert!(parse_verdict("accept").is_err());
         assert!(parse_verdict(r#"{"verdict":"maybe"}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn verifier_stream_failure_preserves_usage_and_retry_after() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
+        let (event_tx, _event_rx) = mpsc::channel(4);
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(StreamEvent::MessageDelta {
+            stop_reason: None,
+            usage: Some(Usage {
+                input_tokens: 120,
+                output_tokens: 7,
+                cache_read_tokens: 80,
+                total_tokens: 127,
+                ..Usage::default()
+            }),
+        })
+        .await
+        .expect("usage event should send");
+        tx.send(StreamEvent::Error {
+            failure: mimir_types::classify_provider_stream_failure(
+                "connection reset without closing handshake",
+                true,
+                Some(std::time::Duration::from_secs(3)),
+            ),
+        })
+        .await
+        .expect("failure event should send");
+        drop(tx);
+
+        let mut stream = CompletionStream::new(rx);
+        let failure = collect_verifier_stream(&agent, &event_tx, &mut stream)
+            .await
+            .expect_err("stream should fail after reporting usage");
+
+        let usage = agent.usage();
+        assert_eq!(usage.input_tokens, 120);
+        assert_eq!(usage.output_tokens, 7);
+        assert_eq!(usage.cache_read_tokens, 80);
+        assert_eq!(usage.total_tokens, 127);
+        assert_eq!(
+            crate::runner::assistant_retry_wait_duration(&failure.error, 1),
+            std::time::Duration::from_secs(3)
+        );
     }
 
     #[test]

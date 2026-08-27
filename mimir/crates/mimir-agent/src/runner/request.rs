@@ -23,7 +23,10 @@ use crate::{
 use super::guidance::GuidanceQueue;
 use super::{
     cancel,
-    context_events::{EVENT_DELIVERY_TIMEOUT, emit_agent_event, emit_model_response_start},
+    context_events::{
+        EVENT_DELIVERY_TIMEOUT, emit_agent_event, emit_required_agent_event,
+        record_auxiliary_usage_event,
+    },
     execution_state,
     tool_invocation::tool_presentation,
 };
@@ -31,7 +34,7 @@ use super::{
 use crate::turn_mode::{BuildSubmode, TurnMode};
 
 pub(super) const ASSISTANT_RETRY_MAX_RETRIES: u32 = 3;
-pub(super) const SILENT_ATTEMPT_MAX_RETRIES: u32 = 1;
+pub(super) const STREAM_ATTEMPT_MAX_RETRIES: u32 = 1;
 const ASSISTANT_RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const ASSISTANT_RETRY_MAX_DELAY: Duration = Duration::from_mins(1);
 const PLAN_CONTEXT_NAME_CHARS: usize = 500;
@@ -484,6 +487,10 @@ pub(super) async fn collect_stream_response(
                                         semantic_output,
                                     );
                                 }
+                                Err(error @ ModelAttemptError::Failed { .. }) => {
+                                    record_failed_attempt_usage(agent, event_tx, &accumulator).await;
+                                    return Err(error);
+                                }
                                 Err(error) => return Err(error),
                             }
                         }
@@ -570,6 +577,10 @@ pub(super) async fn collect_stream_response(
                     }) => {
                         return hard_cancelled_stream_response(accumulator, model, semantic_output);
                     }
+                    Err(error @ ModelAttemptError::Failed { .. }) => {
+                        record_failed_attempt_usage(agent, event_tx, &accumulator).await;
+                        return Err(error);
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -582,6 +593,15 @@ pub(super) async fn collect_stream_response(
             error,
             semantic_output,
         })
+}
+async fn record_failed_attempt_usage(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    accumulator: &StreamAccumulator,
+) {
+    if accumulator.usage() != &Usage::default() {
+        record_auxiliary_usage_event(agent, event_tx, accumulator.usage()).await;
+    }
 }
 
 #[expect(
@@ -633,7 +653,15 @@ async fn process_stream_event_bounded(
         }
         result = async {
             if let Some((turn, model)) = response_start {
-                emit_model_response_start(agent, event_tx, turn, model).await;
+                emit_required_agent_event(
+                    agent,
+                    event_tx,
+                    SessionEvent::Turn(crate::events::TurnEvent::ModelResponseStarted {
+                        turn,
+                        model: model.to_string(),
+                    }),
+                )
+                .await?;
             }
             process_stream_event(agent, event_tx, event).await
         } => {
@@ -1069,7 +1097,7 @@ fn assistant_retry_delay(retry_count: u32) -> Duration {
         .min(ASSISTANT_RETRY_MAX_DELAY)
 }
 
-pub(super) fn assistant_retry_wait_duration(error: &MimirError, retry_count: u32) -> Duration {
+pub(crate) fn assistant_retry_wait_duration(error: &MimirError, retry_count: u32) -> Duration {
     error.retry_after().map_or_else(
         || assistant_retry_delay(retry_count),
         |delay| delay.min(ASSISTANT_RETRY_MAX_DELAY),

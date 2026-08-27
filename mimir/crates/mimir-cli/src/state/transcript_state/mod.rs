@@ -93,6 +93,8 @@ const WORK_DURATION_LABEL_THRESHOLD_SECS: u64 = 60;
 pub struct TranscriptState {
     pub turns: Vec<Turn>,
     progressing: ProgressingTranscript,
+
+    model_attempt_checkpoint: Option<ModelAttemptCheckpoint>,
     optimistic_user_turns: Vec<OptimisticUserTurn>,
     active_requests: ActiveRequests,
     pub(crate) transcript_scroll: TranscriptScroll,
@@ -133,6 +135,12 @@ struct ProgressingTranscript {
     ids: ToolIdTracker,
     stream_blocks: HashMap<usize, ProgressingBlock>,
     thinking_expanded: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ModelAttemptCheckpoint {
+    part_count: usize,
+    stream_blocks: HashMap<usize, ProgressingBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -566,6 +574,22 @@ impl TranscriptState {
         self.mark_transcript_changed();
     }
 
+    pub(crate) fn begin_model_attempt(&mut self) {
+        self.model_attempt_checkpoint = Some(ModelAttemptCheckpoint {
+            part_count: self.progressing.parts.len(),
+            stream_blocks: self.progressing.stream_blocks.clone(),
+        });
+    }
+
+    pub(crate) fn reset_model_attempt(&mut self) {
+        let Some(checkpoint) = self.model_attempt_checkpoint.clone() else {
+            return;
+        };
+        self.progressing.parts.truncate(checkpoint.part_count);
+        self.progressing.stream_blocks = checkpoint.stream_blocks;
+        self.mark_progressing_changed();
+    }
+
     pub(crate) fn apply_stream_event(&mut self, event: &StreamEvent) -> bool {
         let changed = self.progressing.apply_stream_event(event);
         if changed {
@@ -865,6 +889,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn commit_assistant(&mut self) -> bool {
+        self.model_attempt_checkpoint = None;
         if self.progressing.is_empty() {
             return false;
         }
@@ -1177,6 +1202,8 @@ impl Default for TranscriptState {
         Self {
             turns: Vec::new(),
             progressing: ProgressingTranscript::default(),
+
+            model_attempt_checkpoint: None,
             optimistic_user_turns: Vec::new(),
             active_requests: ActiveRequests::default(),
             transcript_scroll: TranscriptScroll::new(),

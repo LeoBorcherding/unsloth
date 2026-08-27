@@ -2,8 +2,9 @@ use mimir_agent::{
     AgentOutput, FinishedTool, SessionMode,
     events::{
         ContextEvent, ContextSnapshot, HistoryCheckpointEvent, HistoryCheckpointMeasurement,
-        LifecycleEvent, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent, StreamEvent,
-        ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
+        LifecycleEvent, ModelAttemptReset, ModelRetryScheduled, PlanEvent, RunEvent, SessionEvent,
+        StreamEvent, ToolEvent, ToolResultCompaction, TreeEvent, TreeNavigationOutcome, TurnEvent,
+        UsageEvent,
     },
     turn_mode::SelectedMode,
 };
@@ -89,6 +90,8 @@ pub(crate) enum EventOutcome<'a> {
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
     RunStatus(&'a str),
+    ModelAttemptReset(&'a ModelAttemptReset),
+
     ModelRetryScheduled(&'a ModelRetryScheduled),
 
     ExecutionStarted(&'a mimir_agent::ExecutionSnapshot),
@@ -315,6 +318,8 @@ impl<'a> EventOutcome<'a> {
     fn from_run(event: &'a RunEvent) -> Self {
         match event {
             RunEvent::Status(status) => Self::RunStatus(status),
+
+            RunEvent::ModelAttemptReset(reset) => Self::ModelAttemptReset(reset),
             RunEvent::ModelRetryScheduled(retry) => Self::ModelRetryScheduled(retry),
 
             RunEvent::ExecutionStarted(snapshot) => Self::ExecutionStarted(snapshot),
@@ -331,6 +336,8 @@ impl<'a> EventOutcome<'a> {
             | Self::TurnCompleted { turn, .. }
             | Self::ModelRequestStarted(ModelRequestStarted { turn, .. })
             | Self::ModelResponseStarted { turn, .. } => Some(turn),
+
+            Self::ModelAttemptReset(reset) => Some(reset.turn),
             Self::ContextSnapshot(snapshot) => Some(snapshot.turn),
             Self::RunComplete(output) => Some(output.turns),
             Self::ContentBlockStart { .. }
@@ -443,6 +450,8 @@ struct PinnedTerminalResult {
 #[derive(Debug, Default)]
 pub(crate) struct EventRunState {
     text: String,
+
+    model_attempt_text_start: usize,
     output: Option<AgentOutput>,
 
     latest_execution: Option<mimir_agent::ExecutionSummary>,
@@ -493,6 +502,13 @@ impl EventRunState {
         self.stats.record_outcome(outcome);
         match outcome {
             EventOutcome::TextDelta { text, .. } => self.text.push_str(text),
+
+            EventOutcome::ModelResponseStarted { .. } => {
+                self.model_attempt_text_start = self.text.len();
+            }
+            EventOutcome::ModelAttemptReset(_) => {
+                self.text.truncate(self.model_attempt_text_start);
+            }
             EventOutcome::ToolFinished(tool) => self.tools.push(EventToolSummary {
                 name: tool.name.clone(),
                 is_error: tool.is_error,
@@ -533,7 +549,6 @@ impl EventRunState {
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
-            | EventOutcome::ModelResponseStarted { .. }
             | EventOutcome::ContextSnapshot(_)
             | EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::HistoryCheckpointMeasurement(_)
@@ -729,6 +744,7 @@ impl EventRunStats {
             | EventOutcome::TokenWarning
             | EventOutcome::CumulativeUsage(_)
             | EventOutcome::RunStatus(_)
+            | EventOutcome::ModelAttemptReset(_)
             | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::ExecutionStarted(_)
             | EventOutcome::ExecutionFinished(_)

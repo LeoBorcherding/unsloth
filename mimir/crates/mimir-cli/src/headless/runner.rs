@@ -417,10 +417,12 @@ pub(super) struct RunOutput<'a> {
     mode: SessionMode,
     session: &'a SessionConfig,
     connection: &'a Connection,
+
+    text_attempt: String,
 }
 
 impl<'a> RunOutput<'a> {
-    const fn new(
+    fn new(
         format: OutputFormat,
         mode: SessionMode,
         session: &'a SessionConfig,
@@ -431,6 +433,8 @@ impl<'a> RunOutput<'a> {
             mode,
             session,
             connection,
+
+            text_attempt: String::new(),
         }
     }
 
@@ -452,7 +456,7 @@ impl<'a> RunOutput<'a> {
 
     fn write_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
         match self.format {
-            OutputFormat::Text => Self::write_text_event(event, state),
+            OutputFormat::Text => self.write_text_event(event, state),
             OutputFormat::Json => Ok(()),
             OutputFormat::Jsonl => {
                 let record = event_record(event, state);
@@ -469,26 +473,28 @@ impl<'a> RunOutput<'a> {
         }
     }
 
-    fn write_text_event(event: &SessionEvent, state: &RunState) -> Result<()> {
-        if let Some(text) = Self::text_delta(event, state) {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(text.as_bytes())?;
-            stdout.flush()?;
+    fn write_text_event(&mut self, event: &SessionEvent, state: &RunState) -> Result<()> {
+        match event {
+            SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. })
+            | SessionEvent::Run(
+                mimir_agent::RunEvent::ModelAttemptReset(_) | mimir_agent::RunEvent::Error(_),
+            ) => self.text_attempt.clear(),
+            SessionEvent::Stream(StreamEvent::TextDelta { text, .. })
+                if !state.primary_result_is_pinned() =>
+            {
+                self.text_attempt.push_str(text);
+            }
+            SessionEvent::Turn(mimir_agent::TurnEvent::Completed { .. })
+                if !self.text_attempt.is_empty() =>
+            {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(self.text_attempt.as_bytes())?;
+                stdout.flush()?;
+                self.text_attempt.clear();
+            }
+            _ => {}
         }
         Ok(())
-    }
-
-    pub(super) fn text_delta<'event>(
-        event: &'event SessionEvent,
-        state: &RunState,
-    ) -> Option<&'event str> {
-        if state.primary_result_is_pinned() {
-            return None;
-        }
-        let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = event else {
-            return None;
-        };
-        Some(text)
     }
 
     fn write_text_finish(&self, state: &RunState) -> Result<()> {

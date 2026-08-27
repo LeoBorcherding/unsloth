@@ -2075,6 +2075,10 @@ impl SubagentRuns {
             SessionEvent::Run(RunEvent::Status(status)) => {
                 record.snapshot.activity.clone_from(status);
             }
+            SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => {
+                record.snapshot.activity = "reconnecting model stream".to_string();
+            }
+
             SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
                 record.snapshot.activity =
                     format!("model retry {}/{}", retry.attempt, retry.max_attempts);

@@ -323,6 +323,7 @@ impl Provider for ChatGptResponses {
         );
 
         let mut use_websocket = transport != OpenAiOauthTransport::Sse;
+        let mut websocket_suppressed = false;
         let mut existing_session = None;
         let active_session_key = if let Some(key) = &session_key
             && use_websocket
@@ -330,8 +331,12 @@ impl Provider for ChatGptResponses {
             let now = Instant::now();
             let mut pool = self.websocket_pool.lock().await;
             pool.prune(now);
-            if pool.active.contains(key) || pool.suppressed_until.contains_key(key) {
+            if pool.active.contains(key) {
                 use_websocket = false;
+                None
+            } else if pool.suppressed_until.contains_key(key) {
+                use_websocket = false;
+                websocket_suppressed = true;
                 None
             } else {
                 existing_session = pool.sessions.remove(key);
@@ -367,8 +372,12 @@ impl Provider for ChatGptResponses {
             } else {
                 mimir_types::CacheContinuation::Full
             },
-            reset_reason: (websocket_reused && had_continuation && !continued)
-                .then_some(mimir_types::CacheResetReason::RequestChangedOrHistoryNotAppendOnly),
+            reset_reason: if websocket_suppressed {
+                Some(mimir_types::CacheResetReason::WebsocketFallback)
+            } else {
+                (websocket_reused && had_continuation && !continued)
+                    .then_some(mimir_types::CacheResetReason::RequestChangedOrHistoryNotAppendOnly)
+            },
         };
 
         let client = self.client.clone();

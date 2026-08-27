@@ -188,19 +188,6 @@ fn tool_result_chars(content: &ToolResultContent) -> usize {
     }
 }
 
-pub(super) async fn emit_model_response_start(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    turn: u32,
-    model: &str,
-) {
-    let event = SessionEvent::Turn(TurnEvent::ModelResponseStarted {
-        turn,
-        model: model.to_string(),
-    });
-    emit_agent_event(agent, event_tx, event).await;
-}
-
 async fn emit_usage_update(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -220,13 +207,13 @@ pub(super) async fn emit_turn_complete(
     turn: u32,
     stop_reason: &StopReason,
     usage: &Usage,
-) {
+) -> Result<()> {
     let event = SessionEvent::Turn(TurnEvent::Completed {
         turn,
         stop_reason: stop_reason.clone(),
         usage: usage.clone(),
     });
-    emit_agent_event(agent, event_tx, event).await;
+    emit_required_agent_event(agent, event_tx, event).await
 }
 
 pub(super) async fn emit_status(
@@ -251,7 +238,7 @@ pub(super) async fn emit_agent_event(
     agent.emit(&event);
 }
 
-pub(super) async fn record_auxiliary_usage_event(
+pub(crate) async fn record_auxiliary_usage_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     usage: &Usage,
@@ -350,7 +337,7 @@ pub(super) async fn record_completed_model_turn(
         &response.stop_reason,
         &response.usage,
     )
-    .await;
+    .await?;
     tool_hooks::run_turn_complete_hooks(
         agent,
         turn,
@@ -379,7 +366,7 @@ pub(super) async fn record_cancelled_model_turn(
         &response.stop_reason,
         &response.usage,
     )
-    .await;
+    .await?;
     tool_hooks::run_turn_complete_hooks(
         agent,
         turn,

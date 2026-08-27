@@ -14,8 +14,8 @@ use crate::{
 use super::{
     cancel,
     context_events::{
-        emit_agent_event, emit_context_snapshot, emit_model_request_start, emit_status,
-        record_completed_model_turn,
+        emit_agent_event, emit_context_snapshot, emit_model_request_start,
+        emit_required_agent_event, emit_status, record_completed_model_turn,
     },
     context_frame,
     guidance::{GuidanceQueue, guidance_trace_names},
@@ -274,7 +274,7 @@ struct ModelTurnState {
     analysis: ContextAnalysis,
     context_outcome: super::context::ContextFrameOutcome,
     retry_count: u32,
-    silent_attempt_retried: bool,
+    stream_attempt_retried: bool,
     overflow_checkpoint_attempted: bool,
 }
 
@@ -501,7 +501,7 @@ async fn prepare_model_turn(
         analysis,
         context_outcome,
         retry_count: 0,
-        silent_attempt_retried: false,
+        stream_attempt_retried: false,
         overflow_checkpoint_attempted: false,
     })))
 }
@@ -870,11 +870,22 @@ async fn recover_failed_attempt(
         .await;
     }
 
+    if semantic_output {
+        emit_required_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::Run(crate::events::RunEvent::ModelAttemptReset(
+                crate::events::ModelAttemptReset { turn },
+            )),
+        )
+        .await?;
+    }
+
     let retry_plan = retry::retry_plan(
         &error,
         semantic_output,
         state.retry_count,
-        state.silent_attempt_retried,
+        state.stream_attempt_retried,
     );
     if let Some(reason) =
         retry_plan.and_then(|plan| retry::retry_refusal_reason(execution, &error, plan))
@@ -983,7 +994,7 @@ async fn perform_provider_retry(
         selection.session_mode(),
         &state.request_bundle.model,
         &mut state.retry_count,
-        &mut state.silent_attempt_retried,
+        &mut state.stream_attempt_retried,
         retry_plan,
         error,
     )

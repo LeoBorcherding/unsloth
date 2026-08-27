@@ -579,6 +579,8 @@ impl SessionActor {
             let mut streamed = false;
 
             let mut streamed_text = String::new();
+
+            let mut attempt_text = String::new();
             loop {
                 let event = if let Some(deadline) = cancel_deadline {
                     match tokio::time::timeout_at(deadline, host.next_event()).await {
@@ -610,15 +612,30 @@ impl SessionActor {
                 host.record_event(&event).await.map_err(|error| {
                     internal(format!("failed to persist session event: {error}"))
                 })?;
-                if let SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) = &event {
-                    streamed = true;
-                    streamed_text.push_str(text);
+                match &event {
+                    SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => {
+                        attempt_text.push_str(text);
+                    }
+                    SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. })
+                    | SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => attempt_text.clear(),
+                    SessionEvent::Turn(mimir_agent::TurnEvent::Completed { .. })
+                        if !attempt_text.is_empty() =>
+                    {
+                        send_agent_text(&connection, &request.session_id, &attempt_text)?;
+                        streamed = true;
+                        streamed_text.push_str(&attempt_text);
+                        attempt_text.clear();
+                    }
+                    _ => {}
                 }
-                let mut updates = self
-                    .activity
-                    .lock()
-                    .expect("ACP activity mutex poisoned")
-                    .translate(&event);
+                let mut updates = if matches!(event, SessionEvent::Stream(StreamEvent::TextDelta { .. })) {
+                    Vec::new()
+                } else {
+                    self.activity
+                        .lock()
+                        .expect("ACP activity mutex poisoned")
+                        .translate(&event)
+                };
                 updates.extend(
                     self.activity
                         .lock()

@@ -328,6 +328,11 @@ impl StreamAccumulator {
             stop_reason: response_stop_reason,
         })
     }
+    /// Returns usage observed so far without consuming incomplete stream content.
+    #[must_use]
+    pub fn usage(&self) -> &Usage {
+        &self.usage
+    }
 
     #[must_use]
     pub fn has_output(&self) -> bool {

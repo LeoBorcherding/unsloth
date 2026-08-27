@@ -520,7 +520,7 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
 }
 
 #[tokio::test]
-async fn retryable_stream_error_after_model_progress_is_not_retried() {
+async fn retryable_stream_error_after_model_progress_resets_and_replays() {
     let provider = ProgressThenRetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
@@ -530,25 +530,39 @@ async fn retryable_stream_error_after_model_progress_is_not_retried() {
             .expect("agent should build"),
     );
 
+    let observed = agent.clone();
+
     let events = collect_stream_events(agent, "hello").await;
 
-    assert_eq!(captured.requests().len(), 1);
+
+    let usage = observed.usage();
+    assert_eq!(usage.input_tokens, 40);
+    assert_eq!(usage.output_tokens, 12);
+    assert_eq!(usage.cache_read_tokens, 20);
+    assert_eq!(usage.total_tokens, 52);
+    assert_eq!(captured.requests().len(), 2);
     assert!(events.iter().any(|event| {
         matches!(
             event,
             SessionEvent::Stream(crate::events::StreamEvent::TextDelta { text, .. }) if text == "partial"
         )
     }));
-    assert!(
-        events
-            .iter()
-            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::Error(_))) })
-    );
+    assert!(events.iter().any(|event| {
+        matches!(event, SessionEvent::Run(RunEvent::ModelAttemptReset(_)))
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(event, SessionEvent::Run(RunEvent::ModelRetryScheduled(_)))
+    }));
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::Complete(output)) if output.text() == "answer"
+        )
+    }));
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, SessionEvent::Run(RunEvent::ModelRetryScheduled(_)))),
-        "an emitted partial response must never be replayed"
+            .any(|event| matches!(event, SessionEvent::Run(RunEvent::Error(_))))
     );
 }
 
@@ -782,15 +796,14 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
     assert!(reason.contains("Skipped provider retry 1"));
     assert!(reason.contains("hard deadline"));
 
-    let silent_error = MimirError::ProviderStream {
+    let stream_error = MimirError::ProviderStream {
         failure: ProviderFailure::retryable("stream stalled", None),
     };
-    let silent_plan = retry_plan(&silent_error, false, 3, false)
-        .expect("silent retry budget must be independent");
-    assert!(matches!(silent_plan.request, RetryRequest::Unchanged));
+    let stream_plan = retry_plan(&stream_error, false, 3, false)
+        .expect("stream-attempt budget must be independent");
+    assert!(matches!(stream_plan.request, RetryRequest::Unchanged));
     assert!(
-        retry_refusal_reason(&execution, &silent_error, silent_plan)
-        .is_some(),
-        "silent retries must still honor the execution boundary"
+        retry_refusal_reason(&execution, &stream_error, stream_plan).is_some(),
+        "stream attempts must still honor the execution boundary"
     );
 }

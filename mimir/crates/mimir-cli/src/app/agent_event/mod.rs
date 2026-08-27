@@ -116,6 +116,11 @@ impl App {
             }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
             EventOutcome::RunStatus(status) => self.state.set_status(status),
+            EventOutcome::ModelAttemptReset(_) => {
+                self.state.transcript.reset_model_attempt();
+                self.state.request_redraw();
+            }
+
             EventOutcome::ModelRetryScheduled(retry) => {
                 self.state
                     .view
@@ -127,7 +132,10 @@ impl App {
             EventOutcome::RunComplete(output) => {
                 self.handle_run_complete(stream_kind, output).await;
             }
-            EventOutcome::ModelResponseStarted { .. } => self.state.view.clear_model_retry(),
+            EventOutcome::ModelResponseStarted { .. } => {
+                self.state.transcript.begin_model_attempt();
+                self.state.view.clear_model_retry();
+            }
             EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
             EventOutcome::ModelRequestStarted(_)
             | EventOutcome::CacheDecision(_)

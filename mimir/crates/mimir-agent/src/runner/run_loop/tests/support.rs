@@ -1444,6 +1444,19 @@ fn streaming_text_then_error_response(message: &'static str, retryable: bool) ->
             })
             .await;
         let _ = tx
+            .send(StreamEvent::MessageDelta {
+                stop_reason: None,
+                usage: Some(Usage {
+                    input_tokens: 30,
+                    output_tokens: 7,
+                    cache_read_tokens: 20,
+                    total_tokens: 37,
+                    ..Usage::default()
+                }),
+            })
+            .await;
+
+        let _ = tx
             .send(StreamEvent::Error {
                 failure: classify_provider_stream_failure(message, retryable, None),
             })

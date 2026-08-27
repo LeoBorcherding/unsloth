@@ -416,6 +416,11 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
 fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
     match event {
         RunEvent::Status(status) => ("status", text_capture(status)),
+
+        RunEvent::ModelAttemptReset(reset) => (
+            "model_attempt_reset",
+            serde_json::json!({ "turn": reset.turn }),
+        ),
         RunEvent::ModelRetryScheduled(retry) => (
             "model_retry_scheduled",
             serde_json::json!({

@@ -26,17 +26,20 @@ pub(super) fn retry_plan(
     error: &MimirError,
     semantic_output: bool,
     retry_count: u32,
-    silent_attempt_retried: bool,
+    stream_attempt_retried: bool,
 ) -> Option<RetryPlan> {
-    if semantic_output || !error.is_retryable() {
+    if !error.is_retryable() {
         return None;
     }
     if matches!(error, MimirError::ProviderStream { .. }) {
-        return (!silent_attempt_retried).then_some(RetryPlan {
+        return (!stream_attempt_retried).then_some(RetryPlan {
             request: RetryRequest::Unchanged,
             attempt: 1,
-            max_retries: request::SILENT_ATTEMPT_MAX_RETRIES,
+            max_retries: request::STREAM_ATTEMPT_MAX_RETRIES,
         });
+    }
+    if semantic_output {
+        return None;
     }
     request::can_retry_assistant(retry_count).then_some(RetryPlan {
         request: RetryRequest::Rebuild,
@@ -59,7 +62,7 @@ pub(super) async fn handle_failed_provider_attempt(
     session_mode: SessionMode,
     model: &str,
     retry_count: &mut u32,
-    silent_attempt_retried: &mut bool,
+    stream_attempt_retried: &mut bool,
     retry_plan: Option<RetryPlan>,
     error: MimirError,
 ) -> Result<RetryRequest> {
@@ -74,7 +77,7 @@ pub(super) async fn handle_failed_provider_attempt(
     };
 
     match retry_plan.request {
-        RetryRequest::Unchanged => *silent_attempt_retried = true,
+        RetryRequest::Unchanged => *stream_attempt_retried = true,
         RetryRequest::Rebuild => *retry_count = retry_plan.attempt,
     }
     wait_for_retry(

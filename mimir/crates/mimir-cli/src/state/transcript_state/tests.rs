@@ -361,6 +361,57 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
 }
 
 #[test]
+fn model_attempt_reset_preserves_concurrent_subagent_completion() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "agent-call",
+        "agent",
+        &serde_json::json!({
+            "agent": "explore",
+            "brief": {"objective": "Inspect auth"},
+            "description": "Find auth files",
+            "run_in_background": true
+        }),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    transcript.finish_tool(&finished(
+        "agent-call",
+        "agent",
+        "Subagent started in background.",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    let mut run = mimir_types::SubagentRunPresentation::new(
+        "agent-1",
+        "explore",
+        "Find auth files",
+        mimir_types::SubagentRunStatus::Running,
+    );
+    run.background = true;
+    assert!(update_live_subagent(
+        &mut transcript,
+        Some("agent-call"),
+        "searching…",
+        &run,
+    ));
+
+    transcript.begin_model_attempt();
+    stream_text(&mut transcript, 0, "discard me");
+    let mut completed = run;
+    completed.status = mimir_types::SubagentRunStatus::Completed;
+    transcript.push_subagent_completion(mimir_types::PromptCommandSubagentCompletion::from_run(
+        completed.clone(),
+        "done",
+    ));
+    transcript.reset_model_attempt();
+
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    let tool = tool_part(&transcript.progressing_parts()[0]);
+    assert_eq!(tool.presentation.subagent.as_ref(), Some(&completed));
+    assert_eq!(tool.output(), Some("done".into()));
+}
+
+#[test]
 fn background_wait_progress_matches_the_preserved_run_id() {
     let mut transcript = TranscriptState::default();
     transcript.start_tool(started(
