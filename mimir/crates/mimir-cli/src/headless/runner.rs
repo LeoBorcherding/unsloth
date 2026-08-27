@@ -125,13 +125,20 @@ async fn run_prepared_headless(
                     write_headless_goal(args.output, record.as_ref())?;
                     return Ok(());
                 }
-                crate::goal::GoalAction::Amended(record) => {
+                crate::goal::GoalAction::Changed(record)
+                | crate::goal::GoalAction::Cleared(record) => {
                     let context = host
                         .session()
                         .goal_context()
                         .ok_or_else(|| eyre!("Goal state is unavailable"))?;
                     crate::goal::persist_changes(host.memory(), &session_config.id, &context)
                         .await?;
+                    if crate::goal::phase_stops_children(record.phase) {
+                        host.subagents().settle_goal(&record.id);
+                    }
+                    if record.phase.is_terminal() {
+                        host.session_mut().settle_terminal_goal();
+                    }
                     write_headless_goal_outcome(args.output, &session_config.id, &record)?;
                     return Ok(());
                 }
@@ -139,34 +146,15 @@ async fn run_prepared_headless(
         }
         Some(Err(error)) => return Err(eyre!(error.to_string())),
         _ => {
-            let input = RunInput::new(prompt);
-            match host
-                .session()
-                .route_goal_prompt(
-                    input,
-                    execution_window.as_ref().map(ExecutionWindow::remaining),
-                )
-                .map_err(|message| eyre!(message))?
-            {
-                crate::goal::GoalPromptDisposition::Continue(input) => (input, true),
-                crate::goal::GoalPromptDisposition::Reconcile(goal) => {
-                    let input = goal.input();
-                    host.session_mut().commit_goal(goal);
-                    (input, false)
-                }
-                crate::goal::GoalPromptDisposition::Saved(record) => {
-                    let context = host
-                        .session()
-                        .goal_context()
-                        .ok_or_else(|| eyre!("Goal state is unavailable"))?;
-                    crate::goal::persist_changes(host.memory(), &session_config.id, &context)
-                        .await?;
-                    write_headless_goal_outcome(args.output, &session_config.id, &record)?;
-                    return Ok(());
-                }
-            }
+            let input = host.session().route_goal_prompt(RunInput::new(prompt));
+            (input, true)
         }
     };
+    let root_goal_id = match input.task_intent() {
+        mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
+        _ => None,
+    };
+
     output.write_start()?;
     host.start(
         input,
@@ -183,13 +171,25 @@ async fn run_prepared_headless(
             .output()
             .is_some_and(|output| output.goal_completion.is_some())
         {
-            if let Some(completion) = state
-                .output()
-                .and_then(|output| output.goal_completion.as_ref())
-            {
-                host.subagents().settle_goal(&completion.goal_id);
+            if let Some(goal_id) = host.session_mut().settle_terminal_goal() {
+                host.subagents().settle_goal(&goal_id);
             }
+            break;
+        }
 
+        if let Some(goal_id) = &root_goal_id
+            && let Some(record) = host
+                .session()
+                .goal_record()
+                .filter(|record| &record.id == goal_id)
+            && record.phase != mimir_types::GoalPhase::Active
+        {
+            if crate::goal::phase_stops_children(record.phase) {
+                host.subagents().settle_goal(&record.id);
+            }
+            if record.phase.is_terminal() {
+                host.session_mut().settle_terminal_goal();
+            }
             break;
         }
         if subagent_follow_up_started && args.output != OutputFormat::Text {
@@ -249,7 +249,7 @@ fn write_headless_goal_outcome(
     let value = json!({
         "sessionId": session_id,
         "outcome": "interaction-required",
-        "goal": record,
+        "goal": goal_json(record),
         "interaction": {
             "kind": kind,
             "question": question,
@@ -279,6 +279,23 @@ fn write_headless_goal_outcome(
     stdout.flush()?;
     Ok(())
 }
+fn goal_json(record: &mimir_types::GoalRecord) -> Value {
+    let timing = record.requested_duration.map_or_else(
+        || json!({"kind": "unbounded"}),
+        |duration| json!({"kind": "bounded", "requestedSeconds": duration.seconds()}),
+    );
+    json!({
+        "id": record.id.as_str(),
+        "objective": record.objective,
+        "phase": crate::goal::phase_label(record.phase),
+        "cause": crate::goal::cause_label(record.cause),
+        "reason": record.reason,
+        "workTurns": record.work_rounds_started,
+        "timing": timing,
+        "proposal": record.proposal,
+        "completion": record.completion,
+    })
+}
 
 fn write_headless_goal(
     format: OutputFormat,
@@ -291,11 +308,11 @@ fn write_headless_goal(
             None => writeln!(stdout, "No goal")?,
         },
         OutputFormat::Json => {
-            serde_json::to_writer_pretty(&mut stdout, &record)?;
+            serde_json::to_writer_pretty(&mut stdout, &record.map(goal_json))?;
             writeln!(stdout)?;
         }
         OutputFormat::Jsonl => {
-            serde_json::to_writer(&mut stdout, &record)?;
+            serde_json::to_writer(&mut stdout, &record.map(goal_json))?;
             writeln!(stdout)?;
         }
     }

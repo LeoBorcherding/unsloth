@@ -35,6 +35,9 @@ pub(super) async fn run_tools_parallel(
     tool_use_blocks: &[ToolUseBlock],
     metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
+    let finish_goal_index = tool_use_blocks
+        .iter()
+        .position(|(_, name, _)| name == mimir_tools::tool_names::FINISH_GOAL);
     let mut pending = tool_use_blocks
         .iter()
         .enumerate()
@@ -57,7 +60,22 @@ pub(super) async fn run_tools_parallel(
                 mode_selection: metadata.mode_selection,
             };
 
-            async move { (index, run_single_tool(agent, request).await) }
+            async move {
+                let result = if finish_goal_index.is_some_and(|finish| finish != index) {
+                    finish_tool_execution(
+                        request,
+                        tool_input.clone(),
+                        ToolResult::error(
+                            "Tool execution skipped because finish_goal must be the only effective call in its batch",
+                        )
+                        .with_retry_policy(ToolRetryPolicy::ContractRejected),
+                        Instant::now(),
+                    )
+                } else {
+                    run_single_tool(agent, request).await
+                };
+                (index, result)
+            }
         })
         .collect::<FuturesUnordered<_>>();
     let completion_events = tool_ctx

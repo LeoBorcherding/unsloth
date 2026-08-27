@@ -21,3 +21,5 @@ include!("routing.rs");
 include!("model_turn.rs");
 include!("cancellation.rs");
 include!("backpressure.rs");
+
+include!("goals.rs");

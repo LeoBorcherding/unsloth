@@ -256,6 +256,30 @@ mod tests {
     }
 
     #[test]
+    fn accepted_goal_closing_fallback_keeps_full_authoritative_text() {
+        let mut app = app();
+        app.state.begin_stream();
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "partial closing".to_string(),
+        });
+        let fallback = "Goal complete.\n\nOutcome: shipped\nVerification: tests passed\n\nNote: The final closing response was interrupted; the accepted result above is authoritative.";
+        let mut output = output(StopReason::EndTurn);
+        output.message = mimir_types::Message::assistant(fallback);
+        output.goal_completion = Some(mimir_types::GoalCompletion {
+            outcome: "shipped".to_string(),
+            verification: "tests passed".to_string(),
+        });
+
+        block_on_ready(app.handle_run_complete(None, &output));
+
+        assert_eq!(
+            app.state.transcript.turns.last().unwrap().text_content(),
+            fallback
+        );
+    }
+
+    #[test]
     fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
         let mut app = app();
         app.state.begin_stream();

@@ -31,7 +31,6 @@ pub(crate) fn mimir_toolset(
             session.web_search_provider,
         )),
         Box::new(mimir_tools::status_update::StatusUpdateTool),
-        Box::new(mimir_tools::goal::SetGoalPlanTool),
         Box::new(mimir_tools::goal::UpdateGoalTool),
         Box::new(mimir_tools::goal::FinishGoalTool::new({
             let runs = subagents.clone();

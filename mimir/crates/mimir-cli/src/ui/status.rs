@@ -200,8 +200,8 @@ fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
     }
     if app.has_active_goal() {
         let band = app.goal_record().map_or_else(
-            || "Goal · Active goal".to_string(),
-            |record| crate::goal::band(&record),
+            || "Goal · Working".to_string(),
+            |record| crate::goal::band(&record, None),
         );
         return vec![Span::styled(
             band,
@@ -251,8 +251,8 @@ fn working_spans(app: &App) -> Vec<Span<'static>> {
         "Cancelling…".to_string()
     } else if app.has_active_goal() {
         app.goal_record().map_or_else(
-            || "Goal · Active goal".to_string(),
-            |record| crate::goal::band(&record),
+            || "Goal · Working".to_string(),
+            |record| crate::goal::band(&record, app.goal_timing()),
         )
     } else {
         format!("Working {seconds:.1}s")

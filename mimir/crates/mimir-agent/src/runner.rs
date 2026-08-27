@@ -40,6 +40,14 @@ pub use run_loop::{run_agent, run_agent_streaming};
 
 pub(crate) use tree_navigation::navigate_tree_streaming;
 
+pub(crate) fn resolved_model(agent: &Agent) -> String {
+    agent
+        .model
+        .model
+        .clone()
+        .unwrap_or_else(|| "claude-sonnet-4-6".to_string())
+}
+
 pub(crate) fn execute_tool_once(
     agent: &Agent,
     tool_name: String,

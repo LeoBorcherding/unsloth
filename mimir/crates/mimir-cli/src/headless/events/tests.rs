@@ -420,6 +420,33 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
 }
 
 #[test]
+fn accepted_goal_closing_fallback_is_the_headless_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = SessionConfig::with_id(temp.path(), "goal-closing-fallback");
+    let fallback = "Goal complete.\n\nOutcome: shipped\nVerification: tests passed\n\nNote: The final closing response was interrupted; the accepted result above is authoritative.";
+    let mut state = RunState::new();
+    let mut output = agent_output(fallback, 1, 4);
+    output.goal_completion = Some(mimir_types::GoalCompletion {
+        outcome: "shipped".to_string(),
+        verification: "tests passed".to_string(),
+    });
+    state.observe_event(
+        &SessionEvent::Run(RunEvent::Complete(Box::new(output))),
+        SessionMode::Build,
+        None,
+    );
+
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+
+    assert_eq!(summary["output_text"], fallback);
+}
+
+#[test]
 fn deadline_run_summary_is_an_error_with_an_honest_cause() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session = SessionConfig::with_id(temp.path(), "session-deadline");

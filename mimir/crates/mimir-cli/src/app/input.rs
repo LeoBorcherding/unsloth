@@ -96,17 +96,24 @@ impl App {
         if let Some(action) = activate {
             self.close_goal_view();
             match action {
-                crate::goal::GoalViewAction::Confirm => self.execute_session_command(
+                crate::goal::GoalViewAction::Resume => self.execute_session_command(
                     crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Resume {
                         duration: None,
                     }),
                     None,
                 ),
-                crate::goal::GoalViewAction::Amend => {
-                    self.state.restore_prompt_text("/goal amend ");
-                    self.state.set_status("Describe the goal amendment");
+                crate::goal::GoalViewAction::Edit => {
+                    self.state.restore_prompt_text("/goal edit ");
+                    self.state.set_status("Enter the updated goal objective");
                 }
-                crate::goal::GoalViewAction::Abandon => self.abandon_goal(),
+                crate::goal::GoalViewAction::Pause => self.execute_session_command(
+                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Pause),
+                    None,
+                ),
+                crate::goal::GoalViewAction::Clear => self.execute_session_command(
+                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Clear),
+                    None,
+                ),
             }
         } else {
             self.state.request_redraw();

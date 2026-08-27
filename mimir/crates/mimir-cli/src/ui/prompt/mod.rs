@@ -4,8 +4,6 @@ use crate::app::App;
 
 mod editor;
 
-mod goal_controls;
-
 mod help;
 mod input;
 mod layout;
@@ -49,9 +47,7 @@ pub(super) fn prompt_area_height_cached(
     prompt_width: u16,
     cache: &mut PromptRenderCache,
 ) -> u16 {
-    if goal_controls::visible(app) {
-        goal_controls::height(app)
-    } else if user_request_action_chooser_is_visible(app) {
+    if user_request_action_chooser_is_visible(app) {
         user_request_area_height(app, prompt_width, cache)
     } else if plan_action_chooser_is_visible(app) {
         plan_review_area_height(app, prompt_width, cache)
@@ -71,8 +67,7 @@ pub(super) const fn prompt_area_width(root_width: u16, prompt_full_width: bool) 
 }
 
 pub(super) fn prompt_area_uses_full_width(app: &App) -> bool {
-    goal_controls::visible(app)
-        || app.state.transcript.transcript_expansion_is_open()
+    app.state.transcript.transcript_expansion_is_open()
         || user_request_action_chooser_is_visible(app)
         || plan_action_chooser_is_visible(app)
         || plan_view_control_is_visible(app)
@@ -86,11 +81,6 @@ pub(super) fn render_prompt_area_cached(
 ) {
     let prompt_style = prompt_style();
     buf.set_style(area, prompt_style);
-
-    if goal_controls::visible(app) {
-        goal_controls::render(app, area, buf);
-        return;
-    }
 
     if app.state.transcript.transcript_expansion_is_open() {
         buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));

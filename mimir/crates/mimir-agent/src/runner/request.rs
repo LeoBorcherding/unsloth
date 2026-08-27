@@ -98,24 +98,28 @@ pub(super) fn build_completion_request_with_guidance(
     selection: SelectedMode,
     execution: &ExecutionController,
 ) -> CompletionRequestBundle {
-    let model = agent
-        .model
-        .model
-        .clone()
-        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+    let model = super::resolved_model(agent);
 
     let has_existing_plan = agent.runtime.tool_runtime.plan_file().is_some();
 
-    let active_goal = agent
+    let goal_phase = agent
         .runtime
         .tool_extensions
         .get::<mimir_types::GoalContext>()
-        .is_some();
-    let visible_tools = agent
-        .tools
-        .iter()
-        .filter(|tool| model_visible_tool(selection, tool.as_ref(), has_existing_plan, active_goal))
-        .collect::<Vec<_>>();
+        .and_then(|goal| goal.controller.snapshot())
+        .map(|record| record.phase);
+    let active_goal = goal_phase == Some(mimir_types::GoalPhase::Active);
+    let visible_tools = if goal_phase.is_some() && !active_goal {
+        Vec::new()
+    } else {
+        agent
+            .tools
+            .iter()
+            .filter(|tool| {
+                model_visible_tool(selection, tool.as_ref(), has_existing_plan, active_goal)
+            })
+            .collect::<Vec<_>>()
+    };
     let tool_contracts = visible_tools
         .iter()
         .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
@@ -823,17 +827,13 @@ fn contract_options_for_turn(
                 let text = format!(
                     "[GOAL_STATE]\n{}",
                     serde_json::json!({
-                        "id": record.id.as_str(),
-                        "revision": record.revision,
                         "objective": record.objective,
                         "phase": record.phase,
-                        "plan": record.plan,
-                        "acceptance": record.acceptance,
-                        "checkpoint": record.checkpoint,
-                        "workRound": record.work_rounds_started,
-                        "pendingAmendments": record.pending_amendments,
-                        "blocker": record.blocker,
-                        "stopReason": record.last_stop_reason,
+                        "cause": record.cause,
+                        "reason": record.reason,
+                        "workTurn": record.work_rounds_started,
+                        "proposal": record.proposal,
+                        "completion": record.completion,
                     })
                 );
                 context.push(ContractBlock::new("goal_state", text));
@@ -1563,10 +1563,9 @@ mod tests {
     }
 
     #[test]
-    fn goal_request_exposes_three_tools_full_state_and_stable_cache_prefix() {
+    fn goal_request_exposes_lifecycle_tools_compact_state_and_stable_cache_prefix() {
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .tool(mimir_tools::goal::SetGoalPlanTool)
             .tool(mimir_tools::goal::UpdateGoalTool)
             .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
             .tool(mimir_tools::file_read::ReadFileTool)
@@ -1578,39 +1577,11 @@ mod tests {
             id: id.clone(),
             revision: 7,
             objective: "Implement compact goal state".to_string(),
-            pending_amendments: vec![mimir_types::PendingGoalAmendment {
-                text: "Also cover restore".to_string(),
-            }],
             phase: mimir_types::GoalPhase::Active,
-            plan: Some(mimir_types::GoalPlan {
-                kind: mimir_types::PlanKind::Planned,
-                steps: vec![
-                    mimir_types::DeliveryStep {
-                        text: "Rewire runtime".to_string(),
-                        status: mimir_types::DeliveryStepStatus::Done,
-                    },
-                    mimir_types::DeliveryStep {
-                        text: "Verify cache".to_string(),
-                        status: mimir_types::DeliveryStepStatus::InProgress,
-                    },
-                ],
-            }),
-            acceptance: vec![
-                mimir_types::GoalAcceptance {
-                    text: "Restores compact state".to_string(),
-                    status: mimir_types::AcceptanceStatus::Met,
-                    evidence: Some("restore test passed".to_string()),
-                },
-                mimir_types::GoalAcceptance {
-                    text: "Cache prefix remains stable".to_string(),
-                    status: mimir_types::AcceptanceStatus::Pending,
-                    evidence: None,
-                },
-            ],
-            checkpoint: "Runtime is rewired".to_string(),
+            cause: mimir_types::GoalCause::NaturalContinuation,
+            reason: None,
             work_rounds_started: 2,
-            blocker: None,
-            last_stop_reason: None,
+            proposal: None,
             completion: None,
             requested_duration: duration,
         });
@@ -1634,9 +1605,8 @@ mod tests {
         };
         let first = build_request();
 
-        assert_eq!(first.tools.len(), 4);
+        assert_eq!(first.tools.len(), 3);
         for expected in [
-            mimir_tools::tool_names::SET_GOAL_PLAN,
             mimir_tools::tool_names::UPDATE_GOAL,
             mimir_tools::tool_names::FINISH_GOAL,
             mimir_tools::tool_names::READ_FILE,
@@ -1651,23 +1621,25 @@ mod tests {
             .expect("goal state should be request-local");
         for expected in [
             "<goal_execution>",
-            "<goal_state>",
+            "[GOAL_STATE]",
             "Implement compact goal state",
-            "Rewire runtime",
-            "Verify cache",
-            "Restores compact state",
-            "restore test passed",
-            "Cache prefix remains stable",
-            "Runtime is rewired",
-            "Also cover restore",
-            "\"workRound\":2",
+            "natural_continuation",
+            "\"workTurn\":2",
         ] {
             assert!(local.contains(expected), "missing {expected}");
+        }
+        for removed in [
+            "set_goal_plan",
+            "acceptance",
+            "pendingAmendments",
+            "checkpoint",
+        ] {
+            assert!(!local.contains(removed), "stale goal state: {removed}");
         }
 
         controller
             .change(7, |record| {
-                record.checkpoint = "Cache verified".to_string();
+                record.reason = Some("Waiting for a user decision".to_string());
                 Ok(())
             })
             .unwrap();
@@ -1687,7 +1659,7 @@ mod tests {
                 .instructions
                 .request_local
                 .as_deref()
-                .is_some_and(|text| text.contains("Cache verified"))
+                .is_some_and(|text| text.contains("Waiting for a user decision"))
         );
     }
 

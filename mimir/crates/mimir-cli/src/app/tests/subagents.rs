@@ -183,12 +183,45 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
         .take()
         .expect("completion follow-up should reach the provider");
     for tool in [
-        mimir_tools::tool_names::SET_GOAL_PLAN,
         mimir_tools::tool_names::UPDATE_GOAL,
         mimir_tools::tool_names::FINISH_GOAL,
     ] {
         assert!(request.tool_names.iter().any(|name| name == tool), "{tool}");
     }
+}
+
+#[test]
+fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, Arc::clone(&captured));
+    let crate::goal::GoalAction::Start(goal) = app
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "integrate safely".to_string(),
+                duration: None,
+            },
+            Some(mimir_agent::RunInput::new("integrate safely")),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("goal should start");
+    };
+    app.session.commit_goal(goal);
+    app.session
+        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+        .unwrap();
+    app.subagents
+        .insert_snapshot_for_test(completed_subagent_snapshot("agent-paused", "Inspect auth"));
+    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-paused");
+
+    app.start_next_follow_up_if_idle();
+
+    assert!(!app.session.is_streaming());
+    assert_eq!(app.pending_subagent_completions.len(), 1);
+    assert!(captured.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -497,6 +530,7 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
         },
         Err("session unavailable".to_string()),
     )
+    .await
     .unwrap();
 
     assert!(app.pending_subagent_completions.is_empty());

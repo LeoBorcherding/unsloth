@@ -438,13 +438,18 @@ impl App {
         self.set_connected_provider(rebuilt.connection, rebuilt.supports_thinking);
     }
 
-    fn attach_agent_for_projection(
+    async fn persist_restored_goal(&self) -> color_eyre::Result<()> {
+        if let Some(context) = self.session.goal_context() {
+            crate::goal::persist_changes(&self.memory, &self.session_config.id, &context).await?;
+        }
+        Ok(())
+    }
+
+    async fn attach_agent_for_projection(
         &mut self,
         provider: &Connection,
         projection: &SessionProjectionSnapshot,
     ) -> color_eyre::Result<()> {
-        self.session
-            .restore_goal_projection(projection.goal.clone());
         let agent = self.build_agent_for_connection(provider)?;
         agent.restore_session_projection(projection);
         self.session.attach_agent(Arc::new(agent));
@@ -714,7 +719,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn handle_session_resumed(
+    pub(super) async fn handle_session_resumed(
         &mut self,
         request_id: u64,
         session: &SessionListItem,
@@ -751,8 +756,11 @@ impl App {
         self.state.plan.start_session(&self.session_config.id);
         self.apply_session_projection(&projection);
 
+        self.persist_restored_goal().await?;
+
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.attach_agent_for_projection(&provider, &projection)?;
+            self.attach_agent_for_projection(&provider, &projection)
+                .await?;
             "Session resumed"
         } else {
             "Session selected · connect a model"
@@ -945,7 +953,7 @@ impl App {
             return Ok(());
         }
         match result {
-            Ok(result) => self.apply_tree_fork_result(result),
+            Ok(result) => self.apply_tree_fork_result(result).await,
             Err(error) => {
                 self.restore_tree_overlay_after_operation(&error);
                 self.state.set_status("Tree fork failed");
@@ -968,10 +976,10 @@ impl App {
             &cancellation,
         )
         .await?;
-        self.apply_tree_fork_result(result)
+        self.apply_tree_fork_result(result).await
     }
 
-    fn apply_tree_fork_result(&mut self, result: TreeForkResult) -> color_eyre::Result<()> {
+    async fn apply_tree_fork_result(&mut self, result: TreeForkResult) -> color_eyre::Result<()> {
         self.session.clear_plan_artifact();
         self.session_config.id = result.target_session_id;
         self.subagents.reset(self.session_config.id.clone());
@@ -981,8 +989,11 @@ impl App {
         self.state.plan.start_session(&self.session_config.id);
         self.apply_session_projection(&result.projection);
 
+        self.persist_restored_goal().await?;
+
         let status = if let Some(provider) = self.connected_provider.clone() {
-            self.attach_agent_for_projection(&provider, &result.projection)?;
+            self.attach_agent_for_projection(&provider, &result.projection)
+                .await?;
             "Forked session"
         } else {
             self.session.detach_agent();

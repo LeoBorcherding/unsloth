@@ -22,13 +22,33 @@ const IO_DEADLINE: Duration = Duration::from_secs(15);
 struct ProviderRequest {
     path: String,
     body: Value,
-    response: Sender<String>,
+    response: Sender<ProviderResponse>,
+}
+
+struct ProviderResponse {
+    status: &'static str,
+    content_type: &'static str,
+    body: String,
 }
 
 impl ProviderRequest {
     fn respond(self, body: &str) {
         self.response
-            .send(body.to_string())
+            .send(ProviderResponse {
+                status: "200 OK",
+                content_type: "text/event-stream",
+                body: body.to_string(),
+            })
+            .expect("provider request is still active");
+    }
+
+    fn fail(self, body: &str) {
+        self.response
+            .send(ProviderResponse {
+                status: "500 Internal Server Error",
+                content_type: "text/plain",
+                body: body.to_string(),
+            })
             .expect("provider request is still active");
     }
 }
@@ -127,7 +147,12 @@ fn serve_provider_connection(mut stream: TcpStream, requests: &Sender<ProviderRe
     let response = receive
         .recv_timeout(IO_DEADLINE)
         .expect("test must answer provider request before deadline");
-    write_http_response(&mut stream, "200 OK", "text/event-stream", &response);
+    write_http_response(
+        &mut stream,
+        response.status,
+        response.content_type,
+        &response.body,
+    );
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
@@ -444,7 +469,7 @@ fn new_session(acp: &mut AcpProcess, id: u64, cwd: &Path) -> String {
     );
     let options = response["result"]["configOptions"]
         .as_array()
-        .expect("new session config options");
+        .unwrap_or_else(|| panic!("new session config options: {response}"));
     assert_eq!(options.len(), 4);
     assert!(options.iter().all(|option| {
         option["description"]
@@ -485,7 +510,7 @@ fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
     assert_eq!(commands[0]["input"]["hint"], "task");
     assert_eq!(
         commands[1]["input"]["hint"],
-        "[duration] objective|resume [duration]|amend edits"
+        "[duration] objective|resume [duration]|edit objective|pause|clear"
     );
     assert!(commands[2].get("input").is_none());
     assert_eq!(commands[3]["input"]["hint"], "focus");
@@ -839,8 +864,9 @@ fn provider_prompt_streams_updates_and_returns_end_turn() {
     assert_prompt_end_turn(&acp.response(3), 3);
     acp.finish();
 }
+
 #[test]
-fn finished_goal_publishes_summary_and_returns_end_turn() {
+fn finished_goal_closing_failure_publishes_authoritative_result_and_returns_end_turn() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
     let cwd = acp.cwd("finished-goal");
@@ -849,55 +875,54 @@ fn finished_goal_publishes_summary_and_returns_end_turn() {
 
     send_prompt(&mut acp, 3, &session_id, "/goal 30m inspect the fixture");
     let request = provider.request();
+    let tools = request.body["tools"].as_array().expect("goal tools");
     assert!(
-        request.body["tools"].as_array().is_some_and(|tools| tools
+        tools
             .iter()
-            .any(|tool| tool["function"]["name"] == mimir_tools::tool_names::SET_GOAL_PLAN)),
-        "planning request must expose set_goal_plan: {}",
-        request.body
+            .any(|tool| tool["function"]["name"] == mimir_tools::tool_names::FINISH_GOAL)
     );
     request.respond(&tool_completion(
-        "goal-plan",
-        mimir_tools::tool_names::SET_GOAL_PLAN,
-        json!({
-            "revision": 1,
-            "kind": "direct",
-            "acceptance": ["The fixture is healthy."],
-            "steps": ["Inspect the fixture."]
-        }),
-    ));
-
-    provider.request().respond(&tool_completion(
-        "goal-update",
-        mimir_tools::tool_names::UPDATE_GOAL,
-        json!({
-            "revision": 2,
-            "action": "progress",
-            "stepIndex": 0,
-            "stepStatus": "done",
-            "acceptanceUpdates": [{
-                "index": 0,
-                "status": "met",
-                "evidence": "fixture inspection: healthy"
-            }],
-            "checkpoint": "Fixture inspected."
-        }),
-    ));
-
-    provider.request().respond(&tool_completion(
         "goal-finish",
         mimir_tools::tool_names::FINISH_GOAL,
         json!({
-            "revision": 3,
-            "summary": "The fixture is healthy."
+            "outcome": "The fixture is healthy.",
+            "verification": "Fixture inspection passed."
         }),
     ));
 
-    provider
-        .request()
-        .respond(&text_completion("The fixture is healthy."));
+    let verification = provider.request();
+    assert!(
+        verification
+            .body
+            .get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
+        "verifier request must not expose tools: {}",
+        verification.body
+    );
+    assert!(
+        verification.body["messages"]
+            .to_string()
+            .contains("[GOAL_VERIFICATION_REQUEST]")
+    );
+    verification.respond(&text_completion(
+        r#"{"verdict":"accept","reason":"fixture inspection passed"}"#,
+    ));
 
-    assert_agent_chunk(&acp, &session_id, "The fixture is healthy.");
+    provider.request().fail("closing failed");
+
+    provider.request().fail("closing retry failed");
+
+    let update = acp.matching(|message| {
+        message.get("method").and_then(Value::as_str) == Some("session/update")
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+    });
+    assert_eq!(update["params"]["sessionId"], session_id);
+    let closing = update["params"]["update"]["content"]["text"]
+        .as_str()
+        .expect("goal closing text");
+    assert!(closing.contains("Outcome: The fixture is healthy."));
+    assert!(closing.contains("Verification: Fixture inspection passed."));
+    assert!(closing.contains("final closing response was interrupted"));
     assert_prompt_end_turn(&acp.response(3), 3);
     acp.finish();
 }

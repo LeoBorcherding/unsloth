@@ -576,7 +576,7 @@ fn failed_goal_start_does_not_commit_active_state() {
 }
 
 #[tokio::test]
-async fn goal_amendment_steers_without_cancelling_or_follow_up_queue() {
+async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     app.submit_prompt(prompt_submission("/goal 30m finish cleanly"));
@@ -591,47 +591,123 @@ async fn goal_amendment_steers_without_cancelling_or_follow_up_queue() {
         app.active_agent_turn_interruption,
         AgentTurnInterruption::None
     );
-    assert_eq!(app.state.view.status, "Goal amendment queued");
+    assert_eq!(app.state.view.status, "Goal steering queued");
 }
 
 #[tokio::test]
-async fn paused_goal_prompt_is_saved_as_amendment_without_starting_work() {
+async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    let action = app
+    let crate::goal::GoalAction::Start(goal) = app
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
-                objective: "wait for a decision".to_string(),
-                duration: mimir_types::GoalDuration::from_seconds(1_800),
+                objective: "finish cleanly".to_string(),
+                duration: None,
             },
-            Some(mimir_agent::RunInput::new("wait for a decision")),
+            Some(mimir_agent::RunInput::new("finish cleanly")),
             None,
         )
-        .expect("goal should start");
-    let crate::goal::GoalAction::Start(goal) = action else {
-        panic!("expected goal start");
+        .expect("goal should prepare")
+    else {
+        panic!("goal should start");
     };
     app.session.commit_goal(goal);
-    let context = app.session.goal_context().expect("goal context");
-    let revision = context.controller.snapshot().expect("goal record").revision;
-    context
-        .controller
-        .change(revision, |record| {
-            record.phase = mimir_types::GoalPhase::Paused;
-            record.last_stop_reason = Some(mimir_types::GoalStopReason::UserInput);
-            Ok(())
-        })
-        .expect("goal should pause");
-
-    app.submit_prompt(prompt_submission("Use JSON output"));
-
+    assert!(app.session.has_active_goal());
     assert!(!app.session.is_streaming());
-    let record = app.session.goal_record().expect("goal remains available");
-    assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
-    assert_eq!(record.pending_amendments.len(), 1);
-    assert_eq!(record.pending_amendments[0].text, "Use JSON output");
-    assert_eq!(app.state.view.status, "Goal amendment saved");
+
+    app.enqueue_realtime_follow_up(prompt_submission("start the next request"));
+
+    let queued = app
+        .session
+        .pending_follow_up()
+        .expect("rejected steering should queue the prompt");
+    assert!(!matches!(
+        queued.input().task_intent(),
+        mimir_types::TaskIntent::Goal { .. }
+    ));
+    assert!(app.session.drain_goal_follow_ups_for_cancel().is_empty());
+    assert_eq!(app.session.pending_follow_up_count(), 1);
+    assert_eq!(
+        app.session
+            .pending_follow_up()
+            .unwrap()
+            .input()
+            .visible_text(),
+        "start the next request"
+    );
+}
+
+#[tokio::test]
+async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
+    let mut ordinary = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut ordinary, mimir_memory::JsonlSessionStore::temporary());
+    assert!(ordinary.start_agent_input(mimir_agent::RunInput::new("ordinary work")));
+    let crate::goal::GoalAction::Start(goal) = ordinary
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "separate goal".to_string(),
+                duration: None,
+            },
+            Some(mimir_agent::RunInput::new("separate goal")),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("goal should start");
+    };
+    ordinary.session.commit_goal(goal);
+    ordinary
+        .session
+        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+        .unwrap();
+    assert!(ordinary.session.is_streaming());
+    assert!(!ordinary.session.is_cancelling_stream());
+    ordinary.session.hard_cancel();
+
+    let mut matching = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut matching, mimir_memory::JsonlSessionStore::temporary());
+    let crate::goal::GoalAction::Start(goal) = matching
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Start {
+                objective: "old objective".to_string(),
+                duration: None,
+            },
+            Some(mimir_agent::RunInput::new("old objective")),
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("goal should start");
+    };
+    assert!(matching.start_agent_input(goal.input()));
+    matching.session.commit_goal(goal);
+    let goal_id = matching.session.goal_record().unwrap().id.clone();
+    assert_eq!(matching.session.active_stream_goal_id(), Some(&goal_id));
+
+    matching
+        .session
+        .lower_goal(
+            crate::commands::GoalCommand::Edit {
+                objective: "new objective".to_string(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        matching.session.goal_record().unwrap().objective,
+        "new objective"
+    );
+    assert!(!matching.session.is_cancelling_stream());
+
+    matching
+        .session
+        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+        .unwrap();
+    assert!(matching.session.is_cancelling_stream());
 }
 
 #[test]

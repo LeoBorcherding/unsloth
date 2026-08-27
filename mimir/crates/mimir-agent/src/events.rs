@@ -522,11 +522,37 @@ pub enum WarningState {
 
 // ─── Agent stream ────────────────────────────────────────────────────────────
 
+#[derive(Debug, Clone)]
+pub(crate) struct SteeringGate(Arc<parking_lot::Mutex<bool>>);
+
+impl Default for SteeringGate {
+    fn default() -> Self {
+        Self(Arc::new(parking_lot::Mutex::new(true)))
+    }
+}
+
+impl SteeringGate {
+    pub(crate) fn close(&self) {
+        *self.0.lock() = false;
+    }
+
+    pub(crate) fn open(&self) {
+        *self.0.lock() = true;
+    }
+
+    fn send(&self, sender: &mpsc::UnboundedSender<String>, message: String) -> bool {
+        let open = self.0.lock();
+        *open && sender.send(message).is_ok()
+    }
+}
+
 /// Returned by `agent.run_stream()`. Provides async event iteration and control.
 pub struct AgentStream {
     rx: mpsc::Receiver<SessionEvent>,
     control_tx: mpsc::Sender<AgentControl>,
     steering_tx: Option<mpsc::UnboundedSender<String>>,
+
+    steering_gate: SteeringGate,
     graceful_cancel: CancellationToken,
 }
 
@@ -535,12 +561,16 @@ impl AgentStream {
         rx: mpsc::Receiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
         steering_tx: Option<mpsc::UnboundedSender<String>>,
+
+        steering_gate: SteeringGate,
         graceful_cancel: CancellationToken,
     ) -> Self {
         Self {
             rx,
             control_tx,
             steering_tx,
+
+            steering_gate,
             graceful_cancel,
         }
     }
@@ -564,7 +594,7 @@ impl AgentStream {
         }
         self.steering_tx
             .as_ref()
-            .is_some_and(|sender| sender.send(message).is_ok())
+            .is_some_and(|sender| self.steering_gate.send(sender, message))
     }
 
     /// Receive the next event.
@@ -627,7 +657,13 @@ mod tests {
     fn nonblocking_receive_preserves_order_and_reports_empty() {
         let (event_tx, event_rx) = mpsc::channel(4);
         let (control_tx, _control_rx) = mpsc::channel(1);
-        let mut stream = AgentStream::new(event_rx, control_tx, None, CancellationToken::new());
+        let mut stream = AgentStream::new(
+            event_rx,
+            control_tx,
+            None,
+            SteeringGate::default(),
+            CancellationToken::new(),
+        );
         event_tx
             .try_send(SessionEvent::Run(RunEvent::Status("first".to_string())))
             .unwrap();

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mimir_agent::{ExecutionBudgetSource, ExecutionWindow, RunInput};
 use mimir_types::{
-    GoalContext, GoalController, GoalDuration, GoalId, GoalPhase, GoalRecord, PendingGoalAmendment,
+    GoalCause, GoalContext, GoalController, GoalDuration, GoalId, GoalPhase, GoalRecord,
     PromptIntent, TaskIntent,
 };
 
@@ -24,12 +24,6 @@ impl PreparedGoal {
     }
 }
 
-pub(crate) enum GoalPromptDisposition {
-    Continue(RunInput),
-    Reconcile(PreparedGoal),
-    Saved(GoalRecord),
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct GoalRuntime {
     active: Option<ActiveGoal>,
@@ -43,6 +37,17 @@ impl GoalRuntime {
 
     pub(crate) fn context(&self) -> Option<GoalContext> {
         self.active.as_ref().map(|active| active.context.clone())
+    }
+
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        self.active
+            .as_ref()
+            .filter(|_| {
+                self.record()
+                    .is_some_and(|record| record.phase.is_running())
+            })
+            .and_then(|active| active.window.as_ref())
+            .map(ExecutionWindow::remaining)
     }
 
     pub(crate) fn active_id(&self) -> Option<&GoalId> {
@@ -63,19 +68,20 @@ impl GoalRuntime {
         let id = record.id.clone();
         let duration = record.requested_duration;
         let controller = GoalController::restored(record);
-        if controller
-            .snapshot()
-            .is_some_and(|record| record.phase == GoalPhase::Active)
+        if let Some(record) = controller.snapshot()
+            && matches!(record.phase, GoalPhase::Active | GoalPhase::Checking)
         {
-            let revision = controller
-                .snapshot()
-                .expect("restored goal exists")
-                .revision;
-            let _ = controller.change(revision, |record| {
-                record.phase = GoalPhase::Paused;
-                record.last_stop_reason = Some(mimir_types::GoalStopReason::Restart);
-                Ok(())
-            });
+            let cause = if record.phase == GoalPhase::Checking {
+                GoalCause::CompletionCheckInterrupted
+            } else {
+                GoalCause::Restart
+            };
+            let reason = if record.phase == GoalPhase::Checking {
+                "Completion checking was interrupted by restart"
+            } else {
+                "Goal execution was interrupted by restart"
+            };
+            let _ = controller.pause(record.revision, cause, Some(reason.to_string()));
         }
         self.active = Some(ActiveGoal {
             context: GoalContext::with_controller(id, duration, controller),
@@ -101,14 +107,11 @@ impl GoalRuntime {
             id: id.clone(),
             revision: 1,
             objective,
-            pending_amendments: Vec::new(),
-            phase: GoalPhase::Planning,
-            plan: None,
-            acceptance: Vec::new(),
-            checkpoint: String::new(),
-            work_rounds_started: 0,
-            blocker: None,
-            last_stop_reason: None,
+            phase: GoalPhase::Active,
+            cause: GoalCause::Started,
+            reason: None,
+            work_rounds_started: 1,
+            proposal: None,
             completion: None,
             requested_duration: duration,
         };
@@ -134,162 +137,82 @@ impl GoalRuntime {
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if !matches!(
-            record.phase,
-            GoalPhase::Planning
-                | GoalPhase::AwaitingConfirmation
-                | GoalPhase::Paused
-                | GoalPhase::Blocked
-        ) {
-            return Err("Only a planning, awaiting, paused, or blocked goal can be resumed");
+        if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) {
+            return Err("Only a paused or blocked goal can be resumed");
         }
-        let has_pending_amendments = !record.pending_amendments.is_empty();
         let selected_duration = duration.or(record.requested_duration);
-        let restoring_planning = record.plan.is_none();
         let controller = GoalController::restored(record.clone());
         controller
-            .change(record.revision, |record| {
-                if restoring_planning {
-                    record.phase = GoalPhase::Planning;
-                } else {
-                    if record.phase == GoalPhase::AwaitingConfirmation
-                        && record
-                            .plan
-                            .as_ref()
-                            .is_none_or(|plan| plan.kind != mimir_types::PlanKind::Planned)
-                    {
-                        return Err("Only a Planned goal awaits confirmation".to_string());
-                    }
-                    record.phase = GoalPhase::Active;
-                    record.work_rounds_started =
-                        record.work_rounds_started.saturating_add(1).max(1);
-                }
-                record.requested_duration = selected_duration;
-                record.last_stop_reason = None;
-                record.blocker = None;
-                Ok(())
-            })
+            .resume(record.revision, selected_duration)
             .map_err(|_| "Goal resume transition failed")?;
-        let instruction = if restoring_planning {
-            "[GOAL_RESUME] Resume bounded Planning from the canonical goal state and classify Direct or Planned."
-        } else if has_pending_amendments {
-            "[GOAL_AMENDMENT_RECONCILIATION] Reconcile every pending amendment by calling set_goal_plan once with the complete replacement plan and acceptance contract, then continue implementation in this same run from the updated canonical state."
-        } else {
-            "[GOAL_RESUME] Continue from the canonical goal state."
-        };
         Ok(prepared(
             GoalContext::with_controller(record.id, selected_duration, controller),
             execution_window(selected_duration, outer_timeout),
-            RunInput::new(instruction),
+            RunInput::new("").with_prompt_intent(PromptIntent::Continue),
         ))
     }
 
-    pub(crate) fn route_prompt(
-        &self,
-        input: RunInput,
-        outer_timeout: Option<Duration>,
-    ) -> Result<GoalPromptDisposition, &'static str> {
-        let Some(record) = self.record() else {
-            return Ok(GoalPromptDisposition::Continue(input));
-        };
-        match record.phase {
-            GoalPhase::Planning | GoalPhase::Active => {
-                self.amend(input.visible_text().trim().to_string())?;
-                Ok(GoalPromptDisposition::Continue(self.preserve(input)))
-            }
-            GoalPhase::AwaitingConfirmation => {
-                self.amend(input.visible_text().trim().to_string())?;
-                self.reconciliation(GoalDuration::from_seconds(300), outer_timeout)
-                    .map(GoalPromptDisposition::Reconcile)
-            }
-            GoalPhase::Paused | GoalPhase::Blocked => self
-                .amend(input.visible_text().trim().to_string())
-                .map(GoalPromptDisposition::Saved),
-            GoalPhase::Complete | GoalPhase::Abandoned => {
-                Ok(GoalPromptDisposition::Continue(input))
-            }
+    pub(crate) fn route_prompt(&self, input: RunInput) -> RunInput {
+        if self
+            .record()
+            .is_some_and(|record| record.phase == GoalPhase::Active)
+        {
+            self.preserve(input)
+        } else {
+            input
         }
     }
 
-    pub(super) fn reconciliation(
-        &self,
-        duration: Option<GoalDuration>,
-        outer_timeout: Option<Duration>,
-    ) -> Result<PreparedGoal, &'static str> {
-        let active = self
-            .active
-            .as_ref()
-            .ok_or("No goal is available to amend")?;
+    pub(crate) fn edit(&self, objective: String) -> Result<GoalRecord, &'static str> {
+        let objective = objective.trim().to_string();
+        if objective.is_empty() {
+            return Err("Goal objective must not be empty");
+        }
+        let active = self.active.as_ref().ok_or("No goal is available to edit")?;
         let record = active
             .context
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if record.pending_amendments.is_empty() || record.phase.is_terminal() {
-            return Err("No pending goal amendment needs reconciliation");
-        }
-        Ok(prepared(
-            active.context.clone(),
-            execution_window(duration, outer_timeout),
-            RunInput::new(
-                "[GOAL_AMENDMENT_RECONCILIATION] Replace the complete acceptance contract and remaining steps with set_goal_plan using the exact revision, then follow the resulting phase in this same run; continue implementation only when it is Active.",
-            ),
-        ))
-    }
-
-    pub(crate) fn amend(&self, text: String) -> Result<GoalRecord, &'static str> {
-        if text.trim().is_empty() {
-            return Err("Goal amendment must not be empty");
-        }
-        let active = self
-            .active
-            .as_ref()
-            .ok_or("No goal is available to amend")?;
-        let record = active
-            .context
-            .controller
-            .snapshot()
-            .ok_or("Goal state is unavailable")?;
-        if record.phase.is_terminal() {
-            return Err("A terminal goal cannot be amended");
-        }
         active
             .context
             .controller
-            .change(record.revision, |record| {
-                record.objective.push_str("\n\nAmendment: ");
-                record.objective.push_str(&text);
-                record
-                    .pending_amendments
-                    .push(PendingGoalAmendment { text });
-                record.completion = None;
-                Ok(())
-            })
-            .map_err(|_| "Goal amendment transition failed")
+            .edit(record.revision, objective)
+            .map_err(|_| "Goal edit transition failed")
     }
 
-    pub(crate) fn abandon(&self) -> Result<GoalRecord, &'static str> {
+    pub(crate) fn pause(&self) -> Result<GoalRecord, &'static str> {
         let active = self
             .active
             .as_ref()
-            .ok_or("No goal is available to abandon")?;
+            .ok_or("No goal is available to pause")?;
         let record = active
             .context
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if record.phase.is_terminal() {
-            return Err("A terminal goal cannot be abandoned");
-        }
         active
             .context
             .controller
-            .change(record.revision, |record| {
-                record.phase = GoalPhase::Abandoned;
-                record.last_stop_reason = None;
-                Ok(())
-            })
-            .map_err(|_| "Goal abandon transition failed")
+            .pause(record.revision, GoalCause::UserPaused, None)
+            .map_err(|_| "Goal pause transition failed")
+    }
+
+    pub(crate) fn clear_record(&self) -> Result<GoalRecord, &'static str> {
+        let active = self
+            .active
+            .as_ref()
+            .ok_or("No goal is available to clear")?;
+        let record = active
+            .context
+            .controller
+            .snapshot()
+            .ok_or("Goal state is unavailable")?;
+        active
+            .context
+            .controller
+            .clear(record.revision)
+            .map_err(|_| "Goal clear transition failed")
     }
 
     pub(crate) fn pause_for_manual_cancel(&self) -> Result<(), &'static str> {
@@ -301,17 +224,13 @@ impl GoalRuntime {
             .controller
             .snapshot()
             .ok_or("Goal state is unavailable")?;
-        if !matches!(record.phase, GoalPhase::Planning | GoalPhase::Active) {
+        if !record.phase.is_running() {
             return Ok(());
         }
         active
             .context
             .controller
-            .change(record.revision, |record| {
-                record.phase = GoalPhase::Paused;
-                record.last_stop_reason = Some(mimir_types::GoalStopReason::Manual);
-                Ok(())
-            })
+            .pause(record.revision, GoalCause::Manual, None)
             .map(|_| ())
             .map_err(|_| "Goal cancellation transition failed")
     }
@@ -391,10 +310,10 @@ fn execution_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::{DeliveryStep, DeliveryStepStatus, GoalPlan, PlanKind};
+    use mimir_types::GoalCompletionProposal;
 
     #[test]
-    fn creation_is_unclassified_and_bounded_by_outer_window() {
+    fn creation_starts_active_and_uses_the_earlier_outer_window() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(
@@ -409,186 +328,137 @@ mod tests {
         );
         runtime.commit(prepared);
         let record = runtime.record().unwrap();
-        assert_eq!(record.phase, GoalPhase::Planning);
-        assert!(record.plan.is_none());
-        assert_eq!(record.work_rounds_started, 0);
-    }
-
-    #[test]
-    fn resume_confirms_a_planned_goal_and_starts_round_one() {
-        let mut runtime = GoalRuntime::default();
-        let prepared = runtime
-            .prepare(
-                RunInput::new("redesign configuration"),
-                GoalDuration::from_seconds(1_800),
-                None,
-            )
-            .unwrap();
-        runtime.commit(prepared);
-        let controller = runtime.active.as_ref().unwrap().context.controller.clone();
-        controller
-            .change(1, |record| {
-                record.plan = Some(GoalPlan {
-                    kind: PlanKind::Planned,
-                    steps: vec![DeliveryStep {
-                        text: "change runtime".to_string(),
-                        status: DeliveryStepStatus::Pending,
-                    }],
-                });
-                record.phase = GoalPhase::AwaitingConfirmation;
-                Ok(())
-            })
-            .unwrap();
-
-        let before = runtime.record().unwrap();
-        let resumed = runtime.resume(None, None).unwrap();
-        assert_eq!(runtime.record().unwrap(), before);
-        runtime.commit(resumed.clone());
-        let record = runtime.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Active);
         assert_eq!(record.work_rounds_started, 1);
-        assert!(resumed.input().visible_text().contains("[GOAL_RESUME]"));
     }
 
     #[test]
-    fn amendment_updates_objective_and_reconciles_atomically() {
-        let mut runtime = GoalRuntime::default();
-        let prepared = runtime
-            .prepare(RunInput::new("redesign configuration"), None, None)
-            .unwrap();
-        runtime.commit(prepared);
-        let controller = runtime.active.as_ref().unwrap().context.controller.clone();
-        controller
-            .change(1, |record| {
-                record.plan = Some(GoalPlan {
-                    kind: PlanKind::Planned,
-                    steps: vec![DeliveryStep {
-                        text: "change runtime".to_string(),
-                        status: DeliveryStepStatus::Pending,
-                    }],
-                });
-                record.phase = GoalPhase::AwaitingConfirmation;
-                Ok(())
-            })
-            .unwrap();
-
-        let disposition = runtime
-            .route_prompt(RunInput::new("Require JSON output"), None)
-            .unwrap();
-        let GoalPromptDisposition::Reconcile(reconciliation) = disposition else {
-            panic!("awaiting amendments must start reconciliation");
-        };
-        assert!(
-            reconciliation
-                .input()
-                .visible_text()
-                .contains("[GOAL_AMENDMENT_RECONCILIATION]")
-        );
-        let record = runtime.record().unwrap();
-        assert!(record.objective.contains("Amendment: Require JSON output"));
-        assert_eq!(record.pending_amendments[0].text, "Require JSON output");
-
-        let revision = record.revision;
-        controller
-            .change(revision, |record| {
-                record.pending_amendments.clear();
-                Ok(())
-            })
-            .unwrap();
-        let resumed = runtime.resume(None, None).unwrap();
-        runtime.commit(resumed);
-        assert_eq!(runtime.record().unwrap().phase, GoalPhase::Active);
-    }
-    #[test]
-    fn paused_amended_goal_resumes_once_into_reconciliation_window() {
-        let mut runtime = GoalRuntime::default();
-        let prepared = runtime
-            .prepare(
-                RunInput::new("deliver"),
-                GoalDuration::from_seconds(300),
-                None,
-            )
-            .unwrap();
-        runtime.commit(prepared);
-        let controller = runtime.active.as_ref().unwrap().context.controller.clone();
-        controller
-            .change(1, |record| {
-                record.phase = GoalPhase::Paused;
-                record.work_rounds_started = 1;
-                record.plan = Some(GoalPlan {
-                    kind: PlanKind::Direct,
-                    steps: vec![DeliveryStep {
-                        text: "deliver".to_string(),
-                        status: DeliveryStepStatus::InProgress,
-                    }],
-                });
-                record.pending_amendments.push(PendingGoalAmendment {
-                    text: "also support JSON".to_string(),
-                });
-                Ok(())
-            })
-            .unwrap();
-
-        let before = runtime.record().unwrap();
-        let resumed = runtime
-            .resume(GoalDuration::from_seconds(600), None)
-            .unwrap();
-        assert_eq!(runtime.record().unwrap(), before);
-        runtime.commit(resumed.clone());
-        let record = runtime.record().unwrap();
-        assert_eq!(record.phase, GoalPhase::Active);
-        assert_eq!(record.work_rounds_started, 2);
-        assert_eq!(record.requested_duration.unwrap().seconds(), 600);
-        assert!(
-            resumed
-                .input()
-                .visible_text()
-                .contains("[GOAL_AMENDMENT_RECONCILIATION]")
-        );
-    }
-
-    #[test]
-    fn manual_cancel_pauses_an_active_goal_for_resume() {
+    fn ordinary_active_prompt_steers_without_editing_objective() {
         let mut runtime = GoalRuntime::default();
         let prepared = runtime
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         runtime.commit(prepared);
-        let controller = runtime.active.as_ref().unwrap().context.controller.clone();
-        controller
-            .change(1, |record| {
-                record.phase = GoalPhase::Active;
-                Ok(())
-            })
-            .unwrap();
-
-        runtime.pause_for_manual_cancel().unwrap();
-        let record = runtime.record().unwrap();
-        assert_eq!(record.phase, GoalPhase::Paused);
-        assert_eq!(
-            record.last_stop_reason,
-            Some(mimir_types::GoalStopReason::Manual)
-        );
-        assert!(runtime.resume(None, None).is_ok());
+        let input = runtime.route_prompt(RunInput::new("Preserve JSON"));
+        assert_eq!(runtime.record().unwrap().objective, "deliver");
+        assert_eq!(input.prompt_intent(), PromptIntent::RealtimeFollowUp);
     }
 
     #[test]
-    fn restoring_active_goal_pauses_it_for_explicit_resume() {
+    fn interrupted_check_restores_paused_and_resume_rechecks_proposal() {
         let mut source = GoalRuntime::default();
         let prepared = source
             .prepare(RunInput::new("deliver"), None, None)
             .unwrap();
         source.commit(prepared);
-        let mut record = source.record().unwrap();
-        record.phase = GoalPhase::Active;
+        let context = source.context().unwrap();
+        context
+            .controller
+            .propose(
+                1,
+                GoalCompletionProposal {
+                    outcome: "done".to_string(),
+                    verification: "tested".to_string(),
+                },
+            )
+            .unwrap();
 
         let mut restored = GoalRuntime::default();
-        restored.restore_projection(Some(record));
+        restored.restore_projection(source.record());
+        assert_eq!(restored.record().unwrap().phase, GoalPhase::Paused);
+        let resumed = restored.resume(None, None).unwrap();
+        restored.commit(resumed.clone());
+        assert_eq!(restored.record().unwrap().phase, GoalPhase::Checking);
+        assert!(resumed.input().visible_text().is_empty());
+        assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
+    }
+
+    #[test]
+    fn explicit_edit_replaces_objective_and_invalidates_proposal() {
+        let mut runtime = GoalRuntime::default();
+        let prepared = runtime
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        runtime.commit(prepared);
+        runtime.edit("deliver safely".to_string()).unwrap();
+        let record = runtime.record().unwrap();
+        assert_eq!(record.objective, "deliver safely");
+        assert_eq!(record.cause, GoalCause::Edited);
+        assert!(record.proposal.is_none());
+    }
+
+    #[test]
+    fn editing_a_paused_goal_keeps_it_paused_until_resume() {
+        let mut runtime = GoalRuntime::default();
+        let prepared = runtime
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        runtime.commit(prepared);
+        runtime.pause().unwrap();
+
+        let edited = runtime.edit("deliver safely".to_string()).unwrap();
+
+        assert_eq!(edited.phase, GoalPhase::Paused);
+        assert_eq!(edited.objective, "deliver safely");
+        assert!(runtime.resume(None, None).is_ok());
+    }
+
+    #[test]
+    fn resume_is_hidden_and_request_local_by_intent() {
+        let mut runtime = GoalRuntime::default();
+        let prepared = runtime
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        runtime.commit(prepared);
+        runtime.pause().unwrap();
+
+        let resumed = runtime.resume(None, None).unwrap();
+
+        assert!(resumed.input().visible_text().is_empty());
+        assert_eq!(resumed.input().prompt_intent(), PromptIntent::Continue);
+    }
+
+    #[test]
+    fn restored_running_goal_stays_paused_for_restart_after_cancel_cleanup() {
+        let mut source = GoalRuntime::default();
+        let prepared = source
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        source.commit(prepared);
+
+        let mut restored = GoalRuntime::default();
+        restored.restore_projection(source.record());
+        restored.pause_for_manual_cancel().unwrap();
+
         let record = restored.record().unwrap();
         assert_eq!(record.phase, GoalPhase::Paused);
+        assert_eq!(record.cause, GoalCause::Restart);
         assert_eq!(
-            record.last_stop_reason,
-            Some(mimir_types::GoalStopReason::Restart)
+            record.reason.as_deref(),
+            Some("Goal execution was interrupted by restart")
         );
+    }
+
+    #[test]
+    fn explicit_pause_and_clear_causes_survive_cancel_cleanup() {
+        let mut paused = GoalRuntime::default();
+        let prepared = paused
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        paused.commit(prepared);
+        paused.pause().unwrap();
+        paused.pause_for_manual_cancel().unwrap();
+        assert_eq!(paused.record().unwrap().cause, GoalCause::UserPaused);
+
+        let mut cleared = GoalRuntime::default();
+        let prepared = cleared
+            .prepare(RunInput::new("deliver"), None, None)
+            .unwrap();
+        cleared.commit(prepared);
+        cleared.clear_record().unwrap();
+        cleared.pause_for_manual_cancel().unwrap();
+        let record = cleared.record().unwrap();
+        assert_eq!(record.phase, GoalPhase::Cleared);
+        assert_eq!(record.cause, GoalCause::Cleared);
     }
 }

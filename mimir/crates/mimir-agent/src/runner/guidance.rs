@@ -29,7 +29,19 @@ impl GuidanceQueue {
 
     pub(super) fn push_goal_continuation(&mut self) {
         self.push(RequestGuidance::Custom(
-            crate::goal::termination::CONTINUE_GUIDANCE.to_string(),
+            crate::goal::prompt::CONTINUE_GUIDANCE.to_string(),
+        ));
+    }
+
+    pub(super) fn push_goal_retry(&mut self, reason: &str) {
+        self.push(RequestGuidance::Custom(
+            crate::goal::prompt::retry_guidance(reason),
+        ));
+    }
+
+    pub(super) fn push_goal_closing(&mut self, outcome: &str, verification: &str) {
+        self.push(RequestGuidance::Custom(
+            crate::goal::prompt::closing_guidance(outcome, verification),
         ));
     }
 

@@ -397,6 +397,9 @@ impl Agent {
         let (event_tx, event_rx) = mpsc::channel(512);
         let (control_tx, control_rx) = mpsc::channel(64);
         let (steering_tx, steering_rx) = mpsc::unbounded_channel();
+
+        let steering_gate = events::SteeringGate::default();
+        let runner_steering_gate = steering_gate.clone();
         let graceful_cancel = CancellationToken::new();
 
         let agent = Arc::clone(self);
@@ -411,6 +414,7 @@ impl Agent {
                 event_tx.clone(),
                 control_rx,
                 steering_rx,
+                runner_steering_gate,
                 runner_cancel,
             )
             .await;
@@ -426,7 +430,13 @@ impl Agent {
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
 
-        AgentStream::new(event_rx, control_tx, Some(steering_tx), graceful_cancel)
+        AgentStream::new(
+            event_rx,
+            control_tx,
+            Some(steering_tx),
+            steering_gate,
+            graceful_cancel,
+        )
     }
 
     /// Compresses completed session history immediately.
@@ -476,7 +486,13 @@ impl Agent {
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
 
-        AgentStream::new(event_rx, control_tx, None, graceful_cancel)
+        AgentStream::new(
+            event_rx,
+            control_tx,
+            None,
+            events::SteeringGate::default(),
+            graceful_cancel,
+        )
     }
 
     /// Access the conversation history.

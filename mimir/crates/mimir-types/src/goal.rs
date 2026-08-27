@@ -1,4 +1,4 @@
-//! Shared vocabulary and bounded state for persistent goal execution.
+//! Shared vocabulary and lifecycle state for persistent goal execution.
 
 use std::{
     sync::{Arc, Mutex},
@@ -51,94 +51,61 @@ impl GoalDuration {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalPhase {
-    Planning,
-    AwaitingConfirmation,
     Active,
+    Checking,
     Paused,
     Blocked,
     Complete,
-    Abandoned,
+    Cleared,
 }
 
 impl GoalPhase {
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Complete | Self::Abandoned)
+        matches!(self, Self::Complete | Self::Cleared)
     }
-}
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanKind {
-    Direct,
-    Planned,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryStepStatus {
-    Pending,
-    InProgress,
-    Done,
-}
-
-impl DeliveryStepStatus {
     #[must_use]
-    pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Done)
+    pub const fn is_running(self) -> bool {
+        matches!(self, Self::Active | Self::Checking)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DeliveryStep {
-    pub text: String,
-    pub status: DeliveryStepStatus,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GoalPlan {
-    pub kind: PlanKind,
-    pub steps: Vec<DeliveryStep>,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum AcceptanceStatus {
-    Pending,
-    Met,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GoalAcceptance {
-    pub text: String,
-    pub status: AcceptanceStatus,
-    pub evidence: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PendingGoalAmendment {
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalStopReason {
-    AwaitingConfirmation,
+pub enum GoalCause {
+    Started,
+    Edited,
+    Resumed,
+    NaturalContinuation,
+    Checking,
+    CheckRejected,
+    CheckAccepted,
+    UserPaused,
     UserInput,
     Manual,
     TimeLimit,
+
+    RuntimeFailure,
     Restart,
     Blocked,
+    CompletionCheckUnavailable,
+    CompletionCheckInterrupted,
+    Cleared,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GoalCompletionProposal {
+    pub outcome: String,
+    pub verification: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GoalCompletion {
-    pub summary: String,
+    pub outcome: String,
+    pub verification: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,14 +114,11 @@ pub struct GoalRecord {
     pub id: GoalId,
     pub revision: u64,
     pub objective: String,
-    pub pending_amendments: Vec<PendingGoalAmendment>,
     pub phase: GoalPhase,
-    pub plan: Option<GoalPlan>,
-    pub acceptance: Vec<GoalAcceptance>,
-    pub checkpoint: String,
+    pub cause: GoalCause,
+    pub reason: Option<String>,
     pub work_rounds_started: u32,
-    pub blocker: Option<String>,
-    pub last_stop_reason: Option<GoalStopReason>,
+    pub proposal: Option<GoalCompletionProposal>,
     pub completion: Option<GoalCompletion>,
     pub requested_duration: Option<GoalDuration>,
 }
@@ -229,6 +193,152 @@ impl GoalController {
         Ok(snapshot)
     }
 
+    pub fn start_round(&self, expected_revision: u64) -> Result<GoalRecord, String> {
+        self.change(expected_revision, |record| {
+            if record.phase != GoalPhase::Active {
+                return Err("Only an active goal can start another work round".to_string());
+            }
+            record.work_rounds_started = record.work_rounds_started.saturating_add(1);
+            record.cause = GoalCause::NaturalContinuation;
+            record.reason = None;
+            Ok(())
+        })
+    }
+
+    pub fn edit(&self, expected_revision: u64, objective: String) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if record.phase.is_terminal() {
+                return Err("A terminal goal cannot be edited".to_string());
+            }
+            let remains_stopped = matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked);
+            record.objective = objective;
+            if !remains_stopped {
+                record.phase = GoalPhase::Active;
+                record.reason = None;
+            }
+            record.cause = GoalCause::Edited;
+            record.proposal = None;
+            record.completion = None;
+            Ok(())
+        })
+    }
+
+    pub fn pause(
+        &self,
+        expected_revision: u64,
+        cause: GoalCause,
+        reason: Option<String>,
+    ) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if !record.phase.is_running() {
+                return Err("Only active or checking goals can be paused".to_string());
+            }
+            record.phase = GoalPhase::Paused;
+            record.cause = cause;
+            record.reason = reason;
+            Ok(())
+        })
+    }
+
+    pub fn block(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if record.phase != GoalPhase::Active {
+                return Err("Only an active goal can be blocked".to_string());
+            }
+            record.phase = GoalPhase::Blocked;
+            record.cause = GoalCause::Blocked;
+            record.reason = Some(reason);
+            Ok(())
+        })
+    }
+
+    pub fn resume(
+        &self,
+        expected_revision: u64,
+        duration: Option<GoalDuration>,
+    ) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if !matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked) {
+                return Err("Only a paused or blocked goal can be resumed".to_string());
+            }
+            record.phase = if record.proposal.is_some() {
+                GoalPhase::Checking
+            } else {
+                GoalPhase::Active
+            };
+            record.cause = GoalCause::Resumed;
+            record.reason = None;
+            record.requested_duration = duration;
+            Ok(())
+        })
+    }
+
+    pub fn propose(
+        &self,
+        expected_revision: u64,
+        proposal: GoalCompletionProposal,
+    ) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if record.phase != GoalPhase::Active {
+                return Err("finish_goal requires an active goal".to_string());
+            }
+            record.phase = GoalPhase::Checking;
+            record.cause = GoalCause::Checking;
+            record.reason = None;
+            record.proposal = Some(proposal);
+            record.completion = None;
+            Ok(())
+        })
+    }
+
+    pub fn accept(&self, expected_revision: u64) -> Result<GoalRecord, String> {
+        self.change(expected_revision, |record| {
+            if record.phase != GoalPhase::Checking {
+                return Err("Only a checking goal can be accepted".to_string());
+            }
+            let proposal = record
+                .proposal
+                .clone()
+                .ok_or_else(|| "Completion proposal is unavailable".to_string())?;
+            record.phase = GoalPhase::Complete;
+            record.cause = GoalCause::CheckAccepted;
+            record.reason = None;
+            record.completion = Some(GoalCompletion {
+                outcome: proposal.outcome,
+                verification: proposal.verification,
+            });
+            Ok(())
+        })
+    }
+
+    pub fn retry(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
+        self.change(expected_revision, move |record| {
+            if record.phase != GoalPhase::Checking {
+                return Err("Only a checking goal can return to work".to_string());
+            }
+            record.phase = GoalPhase::Active;
+            record.cause = GoalCause::CheckRejected;
+            record.reason = Some(reason);
+            record.proposal = None;
+            Ok(())
+        })
+    }
+
+    pub fn clear(&self, expected_revision: u64) -> Result<GoalRecord, String> {
+        self.change(expected_revision, |record| {
+            if record.phase == GoalPhase::Cleared {
+                return Err("Goal is already cleared".to_string());
+            }
+            record.phase = GoalPhase::Cleared;
+            record.cause = GoalCause::Cleared;
+            record.reason = None;
+            record.proposal = None;
+
+            record.completion = None;
+            Ok(())
+        })
+    }
+
     #[must_use]
     pub fn pending_changes(&self) -> Vec<GoalChange> {
         self.0
@@ -236,6 +346,32 @@ impl GoalController {
             .expect("goal controller mutex poisoned")
             .pending
             .clone()
+    }
+
+    pub fn rollback_unpersisted(
+        &self,
+        expected_revision: u64,
+        restored: GoalRecord,
+    ) -> Result<GoalRecord, String> {
+        let mut state = self.0.lock().expect("goal controller mutex poisoned");
+        let current = state
+            .record
+            .as_ref()
+            .ok_or_else(|| "goal state is unavailable".to_string())?;
+        if current.revision != expected_revision {
+            return Err(format!(
+                "stale goal revision {expected_revision}; current revision is {}",
+                current.revision
+            ));
+        }
+        if current.id != restored.id || restored.revision >= expected_revision {
+            return Err("Goal rollback does not match the unpersisted transition".to_string());
+        }
+        state
+            .pending
+            .retain(|change| change.goal.revision <= restored.revision);
+        state.record = Some(restored.clone());
+        Ok(restored)
     }
 
     pub fn acknowledge_through(&self, revision: u64) {
@@ -287,3 +423,101 @@ impl PartialEq for GoalContext {
 }
 
 impl Eq for GoalContext {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> GoalRecord {
+        GoalRecord {
+            id: GoalId::new("goal-test"),
+            revision: 1,
+            objective: "deliver".to_string(),
+            phase: GoalPhase::Active,
+            cause: GoalCause::Started,
+            reason: None,
+            work_rounds_started: 1,
+            proposal: None,
+            completion: None,
+            requested_duration: None,
+        }
+    }
+
+    #[test]
+    fn proposal_requires_independent_acceptance() {
+        let controller = GoalController::new(record());
+        let checking = controller
+            .propose(
+                1,
+                GoalCompletionProposal {
+                    outcome: "done".to_string(),
+                    verification: "tests passed".to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(checking.phase, GoalPhase::Checking);
+        assert!(checking.completion.is_none());
+
+        let complete = controller.accept(checking.revision).unwrap();
+        assert_eq!(complete.phase, GoalPhase::Complete);
+        assert_eq!(complete.completion.unwrap().outcome, "done");
+    }
+
+    #[test]
+    fn stale_verdict_cannot_override_an_edit() {
+        let controller = GoalController::new(record());
+        let checking = controller
+            .propose(
+                1,
+                GoalCompletionProposal {
+                    outcome: "done".to_string(),
+                    verification: "tests passed".to_string(),
+                },
+            )
+            .unwrap();
+        controller
+            .edit(checking.revision, "deliver safely".to_string())
+            .unwrap();
+        assert!(controller.accept(checking.revision).is_err());
+        assert_eq!(controller.snapshot().unwrap().phase, GoalPhase::Active);
+    }
+
+    #[test]
+    fn editing_stopped_goals_requires_an_explicit_resume() {
+        for phase in [GoalPhase::Paused, GoalPhase::Blocked] {
+            let mut stopped = record();
+            stopped.phase = phase;
+            stopped.reason = Some("waiting for user".to_string());
+            let controller = GoalController::new(stopped);
+
+            let edited = controller.edit(1, "deliver safely".to_string()).unwrap();
+
+            assert_eq!(edited.phase, phase);
+            assert_eq!(edited.reason.as_deref(), Some("waiting for user"));
+            assert!(controller.resume(edited.revision, None).is_ok());
+        }
+    }
+    #[test]
+    fn unpersisted_terminal_transition_rolls_back_to_the_durable_record() {
+        let controller = GoalController::new(record());
+        let checking = controller
+            .propose(
+                1,
+                GoalCompletionProposal {
+                    outcome: "done".to_string(),
+                    verification: "tests passed".to_string(),
+                },
+            )
+            .unwrap();
+        controller.acknowledge_through(checking.revision);
+        let complete = controller.accept(checking.revision).unwrap();
+
+        let restored = controller
+            .rollback_unpersisted(complete.revision, checking.clone())
+            .unwrap();
+
+        assert_eq!(restored, checking);
+        assert_eq!(controller.snapshot().unwrap().phase, GoalPhase::Checking);
+        assert!(controller.pending_changes().is_empty());
+    }
+}

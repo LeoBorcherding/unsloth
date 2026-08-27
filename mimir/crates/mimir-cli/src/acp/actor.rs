@@ -470,15 +470,28 @@ impl SessionActor {
                             send_agent_text(&connection, &request.session_id, &text)?;
                             return Ok(PromptResponse::new(StopReason::EndTurn));
                         }
-                        crate::goal::GoalAction::Amended(record) => {
+                        crate::goal::GoalAction::Changed(record) => {
                             self.persist_goal_changes().await?;
+
+                            self.settle_stopped_goal_children();
                             send_agent_text(
                                 &connection,
                                 &request.session_id,
-                                &format!(
-                                    "Goal amendment persisted at revision {}.",
-                                    record.revision
-                                ),
+                                &crate::goal::render(&record),
+                            )?;
+                            return if crate::goal::interaction(&record).is_some() {
+                                Ok(interaction_required_response(&record))
+                            } else {
+                                Ok(PromptResponse::new(StopReason::EndTurn))
+                            };
+                        }
+                        crate::goal::GoalAction::Cleared(record) => {
+                            self.persist_goal_changes().await?;
+                            self.settle_terminal_goal();
+                            send_agent_text(
+                                &connection,
+                                &request.session_id,
+                                &crate::goal::render(&record),
                             )?;
                             return Ok(PromptResponse::new(StopReason::EndTurn));
                         }
@@ -506,29 +519,11 @@ impl SessionActor {
             }
         }
         if ordinary_prompt {
-            let disposition = {
-                self.goal
-                    .lock()
-                    .expect("ACP goal mutex poisoned")
-                    .route_prompt(input, None)
-                    .map_err(invalid_request)?
-            };
-            match disposition {
-                crate::goal::GoalPromptDisposition::Continue(next) => input = next,
-                crate::goal::GoalPromptDisposition::Reconcile(goal) => {
-                    input = goal.input();
-                    pending_goal = Some(goal);
-                }
-                crate::goal::GoalPromptDisposition::Saved(record) => {
-                    self.persist_goal_changes().await?;
-                    send_agent_text(
-                        &connection,
-                        &request.session_id,
-                        "Goal amendment saved. Resume the goal explicitly to continue work.",
-                    )?;
-                    return Ok(interaction_required_response(&record));
-                }
-            }
+            input = self
+                .goal
+                .lock()
+                .expect("ACP goal mutex poisoned")
+                .route_prompt(input);
         }
 
         if let Some(mode) = command_mode {
@@ -546,6 +541,11 @@ impl SessionActor {
             .expect("ACP config mutex poisoned")
             .effective()
             .mode;
+        let root_goal_id = match input.task_intent() {
+            mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
+            _ => None,
+        };
+
         drop(host_boundary);
         let mut locked = self.host.lock().await;
         let host = locked
@@ -646,24 +646,22 @@ impl SessionActor {
                 match event {
                     SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
                     SessionEvent::Run(RunEvent::Complete(output)) => {
-                        if let Some(completion) = &output.goal_completion {
-                            if !streamed_text.ends_with(&completion.summary) {
+                        if output.goal_completion.is_some() {
+                            if !streamed_text.ends_with(output.text()) {
                                 send_agent_text(
                                     &connection,
                                     &request.session_id,
-                                    &completion.summary,
+                                    output.text(),
                                 )?;
                             }
-                            self.subagents
-                                .lock()
-                                .expect("ACP subagent mutex poisoned")
-                                .settle_goal(&completion.goal_id);
                         } else if !streamed && !output.text().is_empty() {
                             send_agent_text(&connection, &request.session_id, output.text())?;
                         }
                         if cancel_deadline.is_some() {
                             return Ok(PromptResponse::new(StopReason::Cancelled));
                         }
+
+                        self.settle_stopped_goal_children();
 
                         if let Some(record) = self
                             .goal
@@ -692,6 +690,13 @@ impl SessionActor {
                             })?;
                             return Ok(PromptResponse::new(stop_reason));
                         }
+                        if root_goal_id
+                            .as_ref()
+                            .is_some_and(|goal_id| !self.goal_is_active(goal_id))
+                        {
+                            return Ok(PromptResponse::new(stop_reason));
+                        }
+
                         let follow_up = tokio::select! {
                             biased;
                             () = token.cancelled() => {
@@ -768,16 +773,39 @@ impl SessionActor {
         }
     }
 
-    async fn persist_goal_changes(&self) -> agent_client_protocol::Result<()> {
-        let context = self
-            .goal
-            .lock()
-            .expect("ACP goal mutex poisoned")
-            .context()
-            .ok_or_else(|| invalid_request("Goal state is unavailable"))?;
+    pub(super) async fn persist_goal_changes(&self) -> agent_client_protocol::Result<()> {
+        let Some(context) = self.goal.lock().expect("ACP goal mutex poisoned").context() else {
+            return Ok(());
+        };
         crate::goal::persist_changes(&self.memory, &self.session_id, &context)
             .await
             .map_err(|error| internal(format!("failed to persist goal command: {error}")))
+    }
+
+    fn settle_stopped_goal_children(&self) {
+        let goal_id = self
+            .goal
+            .lock()
+            .expect("ACP goal mutex poisoned")
+            .record()
+            .filter(|record| crate::goal::phase_stops_children(record.phase))
+            .map(|record| record.id);
+        if let Some(goal_id) = goal_id {
+            self.subagents
+                .lock()
+                .expect("ACP subagent mutex poisoned")
+                .settle_goal(&goal_id);
+        }
+    }
+
+    fn goal_is_active(&self, goal_id: &mimir_types::GoalId) -> bool {
+        self.goal
+            .lock()
+            .expect("ACP goal mutex poisoned")
+            .record()
+            .is_some_and(|record| {
+                &record.id == goal_id && record.phase == mimir_types::GoalPhase::Active
+            })
     }
 
     fn settle_terminal_goal(&self) {
@@ -937,7 +965,17 @@ fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptResp
                 "kind": kind,
                 "question": question,
                 "goalId": record.id.as_str(),
-                "revision": record.revision,
+                "phase": crate::goal::phase_label(record.phase),
+                "cause": crate::goal::cause_label(record.cause),
+                "reason": record.reason,
+                "workTurns": record.work_rounds_started,
+                "timing": record.requested_duration.map_or_else(
+                    || serde_json::json!({"kind": "unbounded"}),
+                    |duration| serde_json::json!({
+                        "kind": "bounded",
+                        "requestedSeconds": duration.seconds()
+                    }),
+                ),
                 "command": "/goal resume"
             }
         }),
@@ -1066,5 +1104,31 @@ mod tests {
             selected.origin(),
             mimir_agent::turn_mode::ModeSelectionOrigin::Requested
         );
+    }
+
+    #[test]
+    fn interaction_metadata_exposes_semantic_goal_details_without_revision() {
+        let response = interaction_required_response(&mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-acp-detail"),
+            revision: 12,
+            objective: "Inspect adapters".to_string(),
+            phase: mimir_types::GoalPhase::Paused,
+            cause: mimir_types::GoalCause::TimeLimit,
+            reason: Some("Time expired".to_string()),
+            work_rounds_started: 4,
+            proposal: None,
+            completion: None,
+            requested_duration: mimir_types::GoalDuration::from_seconds(900),
+        });
+        let value = serde_json::to_value(response).expect("ACP response should serialize");
+        let interaction = &value["_meta"]["mimir"]["interaction"];
+
+        assert_eq!(interaction["phase"], "Paused");
+        assert_eq!(interaction["cause"], "Time limit reached");
+        assert_eq!(interaction["reason"], "Time expired");
+        assert_eq!(interaction["workTurns"], 4);
+        assert_eq!(interaction["timing"]["kind"], "bounded");
+        assert_eq!(interaction["timing"]["requestedSeconds"], 900);
+        assert!(value.get("revision").is_none());
     }
 }

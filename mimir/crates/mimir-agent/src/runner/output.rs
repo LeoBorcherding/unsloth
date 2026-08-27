@@ -8,9 +8,19 @@ pub(super) fn build_output(
     turns: u32,
     tool_calls: Vec<FinishedTool>,
     execution: ExecutionSummary,
+    goal_closing_interruption: Option<String>,
 ) -> AgentOutput {
-    let goal_completion = crate::goal::termination::completion(&tool_calls);
-    let last_message = agent
+    let goal_completion = agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .and_then(|goal| goal.controller.snapshot())
+        .and_then(|record| {
+            (record.phase == mimir_types::GoalPhase::Complete)
+                .then_some(record.completion)
+                .flatten()
+        });
+    let last_assistant = agent
         .conversation
         .messages
         .lock()
@@ -19,6 +29,24 @@ pub(super) fn build_output(
         .find(|message| message.role() == Role::Assistant)
         .cloned()
         .unwrap_or_else(|| Message::assistant(""));
+    let fallback_reason = goal_closing_interruption.or_else(|| {
+        goal_completion
+            .as_ref()
+            .filter(|_| {
+                last_assistant
+                    .get_text()
+                    .is_none_or(|text| text.trim().is_empty())
+            })
+            .map(|_| "the closing response was empty".to_string())
+    });
+    let last_message = fallback_reason
+        .as_deref()
+        .and_then(|error| {
+            goal_completion
+                .as_ref()
+                .map(|completion| Message::assistant(goal_closing_fallback(completion, error)))
+        })
+        .unwrap_or(last_assistant);
 
     AgentOutput {
         message: last_message,
@@ -30,4 +58,11 @@ pub(super) fn build_output(
 
         goal_completion,
     }
+}
+
+fn goal_closing_fallback(completion: &mimir_types::GoalCompletion, error: &str) -> String {
+    format!(
+        "Goal complete.\n\nOutcome: {}\nVerification: {}\n\nNote: The final closing response was interrupted ({error}); the accepted result above is authoritative.",
+        completion.outcome, completion.verification
+    )
 }

@@ -12,7 +12,7 @@ pub struct AgentOutput {
     pub tool_calls: Vec<FinishedTool>,
     pub execution: crate::ExecutionSummary,
 
-    pub goal_completion: Option<crate::goal::GoalCompletion>,
+    pub goal_completion: Option<mimir_types::GoalCompletion>,
 }
 
 impl AgentOutput {

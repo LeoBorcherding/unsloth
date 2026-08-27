@@ -483,6 +483,52 @@ fn hidden_subagent_completion_does_not_gain_visible_fallback_text() {
 }
 
 #[tokio::test]
+async fn empty_goal_resume_does_not_repeat_the_prior_user_message() {
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    memory
+        .append_entries(
+            "goal-resume-persistence",
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::Message(Message::user(
+                "original goal",
+            ))],
+        )
+        .await
+        .unwrap();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("goal-resume-persistence")
+            .build()
+            .unwrap(),
+    );
+    let input = RunInput::continue_task("").with_task_intent(TaskIntent::Goal {
+        goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-resume"), None),
+    });
+
+    collect_stream_events_input(agent, input).await;
+    let messages = memory.load("goal-resume-persistence").await.unwrap();
+    let users = messages
+        .iter()
+        .filter(|message| message.role() == Role::User)
+        .collect::<Vec<_>>();
+
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].display_text(), "original goal");
+    assert!(users[1].display_text().is_empty());
+    assert_eq!(
+        users
+            .iter()
+            .filter(|message| message.display_text() == "original goal")
+            .count(),
+        1
+    );
+}
+
+
+
+#[tokio::test]
 async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let agent = Arc::new(

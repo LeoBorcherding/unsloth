@@ -10,12 +10,16 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         &input,
         CancellationToken::new(),
         active_code_selection(),
+        crate::events::SteeringGate::default(),
+
     );
     let mut goal = StreamingRunState::new(
         &agent,
         &input,
         CancellationToken::new(),
         active_code_selection(),
+        crate::events::SteeringGate::default(),
+
     );
 
     for _ in 0..3 {
@@ -747,6 +751,8 @@ async fn admitted_tool_use_executes_and_continues() {
         &RunInput::new("ordinary tool use"),
         CancellationToken::new(),
         active_code_selection(),
+        crate::events::SteeringGate::default(),
+
     );
 
     assert_eq!(

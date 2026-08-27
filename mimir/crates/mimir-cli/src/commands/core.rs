@@ -73,7 +73,7 @@ pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
         name: "goal",
         description: "Run an autonomous objective",
         argument: SessionCommandArgument::Optional {
-            hint: "[duration] objective|resume [duration]|amend edits",
+            hint: "[duration] objective|resume [duration]|edit objective|pause|clear",
         },
     },
     SessionCommandSpec {
@@ -100,9 +100,11 @@ pub enum GoalCommand {
     Resume {
         duration: Option<GoalDuration>,
     },
-    Amend {
-        edits: String,
+    Edit {
+        objective: String,
     },
+    Pause,
+    Clear,
 }
 
 impl GoalCommand {
@@ -166,12 +168,12 @@ fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseErro
         return Ok(GoalCommand::Show);
     }
 
-    if tail == "abandon" {
-        return Err(SessionCommandParseError {
-            message: "Abandon a goal from the Goal view",
-        });
+    if tail == "pause" {
+        return Ok(GoalCommand::Pause);
     }
-
+    if tail == "clear" {
+        return Ok(GoalCommand::Clear);
+    }
     if tail == "resume" {
         return Ok(GoalCommand::Resume { duration: None });
     }
@@ -180,19 +182,19 @@ fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseErro
             duration: Some(parse_goal_duration(token)?),
         });
     }
-    if let Some(edits) = tail.strip_prefix("amend ").map(str::trim) {
-        if edits.is_empty() {
+    if let Some(objective) = tail.strip_prefix("edit ").map(str::trim) {
+        if objective.is_empty() {
             return Err(SessionCommandParseError {
-                message: "Goal amendment must not be empty",
+                message: "Goal objective must not be empty",
             });
         }
-        return Ok(GoalCommand::Amend {
-            edits: edits.to_string(),
+        return Ok(GoalCommand::Edit {
+            objective: objective.to_string(),
         });
     }
-    if tail == "amend" {
+    if tail == "edit" {
         return Err(SessionCommandParseError {
-            message: "Goal amendment must not be empty",
+            message: "Goal objective must not be empty",
         });
     }
     if let Some(objective) = tail.strip_prefix("--").and_then(|rest| {
@@ -302,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn goal_parser_covers_show_resume_amend_duration_and_rejections() {
+    fn goal_parser_covers_compact_lifecycle_and_duration_rejections() {
         assert_eq!(
             parse_session_command("/goal"),
             Some(Ok(SessionCommand::Goal(GoalCommand::Show)))
@@ -320,13 +322,19 @@ mod tests {
             })))
         );
         assert_eq!(
-            parse_session_command("/goal amend also test cancellation"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Amend {
-                edits: "also test cancellation".into()
+            parse_session_command("/goal edit also test cancellation"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Edit {
+                objective: "also test cancellation".into()
             })))
         );
-
-        assert!(parse_session_command("/goal abandon").unwrap().is_err());
+        assert_eq!(
+            parse_session_command("/goal pause"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Pause)))
+        );
+        assert_eq!(
+            parse_session_command("/goal clear"),
+            Some(Ok(SessionCommand::Goal(GoalCommand::Clear)))
+        );
         assert_eq!(
             parse_session_command("/goal 30m finish parser"),
             Some(Ok(SessionCommand::Goal(GoalCommand::Start {
@@ -334,12 +342,8 @@ mod tests {
                 duration: GoalDuration::from_seconds(1_800)
             })))
         );
-        for invalid in [
-            "/goal amend",
-            "/goal resume 2m",
-            "/goal 1s task",
-            "/goal 2h",
-        ] {
+
+        for invalid in ["/goal edit", "/goal resume 2m", "/goal 1s task", "/goal 2h"] {
             assert!(
                 parse_session_command(invalid).unwrap().is_err(),
                 "{invalid}"

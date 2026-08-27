@@ -294,7 +294,13 @@ impl SessionRegistry {
             terminal,
             restored_projection.as_ref(),
         ) {
-            Ok(actor) => Ok(Arc::new(actor)),
+            Ok(actor) => {
+                if let Err(error) = actor.persist_goal_changes().await {
+                    actor.shutdown().await?;
+                    return Err(error);
+                }
+                Ok(Arc::new(actor))
+            }
             Err((error, mut host)) => {
                 shutdown_opened_host(&mut host).await;
                 Err(error)

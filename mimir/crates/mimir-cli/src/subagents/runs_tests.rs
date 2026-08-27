@@ -3206,6 +3206,39 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
 }
 
 #[tokio::test]
+async fn goal_settlement_stops_only_active_goal_owned_children() {
+    let runs = SubagentRuns::new("mixed-goal-ownership", 2, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let goal_id = mimir_types::GoalId::new("goal-owned-active");
+    let mut owned = launch("goal owned", true, 10);
+    owned.attempt.parent_context.task_intent = TaskIntent::Goal {
+        goal: mimir_types::GoalContext::new(goal_id.clone(), None),
+    };
+    let owned_id = runs.launch(owned).unwrap();
+    let ordinary_id = runs.launch(launch("ordinary", true, 10)).unwrap();
+
+    assert_eq!(runs.settle_goal(&goal_id), 1);
+    assert_eq!(
+        wait_outcome(&runs, &owned_id).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+    assert_eq!(
+        runs.snapshot(&ordinary_id).unwrap().status,
+        SubagentStatus::Running
+    );
+
+    runs.stop_all();
+    assert_eq!(
+        wait_outcome(&runs, &ordinary_id).await.snapshot.status,
+        SubagentStatus::Stopped
+    );
+}
+
+#[tokio::test]
 async fn goal_settlement_remains_retired_when_a_cancelled_builder_finishes_first() {
     let runs = SubagentRuns::new("goal-build-race", 1, |_| {});
     let provider = RepeatingTextProvider::new("done", StopReason::EndTurn);

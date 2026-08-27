@@ -758,9 +758,9 @@ impl App {
 
         if let Some(goal_id) = self.session.active_goal_id().cloned() {
             self.subagents.settle_goal(&goal_id);
+        } else {
+            self.subagents.stop_all();
         }
-
-        self.subagents.stop_all();
         self.state.end_parent_agent_execution();
 
         self.session.cancel();
@@ -1107,7 +1107,8 @@ impl App {
                 session,
                 result,
             } => {
-                self.handle_session_resumed(request_id, &session, *result)?;
+                self.handle_session_resumed(request_id, &session, *result)
+                    .await?;
             }
 
             AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
@@ -1245,13 +1246,18 @@ impl App {
         self.clear_stream_control();
         self.cancel_pending_follow_ups().await;
 
-        if let Some(goal_id) = self.session.active_goal_id().cloned() {
+        let stream_goal = self.session.active_stream_goal_id().cloned();
+        let pause_error = if stream_goal.is_some() {
+            self.session.pause_goal_for_manual_cancel().await.err()
+        } else {
+            None
+        };
+
+        if let Some(goal_id) = stream_goal {
             self.subagents.settle_goal(&goal_id);
+        } else {
+            self.subagents.stop_all();
         }
-
-        let pause_error = self.session.pause_goal_for_manual_cancel().await.err();
-
-        self.subagents.stop_all();
         self.session.hard_cancel();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
 
@@ -1286,6 +1292,23 @@ impl App {
 
     pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
         self.session.goal_record()
+    }
+
+    pub(crate) fn goal_timing(&self) -> Option<crate::goal::GoalTiming> {
+        let record = self.session.goal_record()?;
+        if !record.phase.is_running() {
+            return None;
+        }
+        self.session
+            .goal_remaining()
+            .map(crate::goal::GoalTiming::Remaining)
+            .or_else(|| {
+                (self.session.active_stream_goal_id() == Some(&record.id)
+                    && self.state.view.is_streaming)
+                    .then(|| self.state.stream_elapsed())
+                    .flatten()
+                    .map(crate::goal::GoalTiming::Elapsed)
+            })
     }
 
     pub(crate) const fn goal_view(&self) -> Option<&crate::goal::GoalViewState> {

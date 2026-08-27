@@ -3,7 +3,7 @@ mod runtime;
 mod view;
 
 pub(crate) use lowering::{GoalAction, lower};
-pub(crate) use runtime::{GoalPromptDisposition, GoalRuntime, PreparedGoal};
+pub(crate) use runtime::{GoalRuntime, PreparedGoal};
 pub(crate) use view::{GoalViewAction, GoalViewState};
 
 pub(crate) async fn persist_changes(
@@ -18,12 +18,9 @@ pub(crate) async fn persist_changes(
 pub(crate) fn interaction(
     record: &mimir_types::GoalRecord,
 ) -> Option<(&'static str, Option<&str>)> {
-    match (record.phase, record.last_stop_reason) {
-        (mimir_types::GoalPhase::AwaitingConfirmation, _) => Some(("goal-confirmation", None)),
-        (mimir_types::GoalPhase::Paused, Some(mimir_types::GoalStopReason::UserInput)) => {
-            Some(("user-input", Some(record.checkpoint.as_str())))
-        }
-        (mimir_types::GoalPhase::Blocked, _) => Some(("goal-blocked", None)),
+    match record.phase {
+        mimir_types::GoalPhase::Paused => Some(("goal-paused", record.reason.as_deref())),
+        mimir_types::GoalPhase::Blocked => Some(("goal-blocked", record.reason.as_deref())),
         _ => None,
     }
 }
@@ -32,54 +29,112 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
     use std::fmt::Write as _;
 
     let mut text = format!(
-        "[GOAL]\n\n{}\n\nPhase: {:?} · revision {} · work round {}\n",
-        record.objective, record.phase, record.revision, record.work_rounds_started
+        "[GOAL]\n\n{}\n\nPhase: {}\nCause: {}\nWork turns: {}\nTiming: {}\n",
+        record.objective,
+        phase_label(record.phase),
+        cause_label(record.cause),
+        record.work_rounds_started,
+        timing_label(record.requested_duration)
     );
-    if let Some(reason) = record.last_stop_reason {
-        let _ = writeln!(text, "Stop reason: {reason:?}");
+    if let Some(reason) = &record.reason {
+        let _ = writeln!(text, "Reason: {reason}");
     }
-    if !record.checkpoint.is_empty() {
-        let _ = writeln!(text, "Checkpoint: {}", record.checkpoint);
+
+    if record.cause == mimir_types::GoalCause::Edited
+        && matches!(
+            record.phase,
+            mimir_types::GoalPhase::Paused | mimir_types::GoalPhase::Blocked
+        )
+    {
+        let _ = writeln!(text, "Next: /goal resume");
     }
-    if let Some(blocker) = &record.blocker {
-        let _ = writeln!(text, "Blocked: {blocker}");
+    if let Some(proposal) = &record.proposal {
+        let _ = writeln!(text, "Proposed outcome: {}", proposal.outcome);
+        let _ = writeln!(text, "Proposed verification: {}", proposal.verification);
     }
     if let Some(completion) = &record.completion {
-        let _ = writeln!(text, "Completed: {}", completion.summary);
-    }
-    if !record.pending_amendments.is_empty() {
-        text.push_str("\nPending amendments:\n");
-        for amendment in &record.pending_amendments {
-            let _ = writeln!(text, "- {}", amendment.text);
-        }
-    }
-    text.push_str("\nAcceptance:\n");
-    if record.acceptance.is_empty() {
-        text.push_str("- Awaiting classification\n");
-    } else {
-        for item in &record.acceptance {
-            let evidence = item.evidence.as_deref().unwrap_or("");
-            let _ = writeln!(text, "- [{:?}] {} {}", item.status, item.text, evidence);
-        }
-    }
-    text.push_str("\nSteps:\n");
-    if let Some(plan) = &record.plan {
-        let _ = writeln!(text, "{:?}", plan.kind);
-        for step in &plan.steps {
-            let marker = match step.status {
-                mimir_types::DeliveryStepStatus::Done => "✓",
-                mimir_types::DeliveryStepStatus::InProgress => "•",
-                mimir_types::DeliveryStepStatus::Pending => "○",
-            };
-            let _ = writeln!(text, "{marker} {}", step.text);
-        }
-    } else {
-        text.push_str("- Awaiting classification\n");
+        let _ = writeln!(text, "Completed: {}", completion.outcome);
+        let _ = writeln!(text, "Verification: {}", completion.verification);
     }
     text
 }
+pub(crate) const fn phase_label(phase: mimir_types::GoalPhase) -> &'static str {
+    match phase {
+        mimir_types::GoalPhase::Active => "Working",
+        mimir_types::GoalPhase::Checking => "Verifying",
+        mimir_types::GoalPhase::Paused => "Paused",
+        mimir_types::GoalPhase::Blocked => "Blocked",
+        mimir_types::GoalPhase::Complete => "Complete",
+        mimir_types::GoalPhase::Cleared => "Cleared",
+    }
+}
 
-pub(crate) fn band(record: &mimir_types::GoalRecord) -> String {
+pub(crate) const fn cause_label(cause: mimir_types::GoalCause) -> &'static str {
+    match cause {
+        mimir_types::GoalCause::Started => "Started",
+        mimir_types::GoalCause::Edited => "Objective edited",
+        mimir_types::GoalCause::Resumed => "Resumed",
+        mimir_types::GoalCause::NaturalContinuation => "Continuing work",
+        mimir_types::GoalCause::Checking => "Completion check",
+        mimir_types::GoalCause::CheckRejected => "Completion check rejected",
+        mimir_types::GoalCause::CheckAccepted => "Completion accepted",
+        mimir_types::GoalCause::UserPaused => "Paused by user",
+        mimir_types::GoalCause::UserInput => "Waiting for user input",
+        mimir_types::GoalCause::Manual => "Stopped manually",
+        mimir_types::GoalCause::TimeLimit => "Time limit reached",
+        mimir_types::GoalCause::RuntimeFailure => "Runtime failure",
+        mimir_types::GoalCause::Restart => "Interrupted by restart",
+        mimir_types::GoalCause::Blocked => "Blocked",
+        mimir_types::GoalCause::CompletionCheckUnavailable => "Completion check unavailable",
+        mimir_types::GoalCause::CompletionCheckInterrupted => "Completion check interrupted",
+        mimir_types::GoalCause::Cleared => "Cleared",
+    }
+}
+
+pub(crate) fn timing_label(duration: Option<mimir_types::GoalDuration>) -> String {
+    duration.map_or_else(
+        || "Unbounded".to_string(),
+        |duration| {
+            format!(
+                "Bounded · requested {}",
+                compact_duration(duration.as_duration())
+            )
+        },
+    )
+}
+
+pub(crate) const fn phase_stops_children(phase: mimir_types::GoalPhase) -> bool {
+    matches!(
+        phase,
+        mimir_types::GoalPhase::Paused
+            | mimir_types::GoalPhase::Blocked
+            | mimir_types::GoalPhase::Complete
+            | mimir_types::GoalPhase::Cleared
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalTiming {
+    Remaining(std::time::Duration),
+    Elapsed(std::time::Duration),
+}
+
+pub(crate) fn timing_status_label(
+    duration: Option<mimir_types::GoalDuration>,
+    timing: Option<GoalTiming>,
+) -> String {
+    match timing {
+        Some(GoalTiming::Remaining(remaining)) => {
+            format!("{} remaining", compact_duration(remaining))
+        }
+        Some(GoalTiming::Elapsed(elapsed)) => {
+            format!("{} elapsed · unbounded", compact_duration(elapsed))
+        }
+        None => timing_label(duration),
+    }
+}
+
+pub(crate) fn band(record: &mimir_types::GoalRecord, timing: Option<GoalTiming>) -> String {
     const MAX_WORDS: usize = 6;
     const MAX_CHARS: usize = 48;
 
@@ -101,43 +156,82 @@ pub(crate) fn band(record: &mimir_types::GoalRecord) -> String {
     if truncated {
         slug.push('…');
     }
-    format!("Goal · {slug}")
+    let mut prefix = format!("Goal · {}", phase_label(record.phase));
+    if let Some(timing) = timing {
+        let (duration, suffix) = match timing {
+            GoalTiming::Remaining(duration) => (duration, "left"),
+            GoalTiming::Elapsed(duration) => (duration, "elapsed"),
+        };
+        prefix.push_str(&format!(" · {} {suffix}", compact_duration(duration)));
+    }
+    format!("{prefix} · {slug}")
+}
+
+fn compact_duration(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 3_600 {
+        format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60)
+    } else if seconds >= 60 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_types::{GoalId, GoalPhase, GoalRecord};
 
-    fn record(objective: &str) -> GoalRecord {
-        GoalRecord {
-            id: GoalId::new("goal-test"),
+    #[test]
+    fn compact_band_contains_no_internal_bookkeeping() {
+        let record = mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-test"),
             revision: 9,
-            objective: objective.to_string(),
-            pending_amendments: Vec::new(),
-            phase: GoalPhase::Active,
-            plan: None,
-            acceptance: Vec::new(),
-            checkpoint: String::new(),
+            objective: "Recover oversized context requests without reducing normal source quality"
+                .to_string(),
+            phase: mimir_types::GoalPhase::Active,
+            cause: mimir_types::GoalCause::Started,
+            reason: None,
             work_rounds_started: 4,
-            blocker: None,
-            last_stop_reason: None,
+            proposal: None,
             completion: None,
             requested_duration: None,
-        }
+        };
+        let text = band(
+            &record,
+            Some(GoalTiming::Remaining(std::time::Duration::from_secs(90))),
+        );
+        assert_eq!(
+            text,
+            "Goal · Working · 1m left · Recover oversized context requests without…"
+        );
+        assert!(!text.contains("revision"));
+        assert!(!text.contains("round"));
     }
 
     #[test]
-    fn compact_band_is_only_a_bounded_objective_slug() {
-        let record = record(
-            "\n  Recover oversized context requests without reducing normal source quality or adding fallback bloat",
-        );
+    fn semantic_render_exposes_lifecycle_without_revision_noise() {
+        let record = mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-detail"),
+            revision: 7,
+            objective: "Ship the change".to_string(),
+            phase: mimir_types::GoalPhase::Paused,
+            cause: mimir_types::GoalCause::TimeLimit,
+            reason: Some("Configured time limit elapsed".to_string()),
+            work_rounds_started: 3,
+            proposal: None,
+            completion: None,
+            requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+        };
 
-        let text = band(&record);
+        let text = render(&record);
 
-        assert_eq!(text, "Goal · Recover oversized context requests without…");
-        assert!(!text.contains("Active"));
-        assert!(!text.contains("revision"));
-        assert!(!text.contains("round"));
+        assert!(text.contains("Phase: Paused"));
+        assert!(text.contains("Cause: Time limit reached"));
+        assert!(text.contains("Reason: Configured time limit elapsed"));
+        assert!(text.contains("Work turns: 3"));
+        assert!(text.contains("Timing: Bounded · requested 30m"));
+        assert!(!text.to_ascii_lowercase().contains("revision"));
+        assert!(!text.to_ascii_lowercase().contains("round"));
     }
 }

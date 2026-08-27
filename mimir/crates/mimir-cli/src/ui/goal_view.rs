@@ -29,7 +29,10 @@ pub(super) fn prepare(app: &mut App, area: Rect) -> PreparedGoalView {
         Constraint::Length(1.min(area.height)),
     ])
     .areas(area);
-    let lines = body_lines(app.goal_view().expect("goal view is open"));
+    let lines = body_lines(
+        app.goal_view().expect("goal view is open"),
+        app.goal_timing(),
+    );
     app.goal_view_mut()
         .expect("goal view is open")
         .update_scroll_dimensions(lines.len(), body.height);
@@ -57,7 +60,7 @@ pub(super) fn prepare_readonly(app: &App, area: Rect) -> PreparedGoalView {
         header,
         body,
         footer,
-        lines: body_lines(view),
+        lines: body_lines(view, app.goal_timing()),
         scroll: view.scroll_offset(),
     }
 }
@@ -69,7 +72,7 @@ pub(super) fn render(app: &App, prepared: &PreparedGoalView, buf: &mut Buffer) {
         Style::default().fg(text_color()).bg(app_bg()),
     );
     Paragraph::new(Line::from(Span::styled(
-        format!("Goal · {:?}", view.record().phase),
+        format!("Goal · {}", crate::goal::phase_label(view.record().phase)),
         Style::default()
             .fg(accent_color())
             .bg(app_bg())
@@ -119,7 +122,7 @@ pub(super) fn render(app: &App, prepared: &PreparedGoalView, buf: &mut Buffer) {
     .render(prepared.footer, buf);
 }
 
-fn body_lines(view: &GoalViewState) -> Vec<Line<'static>> {
+fn body_lines(view: &GoalViewState, timing: Option<crate::goal::GoalTiming>) -> Vec<Line<'static>> {
     let record = view.record();
     let mut lines = vec![
         Line::from(Span::styled(
@@ -127,72 +130,103 @@ fn body_lines(view: &GoalViewState) -> Vec<Line<'static>> {
             Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
+        Line::from(format!("Phase: {}", crate::goal::phase_label(record.phase))),
+        Line::from(format!("Cause: {}", crate::goal::cause_label(record.cause))),
+        Line::from(format!("Work turns: {}", record.work_rounds_started)),
         Line::from(format!(
-            "Phase: {:?} · revision {} · round {}",
-            record.phase, record.revision, record.work_rounds_started
+            "Timing: {}",
+            crate::goal::timing_status_label(record.requested_duration, timing)
         )),
     ];
-    if let Some(reason) = record.last_stop_reason {
-        lines.push(Line::from(format!("Stop reason: {reason:?}")));
+    if let Some(reason) = &record.reason {
+        lines.push(Line::from(format!("Reason: {reason}")));
     }
-    if !record.checkpoint.is_empty() {
-        lines.push(Line::from(format!("Checkpoint: {}", record.checkpoint)));
-    }
-    if let Some(blocker) = &record.blocker {
-        lines.push(Line::from(format!("Blocked: {blocker}")));
-    }
-    if let Some(completion) = &record.completion {
-        lines.push(Line::from(format!("Completed: {}", completion.summary)));
-    }
-    if !record.pending_amendments.is_empty() {
+    if let Some(proposal) = &record.proposal {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "Pending amendments",
+            "Completion check",
             Style::default().fg(accent_color()),
         )));
-        lines.extend(
-            record
-                .pending_amendments
-                .iter()
-                .map(|item| Line::from(format!("• {}", item.text))),
-        );
+        lines.push(Line::from(format!("Outcome: {}", proposal.outcome)));
+        lines.push(Line::from(format!(
+            "Verification: {}",
+            proposal.verification
+        )));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Acceptance",
-        Style::default().fg(accent_color()),
-    )));
-    if record.acceptance.is_empty() {
-        lines.push(Line::from("○ Awaiting classification"));
-    }
-    for item in &record.acceptance {
-        let marker = if item.status == mimir_types::AcceptanceStatus::Met {
-            "✓"
-        } else {
-            "○"
-        };
-        lines.push(Line::from(format!("{marker} {}", item.text)));
-        if let Some(evidence) = &item.evidence {
-            lines.push(Line::from(format!("   {evidence}")));
-        }
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Steps",
-        Style::default().fg(accent_color()),
-    )));
-    if let Some(plan) = &record.plan {
-        lines.push(Line::from(format!("{:?}", plan.kind)));
-        for step in &plan.steps {
-            let marker = match step.status {
-                mimir_types::DeliveryStepStatus::Done => "✓",
-                mimir_types::DeliveryStepStatus::InProgress => "•",
-                mimir_types::DeliveryStepStatus::Pending => "○",
-            };
-            lines.push(Line::from(format!("{marker} {}", step.text)));
-        }
-    } else {
-        lines.push(Line::from("○ Awaiting classification"));
+    if let Some(completion) = &record.completion {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Completed",
+            Style::default().fg(accent_color()),
+        )));
+        lines.push(Line::from(completion.outcome.clone()));
+        lines.push(Line::from(format!(
+            "Verification: {}",
+            completion.verification
+        )));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_goal_view_shows_semantic_lifecycle_details() {
+        let view = GoalViewState::new(mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-view-detail"),
+            revision: 5,
+            objective: "Review the adapters".to_string(),
+            phase: mimir_types::GoalPhase::Blocked,
+            cause: mimir_types::GoalCause::Blocked,
+            reason: Some("Needs credentials".to_string()),
+            work_rounds_started: 2,
+            proposal: None,
+            completion: None,
+            requested_duration: None,
+        });
+
+        let rendered = body_lines(&view, None)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("Phase: Blocked"));
+        assert!(rendered.contains("Cause: Blocked"));
+        assert!(rendered.contains("Work turns: 2"));
+        assert!(rendered.contains("Timing: Unbounded"));
+        assert!(rendered.contains("Reason: Needs credentials"));
+        assert!(!rendered.to_ascii_lowercase().contains("revision"));
+    }
+
+    #[test]
+    fn compact_goal_view_shows_live_remaining_time() {
+        let view = GoalViewState::new(mimir_types::GoalRecord {
+            id: mimir_types::GoalId::new("goal-view-timing"),
+            revision: 1,
+            objective: "Ship the fix".to_string(),
+            phase: mimir_types::GoalPhase::Active,
+            cause: mimir_types::GoalCause::Started,
+            reason: None,
+            work_rounds_started: 1,
+            proposal: None,
+            completion: None,
+            requested_duration: mimir_types::GoalDuration::from_seconds(1_800),
+        });
+
+        let rendered = body_lines(
+            &view,
+            Some(crate::goal::GoalTiming::Remaining(
+                std::time::Duration::from_secs(90),
+            )),
+        )
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+        assert!(rendered.contains("Timing: 1m remaining"));
+    }
 }

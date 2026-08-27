@@ -86,6 +86,8 @@ pub struct MimirSession {
     stream: Option<AgentStream>,
     stream_kind: Option<ActiveStreamKind>,
 
+    stream_goal: Option<mimir_types::GoalId>,
+
     active_tool_operation: Option<u64>,
     last_prompt: Option<String>,
     cancelling_stream: bool,
@@ -150,13 +152,34 @@ impl MimirSession {
         start_input: Option<mimir_agent::RunInput>,
         outer_timeout: Option<std::time::Duration>,
     ) -> Result<crate::goal::GoalAction, &'static str> {
-        crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)
+        let preempts_root = matches!(
+            &command,
+            crate::commands::GoalCommand::Pause | crate::commands::GoalCommand::Clear
+        );
+        let edits_root = matches!(&command, crate::commands::GoalCommand::Edit { .. });
+        let action = crate::goal::lower(&mut self.goal, command, start_input, outer_timeout)?;
+        let affected_goal = match &action {
+            crate::goal::GoalAction::Changed(record) | crate::goal::GoalAction::Cleared(record) => {
+                Some(record)
+            }
+            crate::goal::GoalAction::Start(_)
+            | crate::goal::GoalAction::Resume(_)
+            | crate::goal::GoalAction::Show(_) => None,
+        };
+        if let Some(record) = affected_goal
+            && self.stream_goal.as_ref() == Some(&record.id)
+        {
+            if preempts_root {
+                self.hard_cancel_active_stream();
+            } else if edits_root {
+                self.steer_active(format!(
+                    "The user explicitly edited this Goal. Continue only with the new objective: {}",
+                    record.objective
+                ));
+            }
+        }
+        Ok(action)
     }
-
-    pub(crate) fn abandon_goal(&mut self) -> Result<mimir_types::GoalRecord, &'static str> {
-        self.goal.abandon()
-    }
-
     pub(crate) async fn pause_goal_for_manual_cancel(&self) -> Result<()> {
         self.goal
             .pause_for_manual_cancel()
@@ -180,27 +203,26 @@ impl MimirSession {
         self.goal.is_active()
     }
 
+    pub(crate) fn goal_phase_is_active(&self) -> bool {
+        self.goal
+            .record()
+            .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active)
+    }
+
     pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
         self.goal.record()
     }
 
-    pub(crate) fn route_goal_prompt(
-        &self,
-        input: RunInput,
-        outer_timeout: Option<std::time::Duration>,
-    ) -> Result<crate::goal::GoalPromptDisposition, &'static str> {
-        self.goal.route_prompt(input, outer_timeout)
+    pub(crate) fn goal_remaining(&self) -> Option<std::time::Duration> {
+        self.goal.remaining()
+    }
+
+    pub(crate) fn route_goal_prompt(&self, input: RunInput) -> RunInput {
+        self.goal.route_prompt(input)
     }
 
     pub(crate) fn goal_context(&self) -> Option<mimir_types::GoalContext> {
         self.goal.context()
-    }
-
-    pub(crate) fn amend_active_goal(
-        &self,
-        text: String,
-    ) -> Result<mimir_types::GoalRecord, &'static str> {
-        self.goal.amend(text)
     }
 
     pub(crate) fn active_goal_id(&self) -> Option<&mimir_types::GoalId> {
@@ -321,6 +343,18 @@ impl MimirSession {
         self.pending_follow_ups.drain(..).collect()
     }
 
+    pub(crate) fn drain_goal_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
+        let queued = std::mem::take(&mut self.pending_follow_ups);
+        let (goal, ordinary) = queued.into_iter().partition(|follow_up| {
+            matches!(
+                follow_up.input().task_intent(),
+                mimir_types::TaskIntent::Goal { .. }
+            )
+        });
+        self.pending_follow_ups = ordinary;
+        goal.into()
+    }
+
     pub(crate) fn retain_late_cancelled_follow_up(&mut self, follow_up: QueuedFollowUp) {
         self.late_cancelled_follow_ups.push_back(follow_up);
     }
@@ -337,6 +371,10 @@ impl MimirSession {
         self.stream_kind
     }
 
+    pub(crate) fn active_stream_goal_id(&self) -> Option<&mimir_types::GoalId> {
+        self.stream_goal.as_ref()
+    }
+
     pub fn last_prompt(&self) -> Option<&str> {
         self.last_prompt.as_deref()
     }
@@ -346,6 +384,11 @@ impl MimirSession {
             return Err(eyre!("an agent stream is already active"));
         }
 
+        let stream_goal = match input.task_intent() {
+            mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
+            _ => None,
+        };
+
         let agent = self
             .agent
             .as_ref()
@@ -354,6 +397,8 @@ impl MimirSession {
         self.last_prompt = Some(input.visible_text().to_string());
         self.stream = Some(agent.run_stream(input));
         self.stream_kind = Some(ActiveStreamKind::AgentTurn);
+
+        self.stream_goal = stream_goal;
         self.cancelling_stream = false;
         Ok(())
     }
@@ -542,6 +587,8 @@ impl MimirSession {
     fn clear_active_stream(&mut self) {
         self.stream = None;
         self.stream_kind = None;
+
+        self.stream_goal = None;
         self.cancelling_stream = false;
     }
 
@@ -579,6 +626,7 @@ impl fmt::Debug for MimirSession {
             .field("has_agent", &self.has_agent())
             .field("is_streaming", &self.is_streaming())
             .field("stream_kind", &self.stream_kind)
+            .field("stream_goal", &self.stream_goal)
             .field("last_prompt", &self.last_prompt)
             .finish()
     }
@@ -617,6 +665,34 @@ mod tests {
         session.cancel();
 
         assert!(!session.is_streaming());
+    }
+
+    #[test]
+    fn goal_settlement_preserves_ordinary_follow_ups() {
+        let mut session = MimirSession::new();
+        let goal = mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-test"), None);
+        session.push_follow_up(QueuedFollowUp::new(
+            "session".to_string(),
+            "goal-command".to_string(),
+            RunInput::new("continue the goal")
+                .with_task_intent(mimir_types::TaskIntent::Goal { goal })
+                .with_prompt_command_id("goal-command"),
+        ));
+        session.push_follow_up(QueuedFollowUp::new(
+            "session".to_string(),
+            "ordinary-command".to_string(),
+            RunInput::new("new ordinary request").with_prompt_command_id("ordinary-command"),
+        ));
+
+        let cancelled = session.drain_goal_follow_ups_for_cancel();
+
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].input().visible_text(), "continue the goal");
+        assert_eq!(session.pending_follow_up_count(), 1);
+        assert_eq!(
+            session.pending_follow_up().unwrap().input().visible_text(),
+            "new ordinary request"
+        );
     }
 
     #[test]

@@ -2,17 +2,19 @@ use mimir_types::{GoalPhase, GoalRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoalViewAction {
-    Confirm,
-    Amend,
-    Abandon,
+    Resume,
+    Edit,
+    Pause,
+    Clear,
 }
 
 impl GoalViewAction {
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Confirm => "Confirm and Start",
-            Self::Amend => "Amend",
-            Self::Abandon => "Abandon",
+            Self::Resume => "Resume",
+            Self::Edit => "Edit objective",
+            Self::Pause => "Pause",
+            Self::Clear => "Clear",
         }
     }
 }
@@ -48,16 +50,19 @@ impl GoalViewState {
     }
 
     pub(crate) fn actions(&self) -> &'static [GoalViewAction] {
-        if self.record.phase.is_terminal() {
-            &[]
-        } else if self.record.phase == GoalPhase::AwaitingConfirmation {
-            &[
-                GoalViewAction::Confirm,
-                GoalViewAction::Amend,
-                GoalViewAction::Abandon,
-            ]
-        } else {
-            &[GoalViewAction::Amend, GoalViewAction::Abandon]
+        match self.record.phase {
+            GoalPhase::Active => &[
+                GoalViewAction::Edit,
+                GoalViewAction::Pause,
+                GoalViewAction::Clear,
+            ],
+            GoalPhase::Checking => &[GoalViewAction::Pause, GoalViewAction::Clear],
+            GoalPhase::Paused | GoalPhase::Blocked => &[
+                GoalViewAction::Resume,
+                GoalViewAction::Edit,
+                GoalViewAction::Clear,
+            ],
+            GoalPhase::Complete | GoalPhase::Cleared => &[],
         }
     }
 
