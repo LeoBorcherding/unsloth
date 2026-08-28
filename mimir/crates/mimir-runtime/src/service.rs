@@ -1,0 +1,97 @@
+use std::any::{Any, TypeId};
+use std::collections::HashSet;
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+/// Typed semantic identity for a service.
+///
+/// The name participates in identity, so multiple keys may intentionally carry
+/// the same Rust value type.
+pub struct ServiceKey<T> {
+    name: &'static str,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> ServiceKey<T> {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            marker: PhantomData,
+        }
+    }
+
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl<T> Clone for ServiceKey<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for ServiceKey<T> {}
+
+impl<T> fmt::Debug for ServiceKey<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("ServiceKey")
+            .field(&self.name)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct ServiceId {
+    name: &'static str,
+    value_type: TypeId,
+}
+
+impl ServiceId {
+    pub(crate) fn of<T: 'static>(key: ServiceKey<T>) -> Self {
+        Self {
+            name: key.name,
+            value_type: TypeId::of::<T>(),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        self.name
+    }
+}
+
+pub(crate) type ServiceValue = Arc<dyn Any + Send + Sync>;
+
+/// Immutable service requirements declared by a component definition.
+#[derive(Clone, Debug, Default)]
+pub struct ComponentSpec {
+    requirements: Vec<ServiceId>,
+}
+
+impl ComponentSpec {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn require<T>(mut self, key: ServiceKey<T>) -> Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        let id = ServiceId::of(key);
+        if !self.requirements.contains(&id) {
+            self.requirements.push(id);
+        }
+        self
+    }
+
+    pub(crate) fn requirements(&self) -> &[ServiceId] {
+        &self.requirements
+    }
+
+    pub(crate) fn requirement_set(&self) -> HashSet<ServiceId> {
+        self.requirements.iter().copied().collect()
+    }
+}

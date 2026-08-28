@@ -7,6 +7,7 @@ default-members = [
     "crates/mimir-agent",
     "crates/mimir-memory",
     "crates/mimir-hooks",
+    "crates/mimir-runtime",
     "crates/mimir-cli",
 ]
 members = [
@@ -16,6 +17,7 @@ members = [
     "crates/mimir-agent",
     "crates/mimir-memory",
     "crates/mimir-hooks",
+    "crates/mimir-runtime",
     "crates/mimir-cli",
 ]
 
@@ -100,6 +102,7 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
+mimir-runtime = { path = "crates/mimir-runtime", version = "0.2.3" }
 mimir-types = { path = "crates/mimir-types", version = "0.2.3" }
 mimir-provider = { path = "crates/mimir-provider", version = "0.2.3" }
 mimir-tools = { path = "crates/mimir-tools", version = "0.2.3" }
