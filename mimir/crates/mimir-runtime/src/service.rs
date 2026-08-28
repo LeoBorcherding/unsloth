@@ -64,10 +64,11 @@ impl ServiceId {
 
 pub(crate) type ServiceValue = Arc<dyn Any + Send + Sync>;
 
-/// Immutable service requirements declared by a component definition.
+/// Immutable service requirements and provisions declared by a component.
 #[derive(Clone, Debug, Default)]
 pub struct ComponentSpec {
     requirements: Vec<ServiceId>,
+    provisions: Vec<ServiceId>,
 }
 
 impl ComponentSpec {
@@ -87,11 +88,31 @@ impl ComponentSpec {
         self
     }
 
+    #[must_use]
+    pub fn provide<T>(mut self, key: ServiceKey<T>) -> Self
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        let id = ServiceId::of(key);
+        if !self.provisions.contains(&id) {
+            self.provisions.push(id);
+        }
+        self
+    }
+
     pub(crate) fn requirements(&self) -> &[ServiceId] {
         &self.requirements
     }
 
+    pub(crate) fn provisions(&self) -> &[ServiceId] {
+        &self.provisions
+    }
+
     pub(crate) fn requirement_set(&self) -> HashSet<ServiceId> {
         self.requirements.iter().copied().collect()
+    }
+
+    pub(crate) fn provision_set(&self) -> HashSet<ServiceId> {
+        self.provisions.iter().copied().collect()
     }
 }

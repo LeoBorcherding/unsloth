@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,9 +15,8 @@ pub type ComponentResult<T = ()> = Result<T, BoxError>;
 
 /// A reusable native component definition.
 ///
-/// Activation receives an owner-bound scope rather than the unrestricted
-/// context. The definition may be mounted more than once; each mount owns an
-/// independent activation and recovery ledger.
+/// Each mount is durable across dependency changes. Every dependency-satisfied
+/// activation receives a fresh owner-bound scope and recovery ledger.
 #[async_trait]
 pub trait Component: Send + Sync + 'static {
     fn spec(&self) -> ComponentSpec {
@@ -46,12 +43,14 @@ impl fmt::Display for MountId {
 
 #[derive(Debug, Error)]
 pub enum ContextError {
-    #[error("service `{name}` is provided more than once")]
+    #[error("service `{name}` already has a mounted provider")]
     DuplicateService { name: &'static str },
-    #[error("component requires unavailable service `{name}`")]
-    MissingService { name: &'static str },
-    #[error("mount {mount} did not declare service `{name}`")]
+    #[error("mount {mount} did not declare requirement `{name}`")]
     UndeclaredService { mount: MountId, name: &'static str },
+    #[error("mount {mount} did not declare provision `{name}`")]
+    UndeclaredProvision { mount: MountId, name: &'static str },
+    #[error("mount {mount} provided service `{name}` more than once in one activation")]
+    DuplicateProvision { mount: MountId, name: &'static str },
     #[error("activation scope for mount {mount} is no longer accepting work")]
     ScopeClosed { mount: MountId },
     #[error("effect installation for mount {mount} failed: {source}")]
@@ -60,55 +59,12 @@ pub enum ContextError {
         #[source]
         source: BoxError,
     },
-    #[error("component activation for mount {mount} failed: {source}")]
-    Activation {
-        mount: MountId,
-        #[source]
-        source: BoxError,
-    },
-}
-
-/// Builds a context with host-owned root service capabilities.
-#[derive(Default)]
-pub struct ContextBuilder {
-    services: HashMap<ServiceId, ServiceValue>,
-}
-
-impl ContextBuilder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn provide<T>(&mut self, key: ServiceKey<T>, value: T) -> Result<&mut Self, ContextError>
-    where
-        T: Clone + Send + Sync + 'static,
-    {
-        let id = ServiceId::of(key);
-        if self.services.contains_key(&id) {
-            return Err(ContextError::DuplicateService { name: id.name() });
-        }
-        self.services.insert(id, Arc::new(value));
-        Ok(self)
-    }
-
-    pub fn build(self) -> Context {
-        Context {
-            inner: Arc::new(ContextInner {
-                services: self.services,
-                state: Mutex::new(ContextState {
-                    next_mount_id: 1,
-                    mounts: HashMap::new(),
-                }),
-            }),
-        }
-    }
 }
 
 /// A host-owned mediated composition environment.
 ///
-/// This type is deliberately absent from [`Component::activate`]. Root mounts
-/// enter through the host; descendants can enter only through their owner's
-/// [`ActivationScope`].
+/// Root components enter through the host. Descendants can enter only through
+/// their owner's [`ActivationScope`].
 #[derive(Clone)]
 pub struct Context {
     inner: Arc<ContextInner>,
@@ -116,15 +72,23 @@ pub struct Context {
 
 impl Context {
     pub fn new() -> Self {
-        ContextBuilder::new().build()
+        Self {
+            inner: Arc::new(ContextInner {
+                state: Mutex::new(ContextState {
+                    next_mount_id: 1,
+                    mounts: HashMap::new(),
+                }),
+            }),
+        }
     }
 
-    pub fn builder() -> ContextBuilder {
-        ContextBuilder::new()
-    }
-
+    /// Inserts a durable mount.
+    ///
+    /// Missing requirements leave the mount ordinarily inactive. When it is
+    /// ready, this call drives all immediately available lifecycle work before
+    /// returning.
     pub async fn mount(&self, component: Arc<dyn Component>) -> Result<MountHandle, ContextError> {
-        self.inner.clone().mount(None, component).await
+        self.inner.clone().insert(None, component).await
     }
 }
 
@@ -136,12 +100,15 @@ impl Default for Context {
 
 /// The only component-facing composition capability.
 ///
-/// Its private owner and service snapshot cannot be rebound by component code.
+/// Its provider snapshot belongs to one activation generation and cannot be
+/// rebound by component code.
 pub struct ActivationScope {
     context: Arc<ContextInner>,
     owner: MountId,
     parent: Option<MountId>,
-    declared_services: HashSet<ServiceId>,
+    generation: u64,
+    declared_requirements: HashSet<ServiceId>,
+    declared_provisions: HashSet<ServiceId>,
     services: HashMap<ServiceId, ServiceValue>,
 }
 
@@ -158,21 +125,61 @@ impl ActivationScope {
     where
         T: Clone + Send + Sync + 'static,
     {
-        self.ensure_open().await?;
         let id = ServiceId::of(key);
-        if !self.declared_services.contains(&id) {
+        if !self.declared_requirements.contains(&id) {
             return Err(ContextError::UndeclaredService {
                 mount: self.owner,
                 name: id.name(),
             });
         }
+        self.ensure_open().await?;
 
         let value = self
             .services
             .get(&id)
             .and_then(|value| value.downcast_ref::<T>())
-            .expect("declared services are type-checked when the scope is built");
+            .expect("declared service snapshots are type-checked when activation begins");
         Ok(value.clone())
+    }
+
+    /// Stages one declared provision for this activation.
+    ///
+    /// Staged values do not resolve for consumers until activation completes.
+    pub async fn provide<T>(&self, key: ServiceKey<T>, value: T) -> Result<(), ContextError>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        let id = ServiceId::of(key);
+        if !self.declared_provisions.contains(&id) {
+            return Err(ContextError::UndeclaredProvision {
+                mount: self.owner,
+                name: id.name(),
+            });
+        }
+
+        let mut state = self.context.state.lock().await;
+        state.prepare_transitions();
+        let Some(record) = state.mounts.get_mut(&self.owner) else {
+            return Err(ContextError::ScopeClosed { mount: self.owner });
+        };
+        let Some(activation) = record.activation.as_mut() else {
+            return Err(ContextError::ScopeClosed { mount: self.owner });
+        };
+        if record.phase != MountPhase::Activating
+            || activation.generation != self.generation
+            || activation.stale
+            || record.retiring
+        {
+            return Err(ContextError::ScopeClosed { mount: self.owner });
+        }
+        if activation.provisions.contains_key(&id) {
+            return Err(ContextError::DuplicateProvision {
+                mount: self.owner,
+                name: id.name(),
+            });
+        }
+        activation.provisions.insert(id, Arc::new(value));
+        Ok(())
     }
 
     pub async fn install<T>(&self, effect: Effect<T>) -> Result<T, ContextError>
@@ -189,18 +196,23 @@ impl ActivationScope {
             })?;
 
         let mut state = self.context.state.lock().await;
-        let Some(record) = state.mounts.get_mut(&self.owner) else {
+        state.prepare_transitions();
+        let accepted = state.mounts.get_mut(&self.owner).and_then(|record| {
+            let activation = record.activation.as_mut()?;
+            (record.phase == MountPhase::Activating && activation.generation == self.generation)
+                .then_some((activation, record.retiring))
+        });
+
+        let Some((activation, retiring)) = accepted else {
             drop(state);
             applied.recovery.run().await;
             return Err(ContextError::ScopeClosed { mount: self.owner });
         };
-        if record.phase != MountPhase::Activating {
-            drop(state);
-            applied.recovery.run().await;
+
+        activation.recoveries.push(applied.recovery);
+        if activation.stale || retiring {
             return Err(ContextError::ScopeClosed { mount: self.owner });
         }
-
-        record.recoveries.push(applied.recovery);
         Ok(applied.output)
     }
 
@@ -208,16 +220,20 @@ impl ActivationScope {
         self.ensure_open().await?;
         self.context
             .clone()
-            .mount(Some(self.owner), component)
+            .insert(Some((self.owner, self.generation)), component)
             .await
     }
 
     async fn ensure_open(&self) -> Result<(), ContextError> {
-        let state = self.context.state.lock().await;
-        let is_open = state
-            .mounts
-            .get(&self.owner)
-            .is_some_and(|record| record.phase == MountPhase::Activating);
+        let mut state = self.context.state.lock().await;
+        state.prepare_transitions();
+        let is_open = state.mounts.get(&self.owner).is_some_and(|record| {
+            record.phase == MountPhase::Activating
+                && !record.retiring
+                && record.activation.as_ref().is_some_and(|activation| {
+                    activation.generation == self.generation && !activation.stale
+                })
+        });
         if is_open {
             Ok(())
         } else {
@@ -230,6 +246,7 @@ impl ActivationScope {
 pub struct MountHandle {
     context: Arc<ContextInner>,
     id: MountId,
+    completion: Arc<Completion>,
 }
 
 impl MountHandle {
@@ -237,14 +254,21 @@ impl MountHandle {
         self.id
     }
 
-    /// Recovers this mount's descendants and effects before returning.
+    /// Withdraws dependents and children before recovering this mount.
     pub async fn retire(&self) {
-        self.context.clone().retire(self.id).await;
+        {
+            let mut state = self.context.state.lock().await;
+            if let Some(record) = state.mounts.get_mut(&self.id) {
+                record.retiring = true;
+            }
+            state.prepare_transitions();
+        }
+        self.context.clone().drive().await;
+        self.completion.wait().await;
     }
 }
 
 struct ContextInner {
-    services: HashMap<ServiceId, ServiceValue>,
     state: Mutex<ContextState>,
 }
 
@@ -255,17 +279,53 @@ struct ContextState {
 
 struct MountRecord {
     parent: Option<MountId>,
-    children: Vec<MountId>,
-    recoveries: Vec<Recovery>,
+    component: Arc<dyn Component>,
+    spec: ComponentSpec,
     phase: MountPhase,
+    next_activation_generation: u64,
+    activation: Option<ActivationRecord>,
+    retiring: bool,
     completion: Arc<Completion>,
+}
+
+struct ActivationRecord {
+    generation: u64,
+    target: ActivationTarget,
+    provisions: HashMap<ServiceId, ServiceValue>,
+    recoveries: Vec<Recovery>,
+    children: Vec<MountId>,
+    stale: bool,
+    failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct ProviderGeneration {
+    mount: MountId,
+    activation: u64,
+}
+
+#[derive(Clone)]
+struct ProviderBinding {
+    generation: ProviderGeneration,
+    value: ServiceValue,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ActivationTarget(Vec<(ServiceId, ProviderGeneration)>);
+
+struct ResolvedTarget {
+    target: ActivationTarget,
+    services: HashMap<ServiceId, ServiceValue>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MountPhase {
+    Inactive,
     Activating,
     Active,
-    Retiring,
+    Recovering,
+    RecoveryRunning,
+    Failed,
 }
 
 struct Completion {
@@ -291,143 +351,458 @@ impl Completion {
     }
 }
 
+struct ActivationStart {
+    id: MountId,
+    parent: Option<MountId>,
+    generation: u64,
+    component: Arc<dyn Component>,
+    declared_requirements: HashSet<ServiceId>,
+    declared_provisions: HashSet<ServiceId>,
+    services: HashMap<ServiceId, ServiceValue>,
+}
+
+enum Action {
+    Activate(ActivationStart),
+    Recover {
+        id: MountId,
+        generation: u64,
+        recoveries: Vec<Recovery>,
+    },
+    Continue,
+    Done,
+}
+
 impl ContextInner {
-    async fn mount(
+    async fn insert(
         self: Arc<Self>,
-        parent: Option<MountId>,
+        parent: Option<(MountId, u64)>,
         component: Arc<dyn Component>,
     ) -> Result<MountHandle, ContextError> {
         let spec = component.spec();
-        let mut services = HashMap::new();
-        for requirement in spec.requirements() {
-            let Some(value) = self.services.get(requirement) else {
-                return Err(ContextError::MissingService {
-                    name: requirement.name(),
-                });
-            };
-            services.insert(*requirement, value.clone());
-        }
+        let (id, completion) =
+            {
+                let mut state = self.state.lock().await;
+                state.prepare_transitions();
 
-        let id = {
-            let mut state = self.state.lock().await;
-            if let Some(parent) = parent {
-                let Some(parent_record) = state.mounts.get(&parent) else {
-                    return Err(ContextError::ScopeClosed { mount: parent });
-                };
-                if parent_record.phase != MountPhase::Activating {
-                    return Err(ContextError::ScopeClosed { mount: parent });
+                for provision in spec.provisions() {
+                    if state.mounts.values().any(|record| {
+                        !record.retiring && record.spec.provisions().contains(provision)
+                    }) {
+                        return Err(ContextError::DuplicateService {
+                            name: provision.name(),
+                        });
+                    }
                 }
-            }
 
-            let id = MountId(state.next_mount_id);
-            state.next_mount_id += 1;
-            state.mounts.insert(
-                id,
-                MountRecord {
-                    parent,
-                    children: Vec::new(),
-                    recoveries: Vec::new(),
-                    phase: MountPhase::Activating,
-                    completion: Arc::new(Completion::new()),
-                },
-            );
-            if let Some(parent) = parent {
-                state
-                    .mounts
-                    .get_mut(&parent)
-                    .expect("validated parent remains under the same lock")
-                    .children
-                    .push(id);
-            }
-            id
-        };
+                if let Some((parent_id, generation)) = parent {
+                    let Some(parent_record) = state.mounts.get(&parent_id) else {
+                        return Err(ContextError::ScopeClosed { mount: parent_id });
+                    };
+                    let valid_parent = parent_record.phase == MountPhase::Activating
+                        && !parent_record.retiring
+                        && parent_record.activation.as_ref().is_some_and(|activation| {
+                            activation.generation == generation && !activation.stale
+                        });
+                    if !valid_parent {
+                        return Err(ContextError::ScopeClosed { mount: parent_id });
+                    }
+                }
 
-        let scope = ActivationScope {
-            context: self.clone(),
-            owner: id,
-            parent,
-            declared_services: spec.requirement_set(),
-            services,
-        };
+                let id = MountId(state.next_mount_id);
+                state.next_mount_id += 1;
+                let completion = Arc::new(Completion::new());
+                state.mounts.insert(
+                    id,
+                    MountRecord {
+                        parent: parent.map(|(id, _)| id),
+                        component,
+                        spec,
+                        phase: MountPhase::Inactive,
+                        next_activation_generation: 1,
+                        activation: None,
+                        retiring: false,
+                        completion: completion.clone(),
+                    },
+                );
+                if let Some((parent_id, _)) = parent {
+                    state
+                        .mounts
+                        .get_mut(&parent_id)
+                        .and_then(|record| record.activation.as_mut())
+                        .expect("validated parent activation remains under the same lock")
+                        .children
+                        .push(id);
+                }
+                (id, completion)
+            };
 
-        if let Err(source) = component.activate(scope).await {
-            self.clone().retire(id).await;
-            return Err(ContextError::Activation { mount: id, source });
-        }
-
-        let mut state = self.state.lock().await;
-        let Some(record) = state.mounts.get_mut(&id) else {
-            return Err(ContextError::ScopeClosed { mount: id });
-        };
-        if record.phase != MountPhase::Activating {
-            return Err(ContextError::ScopeClosed { mount: id });
-        }
-        record.phase = MountPhase::Active;
-        drop(state);
-
-        Ok(MountHandle { context: self, id })
+        self.clone().drive().await;
+        Ok(MountHandle {
+            context: self,
+            id,
+            completion,
+        })
     }
 
-    fn retire(self: Arc<Self>, id: MountId) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(async move {
-            enum Action {
-                Recover {
-                    parent: Option<MountId>,
-                    children: Vec<MountId>,
-                    recoveries: Vec<Recovery>,
-                    completion: Arc<Completion>,
-                },
-                Wait(Arc<Completion>),
-                Done,
-            }
-
+    async fn drive(self: Arc<Self>) {
+        loop {
             let action = {
                 let mut state = self.state.lock().await;
-                match state.mounts.get_mut(&id) {
-                    None => Action::Done,
-                    Some(record) if record.phase == MountPhase::Retiring => {
-                        Action::Wait(record.completion.clone())
-                    }
-                    Some(record) => {
-                        record.phase = MountPhase::Retiring;
-                        Action::Recover {
-                            parent: record.parent,
-                            children: std::mem::take(&mut record.children),
-                            recoveries: std::mem::take(&mut record.recoveries),
-                            completion: record.completion.clone(),
-                        }
-                    }
-                }
+                state.next_action()
             };
 
-            let Action::Recover {
-                parent,
-                children,
-                mut recoveries,
-                completion,
-            } = action
-            else {
-                if let Action::Wait(completion) = action {
-                    completion.wait().await;
+            match action {
+                Action::Activate(start) => {
+                    let scope = ActivationScope {
+                        context: self.clone(),
+                        owner: start.id,
+                        parent: start.parent,
+                        generation: start.generation,
+                        declared_requirements: start.declared_requirements,
+                        declared_provisions: start.declared_provisions,
+                        services: start.services,
+                    };
+                    let result = start.component.activate(scope).await;
+                    let mut state = self.state.lock().await;
+                    state.finish_activation(start.id, start.generation, result.is_err());
+                }
+                Action::Recover {
+                    id,
+                    generation,
+                    mut recoveries,
+                } => {
+                    while let Some(recovery) = recoveries.pop() {
+                        recovery.run().await;
+                    }
+                    let mut state = self.state.lock().await;
+                    state.finish_recovery(id, generation);
+                }
+                Action::Continue => {}
+                Action::Done => return,
+            }
+        }
+    }
+}
+
+impl ContextState {
+    fn next_action(&mut self) -> Action {
+        self.prepare_transitions();
+        let mut ids: Vec<_> = self.mounts.keys().copied().collect();
+        ids.sort_unstable();
+
+        if let Some(id) = ids.iter().copied().find(|id| {
+            self.mounts.get(id).is_some_and(|record| {
+                record.retiring
+                    && matches!(record.phase, MountPhase::Inactive | MountPhase::Failed)
+                    && record.activation.is_none()
+            })
+        }) {
+            self.remove_mount(id);
+            return Action::Continue;
+        }
+
+        for id in ids.iter().copied() {
+            let Some(record) = self.mounts.get(&id) else {
+                continue;
+            };
+            if record.phase != MountPhase::Recovering {
+                continue;
+            }
+            let activation = record
+                .activation
+                .as_ref()
+                .expect("recovering mount has an activation");
+            let provider = ProviderGeneration {
+                mount: id,
+                activation: activation.generation,
+            };
+            let has_dependents = self.mounts.iter().any(|(other_id, other)| {
+                other_id != &id
+                    && other.activation.as_ref().is_some_and(|activation| {
+                        activation
+                            .target
+                            .0
+                            .iter()
+                            .any(|(_, generation)| *generation == provider)
+                    })
+            });
+            if has_dependents || !activation.children.is_empty() {
+                continue;
+            }
+
+            let record = self
+                .mounts
+                .get_mut(&id)
+                .expect("selected recovery mount remains under the same lock");
+            record.phase = MountPhase::RecoveryRunning;
+            let activation = record
+                .activation
+                .as_mut()
+                .expect("selected recovery has an activation");
+            return Action::Recover {
+                id,
+                generation: activation.generation,
+                recoveries: std::mem::take(&mut activation.recoveries),
+            };
+        }
+
+        let providers = self.effective_services();
+        for id in ids {
+            let Some(record) = self.mounts.get(&id) else {
+                continue;
+            };
+            if record.phase != MountPhase::Inactive || record.retiring {
+                continue;
+            }
+            let Some(resolved) = Self::resolve_target(&record.spec, &providers) else {
+                continue;
+            };
+
+            let record = self
+                .mounts
+                .get_mut(&id)
+                .expect("selected inactive mount remains under the same lock");
+            let generation = record.next_activation_generation;
+            record.next_activation_generation += 1;
+            record.phase = MountPhase::Activating;
+            record.activation = Some(ActivationRecord {
+                generation,
+                target: resolved.target,
+                provisions: HashMap::new(),
+                recoveries: Vec::new(),
+                children: Vec::new(),
+                stale: false,
+                failed: false,
+            });
+            return Action::Activate(ActivationStart {
+                id,
+                parent: record.parent,
+                generation,
+                component: record.component.clone(),
+                declared_requirements: record.spec.requirement_set(),
+                declared_provisions: record.spec.provision_set(),
+                services: resolved.services,
+            });
+        }
+
+        Action::Done
+    }
+
+    fn finish_activation(&mut self, id: MountId, generation: u64, activation_failed: bool) {
+        self.prepare_transitions();
+        let providers = self.effective_services();
+        let target_is_current = self.mounts.get(&id).is_some_and(|record| {
+            let Some(activation) = record.activation.as_ref() else {
+                return false;
+            };
+            record.phase == MountPhase::Activating
+                && activation.generation == generation
+                && !activation.stale
+                && !record.retiring
+                && Self::resolve_target(&record.spec, &providers)
+                    .is_some_and(|resolved| resolved.target == activation.target)
+        });
+
+        let children = {
+            let Some(record) = self.mounts.get_mut(&id) else {
+                return;
+            };
+            let Some(activation) = record.activation.as_mut() else {
+                return;
+            };
+            if record.phase != MountPhase::Activating || activation.generation != generation {
+                return;
+            }
+
+            let missing_provision = record
+                .spec
+                .provisions()
+                .iter()
+                .any(|provision| !activation.provisions.contains_key(provision));
+            if !activation_failed && !missing_provision && target_is_current {
+                record.phase = MountPhase::Active;
+                return;
+            }
+
+            activation.failed = (activation_failed || missing_provision) && target_is_current;
+            record.phase = MountPhase::Recovering;
+            activation.children.clone()
+        };
+        self.mark_children_retiring(&children);
+    }
+
+    fn finish_recovery(&mut self, id: MountId, generation: u64) {
+        let Some(record) = self.mounts.get_mut(&id) else {
+            return;
+        };
+        let Some(activation) = record.activation.as_ref() else {
+            return;
+        };
+        if record.phase != MountPhase::RecoveryRunning || activation.generation != generation {
+            return;
+        }
+        let failed = activation.failed;
+        record.activation = None;
+        if record.retiring {
+            self.remove_mount(id);
+        } else if failed {
+            record.phase = MountPhase::Failed;
+        } else {
+            record.phase = MountPhase::Inactive;
+        }
+    }
+
+    fn prepare_transitions(&mut self) {
+        loop {
+            let providers = self.effective_services();
+            let mut ids: Vec<_> = self.mounts.keys().copied().collect();
+            ids.sort_unstable();
+            let stale_active = ids.iter().copied().find(|id| {
+                self.mounts.get(id).is_some_and(|record| {
+                    if record.phase != MountPhase::Active {
+                        return false;
+                    }
+                    let activation = record
+                        .activation
+                        .as_ref()
+                        .expect("active mount has an activation");
+                    record.retiring
+                        || !Self::resolve_target(&record.spec, &providers)
+                            .is_some_and(|resolved| resolved.target == activation.target)
+                })
+            });
+
+            let Some(id) = stale_active else {
+                for id in ids {
+                    let is_stale = self.mounts.get(&id).is_some_and(|record| {
+                        if record.phase != MountPhase::Activating {
+                            return false;
+                        }
+                        let activation = record
+                            .activation
+                            .as_ref()
+                            .expect("activating mount has an activation");
+                        record.retiring
+                            || !Self::resolve_target(&record.spec, &providers)
+                                .is_some_and(|resolved| resolved.target == activation.target)
+                    });
+                    if is_stale
+                        && let Some(activation) = self
+                            .mounts
+                            .get_mut(&id)
+                            .and_then(|record| record.activation.as_mut())
+                    {
+                        activation.stale = true;
+                    }
                 }
                 return;
             };
 
-            for child in children.into_iter().rev() {
-                self.clone().retire(child).await;
-            }
-            while let Some(recovery) = recoveries.pop() {
-                recovery.run().await;
-            }
+            let children = {
+                let record = self
+                    .mounts
+                    .get_mut(&id)
+                    .expect("selected active mount remains under the same lock");
+                record.phase = MountPhase::Recovering;
+                record
+                    .activation
+                    .as_ref()
+                    .expect("recovering mount has an activation")
+                    .children
+                    .clone()
+            };
+            self.mark_children_retiring(&children);
+        }
+    }
 
-            let mut state = self.state.lock().await;
-            state.mounts.remove(&id);
-            if let Some(parent) = parent
-                && let Some(parent) = state.mounts.get_mut(&parent)
-            {
-                parent.children.retain(|child| *child != id);
+    fn mark_children_retiring(&mut self, children: &[MountId]) {
+        for child in children {
+            if let Some(record) = self.mounts.get_mut(child) {
+                record.retiring = true;
             }
-            completion.finish();
+        }
+    }
+
+    fn effective_services(&self) -> HashMap<ServiceId, ProviderBinding> {
+        let mut providers = HashMap::new();
+        for (mount, record) in &self.mounts {
+            if record.phase != MountPhase::Active || record.retiring {
+                continue;
+            }
+            let activation = record
+                .activation
+                .as_ref()
+                .expect("active mount has an activation");
+            let generation = ProviderGeneration {
+                mount: *mount,
+                activation: activation.generation,
+            };
+            for (key, value) in &activation.provisions {
+                providers.insert(
+                    *key,
+                    ProviderBinding {
+                        generation,
+                        value: value.clone(),
+                    },
+                );
+            }
+        }
+
+        loop {
+            let invalid: HashSet<_> = providers
+                .values()
+                .filter_map(|binding| {
+                    let record = self.mounts.get(&binding.generation.mount)?;
+                    let activation = record.activation.as_ref()?;
+                    (!Self::target_matches(&activation.target, &providers))
+                        .then_some(binding.generation.mount)
+                })
+                .collect();
+            if invalid.is_empty() {
+                return providers;
+            }
+            providers.retain(|_, binding| !invalid.contains(&binding.generation.mount));
+        }
+    }
+
+    fn resolve_target(
+        spec: &ComponentSpec,
+        providers: &HashMap<ServiceId, ProviderBinding>,
+    ) -> Option<ResolvedTarget> {
+        let mut target = Vec::with_capacity(spec.requirements().len());
+        let mut services = HashMap::with_capacity(spec.requirements().len());
+        for requirement in spec.requirements() {
+            let provider = providers.get(requirement)?;
+            target.push((*requirement, provider.generation));
+            services.insert(*requirement, provider.value.clone());
+        }
+        Some(ResolvedTarget {
+            target: ActivationTarget(target),
+            services,
         })
+    }
+
+    fn target_matches(
+        target: &ActivationTarget,
+        providers: &HashMap<ServiceId, ProviderBinding>,
+    ) -> bool {
+        target.0.iter().all(|(key, generation)| {
+            providers
+                .get(key)
+                .is_some_and(|provider| provider.generation == *generation)
+        })
+    }
+
+    fn remove_mount(&mut self, id: MountId) {
+        let Some(record) = self.mounts.remove(&id) else {
+            return;
+        };
+        if let Some(parent_id) = record.parent
+            && let Some(parent) = self.mounts.get_mut(&parent_id)
+            && let Some(activation) = parent.activation.as_mut()
+        {
+            activation.children.retain(|child| *child != id);
+        }
+        record.completion.finish();
     }
 }

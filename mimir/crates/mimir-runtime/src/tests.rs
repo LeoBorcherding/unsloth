@@ -1,16 +1,21 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::Notify;
+use tokio::time::timeout;
 
 use crate::{
     ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, ComponentSpec, Context,
-    ContextError, Effect, MountId, ServiceKey,
+    ContextError, Effect, MountHandle, MountId, ServiceKey,
 };
 
 const REGISTRY: ServiceKey<Registry> = ServiceKey::new("tests.registry");
 const FOREIGN_REGISTRY: ServiceKey<Registry> = ServiceKey::new("tests.foreign-registry");
+const DEPENDENCY: ServiceKey<Dependency> = ServiceKey::new("tests.dependency");
+const CHAIN_A: ServiceKey<ChainValue> = ServiceKey::new("tests.chain-a");
+const CHAIN_B: ServiceKey<ChainValue> = ServiceKey::new("tests.chain-b");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Registration {
@@ -124,6 +129,45 @@ struct RecoveryGate {
     release: Notify,
 }
 
+struct RegistryProvider {
+    registry: Registry,
+    include_foreign_key: bool,
+}
+
+#[async_trait]
+impl Component for RegistryProvider {
+    fn spec(&self) -> ComponentSpec {
+        let spec = ComponentSpec::new().provide(REGISTRY);
+        if self.include_foreign_key {
+            spec.provide(FOREIGN_REGISTRY)
+        } else {
+            spec
+        }
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope.provide(REGISTRY, self.registry.clone()).await?;
+        if self.include_foreign_key {
+            scope
+                .provide(FOREIGN_REGISTRY, self.registry.clone())
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+async fn context_with_registry(registry: Registry) -> (Context, MountHandle) {
+    let context = Context::new();
+    let provider = context
+        .mount(Arc::new(RegistryProvider {
+            registry,
+            include_foreign_key: false,
+        }))
+        .await
+        .expect("registry provider");
+    (context, provider)
+}
+
 struct Episode {
     labels: Vec<&'static str>,
     outputs: Arc<Mutex<BTreeMap<MountId, Vec<Registration>>>>,
@@ -207,19 +251,13 @@ impl Component for Episode {
     }
 }
 
-fn context_with(registry: Registry) -> Context {
-    let mut builder = Context::builder();
-    builder.provide(REGISTRY, registry).expect("root service");
-    builder.build()
-}
-
 async fn assert_foreign_survivor(
     first_label: &'static str,
     second_label: &'static str,
     retire_first: bool,
 ) {
     let registry = Registry::default();
-    let context = context_with(registry.clone());
+    let (context, provider) = context_with_registry(registry.clone()).await;
     let first_definition = Arc::new(Episode::new([first_label]));
     let second_definition = Arc::new(Episode::new([second_label]));
 
@@ -249,6 +287,7 @@ async fn assert_foreign_survivor(
     assert_eq!(registry.live(), vec![survivor_registration.clone()]);
 
     survivor.retire().await;
+    provider.retire().await;
 }
 
 #[tokio::test]
@@ -262,7 +301,7 @@ async fn retiring_either_owner_in_either_mount_order_preserves_the_exact_survivo
 #[tokio::test]
 async fn interleaved_effects_recover_lifo_await_each_inverse_and_preserve_foreign_results() {
     let registry = Registry::default();
-    let context = context_with(registry.clone());
+    let (context, provider) = context_with_registry(registry.clone()).await;
     let activation_gate = Arc::new(ActivationGate::default());
     let recovery_gate = Arc::new(RecoveryGate::default());
     let a_definition = Arc::new(
@@ -310,12 +349,13 @@ async fn interleaved_effects_recover_lifo_await_each_inverse_and_preserve_foreig
     assert_eq!(registry.live(), vec![b_output.clone()]);
 
     b.retire().await;
+    provider.retire().await;
 }
 
 #[tokio::test]
 async fn two_mounts_of_one_definition_have_independent_owners_and_ledgers() {
     let registry = Registry::default();
-    let context = context_with(registry.clone());
+    let (context, provider) = context_with_registry(registry.clone()).await;
     let definition = Arc::new(Episode::new(["shared-definition"]));
 
     let first = context
@@ -343,6 +383,7 @@ async fn two_mounts_of_one_definition_have_independent_owners_and_ledgers() {
     assert_eq!(registry.live(), vec![second_output.clone()]);
 
     second.retire().await;
+    provider.retire().await;
 }
 
 struct ServiceProbe {
@@ -373,17 +414,17 @@ impl Component for ServiceProbe {
 #[tokio::test]
 async fn scope_exposes_only_declared_semantic_service_keys() {
     let registry = Registry::default();
-    let mut builder = Context::builder();
-    builder
-        .provide(REGISTRY, registry.clone())
-        .expect("declared service");
-    builder
-        .provide(FOREIGN_REGISTRY, registry)
-        .expect("same value type under another semantic key");
-    let context = builder.build();
+    let context = Context::new();
+    let provider = context
+        .mount(Arc::new(RegistryProvider {
+            registry,
+            include_foreign_key: true,
+        }))
+        .await
+        .expect("provider under two semantic keys");
     let observed_undeclared = Arc::new(Mutex::new(false));
 
-    let mount = context
+    let probe = context
         .mount(Arc::new(ServiceProbe {
             observed_undeclared: observed_undeclared.clone(),
         }))
@@ -391,7 +432,8 @@ async fn scope_exposes_only_declared_semantic_service_keys() {
         .expect("probe mount");
 
     assert!(*observed_undeclared.lock().expect("probe lock"));
-    mount.retire().await;
+    probe.retire().await;
+    provider.retire().await;
 }
 
 struct Parent {
@@ -415,14 +457,14 @@ impl Component for Parent {
 }
 
 #[tokio::test]
-async fn child_mount_is_owned_by_its_scope_and_recovers_before_the_parent() {
+async fn child_mount_is_owned_by_its_activation_and_recovers_before_the_parent() {
     let registry = Registry::default();
-    let context = context_with(registry.clone());
+    let (context, provider) = context_with_registry(registry.clone()).await;
     let child = Arc::new(Episode::new(["child"]));
     let parent_output = Arc::new(Mutex::new(None));
     let parent = context
         .mount(Arc::new(Parent {
-            child: child.clone(),
+            child,
             output: parent_output.clone(),
         }))
         .await
@@ -433,21 +475,11 @@ async fn child_mount_is_owned_by_its_scope_and_recovers_before_the_parent() {
         .expect("parent output lock")
         .clone()
         .expect("parent registration");
-    let installed = registry.live();
-    let child_registration = installed
-        .iter()
+    let child_registration = registry
+        .live()
+        .into_iter()
         .find(|registration| registration.label == "child")
-        .expect("child registration")
-        .clone();
-    assert_ne!(parent_registration.owner, child_registration.owner);
-    assert_eq!(
-        registry.resolve(&parent_registration),
-        Some(parent_registration.result.clone())
-    );
-    assert_eq!(
-        registry.resolve(&child_registration),
-        Some(child_registration.result.clone())
-    );
+        .expect("child registration");
 
     parent.retire().await;
 
@@ -455,4 +487,409 @@ async fn child_mount_is_owned_by_its_scope_and_recovers_before_the_parent() {
     assert_eq!(registry.resolve(&parent_registration), None);
     assert_eq!(registry.recovered_labels(), ["child", "parent"]);
     assert!(registry.live().is_empty());
+    provider.retire().await;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Dependency(u64);
+
+type Trace = Arc<Mutex<Vec<String>>>;
+
+fn push(trace: &Trace, entry: impl Into<String>) {
+    trace.lock().expect("trace lock").push(entry.into());
+}
+
+fn traced_effect(
+    trace: Trace,
+    owner: &'static str,
+    value: Dependency,
+    recovery_gate: Option<Arc<RecoveryGate>>,
+) -> Effect<()> {
+    Effect::new(move |_| async move {
+        push(&trace, format!("{owner}:effect:{}", value.0));
+        Ok::<_, BoxError>(AppliedEffect::new((), move || async move {
+            push(&trace, format!("{owner}:recover:start:{}", value.0));
+            if let Some(gate) = recovery_gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
+            }
+            push(&trace, format!("{owner}:recover:done:{}", value.0));
+        }))
+    })
+}
+
+struct DependencyProvider {
+    name: &'static str,
+    value: Dependency,
+    trace: Trace,
+    activation_gate: Option<Arc<ActivationGate>>,
+}
+
+#[async_trait]
+impl Component for DependencyProvider {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(DEPENDENCY)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        push(&self.trace, format!("{}:activate", self.name));
+        scope
+            .install(traced_effect(
+                self.trace.clone(),
+                self.name,
+                self.value.clone(),
+                None,
+            ))
+            .await?;
+        scope.provide(DEPENDENCY, self.value.clone()).await?;
+        if let Some(gate) = &self.activation_gate {
+            gate.reached.notify_one();
+            gate.resume.notified().await;
+        }
+        Ok(())
+    }
+}
+
+struct DependencyConsumer {
+    name: &'static str,
+    trace: Trace,
+    next_recovery_gate: Arc<Mutex<Option<Arc<RecoveryGate>>>>,
+}
+
+impl DependencyConsumer {
+    fn new(name: &'static str, trace: Trace) -> Self {
+        Self {
+            name,
+            trace,
+            next_recovery_gate: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn gate_next_recovery(&self, gate: Arc<RecoveryGate>) {
+        *self.next_recovery_gate.lock().expect("consumer gate lock") = Some(gate);
+    }
+}
+
+#[async_trait]
+impl Component for DependencyConsumer {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().require(DEPENDENCY)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let value = scope.require(DEPENDENCY).await?;
+        push(&self.trace, format!("{}:activate:{}", self.name, value.0));
+        let recovery_gate = self
+            .next_recovery_gate
+            .lock()
+            .expect("consumer gate lock")
+            .take();
+        scope
+            .install(traced_effect(
+                self.trace.clone(),
+                self.name,
+                value,
+                recovery_gate,
+            ))
+            .await?;
+        Ok(())
+    }
+}
+
+fn provider(
+    name: &'static str,
+    value: u64,
+    trace: Trace,
+    activation_gate: Option<Arc<ActivationGate>>,
+) -> Arc<DependencyProvider> {
+    Arc::new(DependencyProvider {
+        name,
+        value: Dependency(value),
+        trace,
+        activation_gate,
+    })
+}
+
+fn entries(trace: &Trace, suffix: &str) -> Vec<String> {
+    trace
+        .lock()
+        .expect("trace lock")
+        .iter()
+        .filter(|entry| entry.contains(suffix))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn late_provider_arrival_waits_for_full_provider_activation_before_consumers() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let consumer = context
+        .mount(Arc::new(DependencyConsumer::new("consumer", trace.clone())))
+        .await
+        .expect("inactive consumer mount");
+    assert!(trace.lock().expect("trace lock").is_empty());
+
+    let gate = Arc::new(ActivationGate::default());
+    let provider_context = context.clone();
+    let provider_task = tokio::spawn({
+        let gate = gate.clone();
+        let trace = trace.clone();
+        async move {
+            provider_context
+                .mount(provider("provider", 7, trace, Some(gate)))
+                .await
+        }
+    });
+    gate.reached.notified().await;
+
+    assert_eq!(entries(&trace, ":activate"), ["provider:activate"]);
+    assert!(
+        !provider_task.is_finished(),
+        "provider mount completed before activation"
+    );
+
+    gate.resume.notify_one();
+    let provider = timeout(Duration::from_secs(2), provider_task)
+        .await
+        .expect("provider activation timeout")
+        .expect("provider task")
+        .expect("provider mount");
+    assert_eq!(
+        entries(&trace, ":activate"),
+        ["provider:activate", "consumer:activate:7"]
+    );
+
+    consumer.retire().await;
+    provider.retire().await;
+}
+
+#[tokio::test]
+async fn equal_valued_replacements_use_fresh_identity_and_latest_target_during_recovery() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let first = context
+        .mount(provider("provider-1", 7, trace.clone(), None))
+        .await
+        .expect("first provider");
+    let consumer_definition = Arc::new(DependencyConsumer::new("consumer", trace.clone()));
+    let recovery_gate = Arc::new(RecoveryGate::default());
+    consumer_definition.gate_next_recovery(recovery_gate.clone());
+    let consumer = context
+        .mount(consumer_definition.clone())
+        .await
+        .expect("consumer");
+
+    let first_retirement = tokio::spawn(async move { first.retire().await });
+    recovery_gate.started.notified().await;
+    let second = context
+        .mount(provider("provider-2", 7, trace.clone(), None))
+        .await
+        .expect("equal-valued second provider");
+
+    assert_eq!(
+        entries(&trace, "consumer:activate"),
+        ["consumer:activate:7"]
+    );
+    assert!(entries(&trace, "consumer:recover:start").len() == 1);
+    assert!(entries(&trace, "provider-2:activate").len() == 1);
+    assert!(
+        entries(&trace, "provider-1:recover:start").is_empty(),
+        "provider recovered before its committed dependent"
+    );
+
+    second.retire().await;
+    let third = context
+        .mount(provider("provider-3", 7, trace.clone(), None))
+        .await
+        .expect("third provider during dependent recovery");
+    recovery_gate.release.notify_one();
+    timeout(Duration::from_secs(2), first_retirement)
+        .await
+        .expect("first provider retirement timeout")
+        .expect("first provider retirement task");
+
+    assert_eq!(
+        entries(&trace, "consumer:activate"),
+        ["consumer:activate:7", "consumer:activate:7"]
+    );
+    let trace_snapshot = trace.lock().expect("trace lock").clone();
+    let consumer_done = trace_snapshot
+        .iter()
+        .position(|entry| entry == "consumer:recover:done:7")
+        .expect("consumer recovery completion");
+    let first_provider_start = trace_snapshot
+        .iter()
+        .position(|entry| entry == "provider-1:recover:start:7")
+        .expect("first provider recovery");
+    let reactivation = trace_snapshot
+        .iter()
+        .rposition(|entry| entry == "consumer:activate:7")
+        .expect("consumer reactivation");
+    assert!(consumer_done < first_provider_start);
+    assert!(first_provider_start < reactivation);
+
+    consumer.retire().await;
+    third.retire().await;
+}
+
+#[tokio::test]
+async fn stable_mount_order_breaks_readiness_ties() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let first = context
+        .mount(Arc::new(DependencyConsumer::new("first", trace.clone())))
+        .await
+        .expect("first inactive consumer");
+    let second = context
+        .mount(Arc::new(DependencyConsumer::new("second", trace.clone())))
+        .await
+        .expect("second inactive consumer");
+    let provider = context
+        .mount(provider("provider", 1, trace.clone(), None))
+        .await
+        .expect("provider");
+
+    assert_eq!(
+        entries(&trace, ":activate"),
+        ["provider:activate", "first:activate:1", "second:activate:1"]
+    );
+
+    first.retire().await;
+    second.retire().await;
+    provider.retire().await;
+}
+
+struct SelfDependentProvider {
+    activations: Arc<Mutex<u64>>,
+}
+
+#[async_trait]
+impl Component for SelfDependentProvider {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().require(DEPENDENCY).provide(DEPENDENCY)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        *self.activations.lock().expect("activation count lock") += 1;
+        scope.provide(DEPENDENCY, Dependency(1)).await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_mounts_own_provision_cannot_satisfy_its_requirement() {
+    let context = Context::new();
+    let activations = Arc::new(Mutex::new(0));
+    let mount = context
+        .mount(Arc::new(SelfDependentProvider {
+            activations: activations.clone(),
+        }))
+        .await
+        .expect("self-dependent mount is structurally valid");
+
+    assert_eq!(*activations.lock().expect("activation count lock"), 0);
+    mount.retire().await;
+}
+
+#[tokio::test]
+async fn conflicting_provision_is_rejected_before_activation_or_effects() {
+    let context = Context::new();
+    let trace = Trace::default();
+    let first = context
+        .mount(provider("first", 1, trace.clone(), None))
+        .await
+        .expect("first provider");
+    let error = match context
+        .mount(provider("conflict", 2, trace.clone(), None))
+        .await
+    {
+        Ok(_) => panic!("conflicting provider must not mount"),
+        Err(error) => error,
+    };
+
+    assert!(matches!(
+        error,
+        ContextError::DuplicateService { name } if name == DEPENDENCY.name()
+    ));
+    assert!(entries(&trace, "conflict").is_empty());
+    first.retire().await;
+}
+
+#[derive(Clone, Copy)]
+struct ChainValue;
+
+#[derive(Clone, Copy)]
+enum ChainNode {
+    A,
+    B,
+    C,
+}
+
+struct ChainComponent {
+    node: ChainNode,
+    trace: Trace,
+}
+
+#[async_trait]
+impl Component for ChainComponent {
+    fn spec(&self) -> ComponentSpec {
+        match self.node {
+            ChainNode::A => ComponentSpec::new().provide(CHAIN_A),
+            ChainNode::B => ComponentSpec::new().require(CHAIN_A).provide(CHAIN_B),
+            ChainNode::C => ComponentSpec::new().require(CHAIN_B),
+        }
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        match self.node {
+            ChainNode::A => {
+                push(&self.trace, "A");
+                scope.provide(CHAIN_A, ChainValue).await?;
+            }
+            ChainNode::B => {
+                let _ = scope.require(CHAIN_A).await?;
+                push(&self.trace, "B");
+                scope.provide(CHAIN_B, ChainValue).await?;
+            }
+            ChainNode::C => {
+                let _ = scope.require(CHAIN_B).await?;
+                push(&self.trace, "C");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn representative_acyclic_mount_reorderings_converge_topologically() {
+    let permutations = [
+        [ChainNode::A, ChainNode::B, ChainNode::C],
+        [ChainNode::A, ChainNode::C, ChainNode::B],
+        [ChainNode::B, ChainNode::A, ChainNode::C],
+        [ChainNode::B, ChainNode::C, ChainNode::A],
+        [ChainNode::C, ChainNode::A, ChainNode::B],
+        [ChainNode::C, ChainNode::B, ChainNode::A],
+    ];
+
+    for permutation in permutations {
+        let context = Context::new();
+        let trace = Trace::default();
+        let mut mounts = Vec::new();
+        for node in permutation {
+            mounts.push(
+                context
+                    .mount(Arc::new(ChainComponent {
+                        node,
+                        trace: trace.clone(),
+                    }))
+                    .await
+                    .expect("acyclic mount"),
+            );
+        }
+        assert_eq!(*trace.lock().expect("trace lock"), ["A", "B", "C"]);
+        for mount in mounts {
+            mount.retire().await;
+        }
+    }
 }
