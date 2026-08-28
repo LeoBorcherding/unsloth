@@ -2,7 +2,9 @@ mod agents;
 mod login;
 mod model;
 mod sessions;
+
 mod settings;
+mod stats;
 mod tree;
 
 #[cfg(test)]
@@ -16,7 +18,9 @@ pub(crate) use self::agents::{
 pub use self::login::{LoginField, LoginOverlay, LoginStage, OAuthLoginMethod};
 pub use self::model::{ModelChoice, ModelOverlay, ModelOverlayAction, ModelOverlayMode};
 pub use self::sessions::SessionsOverlay;
+
 pub use self::settings::{SettingsChange, SettingsOverlay};
+pub use self::stats::{StatsOverlay, StatsPeriod, StatsTab};
 pub use self::tree::{
     TreeActionChoice as TreeOverlayActionChoice, TreeActionTarget, TreeMode,
     TreeNavigationSelection, TreeOverlay,
@@ -32,6 +36,8 @@ pub enum Overlay {
     Model(Box<ModelOverlay>),
     Settings(Box<SettingsOverlay>),
     Sessions(Box<SessionsOverlay>),
+
+    Stats(Box<StatsOverlay>),
     Tree(Box<TreeOverlay>),
     Agents(Box<AgentsOverlay>),
 }
@@ -57,7 +63,7 @@ impl Overlay {
             }
             Self::Agents(agents) => agents.insert_paste_text(text),
             Self::Tree(tree) => tree.insert_paste_text(text),
-            Self::Settings(_) | Self::None => false,
+            Self::Settings(_) | Self::Stats(_) | Self::None => false,
         }
     }
 }

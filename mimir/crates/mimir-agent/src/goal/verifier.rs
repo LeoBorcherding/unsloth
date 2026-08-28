@@ -115,7 +115,6 @@ pub(crate) async fn verify(
             }
         }
     };
-
     Ok(GoalVerification {
         verdict: parse_verdict(&response.message.display_text()),
     })
@@ -130,38 +129,55 @@ async fn collect_verifier_attempt(
     event_tx: &mpsc::Sender<SessionEvent>,
     request: CompletionRequest,
 ) -> Result<CompletionResponse, VerifierAttemptFailure> {
-    let mut stream = agent
-        .provider
-        .complete(request)
+    let attempt = match agent.provider.complete(request).await {
+        Ok(mut stream) => collect_verifier_stream(agent, event_tx, &mut stream).await,
+        Err(error) => Err(crate::CompletionFailure { error, usage: None }),
+    };
+    agent
+        .usage_recorder()
+        .finalize(
+            mimir_memory::UsageSource::Verifier,
+            &agent.execution_provider_id,
+            &crate::runner::resolved_model(agent),
+            attempt,
+            |response| &response.usage,
+        )
         .await
-        .map_err(|error| VerifierAttemptFailure { error })?;
-    collect_verifier_stream(agent, event_tx, &mut stream).await
+        .map_err(|error| VerifierAttemptFailure { error })
 }
 
 async fn collect_verifier_stream(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
     stream: &mut CompletionStream,
-) -> Result<CompletionResponse, VerifierAttemptFailure> {
+) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
     let mut accumulator = StreamAccumulator::new();
+
+    let mut usage_observed = false;
     while let Some(event) = stream.recv().await {
         if let StreamEvent::MessageDelta {
             usage: Some(usage), ..
         } = &event
         {
+            usage_observed = true;
             crate::runner::record_auxiliary_usage_event(agent, event_tx, usage).await;
         }
 
         if let StreamEvent::Error { failure } = event {
-            return Err(VerifierAttemptFailure {
+            return Err(crate::CompletionFailure {
                 error: MimirError::ProviderStream { failure },
+                usage: usage_observed.then(|| accumulator.usage().clone()),
             });
         }
         accumulator.process_event(event);
     }
+    let failure_usage = usage_observed.then(|| accumulator.usage().clone());
     accumulator
         .into_response()
-        .map_err(|error| VerifierAttemptFailure { error })
+        .map_err(|error| crate::CompletionFailure {
+            error,
+            usage: failure_usage,
+        })
 }
 
 async fn wait_before_verifier_retry(
@@ -312,8 +328,15 @@ mod tests {
 
     #[tokio::test]
     async fn verifier_stream_failure_preserves_usage_and_retry_after() {
+        let temp = tempfile::tempdir().expect("tempdir should create");
+        let journal = std::sync::Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
         let agent = Agent::builder()
             .provider(NoopProvider)
+            .shared_usage_journal(std::sync::Arc::clone(&journal))
+            .session_id("verifier-session")
+            .root_session_id("root-session")
             .build()
             .expect("agent should build");
         let (event_tx, _event_rx) = mpsc::channel(4);
@@ -343,7 +366,16 @@ mod tests {
         drop(tx);
 
         let mut stream = CompletionStream::new(rx);
-        let failure = collect_verifier_stream(&agent, &event_tx, &mut stream)
+        let attempt = collect_verifier_stream(&agent, &event_tx, &mut stream).await;
+        let failure = agent
+            .usage_recorder()
+            .finalize(
+                mimir_memory::UsageSource::Verifier,
+                &agent.execution_provider_id,
+                &crate::runner::resolved_model(&agent),
+                attempt,
+                |response| &response.usage,
+            )
             .await
             .expect_err("stream should fail after reporting usage");
 
@@ -353,9 +385,16 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 80);
         assert_eq!(usage.total_tokens, 127);
         assert_eq!(
-            crate::runner::assistant_retry_wait_duration(&failure.error, 1),
+            crate::runner::assistant_retry_wait_duration(&failure, 1),
             std::time::Duration::from_secs(3)
         );
+
+        let records = journal.load().await.expect("journal should load");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::Verifier);
+        assert_eq!(records[0].root_session_id, "root-session");
+        assert_eq!(records[0].session_id, "verifier-session");
+        assert_eq!(records[0].usage, usage);
     }
 
     #[test]

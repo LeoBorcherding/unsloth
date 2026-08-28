@@ -149,6 +149,10 @@ impl ConfigStore {
         &self.agent_dir
     }
 
+    pub fn usage_journal_path(&self) -> PathBuf {
+        self.agent_dir.join("usage.jsonl")
+    }
+
     pub fn settings_path(&self) -> PathBuf {
         self.agent_dir.join("settings.json")
     }

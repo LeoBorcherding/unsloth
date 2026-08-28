@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mimir_hooks::Hook;
-use mimir_memory::JsonlSessionStore;
+use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::Provider;
 use mimir_tools::Tool;
 
@@ -46,11 +46,15 @@ struct BuilderIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
     event_handler: Option<SessionEventHandler>,
+
+    usage_journal: Option<Arc<UsageJournal>>,
 }
 
 #[derive(Default)]
 struct BuilderConversationState {
     session_id: Option<String>,
+
+    root_session_id: Option<String>,
     cache_scope_id: Option<String>,
     initial_messages: Option<Vec<Message>>,
 }
@@ -97,6 +101,8 @@ impl Default for AgentBuilder {
                 memory: None,
                 hooks: Vec::new(),
                 event_handler: None,
+
+                usage_journal: None,
             },
             conversation: BuilderConversationState::default(),
         }
@@ -270,7 +276,19 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the global usage journal shared by parent and child agents.
     #[must_use]
+    pub fn shared_usage_journal(mut self, journal: Arc<UsageJournal>) -> Self {
+        self.integrations.usage_journal = Some(journal);
+        self
+    }
+
+    /// Sets the root user-session lineage for usage facts.
+    #[must_use]
+    pub fn root_session_id(mut self, id: impl Into<String>) -> Self {
+        self.conversation.root_session_id = Some(id.into());
+        self
+    }
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.conversation.session_id = Some(id.into());
         self
@@ -379,15 +397,27 @@ impl AgentBuilder {
             .conversation
             .cache_scope_id
             .unwrap_or_else(|| session_id.clone());
+        let root_session_id = self
+            .conversation
+            .root_session_id
+            .unwrap_or_else(|| session_id.clone());
         let cumulative_usage = Arc::new(parking_lot::Mutex::new(Usage::default()));
-        let summary = Arc::new(crate::summary_runtime::SummaryRuntime::new(
-            summary_provider,
-            summary_model,
-            self.summary_max_output_tokens,
-            self.summary_options,
-            cache_scope_id.clone(),
+        let usage_recorder = crate::UsageRecorder::new(
+            self.integrations.usage_journal.clone(),
+            root_session_id.clone(),
             session_id.clone(),
-        ));
+        );
+        let summary = Arc::new(
+            crate::summary_runtime::SummaryRuntime::new(
+                summary_provider,
+                summary_model,
+                self.summary_max_output_tokens,
+                self.summary_options,
+                cache_scope_id.clone(),
+                session_id.clone(),
+            )
+            .with_usage_recorder(usage_recorder),
+        );
         let router = self
             .router
             .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
@@ -437,10 +467,14 @@ impl AgentBuilder {
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
                 hooks: self.integrations.hooks,
+
+                usage_journal: self.integrations.usage_journal,
                 event_handler: self.integrations.event_handler,
             },
             conversation: ConversationState {
                 session_id: Some(session_id),
+
+                root_session_id,
                 cache_scope_id,
                 messages: Arc::new(parking_lot::Mutex::new(
                     self.conversation.initial_messages.unwrap_or_default(),

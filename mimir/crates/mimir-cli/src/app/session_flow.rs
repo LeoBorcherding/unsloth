@@ -335,10 +335,13 @@ impl App {
         let mcp = self.mcp.clone();
         let subagents = self.subagents.clone();
         let provider_credentials = self.provider_credentials.clone();
+
+        let config_store = self.config_store.clone();
         let sender = self.events.sender();
         let (builder, summary_warning) = crate::agent::MimirAgentBuilder::for_session(
             session_config,
             mcp,
+            &config_store,
             &provider_credentials,
         );
         if let Some(warning) = summary_warning {

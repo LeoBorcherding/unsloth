@@ -8,7 +8,9 @@ mod plan_flow;
 mod plan_watcher;
 mod prompt_flow;
 mod session_flow;
+
 mod shell_flow;
+mod stats_flow;
 #[cfg(test)]
 mod tests;
 mod ui_action;
@@ -215,6 +217,8 @@ pub struct App {
     quit_armed: bool,
     next_background_request_id: u64,
     pending_sessions_request: Option<u64>,
+
+    pending_stats_request: Option<u64>,
     pending_agent_rebuild: Option<AgentRebuildState>,
     pending_session_resume: Option<PendingSessionResume>,
     pending_shell_command: Option<PendingShellCommand>,
@@ -531,6 +535,8 @@ impl App {
             quit_armed: false,
             next_background_request_id: 0,
             pending_sessions_request: None,
+
+            pending_stats_request: None,
             pending_agent_rebuild: None,
             pending_session_resume: None,
             pending_shell_command: None,
@@ -637,6 +643,7 @@ impl App {
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             self.session_config.clone(),
             self.mcp.clone(),
+            &self.config_store,
             &self.provider_credentials,
         );
         if let Some(warning) = summary_warning {
@@ -1077,6 +1084,10 @@ impl App {
             }
             AppEvent::SessionsLoaded { request_id, result } => {
                 self.handle_sessions_loaded(request_id, result);
+            }
+
+            AppEvent::StatsLoaded { request_id, result } => {
+                self.handle_stats_loaded(request_id, result);
             }
             AppEvent::FollowUpPromptPersisted {
                 request_id: _,

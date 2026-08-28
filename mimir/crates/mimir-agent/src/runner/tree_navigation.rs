@@ -259,16 +259,6 @@ async fn navigate_with_summary(
     if cancel::hard_cancelled(agent, run_cancel) {
         return Err(MimirError::Cancelled);
     }
-    if result.summary.trim().is_empty() {
-        return set_projection_without_summary(
-            agent,
-            session_id,
-            &target,
-            run_cancel,
-            graceful_cancel,
-        )
-        .await;
-    }
 
     let branch_summary = SessionBranchSummary {
         summary: format_branch_summary(&result),
@@ -276,14 +266,14 @@ async fn navigate_with_summary(
         target_leaf_id,
         message_count: result.message_count,
         custom_prompt: custom_instructions,
-        usage: result.usage,
+        usage: result.usage.clone(),
     };
     // Persistence is a short rollback-protected commit. Once it starts, let it finish so a
     // cancellation cannot report failure after durable state has moved.
-    let projection = memory
+    let outcome = memory
         .move_active_leaf(session_id, target, Some(branch_summary))
-        .await?
-        .projection;
+        .await?;
+    let projection = outcome.projection;
     replace_agent_projection(agent, &projection).await?;
     emit_status(event_tx, "Tree branch selected");
     Ok(projection)
@@ -485,7 +475,11 @@ mod tests {
             let _ = tx
                 .send(ProviderStreamEvent::MessageDelta {
                     stop_reason: Some(StopReason::EndTurn),
-                    usage: Some(Usage::default()),
+                    usage: Some(Usage {
+                        input_tokens: 4,
+                        output_tokens: 2,
+                        ..Usage::default()
+                    }),
                 })
                 .await;
             let _ = tx.send(ProviderStreamEvent::MessageStop).await;
@@ -546,28 +540,6 @@ mod tests {
         Arc::new(
             Agent::builder()
                 .provider(provider)
-                .memory(memory)
-                .session_id("tree-session")
-                .model("tree-model")
-                .build()
-                .expect("agent should build"),
-        )
-    }
-
-    fn build_agent_with_summary(
-        memory: JsonlSessionStore,
-        main: SummaryProvider,
-        summary: SummaryProvider,
-    ) -> Arc<Agent> {
-        Arc::new(
-            Agent::builder()
-                .provider(main)
-                .shared_summary_provider(
-                    Arc::new(summary),
-                    "summary-model",
-                    None,
-                    mimir_provider::ProviderOptions::default(),
-                )
                 .memory(memory)
                 .session_id("tree-session")
                 .model("tree-model")
@@ -963,12 +935,32 @@ mod tests {
 
     #[tokio::test]
     async fn summarize_navigation_appends_branch_summary_with_custom_prompt() {
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
         let memory = JsonlSessionStore::temporary();
         let (_root_user_id, root_assistant_id, source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         let main = SummaryProvider::new("main provider must not summarize");
         let provider = SummaryProvider::new("branch facts from model");
-        let agent = build_agent_with_summary(memory.clone(), main.clone(), provider.clone());
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(main.clone())
+                .shared_summary_provider(
+                    Arc::new(provider.clone()),
+                    "summary-model",
+                    None,
+                    mimir_provider::ProviderOptions::default(),
+                )
+                .memory(memory.clone())
+                .shared_usage_journal(Arc::clone(&journal))
+                .root_session_id("root-session")
+                .session_id("tree-session")
+                .model("tree-model")
+                .build()
+                .expect("agent should build"),
+        );
 
         let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
             target: TreeNavigationTarget::Selection(root_assistant_id.clone()),
@@ -1013,7 +1005,76 @@ mod tests {
                 .as_slice(),
             ["summary-model"]
         );
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::BranchSummary);
+        assert_eq!(records[0].provider, "tree-summary");
+        assert_eq!(records[0].model, "summary-model");
+        assert_eq!(records[0].root_session_id, "root-session");
+        assert_eq!(records[0].session_id, "tree-session");
+        assert_eq!(records[0].usage.input_tokens, 4);
+        assert_eq!(records[0].usage.output_tokens, 2);
+
         assert_eq!(agent.messages().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn empty_summary_usage_persists_once_in_journal_and_session_projection() {
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
+        let memory = JsonlSessionStore::temporary();
+        let (_root_user_id, root_assistant_id, source_leaf_id) =
+            checkpoint_linear_session(&memory).await;
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(SummaryProvider::new("main provider must not summarize"))
+                .shared_summary_provider(
+                    Arc::new(SummaryProvider::new("")),
+                    "summary-model",
+                    None,
+                    mimir_provider::ProviderOptions::default(),
+                )
+                .memory(memory.clone())
+                .shared_usage_journal(Arc::clone(&journal))
+                .root_session_id("root-session")
+                .session_id("tree-session")
+                .model("tree-model")
+                .build()
+                .expect("agent should build"),
+        );
+
+        let events = collect_stream(agent.navigate_tree_stream(TreeNavigationRequest {
+            target: TreeNavigationTarget::Selection(root_assistant_id),
+            from: Some(SessionLeafTarget::Entry(source_leaf_id)),
+            summary: TreeSummaryMode::Summarize {
+                custom_instructions: None,
+            },
+        }))
+        .await;
+
+        assert!(complete_succeeded(&events));
+        let projection = memory
+            .project_session("tree-session", SessionLeafTarget::Default)
+            .await
+            .expect("session projection should load");
+        assert_eq!(projection.usage.input_tokens, 4);
+        assert_eq!(projection.usage.output_tokens, 2);
+        assert_eq!(agent.usage(), projection.usage);
+        let transcript = memory.load_transcript("tree-session").await.unwrap();
+        assert_eq!(
+            transcript
+                .entries
+                .iter()
+                .filter(|entry| entry.branch_summary().is_some())
+                .count(),
+            1
+        );
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::BranchSummary);
+        assert_eq!(records[0].usage, projection.usage);
     }
 
     #[tokio::test]

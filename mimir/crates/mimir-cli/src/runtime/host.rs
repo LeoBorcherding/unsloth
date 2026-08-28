@@ -128,6 +128,7 @@ impl SessionHost {
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
             request.session_config.clone(),
             mcp.clone(),
+            config_store,
             &credentials,
         );
         let builder = builder.with_tool_extensions(request.tool_extensions.clone());

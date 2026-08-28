@@ -53,6 +53,11 @@ fn settings_paths_respect_agent_dir_env() {
         ConfigStore::from_env().settings_path(),
         tempdir.path().join("settings.json")
     );
+
+    assert_eq!(
+        ConfigStore::from_env().usage_journal_path(),
+        tempdir.path().join("usage.jsonl")
+    );
     assert_eq!(
         ConfigStore::from_env().auth_path(),
         tempdir.path().join("auth.json")

@@ -973,6 +973,54 @@ async fn stream_context_overflow_before_output_checkpoints_and_retries_once() {
 }
 
 #[tokio::test]
+async fn context_overflow_rebuild_is_attributed_as_retry() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let provider = ContextOverflowCheckpointProvider::streaming(false);
+    let messages = active_checkpoint_history();
+    persist_active_checkpoint_history(&memory, "overflow-attribution", &messages).await;
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .memory(memory)
+        .shared_usage_journal(Arc::clone(&journal))
+        .session_id("overflow-attribution")
+        .model("model")
+        .with_messages(messages)
+        .build()
+        .expect("agent should build");
+    let (event_tx, _event_rx) = mpsc::channel(64);
+    let (_control_tx, mut control_rx) = mpsc::channel(1);
+    let run_cancel = CancellationToken::new();
+    let graceful_cancel = CancellationToken::new();
+    let mut guidance = GuidanceQueue::new();
+    let mut tool_state = ToolExecutionState::new(&agent, run_cancel.clone());
+
+    stream_model_turn(
+        &agent,
+        &event_tx,
+        &mut control_rx,
+        &run_cancel,
+        1,
+        &mut guidance,
+        &mut tool_state,
+        &active_code_selection(),
+        &ExecutionController::new(None),
+        &graceful_cancel,
+    )
+    .await
+    .expect("overflow rebuild should complete");
+
+    assert_eq!(provider.requests().len(), 2);
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Main);
+    assert_eq!(records[1].source, mimir_memory::UsageSource::Retry);
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "test fixture keeps request-frame messages inline"

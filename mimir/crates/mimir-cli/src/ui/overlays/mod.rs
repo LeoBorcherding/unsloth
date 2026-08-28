@@ -3,8 +3,10 @@ mod commands;
 mod login;
 mod model;
 mod sessions;
+
 mod settings;
 mod shell;
+mod stats;
 mod tree;
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
@@ -43,6 +45,7 @@ pub(super) fn render_overlay(
         Overlay::Sessions(sessions) => {
             sessions::render_sessions_overlay(sessions, area, cursor_visible, buf);
         }
+        Overlay::Stats(stats_overlay) => stats::render(stats_overlay, area, buf),
         Overlay::Tree(tree) => tree::render_tree_overlay(tree, area, buf),
         Overlay::Agents(agent_overlay) => {
             agents::render(agent_overlay, area, cursor_visible, buf);

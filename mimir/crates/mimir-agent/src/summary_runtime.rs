@@ -1,14 +1,16 @@
 //! Shared runtime for all model-generated summaries.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 // Provider tokenizers are not exposed, so cap the conservative token-to-character estimate.
 const SUMMARY_INPUT_HARD_CAP_CHARS: usize = 24_000;
 const SUMMARY_REQUEST_OVERHEAD_TOKENS: u64 = 256;
 const CONSERVATIVE_CHARS_PER_TOKEN: u64 = 2;
 
-use mimir_provider::{CompletionRequest, CompletionResponse, Provider, ProviderOptions};
-use mimir_types::Result;
+use mimir_provider::{
+    CompletionRequest, CompletionResponse, Provider, ProviderOptions, StreamAccumulator,
+};
+use mimir_types::{MimirError, Result, StreamEvent, Usage};
 
 /// Resolved provider, model, identity, and output bound for summary requests.
 #[derive(Clone)]
@@ -19,6 +21,14 @@ pub(crate) struct SummaryRuntime {
     options: ProviderOptions,
     cache_scope_id: String,
     session_id: String,
+
+    usage_recorder: Option<crate::UsageRecorder>,
+}
+
+pub(crate) enum TimedSummaryCompletion {
+    Completed(CompletionResponse),
+    Failed(crate::CompletionFailure),
+    TimedOut(Option<Usage>),
 }
 
 impl SummaryRuntime {
@@ -37,6 +47,8 @@ impl SummaryRuntime {
             options,
             cache_scope_id,
             session_id,
+
+            usage_recorder: None,
         }
     }
 
@@ -58,10 +70,113 @@ impl SummaryRuntime {
         self.max_output_tokens.map_or(target, |cap| target.min(cap))
     }
 
+    pub(crate) fn provider_name(&self) -> &str {
+        self.provider.name()
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) fn with_usage_recorder(mut self, recorder: crate::UsageRecorder) -> Self {
+        self.usage_recorder = Some(recorder);
+        self
+    }
+
+    pub(crate) async fn record_usage(
+        &self,
+        source: mimir_memory::UsageSource,
+        usage: &mimir_types::Usage,
+    ) -> Result<()> {
+        let Some(recorder) = &self.usage_recorder else {
+            return Ok(());
+        };
+        recorder
+            .record(source, self.provider_name(), self.model(), usage)
+            .await
+    }
+
+    pub(crate) async fn complete_recorded(
+        &self,
+        source: mimir_memory::UsageSource,
+        request: CompletionRequest,
+    ) -> Result<CompletionResponse> {
+        let attempt = self.complete(request).await;
+        let Some(recorder) = &self.usage_recorder else {
+            return attempt.map_err(|failure| failure.error);
+        };
+        recorder
+            .finalize(
+                source,
+                self.provider_name(),
+                self.model(),
+                attempt,
+                |response| &response.usage,
+            )
+            .await
+    }
+
     pub(crate) async fn complete(
         &self,
-        mut request: CompletionRequest,
-    ) -> Result<CompletionResponse> {
+        request: CompletionRequest,
+    ) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
+        crate::collect_completion(self.provider.as_ref(), self.prepare_request(request)).await
+    }
+
+    pub(crate) async fn complete_with_timeout(
+        &self,
+        request: CompletionRequest,
+        timeout: Duration,
+    ) -> TimedSummaryCompletion {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let request = self.prepare_request(request);
+        let mut stream =
+            match tokio::time::timeout_at(deadline, self.provider.complete(request)).await {
+                Err(_) => return TimedSummaryCompletion::TimedOut(None),
+                Ok(Err(error)) => {
+                    return TimedSummaryCompletion::Failed(crate::CompletionFailure {
+                        error,
+                        usage: None,
+                    });
+                }
+                Ok(Ok(stream)) => stream,
+            };
+        let mut accumulator = StreamAccumulator::new();
+        let mut usage_observed = false;
+        loop {
+            let event = match tokio::time::timeout_at(deadline, stream.recv()).await {
+                Err(_) => {
+                    return TimedSummaryCompletion::TimedOut(
+                        usage_observed.then(|| accumulator.usage().clone()),
+                    );
+                }
+                Ok(None) => break,
+                Ok(Some(event)) => event,
+            };
+            if matches!(event, StreamEvent::MessageDelta { usage: Some(_), .. }) {
+                usage_observed = true;
+            }
+            if let StreamEvent::Error { failure } = &event {
+                return TimedSummaryCompletion::Failed(crate::CompletionFailure {
+                    error: MimirError::ProviderStream {
+                        failure: failure.clone(),
+                    },
+                    usage: usage_observed.then(|| accumulator.usage().clone()),
+                });
+            }
+            accumulator.process_event(event);
+        }
+        let failure_usage = usage_observed.then(|| accumulator.usage().clone());
+        match accumulator.into_response() {
+            Ok(response) => TimedSummaryCompletion::Completed(response),
+            Err(error) => TimedSummaryCompletion::Failed(crate::CompletionFailure {
+                error,
+                usage: failure_usage,
+            }),
+        }
+    }
+
+    fn prepare_request(&self, mut request: CompletionRequest) -> CompletionRequest {
         request.model.clone_from(&self.model);
         request.max_tokens = self.bounded_max_tokens(request.max_tokens);
         if let Some(effort) = self.options.reasoning_effort {
@@ -89,7 +204,7 @@ impl SummaryRuntime {
         );
         request.options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
         request.options.local_cache_prompt = policy.local_cache_prompt;
-        crate::collect_completion(self.provider.as_ref(), request).await
+        request
     }
 }
 
@@ -191,6 +306,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn completed_empty_response_records_zero_usage_fact() {
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
+        let runtime = runtime(None).with_usage_recorder(crate::UsageRecorder::new(
+            Some(Arc::clone(&journal)),
+            "root-session".to_string(),
+            "summary-session".to_string(),
+        ));
+
+        let response = runtime
+            .complete_recorded(
+                mimir_memory::UsageSource::BranchSummary,
+                CompletionRequest::new("ignored-model"),
+            )
+            .await
+            .expect("empty provider response should complete");
+
+        assert_eq!(response.usage, mimir_types::Usage::default());
+        assert!(response.message.display_text().is_empty());
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, mimir_memory::UsageSource::BranchSummary);
+        assert_eq!(records[0].provider, "noop");
+        assert_eq!(records[0].model, "summary-model");
+        assert_eq!(records[0].usage, mimir_types::Usage::default());
     }
 
     #[tokio::test]

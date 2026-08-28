@@ -109,6 +109,8 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -178,6 +180,8 @@ async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -340,6 +344,8 @@ async fn unbounded_event_delivery_stall_is_terminal() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -398,6 +404,8 @@ async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -492,6 +500,8 @@ async fn stream_collection_forwards_block_events_in_order() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await

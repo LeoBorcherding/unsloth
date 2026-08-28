@@ -12,6 +12,7 @@ pub mod instructions;
 mod jsonl;
 mod paths;
 mod session_tree;
+mod usage_journal;
 
 #[doc(inline)]
 pub use append::{
@@ -42,6 +43,11 @@ pub use session_tree::{
     SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
     SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
     SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot, SessionTreeToolInvocation,
+};
+#[doc(inline)]
+pub use usage_journal::{
+    DailyUsage, ModelUsage, UsageJournal, UsagePeriods, UsageRecord, UsageSnapshot, UsageSource,
+    UsageTotals, aggregate_usage, global_usage_journal_path,
 };
 
 /// Strip YAML frontmatter from content.

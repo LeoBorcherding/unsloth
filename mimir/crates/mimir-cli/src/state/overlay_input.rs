@@ -6,8 +6,8 @@ use crate::state::overlay::TreeOverlayActionChoice;
 use crate::state::{
     AgentsAction, AgentsOverlay, LoginOverlay, LoginStage, ModelChoice, ModelOverlay,
     ModelOverlayAction, ModelOverlayMode, OAuthLoginMethod, Overlay, SessionsOverlay,
-    SettingsChange, SettingsOverlay, TextEdit, TextEditKey, TextEditModifiers, TreeMode,
-    TreeNavigationSelection, TreeOverlay,
+    SettingsChange, SettingsOverlay, StatsOverlay, TextEdit, TextEditKey, TextEditModifiers,
+    TreeMode, TreeNavigationSelection, TreeOverlay,
 };
 use mimir_tools::web_search::WebSearchProvider;
 
@@ -91,9 +91,53 @@ impl Overlay {
             Self::Model(model) => handle_model_key(model, action),
             Self::Settings(settings) => handle_settings_key(settings, action),
             Self::Sessions(sessions) => handle_sessions_key(sessions, action),
+
+            Self::Stats(stats) => handle_stats_key(stats, action),
             Self::Tree(tree) => handle_tree_key(tree, action),
             Self::Agents(agents) => handle_agents_key(agents, action),
         }
+    }
+}
+
+fn handle_stats_key(stats: &mut StatsOverlay, action: OverlayInputAction) -> OverlayEffect {
+    match action {
+        OverlayInputAction::Back => OverlayEffect::Back,
+        OverlayInputAction::Tab | OverlayInputAction::MoveRight => {
+            stats.select_next_tab();
+            OverlayEffect::None
+        }
+        OverlayInputAction::BackTab | OverlayInputAction::MoveLeft => {
+            stats.select_previous_tab();
+            OverlayEffect::None
+        }
+        OverlayInputAction::Next => {
+            stats.scroll_models(1);
+            OverlayEffect::None
+        }
+        OverlayInputAction::Previous => {
+            stats.scroll_models(-1);
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageDown => {
+            stats.scroll_models(10);
+            OverlayEffect::None
+        }
+        OverlayInputAction::PageUp => {
+            stats.scroll_models(-10);
+            OverlayEffect::None
+        }
+        OverlayInputAction::EditText(edit) => {
+            match edit.plain_character() {
+                Some('r' | 'R') => stats.select_next_period(),
+                Some('1') => stats.select_period(crate::state::StatsPeriod::Overall),
+                Some('2') => stats.select_period(crate::state::StatsPeriod::Day),
+                Some('3') => stats.select_period(crate::state::StatsPeriod::Week),
+                Some('4') => stats.select_period(crate::state::StatsPeriod::Month),
+                _ => {}
+            }
+            OverlayEffect::None
+        }
+        OverlayInputAction::Activate => OverlayEffect::None,
     }
 }
 
@@ -684,6 +728,26 @@ mod tests {
         let snapshot = SessionTreeSnapshot::from_transcript("test-session", transcript, target)
             .expect("test transcript should produce tree snapshot");
         TreeOverlay::from_snapshot(&snapshot)
+    }
+
+    #[test]
+    fn stats_range_shortcut_resets_model_position_and_back_returns() {
+        let mut stats = StatsOverlay {
+            tab: crate::state::StatsTab::Models,
+            model_index: 3,
+            ..StatsOverlay::default()
+        };
+        let effect = handle_stats_key(
+            &mut stats,
+            OverlayInputAction::EditText(TextEdit::plain_char('2')),
+        );
+        assert_eq!(effect, OverlayEffect::None);
+        assert_eq!(stats.period, crate::state::StatsPeriod::Day);
+        assert_eq!(stats.model_index, 0);
+        assert_eq!(
+            handle_stats_key(&mut stats, OverlayInputAction::Back),
+            OverlayEffect::Back
+        );
     }
 
     #[test]

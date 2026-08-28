@@ -6,7 +6,7 @@ use mimir_tools::{
     status_update::StatusItemStatus,
 };
 use mimir_types::{
-    BuildSubmode, Message, Result, SelectedMode, TurnMode, Usage, text::truncate_middle_with_marker,
+    BuildSubmode, Message, SelectedMode, TurnMode, Usage, text::truncate_middle_with_marker,
 };
 use std::{fmt::Write as _, sync::Arc};
 
@@ -169,7 +169,8 @@ impl ModeRouter {
         messages: &[Message],
         context: &RoutingContext,
         brainstorm_enabled: bool,
-    ) -> Result<ModeRoutingResult> {
+        observed_usage: &mut Option<mimir_types::Usage>,
+    ) -> std::result::Result<ModeRoutingResult, crate::CompletionFailure> {
         let stable_instructions = router_system_prompt(brainstorm_enabled);
         let stable_hash = crate::cache_affinity::shape_hash(&stable_instructions);
         let tool_hash = crate::cache_affinity::shape_hash("[]");
@@ -189,7 +190,7 @@ impl ModeRouter {
         );
         options.prompt_cache_breakpoint = policy.prompt_cache_breakpoint;
         options.local_cache_prompt = policy.local_cache_prompt;
-        let response = crate::collect_completion(
+        let response = crate::collect_completion_observing(
             self.provider.as_ref(),
             CompletionRequest {
                 model: self.model.clone(),
@@ -204,6 +205,7 @@ impl ModeRouter {
                 stop_sequences: Vec::new(),
                 options,
             },
+            observed_usage,
         )
         .await?;
         Ok(ModeRoutingResult {

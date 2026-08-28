@@ -61,6 +61,7 @@ pub(super) struct StreamRequestContext<'a> {
     pub(super) run_cancel: &'a CancellationToken,
     pub(super) graceful_cancel: &'a CancellationToken,
     pub(super) model: &'a str,
+    pub(super) usage_source: mimir_memory::UsageSource,
 }
 
 #[derive(Debug)]
@@ -351,7 +352,7 @@ fn hard_cancelled_stream_response(
     model: &str,
     semantic_output: bool,
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
-    if !accumulator.has_output() {
+    if !accumulator.has_output() && accumulator.usage() == &Usage::default() {
         return Err(ModelAttemptError::Cancelled {
             graceful: false,
             response: None,
@@ -371,15 +372,62 @@ fn hard_cancelled_stream_response(
         })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "stream collection keeps the cancellation and boundary select loop together"
-)]
 pub(super) async fn collect_stream_response(
+    agent: &Agent,
+    rx: CompletionStream,
+    accumulator: StreamAccumulator,
+    context: StreamRequestContext<'_>,
+) -> std::result::Result<CompletionResponse, ModelAttemptError> {
+    let model = context.model;
+    let source = context.usage_source;
+    let event_tx = context.event_tx;
+    let mut observed_usage = None;
+    let result =
+        collect_stream_response_inner(agent, rx, accumulator, context, &mut observed_usage).await;
+
+    let fact_usage = match &result {
+        Ok(response) => Some(&response.usage),
+        Err(_) => observed_usage.as_ref(),
+    };
+    if let (Err(error), Some(usage)) = (&result, observed_usage.as_ref())
+        && !attempt_error_has_response(error)
+    {
+        record_auxiliary_usage_event(agent, event_tx, usage).await;
+    }
+    if let Some(usage) = fact_usage
+        && let Err(journal) = agent
+            .record_usage_fact(source, &agent.execution_provider_id, model, usage)
+            .await
+    {
+        return Err(match result {
+            Ok(_) => ModelAttemptError::EventDelivery(journal),
+            Err(original) => ModelAttemptError::EventDelivery(MimirError::Other(anyhow::anyhow!(
+                "{original:?}; additionally failed to persist the usage fact: {journal}"
+            ))),
+        });
+    }
+    result
+}
+
+fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
+    matches!(
+        error,
+        ModelAttemptError::Cancelled {
+            response: Some(_),
+            ..
+        } | ModelAttemptError::Boundary {
+            response: Some(_),
+            ..
+        }
+    )
+}
+
+async fn collect_stream_response_inner(
     agent: &Agent,
     mut rx: CompletionStream,
     mut accumulator: StreamAccumulator,
     context: StreamRequestContext<'_>,
+    observed_usage: &mut Option<Usage>,
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
     let StreamRequestContext {
         event_tx,
@@ -390,6 +438,7 @@ pub(super) async fn collect_stream_response(
         run_cancel,
         graceful_cancel,
         model,
+        usage_source: _,
     } = context;
     let mut response_started = false;
     let mut semantic_output = false;
@@ -443,6 +492,7 @@ pub(super) async fn collect_stream_response(
                     match rx.try_recv() {
                         Ok(event) => {
                             accumulator.process_event(event.clone());
+                            observe_attempt_event(&event, &accumulator, observed_usage);
                             let response_start = response_start_for_event(
                                 &event,
                                 turn,
@@ -488,7 +538,6 @@ pub(super) async fn collect_stream_response(
                                     );
                                 }
                                 Err(error @ ModelAttemptError::Failed { .. }) => {
-                                    record_failed_attempt_usage(agent, event_tx, &accumulator).await;
                                     return Err(error);
                                 }
                                 Err(error) => return Err(error),
@@ -526,6 +575,7 @@ pub(super) async fn collect_stream_response(
                 };
 
                 accumulator.process_event(event.clone());
+                observe_attempt_event(&event, &accumulator, observed_usage);
                 let response_start = response_start_for_event(
                     &event,
                     turn,
@@ -578,7 +628,6 @@ pub(super) async fn collect_stream_response(
                         return hard_cancelled_stream_response(accumulator, model, semantic_output);
                     }
                     Err(error @ ModelAttemptError::Failed { .. }) => {
-                        record_failed_attempt_usage(agent, event_tx, &accumulator).await;
                         return Err(error);
                     }
                     Err(error) => return Err(error),
@@ -594,13 +643,16 @@ pub(super) async fn collect_stream_response(
             semantic_output,
         })
 }
-async fn record_failed_attempt_usage(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+fn observe_attempt_event(
+    event: &ProviderStreamEvent,
     accumulator: &StreamAccumulator,
+    observed_usage: &mut Option<Usage>,
 ) {
-    if accumulator.usage() != &Usage::default() {
-        record_auxiliary_usage_event(agent, event_tx, accumulator.usage()).await;
+    if matches!(
+        event,
+        ProviderStreamEvent::MessageDelta { usage: Some(_), .. }
+    ) {
+        *observed_usage = Some(accumulator.usage().clone());
     }
 }
 

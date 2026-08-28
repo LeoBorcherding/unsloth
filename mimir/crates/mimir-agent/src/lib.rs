@@ -52,6 +52,7 @@ use mimir_hooks::Hook;
 use mimir_memory::{
     JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
     SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
+    UsageJournal, UsageRecord, UsageSource,
 };
 use mimir_provider::Provider;
 use mimir_tools::Tool;
@@ -67,11 +68,130 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+#[derive(Debug)]
+pub(crate) struct CompletionFailure {
+    pub(crate) error: MimirError,
+    pub(crate) usage: Option<Usage>,
+}
+
 pub(crate) async fn collect_completion(
     provider: &dyn Provider,
     request: mimir_provider::CompletionRequest,
-) -> mimir_types::Result<mimir_provider::CompletionResponse> {
-    provider.complete(request).await?.collect().await
+) -> std::result::Result<mimir_provider::CompletionResponse, CompletionFailure> {
+    let mut observed_usage = None;
+    collect_completion_observing(provider, request, &mut observed_usage).await
+}
+
+pub(crate) async fn collect_completion_observing(
+    provider: &dyn Provider,
+    request: mimir_provider::CompletionRequest,
+    observed_usage: &mut Option<Usage>,
+) -> std::result::Result<mimir_provider::CompletionResponse, CompletionFailure> {
+    *observed_usage = None;
+    let mut stream = provider
+        .complete(request)
+        .await
+        .map_err(|error| CompletionFailure { error, usage: None })?;
+    let mut accumulator = mimir_provider::StreamAccumulator::new();
+    while let Some(event) = stream.recv().await {
+        let reports_usage = matches!(
+            &event,
+            mimir_types::StreamEvent::MessageDelta { usage: Some(_), .. }
+        );
+        if let mimir_types::StreamEvent::Error { failure } = &event {
+            return Err(CompletionFailure {
+                error: MimirError::ProviderStream {
+                    failure: failure.clone(),
+                },
+                usage: observed_usage.clone(),
+            });
+        }
+        accumulator.process_event(event);
+        if reports_usage {
+            *observed_usage = Some(accumulator.usage().clone());
+        }
+    }
+    let failure_usage = observed_usage.clone();
+    accumulator
+        .into_response()
+        .map_err(|error| CompletionFailure {
+            error,
+            usage: failure_usage,
+        })
+}
+
+fn inference_and_journal_error(original: &MimirError, journal: MimirError) -> MimirError {
+    MimirError::Other(anyhow::anyhow!(
+        "{original}; additionally failed to persist the usage fact: {journal}"
+    ))
+}
+
+#[derive(Clone)]
+pub(crate) struct UsageRecorder {
+    journal: Option<Arc<UsageJournal>>,
+    root_session_id: String,
+    session_id: String,
+}
+
+impl UsageRecorder {
+    pub(crate) fn new(
+        journal: Option<Arc<UsageJournal>>,
+        root_session_id: String,
+        session_id: String,
+    ) -> Self {
+        Self {
+            journal,
+            root_session_id,
+            session_id,
+        }
+    }
+    pub(crate) async fn record(
+        &self,
+        source: UsageSource,
+        provider: &str,
+        model: &str,
+        usage: &Usage,
+    ) -> mimir_types::Result<()> {
+        let Some(journal) = &self.journal else {
+            return Ok(());
+        };
+        journal
+            .append(&UsageRecord::new(
+                chrono::Utc::now(),
+                &self.root_session_id,
+                &self.session_id,
+                provider,
+                model,
+                source,
+                usage.clone(),
+            ))
+            .await
+    }
+
+    pub(crate) async fn finalize<T>(
+        &self,
+        source: UsageSource,
+        provider: &str,
+        model: &str,
+        attempt: std::result::Result<T, CompletionFailure>,
+        completed_usage: impl FnOnce(&T) -> &Usage,
+    ) -> mimir_types::Result<T> {
+        match attempt {
+            Ok(value) => {
+                self.record(source, provider, model, completed_usage(&value))
+                    .await?;
+                Ok(value)
+            }
+            Err(failure) => {
+                if let Some(usage) = &failure.usage
+                    && let Err(journal) = self.record(source, provider, model, usage).await
+                {
+                    return Err(inference_and_journal_error(&failure.error, journal));
+                }
+                Err(failure.error)
+            }
+        }
+    }
 }
 
 // Re-exports
@@ -227,11 +347,15 @@ struct RuntimeSettings {
 struct AgentIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
+
+    usage_journal: Option<Arc<UsageJournal>>,
     event_handler: Option<SessionEventHandler>,
 }
 
 struct ConversationState {
     session_id: Option<String>,
+
+    root_session_id: String,
     cache_scope_id: String,
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
@@ -722,6 +846,26 @@ impl Agent {
     pub(crate) fn record_auxiliary_usage(&self, usage: &Usage) {
         self.conversation.auxiliary_usage.lock().merge(usage);
         self.record_usage(usage);
+    }
+
+    pub(crate) fn usage_recorder(&self) -> UsageRecorder {
+        UsageRecorder::new(
+            self.integrations.usage_journal.clone(),
+            self.conversation.root_session_id.clone(),
+            self.session_id().to_string(),
+        )
+    }
+
+    pub(crate) async fn record_usage_fact(
+        &self,
+        source: UsageSource,
+        provider: &str,
+        model: &str,
+        usage: &Usage,
+    ) -> mimir_types::Result<()> {
+        self.usage_recorder()
+            .record(source, provider, model, usage)
+            .await
     }
 
     /// Cancel active work and clean up host-owned transient runtime state within `timeout`.

@@ -248,9 +248,13 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
 }
 
 #[tokio::test]
-async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
+async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let router_provider = PendingProvider::default();
+    let router_provider = UsageThenPendingProvider::default();
     let agent = Arc::new(
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
@@ -260,6 +264,8 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
                 mimir_provider::ProviderOptions::default(),
             )
             .memory(memory.clone())
+            .shared_usage_journal(Arc::clone(&journal))
+            .root_session_id("root-session")
             .session_id("stream-cancel-router")
             .build()
             .expect("agent should build"),
@@ -273,11 +279,20 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(router_provider.calls(), 1);
+    tokio::task::yield_now().await;
     stream.cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let expected = Usage {
+        input_tokens: 17,
+        output_tokens: 3,
+        total_tokens: 20,
+        ..Usage::default()
+    };
+    assert_eq!(agent.auxiliary_usage(), expected);
+    assert_eq!(agent.usage(), expected);
     let stored = memory
         .load("stream-cancel-router")
         .await
@@ -285,6 +300,20 @@ async fn stream_cancel_during_mode_router_persists_empty_cancelled_assistant() {
     assert_eq!(stored.len(), 2);
     assert_eq!(stored[0].display_text(), "cancel while routing");
     assert_cancelled_assistant(&stored[1], "");
+    let projection = memory
+        .project_session(
+            "stream-cancel-router",
+            mimir_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("session projection should load");
+    assert_eq!(projection.usage, expected);
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Classifier);
+    assert_eq!(records[0].provider, "usage-then-pending");
+    assert_eq!(records[0].model, "router-model");
+    assert_eq!(records[0].usage, expected);
 }
 
 #[tokio::test]
@@ -833,6 +862,8 @@ async fn closed_control_channel_cancels_stream_collection() {
                 run_cancel: &run_cancel,
                 graceful_cancel: &graceful_cancel,
                 model: "test-model",
+
+                usage_source: mimir_memory::UsageSource::Main,
             },
         ),
     )
@@ -876,6 +907,8 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -921,6 +954,8 @@ async fn hard_cancel_returns_settled_partial_thinking_response() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;

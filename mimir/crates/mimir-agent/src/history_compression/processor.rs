@@ -1889,11 +1889,41 @@ async fn summarize_tool_response(
         options: ProviderOptions::default(),
     };
     let completion = tokio::select! {
+        biased;
+        result = summary.complete_with_timeout(request, timeout) => result,
         () = cancellation.cancelled() => return Err(MimirError::Cancelled),
-        result = tokio::time::timeout(timeout, summary.complete(request)) => result,
     };
-    let Ok(Ok(completion)) = completion else {
-        return Ok((fallback, Usage::default()));
+    let completion = match completion {
+        crate::summary_runtime::TimedSummaryCompletion::Completed(completion) => {
+            summary
+                .record_usage(mimir_memory::UsageSource::Compaction, &completion.usage)
+                .await?;
+            completion
+        }
+        crate::summary_runtime::TimedSummaryCompletion::Failed(failure) => {
+            let usage = match failure.usage {
+                Some(usage) => {
+                    summary
+                        .record_usage(mimir_memory::UsageSource::Compaction, &usage)
+                        .await?;
+                    usage
+                }
+                None => Usage::default(),
+            };
+            return Ok((fallback, usage));
+        }
+        crate::summary_runtime::TimedSummaryCompletion::TimedOut(usage) => {
+            let usage = match usage {
+                Some(usage) => {
+                    summary
+                        .record_usage(mimir_memory::UsageSource::Compaction, &usage)
+                        .await?;
+                    usage
+                }
+                None => Usage::default(),
+            };
+            return Ok((fallback, usage));
+        }
     };
     cancellation.check()?;
     let usage = completion.usage;
@@ -2127,6 +2157,9 @@ mod tests {
         text: &'static str,
         echo_request: bool,
         fail: bool,
+        stream_failure: bool,
+        stall_after_usage: bool,
+        cancel_after_response: Arc<Mutex<Option<CancellationToken>>>,
     }
 
     #[async_trait]
@@ -2188,10 +2221,37 @@ mod tests {
             })
             .await
             .expect("summary stream receiver");
-            tx.send(StreamEvent::MessageStop)
+            if self.stream_failure {
+                tx.send(StreamEvent::Error {
+                    failure: mimir_types::classify_provider_stream_failure(
+                        "summary stream failed after usage",
+                        false,
+                        None,
+                    ),
+                })
                 .await
                 .expect("summary stream receiver");
-            drop(tx);
+                drop(tx);
+            } else if self.stall_after_usage {
+                tokio::spawn(async move {
+                    std::future::pending::<()>().await;
+                    drop(tx);
+                });
+            } else {
+                tx.send(StreamEvent::MessageStop)
+                    .await
+                    .expect("summary stream receiver");
+                drop(tx);
+            }
+
+            if let Some(token) = self
+                .cancel_after_response
+                .lock()
+                .expect("cancel-after-response lock")
+                .take()
+            {
+                token.cancel();
+            }
             Ok(CompletionStream::new(rx))
         }
     }
@@ -2205,6 +2265,9 @@ mod tests {
             text,
             echo_request: false,
             fail: false,
+            stream_failure: false,
+            stall_after_usage: false,
+            cancel_after_response: Arc::new(Mutex::new(None)),
         };
         (
             SummaryRuntime::new(
@@ -2780,6 +2843,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_failure_and_timeout_preserve_observed_summary_usage() {
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
+        let response = "provider failure detail ".repeat(100);
+        let fallback = deterministic_response_summary(&response);
+        let expected_usage = Usage {
+            input_tokens: 7,
+            output_tokens: 3,
+            total_tokens: 10,
+            ..Usage::default()
+        };
+
+        for (stream_failure, stall_after_usage) in [(true, false), (false, true)] {
+            let (_, provider) = summary_capture(Duration::ZERO, "unused");
+            let provider = SummaryCapture {
+                stream_failure,
+                stall_after_usage,
+                ..provider
+            };
+            let runtime = SummaryRuntime::new(
+                Arc::new(provider),
+                "summary-model".to_string(),
+                Some(512),
+                ProviderOptions::default(),
+                "cache-scope".to_string(),
+                "session".to_string(),
+            )
+            .with_usage_recorder(crate::UsageRecorder::new(
+                Some(Arc::clone(&journal)),
+                "root-session".to_string(),
+                "compaction-session".to_string(),
+            ));
+
+            assert_eq!(
+                summarize_tool_response(
+                    Some(&runtime),
+                    &response,
+                    Duration::from_millis(10),
+                    &test_cancellation(),
+                )
+                .await
+                .expect("summary failure should fall back"),
+                (fallback.clone(), expected_usage.clone())
+            );
+        }
+
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| {
+            record.source == mimir_memory::UsageSource::Compaction && record.usage == expected_usage
+        }));
+    }
+
+    #[tokio::test]
     async fn in_flight_cancellation_wakes_for_every_signal() {
         for signal in 0..3 {
             let hard = CancellationToken::new();
@@ -3017,7 +3136,16 @@ mod tests {
             .expect("timeout falls back"),
             (fallback.clone(), Usage::default())
         );
+        let temp = tempfile::tempdir().expect("usage journal tempdir");
+        let journal = Arc::new(mimir_memory::UsageJournal::new(
+            temp.path().join("usage.jsonl"),
+        ));
         let (empty, _) = summary_capture(Duration::ZERO, "");
+        let empty = empty.with_usage_recorder(crate::UsageRecorder::new(
+            Some(Arc::clone(&journal)),
+            "root-session".to_string(),
+            "compaction-session".to_string(),
+        ));
         assert_eq!(
             summarize_tool_response(
                 Some(&empty),
@@ -3045,6 +3173,43 @@ mod tests {
                 .await,
             Err(MimirError::Cancelled)
         ));
+
+        let after_response_token = CancellationToken::new();
+        let after_response_cancel = CompressionCancellation::new(
+            &after_response_token,
+            &after_response_token,
+            &after_response_token,
+        );
+        let (after_response, provider) = summary_capture(Duration::ZERO, "");
+        *provider
+            .cancel_after_response
+            .lock()
+            .expect("cancel-after-response lock") = Some(after_response_token);
+        let after_response = after_response.with_usage_recorder(crate::UsageRecorder::new(
+            Some(Arc::clone(&journal)),
+            "root-session".to_string(),
+            "compaction-session".to_string(),
+        ));
+        assert!(matches!(
+            summarize_tool_response(
+                Some(&after_response),
+                &response,
+                Duration::from_secs(1),
+                &after_response_cancel,
+            )
+            .await,
+            Err(MimirError::Cancelled)
+        ));
+
+        let records = journal.load().await.expect("usage journal should load");
+        assert_eq!(records.len(), 2);
+        assert!(
+            records
+                .iter()
+                .all(|record| record.source == mimir_memory::UsageSource::Compaction)
+        );
+        assert_eq!(records[0].usage.total_tokens, 10);
+        assert_eq!(records[1].usage.total_tokens, 10);
     }
 
     fn task(index: usize) -> TaskFact {

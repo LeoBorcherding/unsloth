@@ -61,6 +61,11 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
 
 #[tokio::test]
 async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
+
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let selection = selected_mode(
         crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Chat),
@@ -88,6 +93,10 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
             )
             .memory(memory)
             .session_id("persisted-chat-session")
+
+            .root_session_id("root-session")
+            .shared_usage_journal(Arc::clone(&journal))
+            .model("main-model")
             .build()
             .expect("agent should build"),
     );
@@ -143,6 +152,23 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
                 )
         )
     }));
+
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 2);
+    let classifier = records
+        .iter()
+        .find(|record| record.source == mimir_memory::UsageSource::Classifier)
+        .expect("classifier fact should be recorded");
+    assert_eq!(classifier.provider, "static-text");
+    assert_eq!(classifier.model, "router-model");
+    assert_eq!(classifier.root_session_id, "root-session");
+    assert_eq!(classifier.session_id, "persisted-chat-session");
+    let main = records
+        .iter()
+        .find(|record| record.source == mimir_memory::UsageSource::Main)
+        .expect("main fact should be recorded");
+    assert_eq!(main.provider, "capture");
+    assert_eq!(main.model, "main-model");
 }
 
 #[tokio::test]
@@ -339,6 +365,77 @@ async fn mode_router_obeys_hard_deadline_and_counts_admitted_call() {
                     && summary.terminal_cause == crate::ExecutionTerminalCause::Deadline
         )
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn classifier_deadline_preserves_observed_usage_once() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let provider = CapturingProvider::new([StopReason::EndTurn]);
+    let captured = provider.clone();
+    let router = UsageThenPendingProvider::default();
+    let captured_router = router.clone();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider)
+            .mode_router(
+                router,
+                "router-model",
+                mimir_provider::ProviderOptions::default(),
+            )
+            .memory(memory.clone())
+            .shared_usage_journal(Arc::clone(&journal))
+            .root_session_id("root-session")
+            .session_id("classifier-deadline")
+            .model("main-model")
+            .build()
+            .expect("agent should build"),
+    );
+    let window = crate::ExecutionWindow::new(
+        Duration::from_secs(10),
+        crate::ExecutionBudgetSource::ConfiguredRoot,
+    );
+
+    let events = collect_stream_events_input(
+        Arc::clone(&agent),
+        RunInput::new("route within deadline").with_execution_window(window),
+    )
+    .await;
+
+    assert_eq!(captured_router.calls(), 1);
+    assert!(captured.requests().is_empty());
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Run(RunEvent::ExecutionFinished(summary))
+                if summary.terminal_cause == crate::ExecutionTerminalCause::Deadline
+        )
+    }));
+    let expected = Usage {
+        input_tokens: 17,
+        output_tokens: 3,
+        total_tokens: 20,
+        ..Usage::default()
+    };
+    assert_eq!(agent.auxiliary_usage(), expected);
+    assert_eq!(agent.usage(), expected);
+    let projection = memory
+        .project_session(
+            "classifier-deadline",
+            mimir_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .expect("session projection should load");
+    assert_eq!(projection.usage, expected);
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Classifier);
+    assert_eq!(records[0].provider, "usage-then-pending");
+    assert_eq!(records[0].model, "router-model");
+    assert_eq!(records[0].usage, expected);
 }
 
 #[test]
@@ -710,10 +807,14 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
 }
 
 #[tokio::test]
-async fn router_failure_records_default_mode_origin() {
+async fn router_failure_records_observed_usage_before_defaulting() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
-    let router_provider = FailingProvider::default();
+    let router_provider = ProgressThenRetryableStreamErrorProvider::default();
     let captured_router = router_provider.clone();
     let agent = Arc::new(
         Agent::builder()
@@ -723,6 +824,10 @@ async fn router_failure_records_default_mode_origin() {
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
+            .shared_usage_journal(Arc::clone(&journal))
+            .root_session_id("root-session")
+            .session_id("router-failure-session")
+            .model("main-model")
             .build()
             .expect("agent should build"),
     );
@@ -745,6 +850,18 @@ async fn router_failure_records_default_mode_origin() {
                 if *selected == active_code_selection()
         )
     }));
+
+    let usage = agent.usage();
+    assert_eq!(usage.input_tokens, 40);
+    assert_eq!(usage.output_tokens, 12);
+    assert_eq!(usage.cache_read_tokens, 20);
+    assert_eq!(usage.total_tokens, 52);
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Classifier);
+    assert_eq!(records[0].usage.input_tokens, 30);
+    assert_eq!(records[0].usage.output_tokens, 7);
+    assert_eq!(records[1].source, mimir_memory::UsageSource::Main);
 }
 
 #[tokio::test]

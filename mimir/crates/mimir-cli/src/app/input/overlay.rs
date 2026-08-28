@@ -76,6 +76,7 @@ impl App {
                     Overlay::Model(_)
                         | Overlay::Settings(_)
                         | Overlay::Sessions(_)
+                        | Overlay::Stats(_)
                         | Overlay::Agents(_)
                 ) {
                     command_palette_return

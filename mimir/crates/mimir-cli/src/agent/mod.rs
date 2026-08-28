@@ -18,7 +18,7 @@ use mimir_agent::{
     SessionMode,
     turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
 };
-use mimir_memory::JsonlSessionStore;
+use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
@@ -31,6 +31,8 @@ pub(crate) struct MimirAgentBuilder {
     explicit_summary_connection: Option<Connection>,
 
     summary_provider: Arc<std::sync::OnceLock<Arc<dyn mimir_provider::Provider>>>,
+
+    usage_journal: Arc<UsageJournal>,
     mcp: McpRuntime,
 
     tool_extensions: mimir_tools::Extensions,
@@ -59,12 +61,16 @@ impl MimirAgentBuilder {
                 "artifact tombstone startup recovery failed"
             );
         }
+        let usage_journal = Arc::new(UsageJournal::new(session.dir.join("usage.jsonl")));
+
         Self {
             session,
 
             explicit_summary_connection: None,
 
             summary_provider: Arc::new(std::sync::OnceLock::new()),
+
+            usage_journal,
             mcp,
 
             tool_extensions: mimir_tools::Extensions::default(),
@@ -85,6 +91,7 @@ impl MimirAgentBuilder {
     pub(crate) fn for_session(
         session: SessionConfig,
         mcp: McpRuntime,
+        config_store: &ConfigStore,
         credentials: &std::collections::HashMap<
             String,
             mimir_provider::registry::ProviderCredential,
@@ -93,6 +100,7 @@ impl MimirAgentBuilder {
         let (explicit_summary_connection, warning) =
             crate::llm::connection::configured_summary_connection(&session, credentials);
         let mut builder = Self::new(session, mcp);
+        builder.usage_journal = Arc::new(UsageJournal::new(config_store.usage_journal_path()));
         builder.explicit_summary_connection = explicit_summary_connection;
         (builder, warning)
     }
@@ -359,6 +367,8 @@ impl MimirAgentBuilder {
             .system_prompt(guideline_context)
             .working_dir(session.cwd.clone())
             .shared_memory(session_memory)
+            .shared_usage_journal(Arc::clone(&self.usage_journal))
+            .root_session_id(session.id.clone())
             .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)

@@ -74,22 +74,25 @@ pub(crate) async fn summarize_branch(
     }
 
     let response = summary
-        .complete(CompletionRequest {
-            model: String::new(),
-            messages: vec![Message::user(branch_request(&history, custom_instructions))],
-            instructions: mimir_provider::CompletionInstructions {
-                stable: Some(
-                    "You summarize abandoned coding-agent branches as factual navigation context."
-                        .to_string(),
-                ),
-                request_local: None,
+        .complete_recorded(
+            mimir_memory::UsageSource::BranchSummary,
+            CompletionRequest {
+                model: String::new(),
+                messages: vec![Message::user(branch_request(&history, custom_instructions))],
+                instructions: mimir_provider::CompletionInstructions {
+                    stable: Some(
+                        "You summarize abandoned coding-agent branches as factual navigation context."
+                            .to_string(),
+                    ),
+                    request_local: None,
+                },
+                tools: Vec::new(),
+                max_tokens,
+                temperature: Some(0.0),
+                stop_sequences: Vec::new(),
+                options: ProviderOptions::default(),
             },
-            tools: Vec::new(),
-            max_tokens,
-            temperature: Some(0.0),
-            stop_sequences: Vec::new(),
-            options: ProviderOptions::default(),
-        })
+        )
         .await?;
 
     Ok(BranchSummaryResult {

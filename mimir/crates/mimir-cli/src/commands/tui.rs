@@ -13,6 +13,8 @@ pub enum CommandId {
     Agents,
     New,
     Tree,
+
+    Stats,
     Init,
     Plan,
 
@@ -63,6 +65,11 @@ const TUI_COMMANDS: &[CommandItem] = &[
         description: "Browse session tree",
     },
     CommandItem {
+        id: CommandId::Stats,
+        name: "/stats",
+        description: "View usage statistics",
+    },
+    CommandItem {
         id: CommandId::Mcp,
         name: "/mcp",
         description: "[reload|reconnect [server]] Manage servers",
@@ -108,11 +115,11 @@ impl CommandItem {
 }
 
 fn commands() -> impl Iterator<Item = CommandItem> {
-    TUI_COMMANDS[..6]
+    TUI_COMMANDS[..7]
         .iter()
         .copied()
         .chain(SESSION_COMMAND_SPECS.iter().map(CommandItem::from))
-        .chain(TUI_COMMANDS[6..].iter().copied())
+        .chain(TUI_COMMANDS[7..].iter().copied())
 }
 
 const COMMAND_ALIASES: &[(CommandId, &str)] = &[
@@ -136,6 +143,8 @@ pub enum TuiCommand {
     Sessions,
     Agents,
     Tree,
+
+    Stats,
     Mcp(McpCommand),
     Effort(Option<String>),
     Quit,
@@ -155,6 +164,7 @@ pub fn parse_inline_command(text: &str) -> Option<Result<TuiCommand, String>> {
         (CommandId::Sessions, "/sessions"),
         (CommandId::Agents, "/agents"),
         (CommandId::Tree, "/tree"),
+        (CommandId::Stats, "/stats"),
         (CommandId::Mcp, "/mcp"),
         (CommandId::Effort, "/effort"),
         (CommandId::Quit, "/quit"),
@@ -169,6 +179,8 @@ pub fn parse_inline_command(text: &str) -> Option<Result<TuiCommand, String>> {
             CommandId::Sessions if tail.is_empty() => Ok(TuiCommand::Sessions),
             CommandId::Agents if tail.is_empty() => Ok(TuiCommand::Agents),
             CommandId::Tree if tail.is_empty() => Ok(TuiCommand::Tree),
+
+            CommandId::Stats if tail.is_empty() => Ok(TuiCommand::Stats),
             CommandId::Quit if tail.is_empty() => Ok(TuiCommand::Quit),
             CommandId::Mcp => parse_mcp_command(tail)
                 .map(TuiCommand::Mcp)
@@ -193,6 +205,8 @@ pub fn command_for_item(item: CommandItem) -> Option<TuiCommand> {
         CommandId::Sessions => Some(TuiCommand::Sessions),
         CommandId::Agents => Some(TuiCommand::Agents),
         CommandId::Tree => Some(TuiCommand::Tree),
+
+        CommandId::Stats => Some(TuiCommand::Stats),
         CommandId::Mcp => Some(TuiCommand::Mcp(McpCommand::Status)),
         CommandId::Effort => Some(TuiCommand::Effort(None)),
         CommandId::Quit => Some(TuiCommand::Quit),

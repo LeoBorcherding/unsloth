@@ -14,6 +14,8 @@ use mimir_types::{StopReason, StreamEvent, Usage};
 
 use tokio::sync::mpsc;
 
+use crate::config::ConfigStore;
+
 use crate::llm::connection::connection_for_saved_model;
 use crate::observability::AgentTraceRecorder;
 use crate::session::{SessionConfig, ThinkingEffort};
@@ -279,9 +281,12 @@ fn summary_integration_fixture(
             .expect("parent connection should resolve");
     let child = connection_for_saved_model("child-provider", "child-model", &session, &credentials)
         .expect("child connection should resolve");
+    let config_store = ConfigStore::from_agent_dir(temp.path().join("agent"));
+
     let (builder, warning) = MimirAgentBuilder::for_session(
         session.clone(),
         crate::mcp::McpRuntime::empty(),
+        &config_store,
         &credentials,
     );
     (temp, session, parent, child, builder, warning)

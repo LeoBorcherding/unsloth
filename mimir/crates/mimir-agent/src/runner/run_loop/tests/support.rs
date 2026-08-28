@@ -156,6 +156,12 @@ struct PendingProvider {
 }
 
 #[derive(Clone, Default)]
+struct UsageThenPendingProvider {
+    calls: Arc<AtomicUsize>,
+    open_streams: Arc<Mutex<Vec<mpsc::Sender<StreamEvent>>>>,
+}
+
+#[derive(Clone, Default)]
 struct PartialPendingProvider {
     calls: Arc<AtomicUsize>,
 }
@@ -311,6 +317,9 @@ struct CreateThenEndProvider {
     calls: Arc<AtomicUsize>,
 }
 
+#[derive(Clone, Default)]
+struct CleanEofProvider;
+
 #[derive(Clone)]
 struct StaticTextProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
@@ -322,11 +331,6 @@ struct StaticToolCallProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     tool_name: Arc<str>,
     arguments: serde_json::Value,
-}
-
-#[derive(Clone, Default)]
-struct FailingProvider {
-    requests: Arc<Mutex<Vec<CompletionRequest>>>,
 }
 
 impl CapturingProvider {
@@ -368,6 +372,12 @@ impl CapturingProvider {
 }
 
 impl PendingProvider {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl UsageThenPendingProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -429,14 +439,6 @@ impl StaticToolCallProvider {
     }
 }
 
-impl FailingProvider {
-    fn requests(&self) -> Vec<CompletionRequest> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .clone()
-    }
-}
 
 impl RetryableStreamErrorProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
@@ -666,6 +668,26 @@ impl Provider for OpenPendingStreamProvider {
 }
 
 #[async_trait]
+impl Provider for CleanEofProvider {
+    fn name(&self) -> &'static str {
+        "clean-eof"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        let (_tx, rx) = mpsc::channel(1);
+        Ok(CompletionStream::new(rx))
+    }
+}
+
+#[async_trait]
 impl Provider for SilentThenSuccessProvider {
     fn name(&self) -> &'static str {
         "silent-then-success"
@@ -881,6 +903,51 @@ impl Provider for PendingProvider {
     async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         pending().await
+    }
+}
+
+#[async_trait]
+impl Provider for UsageThenPendingProvider {
+    fn name(&self) -> &'static str {
+        "usage-then-pending"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(StreamEvent::MessageStart {
+            id: "classifier-message".to_string(),
+            model: "router-model".to_string(),
+        })
+        .await
+        .expect("classifier stream should remain open");
+        tx.send(StreamEvent::MessageDelta {
+            stop_reason: None,
+            usage: Some(Usage {
+                input_tokens: 17,
+                output_tokens: 3,
+                total_tokens: 20,
+                ..Usage::default()
+            }),
+        })
+        .await
+        .expect("classifier stream should remain open");
+        self.open_streams
+            .lock()
+            .expect("open classifier stream mutex should not be poisoned")
+            .push(tx);
+        Ok(CompletionStream::new(rx))
     }
 }
 
@@ -1162,32 +1229,6 @@ impl Provider for StaticToolCallProvider {
     }
 }
 
-#[async_trait]
-impl Provider for FailingProvider {
-    fn name(&self) -> &'static str {
-        "failing"
-    }
-
-    fn context_window(&self, _: &str) -> u64 {
-        TEST_CONTEXT_WINDOW
-    }
-
-    fn capabilities(&self, _: &str) -> ProviderCapabilities {
-        ProviderCapabilities {
-            streaming: true,
-            tool_use: true,
-            ..Default::default()
-        }
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests
-            .lock()
-            .expect("request capture mutex should not be poisoned")
-            .push(request);
-        Err(MimirError::Provider("router unavailable".to_string()))
-    }
-}
 
 #[async_trait]
 impl Provider for RetryableStreamErrorProvider {
@@ -1317,7 +1358,7 @@ impl Provider for ContextOverflowCheckpointProvider {
             return Ok(if semantic_output {
                 streaming_text_then_error_response("maximum context length exceeded", false)
             } else {
-                streaming_start_then_error_response("maximum context length exceeded")
+                streaming_usage_then_error_response("maximum context length exceeded")
             });
         }
         if call_index == 0 || self.always_overflow {
@@ -1393,6 +1434,34 @@ fn streaming_start_then_error_response(message: &'static str) -> CompletionStrea
             .send(StreamEvent::MessageStart {
                 id: "message-1".to_string(),
                 model: "capture".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::Error {
+                failure: classify_provider_stream_failure(message, true, None),
+            })
+            .await;
+    });
+    CompletionStream::new(rx)
+}
+
+fn streaming_usage_then_error_response(message: &'static str) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let _ = tx
+            .send(StreamEvent::MessageStart {
+                id: "message-1".to_string(),
+                model: "capture".to_string(),
+            })
+            .await;
+        let _ = tx
+            .send(StreamEvent::MessageDelta {
+                stop_reason: None,
+                usage: Some(Usage {
+                    input_tokens: 3,
+                    total_tokens: 3,
+                    ..Usage::default()
+                }),
             })
             .await;
         let _ = tx

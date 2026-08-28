@@ -256,14 +256,25 @@ async fn run_streaming_turns(
         return complete_cancelled_before_turn(agent, event_tx, input, execution).await;
     }
 
-    let selection = tokio::select! {
-        biased;
-        () = agent.runtime.cancel_token.cancelled() => return Err(MimirError::Cancelled),
-        () = run_cancel.cancelled() => return Err(MimirError::Cancelled),
-        () = graceful_cancel.cancelled() => {
+    let selection = select_mode_for_run(
+        agent,
+        event_tx,
+        input,
+        requested_mode,
+        execution,
+        run_cancel,
+        graceful_cancel,
+    )
+    .await;
+    let selection = match selection {
+        Err(MimirError::Cancelled)
+            if graceful_cancel.is_cancelled()
+                && !agent.runtime.cancel_token.is_cancelled()
+                && !run_cancel.is_cancelled() =>
+        {
             return complete_cancelled_before_turn(agent, event_tx, input, execution).await;
         }
-        result = select_mode_for_run(agent, event_tx, input, requested_mode, execution) => result?,
+        result => result?,
     };
     if status_boundary {
         agent.runtime.tool_runtime.clear_status_update();
@@ -1024,8 +1035,9 @@ async fn select_mode_for_run(
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
     requested_mode: SessionMode,
-
     execution: &ExecutionController,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<SelectedMode> {
     if input.prompt_intent() == PromptIntent::Continue
         && input.visible_text().is_empty()
@@ -1041,14 +1053,31 @@ async fn select_mode_for_run(
     }
 
     if let Some((selection, origin)) = request_local_mode_selection(input, requested_mode) {
-        let selected =
-            resolve_mode_candidates(agent, event_tx, input, selection, origin, execution).await;
+        let selected = resolve_mode_candidates(
+            agent,
+            event_tx,
+            input,
+            selection,
+            origin,
+            execution,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await?;
         activate_selected_mode(agent, event_tx, selected).await?;
         return Ok(selected);
     }
 
     if requested_mode == SessionMode::Build
-        && let Some(selection) = route_build_request(agent, event_tx, input, execution).await?
+        && let Some(selection) = route_build_request(
+            agent,
+            event_tx,
+            input,
+            execution,
+            run_cancel,
+            graceful_cancel,
+        )
+        .await?
     {
         return Ok(selection);
     }
@@ -1070,6 +1099,8 @@ async fn route_build_request(
     event_tx: &mpsc::Sender<SessionEvent>,
     input: &RunInput,
     execution: &ExecutionController,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<Option<SelectedMode>> {
     let Some(router) = &agent.router else {
         return Ok(None);
@@ -1083,12 +1114,16 @@ async fn route_build_request(
         active_selection.as_ref(),
     );
     let selected = match classify_mode(
+        agent,
+        event_tx,
         router,
         input,
         &messages,
         &context,
         agent.build_brainstorm_enabled(),
         execution,
+        run_cancel,
+        graceful_cancel,
     )
     .await
     {
@@ -1096,6 +1131,7 @@ async fn route_build_request(
             record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
             SelectedMode::new(result.mode, ModeSelectionOrigin::Router)
         }
+        Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
         Err(error) => {
             emit_status(
                 agent,
@@ -1112,25 +1148,91 @@ async fn route_build_request(
     Ok(Some(selected))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mode classification needs routing context, cancellation, and usage delivery"
+)]
 async fn classify_mode(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
     router: &crate::turn_mode::router::ModeRouter,
     input: &RunInput,
     messages: &[mimir_types::Message],
     context: &crate::turn_mode::router::RoutingContext,
     brainstorm_enabled: bool,
     execution: &ExecutionController,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
 ) -> Result<crate::turn_mode::router::ModeRoutingResult> {
-    request::admit_provider_call(
-        execution,
-        execution.grant(),
-        router.classify(input, messages, context, brainstorm_enabled),
-    )
-    .await
-    .map_err(|boundary| {
-        MimirError::Provider(format!(
-            "Mode router stopped at execution boundary: {boundary:?}"
-        ))
-    })?
+    let mut observed_usage = None;
+    let admitted = tokio::select! {
+        biased;
+        () = agent.runtime.cancel_token.cancelled() => None,
+        () = run_cancel.cancelled() => None,
+        () = graceful_cancel.cancelled() => None,
+        admitted = request::admit_provider_call(
+            execution,
+            execution.grant(),
+            router.classify(
+                input,
+                messages,
+                context,
+                brainstorm_enabled,
+                &mut observed_usage,
+            ),
+        ) => Some(admitted),
+    };
+    let Some(admitted) = admitted else {
+        record_preempted_classifier_usage(agent, event_tx, router, observed_usage.as_ref()).await?;
+        return Err(MimirError::Cancelled);
+    };
+    let attempt = match admitted {
+        Ok(attempt) => attempt,
+        Err(boundary) => {
+            record_preempted_classifier_usage(agent, event_tx, router, observed_usage.as_ref())
+                .await?;
+            return Err(MimirError::Provider(format!(
+                "Mode router stopped at execution boundary: {boundary:?}"
+            )));
+        }
+    };
+    if let Err(failure) = &attempt
+        && let Some(usage) = &failure.usage
+    {
+        record_auxiliary_usage_event(agent, event_tx, usage).await;
+    }
+
+    agent
+        .usage_recorder()
+        .finalize(
+            mimir_memory::UsageSource::Classifier,
+            router.provider_name(),
+            router.model(),
+            attempt,
+            |result| &result.usage,
+        )
+        .await
+}
+
+async fn record_preempted_classifier_usage(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<SessionEvent>,
+    router: &crate::turn_mode::router::ModeRouter,
+    usage: Option<&mimir_types::Usage>,
+) -> Result<()> {
+    let Some(usage) = usage else {
+        return Ok(());
+    };
+    record_auxiliary_usage_event(agent, event_tx, usage).await;
+    agent
+        .usage_recorder()
+        .record(
+            mimir_memory::UsageSource::Classifier,
+            router.provider_name(),
+            router.model(),
+            usage,
+        )
+        .await
 }
 
 fn router_history_messages(agent: &Agent, input: &RunInput) -> Vec<mimir_types::Message> {
@@ -1171,6 +1273,10 @@ fn request_local_mode_selection(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "candidate routing needs cancellation-aware classifier collection"
+)]
 async fn resolve_mode_candidates(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
@@ -1178,11 +1284,13 @@ async fn resolve_mode_candidates(
     candidates: ModeCandidates,
     origin: ModeSelectionOrigin,
     execution: &ExecutionController,
-) -> SelectedMode {
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+) -> Result<SelectedMode> {
     if candidates.single_mode().is_some() {
-        return candidates
+        return Ok(candidates
             .resolve(origin)
-            .expect("single mode candidate resolves");
+            .expect("single mode candidate resolves"));
     }
 
     if candidates.session_mode() == SessionMode::Build
@@ -1193,6 +1301,8 @@ async fn resolve_mode_candidates(
             .selected_mode()
             .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
         match classify_mode(
+            agent,
+            event_tx,
             router,
             input,
             &messages,
@@ -1202,12 +1312,14 @@ async fn resolve_mode_candidates(
             ),
             agent.build_brainstorm_enabled(),
             execution,
+            run_cancel,
+            graceful_cancel,
         )
         .await
         {
             Ok(result) if candidates.contains(result.mode) => {
                 record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
-                return SelectedMode::new(result.mode, ModeSelectionOrigin::Router);
+                return Ok(SelectedMode::new(result.mode, ModeSelectionOrigin::Router));
             }
             Ok(result) => {
                 record_auxiliary_usage_event(agent, event_tx, &result.usage).await;
@@ -1218,6 +1330,7 @@ async fn resolve_mode_candidates(
                 )
                 .await;
             }
+            Err(MimirError::Cancelled) => return Err(MimirError::Cancelled),
             Err(error) => {
                 emit_status(
                     agent,
@@ -1229,10 +1342,10 @@ async fn resolve_mode_candidates(
         }
     }
 
-    SelectedMode::new(
+    Ok(SelectedMode::new(
         candidate_fallback(&candidates),
         ModeSelectionOrigin::Default,
-    )
+    ))
 }
 
 const CONTINUE_TASK_FALLBACK: &str = "Continue the previous task.";

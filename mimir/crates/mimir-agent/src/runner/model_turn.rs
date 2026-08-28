@@ -683,6 +683,16 @@ async fn run_model_attempt(
     )
     .await
 }
+fn attempt_usage_source(state: &ModelTurnState) -> mimir_memory::UsageSource {
+    if state.retry_count == 0
+        && !state.stream_attempt_retried
+        && !state.overflow_checkpoint_attempted
+    {
+        mimir_memory::UsageSource::Main
+    } else {
+        mimir_memory::UsageSource::Retry
+    }
+}
 
 async fn open_model_attempt(
     agent: &Agent,
@@ -776,6 +786,7 @@ async fn collect_model_attempt(
             run_cancel,
             graceful_cancel,
             model: &state.request_bundle.model,
+            usage_source: attempt_usage_source(state),
         },
     )
     .await;

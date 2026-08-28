@@ -696,6 +696,8 @@ impl App {
             TuiCommand::Sessions => self.open_sessions(),
             TuiCommand::Agents => self.open_agents(),
             TuiCommand::Tree => self.events.send(AppEvent::OpenTree),
+
+            TuiCommand::Stats => self.open_stats(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Effort(effort) => {
                 self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default())

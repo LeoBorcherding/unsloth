@@ -76,6 +76,11 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<SessionListResult, String>,
     },
+
+    StatsLoaded {
+        request_id: u64,
+        result: Result<Vec<mimir_memory::UsageRecord>, String>,
+    },
     FollowUpPromptPersisted {
         request_id: u64,
         session_id: String,

@@ -578,7 +578,7 @@ impl SubagentRuns {
                         remaining_after: None,
                         phase: "recovered".to_string(),
                         tool_uses: 0,
-                        tokens: record.usage.total_tokens,
+                        tokens: record.usage.total(),
                         usage: record.usage,
                         context_percent: 0.0,
                         compactions: 0,

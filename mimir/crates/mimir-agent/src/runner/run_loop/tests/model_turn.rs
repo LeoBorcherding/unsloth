@@ -521,11 +521,21 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
 
 #[tokio::test]
 async fn retryable_stream_error_after_model_progress_resets_and_replays() {
+
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
     let provider = ProgressThenRetryableStreamErrorProvider::default();
     let captured = provider.clone();
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
+
+            .shared_usage_journal(Arc::clone(&journal))
+            .root_session_id("root-session")
+            .session_id("retry-session")
+            .model("retry-model")
             .build()
             .expect("agent should build"),
     );
@@ -564,6 +574,24 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
             .iter()
             .any(|event| matches!(event, SessionEvent::Run(RunEvent::Error(_))))
     );
+
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Main);
+    assert_eq!(records[1].source, mimir_memory::UsageSource::Retry);
+    for record in &records {
+        assert_eq!(record.provider, "progress-then-retryable-stream-error");
+        assert_eq!(record.model, "retry-model");
+        assert_eq!(record.root_session_id, "root-session");
+        assert_eq!(record.session_id, "retry-session");
+    }
+    assert_eq!(records[0].usage.input_tokens, 30);
+    assert_eq!(records[0].usage.output_tokens, 7);
+    assert_eq!(records[0].usage.cache_read_tokens, 20);
+    assert_eq!(records[1].usage.input_tokens, 10);
+    assert_eq!(records[1].usage.output_tokens, 5);
+    assert_eq!(records[1].usage.cache_read_tokens, 0);
+
 }
 
 #[tokio::test]
@@ -725,6 +753,8 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
+
+            usage_source: mimir_memory::UsageSource::Main,
         },
     )
     .await;
@@ -806,4 +836,78 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
         retry_refusal_reason(&execution, &stream_error, stream_plan).is_some(),
         "stream attempts must still honor the execution boundary"
     );
+}
+
+
+#[tokio::test]
+async fn concrete_parent_and_child_inferences_share_root_lineage_without_duplicates() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
+
+    for session_id in ["parent-session", "child-session"] {
+        let agent = Agent::builder()
+            .provider(StaticTextProvider::new("done"))
+            .model("journal-model")
+            .shared_memory(Arc::new(mimir_memory::JsonlSessionStore::temporary()))
+            .shared_usage_journal(Arc::clone(&journal))
+            .root_session_id("parent-session")
+            .session_id(session_id)
+            .build()
+            .expect("agent should build");
+
+        agent
+            .run(RunInput::new("respond once"))
+            .await
+            .expect("model run should complete");
+    }
+
+    let records = journal.load().await.expect("usage records should load");
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["parent-session", "child-session"]
+    );
+    for record in records {
+        assert_eq!(record.root_session_id, "parent-session");
+        assert_eq!(record.provider, "static-text");
+        assert_eq!(record.model, "journal-model");
+        assert_eq!(record.source, mimir_memory::UsageSource::Main);
+        assert_eq!(record.usage.input_tokens, 10);
+        assert_eq!(record.usage.output_tokens, 5);
+    }
+}
+
+
+#[tokio::test]
+async fn clean_eof_main_stream_records_one_zero_usage_fact() {
+    let temp = tempfile::tempdir().expect("usage journal tempdir");
+    let journal = Arc::new(mimir_memory::UsageJournal::new(
+        temp.path().join("usage.jsonl"),
+    ));
+    let agent = Agent::builder()
+        .provider(CleanEofProvider)
+        .model("eof-model")
+        .shared_memory(Arc::new(mimir_memory::JsonlSessionStore::temporary()))
+        .shared_usage_journal(Arc::clone(&journal))
+        .root_session_id("root-session")
+        .session_id("eof-session")
+        .build()
+        .expect("agent should build");
+
+    agent
+        .run(RunInput::new("complete with a clean EOF"))
+        .await
+        .expect("clean EOF should complete");
+
+    let records = journal.load().await.expect("usage journal should load");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].source, mimir_memory::UsageSource::Main);
+    assert_eq!(records[0].provider, "clean-eof");
+    assert_eq!(records[0].model, "eof-model");
+    assert_eq!(records[0].usage, Usage::default());
 }
