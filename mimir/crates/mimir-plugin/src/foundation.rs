@@ -65,11 +65,11 @@ impl std::fmt::Debug for OperationContextService {
 }
 
 impl OperationContextService {
-    fn new(frontend: Frontend, session_identity: &str, workspace_identity: &str) -> Self {
+    fn new(frontend: Frontend, session_identity: &str, workspace_identity: &Path) -> Self {
         Self {
             frontend,
             session_id: opaque_id("session", session_identity.as_bytes()).into(),
-            workspace_id: opaque_id("workspace", workspace_identity.as_bytes()).into(),
+            workspace_id: opaque_path_id("workspace", workspace_identity).into(),
         }
     }
 
@@ -158,6 +158,28 @@ fn opaque_id(kind: &str, source: &[u8]) -> String {
     value
 }
 
+fn opaque_path_id(kind: &str, source: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        opaque_id(kind, source.as_os_str().as_bytes())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        let source = source
+            .as_os_str()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        opaque_id(kind, &source)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        opaque_id(kind, source.as_os_str().as_encoded_bytes())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiagnosticSeverity {
     Info,
@@ -202,9 +224,70 @@ impl FoundationDiagnostic {
     }
 }
 
+const MAX_DIAGNOSTIC_ENTRIES: usize = 64;
+const MAX_DIAGNOSTIC_RETAINED_BYTES: usize = 64 * 1024;
+const MAX_DIAGNOSTIC_CODE_BYTES: usize = 128;
+const MAX_DIAGNOSTIC_MESSAGE_BYTES: usize = 4 * 1024;
+
+#[derive(Default)]
+struct DiagnosticBuffer {
+    entries: Vec<FoundationDiagnostic>,
+    retained_bytes: usize,
+}
+
+impl DiagnosticBuffer {
+    fn push(&mut self, mut diagnostic: FoundationDiagnostic) {
+        diagnostic.code = bounded_utf8(diagnostic.code, MAX_DIAGNOSTIC_CODE_BYTES);
+        diagnostic.message = bounded_utf8(diagnostic.message, MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        let bytes = diagnostic_retained_bytes(&diagnostic);
+        if self.entries.len() >= MAX_DIAGNOSTIC_ENTRIES
+            || self.retained_bytes.saturating_add(bytes) > MAX_DIAGNOSTIC_RETAINED_BYTES
+        {
+            return;
+        }
+        self.retained_bytes += bytes;
+        self.entries.push(diagnostic);
+    }
+
+    fn take_for(&mut self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
+        let mut retained = Vec::with_capacity(self.entries.len());
+        let mut selected = Vec::new();
+        for diagnostic in self.entries.drain(..) {
+            if diagnostic.plugin_id == plugin_id {
+                selected.push(diagnostic);
+            } else {
+                retained.push(diagnostic);
+            }
+        }
+        self.retained_bytes = retained.iter().map(diagnostic_retained_bytes).sum();
+        self.entries = retained;
+        selected
+    }
+}
+
+fn diagnostic_retained_bytes(diagnostic: &FoundationDiagnostic) -> usize {
+    diagnostic
+        .plugin_id
+        .len()
+        .saturating_add(diagnostic.operation_id.len())
+        .saturating_add(diagnostic.code.len())
+        .saturating_add(diagnostic.message.len())
+}
+
+fn bounded_utf8(mut value: String, max_bytes: usize) -> String {
+    if value.len() > max_bytes {
+        let mut end = max_bytes;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
+    }
+    value.into_boxed_str().into_string()
+}
+
 #[derive(Clone, Default)]
 pub struct DiagnosticsService {
-    entries: Arc<Mutex<Vec<FoundationDiagnostic>>>,
+    entries: Arc<Mutex<DiagnosticBuffer>>,
 }
 
 impl std::fmt::Debug for DiagnosticsService {
@@ -239,18 +322,10 @@ impl DiagnosticsService {
     }
 
     fn take_for(&self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
-        let mut entries = self.entries.lock().expect("foundation diagnostics lock");
-        let mut retained = Vec::with_capacity(entries.len());
-        let mut selected = Vec::new();
-        for diagnostic in entries.drain(..) {
-            if diagnostic.plugin_id == plugin_id {
-                selected.push(diagnostic);
-            } else {
-                retained.push(diagnostic);
-            }
-        }
-        *entries = retained;
-        selected
+        self.entries
+            .lock()
+            .expect("foundation diagnostics lock")
+            .take_for(plugin_id)
     }
 }
 
@@ -301,10 +376,10 @@ impl std::fmt::Debug for PrivateStorageService {
 }
 
 impl PrivateStorageService {
-    fn new(root: PathBuf, workspace_identity: &str) -> Self {
+    fn new(root: PathBuf, workspace_identity: impl AsRef<Path>) -> Self {
         Self {
             root: Arc::new(root),
-            workspace_id: opaque_id("workspace", workspace_identity.as_bytes()).into(),
+            workspace_id: opaque_path_id("workspace", workspace_identity.as_ref()).into(),
             quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
             value_bytes: DEFAULT_STORAGE_VALUE_BYTES,
         }
@@ -566,8 +641,9 @@ impl FoundationHost {
         storage_root: PathBuf,
         frontend: Frontend,
         session_identity: &str,
-        workspace_identity: &str,
+        workspace_identity: impl AsRef<Path>,
     ) -> Self {
+        let workspace_identity = workspace_identity.as_ref();
         Self {
             configuration: ConfigurationService,
             operation_context: OperationContextService::new(
@@ -645,6 +721,93 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn diagnostic(
+        plugin_id: &str,
+        owner: MountId,
+        code: String,
+        message: String,
+    ) -> FoundationDiagnostic {
+        FoundationDiagnostic {
+            plugin_id: plugin_id.to_string(),
+            owner,
+            generation: 1,
+            operation_id: "operation-test".to_string(),
+            severity: DiagnosticSeverity::Info,
+            code,
+            message,
+        }
+    }
+
+    #[tokio::test]
+    async fn diagnostic_retention_is_bounded_by_fields_count_and_total_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = mimir_runtime::Context::new();
+        let mount = context
+            .mount(Arc::new(FoundationHost::new(
+                temp.path().to_path_buf(),
+                Frontend::Headless,
+                "session",
+                temp.path(),
+            )))
+            .await
+            .unwrap();
+        let plugin = "com.example.plugin";
+        let mut buffer = DiagnosticBuffer::default();
+
+        let mut oversized_code = String::with_capacity(1024 * 1024);
+        oversized_code.push_str(&"é".repeat(MAX_DIAGNOSTIC_CODE_BYTES));
+        let mut oversized_message = String::with_capacity(1024 * 1024);
+        oversized_message.push_str(&"🦀".repeat(MAX_DIAGNOSTIC_MESSAGE_BYTES));
+        assert!(oversized_code.capacity() > MAX_DIAGNOSTIC_CODE_BYTES);
+        assert!(oversized_message.capacity() > MAX_DIAGNOSTIC_MESSAGE_BYTES);
+
+        buffer.push(diagnostic(
+            plugin,
+            mount.id(),
+            oversized_code,
+            oversized_message,
+        ));
+        assert!(buffer.entries[0].code.len() <= MAX_DIAGNOSTIC_CODE_BYTES);
+        assert!(buffer.entries[0].code.capacity() <= MAX_DIAGNOSTIC_CODE_BYTES);
+        assert!(buffer.entries[0].message.len() <= MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        assert!(buffer.entries[0].message.capacity() <= MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        assert!(
+            buffer.entries[0]
+                .code
+                .is_char_boundary(buffer.entries[0].code.len())
+        );
+        assert!(
+            buffer.entries[0]
+                .message
+                .is_char_boundary(buffer.entries[0].message.len())
+        );
+
+        for index in 0..(MAX_DIAGNOSTIC_ENTRIES * 2) {
+            buffer.push(diagnostic(
+                plugin,
+                mount.id(),
+                format!("code-{index}"),
+                "x".repeat(MAX_DIAGNOSTIC_MESSAGE_BYTES),
+            ));
+        }
+        assert!(buffer.entries.len() <= MAX_DIAGNOSTIC_ENTRIES);
+        assert!(buffer.retained_bytes <= MAX_DIAGNOSTIC_RETAINED_BYTES);
+        assert_eq!(
+            buffer.retained_bytes,
+            buffer
+                .entries
+                .iter()
+                .map(diagnostic_retained_bytes)
+                .sum::<usize>()
+        );
+
+        let selected = buffer.take_for(plugin);
+        assert!(!selected.is_empty());
+        assert!(buffer.entries.is_empty());
+        assert_eq!(buffer.retained_bytes, 0);
+        context.shutdown().await;
+    }
 
     #[test]
     fn storage_isolated_by_plugin_and_explicit_scope() {
@@ -798,6 +961,39 @@ mod tests {
                 revision: 1,
                 value: Vec::new(),
             })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_storage_identity_preserves_non_utf8_path_bytes() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let first_workspace = PathBuf::from(OsString::from_vec(b"/workspace/\x80".to_vec()));
+        let second_workspace = PathBuf::from(OsString::from_vec(b"/workspace/\x81".to_vec()));
+        assert_eq!(
+            first_workspace.to_string_lossy(),
+            second_workspace.to_string_lossy()
+        );
+        let first = PrivateStorageService::new(temp.path().to_path_buf(), &first_workspace);
+        let second = PrivateStorageService::new(temp.path().to_path_buf(), &second_workspace);
+        let plugin = "com.example.plugin";
+
+        first
+            .put(
+                plugin,
+                StorageScope::Workspace,
+                "isolated",
+                0,
+                b"first".to_vec(),
+            )
+            .unwrap();
+        assert_eq!(
+            second
+                .get(plugin, StorageScope::Workspace, "isolated")
+                .unwrap(),
+            None
         );
     }
 

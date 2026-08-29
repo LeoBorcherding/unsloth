@@ -423,12 +423,11 @@ impl SessionHost {
         }
         let context = Context::new();
 
-        let workspace_identity = request.session_config.cwd.to_string_lossy();
         let foundation = Arc::new(FoundationHost::new(
             config_store.agent_dir().join("plugin-data"),
             request.frontend,
             &request.session_config.id,
-            &workspace_identity,
+            &request.session_config.cwd,
         ));
         if let Err(error) = context.mount(foundation.clone()).await {
             context.shutdown().await;
