@@ -10,5 +10,7 @@ categories.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+
+futures.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

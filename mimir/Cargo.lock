@@ -2237,6 +2237,7 @@ name = "mimir-runtime"
 version = "0.2.3"
 dependencies = [
  "async-trait",
+ "futures",
  "thiserror 2.0.18",
  "tokio",
 ]

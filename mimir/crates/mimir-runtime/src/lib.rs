@@ -11,8 +11,9 @@ mod effect;
 mod service;
 
 pub use context::{
-    ActivationScope, BoxError, Component, ComponentResult, Context, ContextError, MountHandle,
-    MountId,
+    ActivationScope, BoxError, Component, ComponentResult, Context, ContextDiagnostic,
+    ContextError, DependencyCycle, DiagnosticStage, MountHandle, MountId, ServiceBorrow, UseGate,
+    UseLease, UseRejected,
 };
 pub use effect::{AppliedEffect, Effect};
 pub use service::{ComponentSpec, ServiceKey};

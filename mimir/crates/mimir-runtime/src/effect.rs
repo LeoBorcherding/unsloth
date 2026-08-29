@@ -6,7 +6,7 @@ use crate::{BoxError, MountId};
 type ApplyFuture<T> =
     Pin<Box<dyn Future<Output = Result<AppliedEffect<T>, BoxError>> + Send + 'static>>;
 type Apply<T> = Box<dyn FnOnce(MountId) -> ApplyFuture<T> + Send + 'static>;
-type RecoveryFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+type RecoveryFuture = Pin<Box<dyn Future<Output = Result<(), BoxError>> + Send + 'static>>;
 type Recover = Box<dyn FnOnce() -> RecoveryFuture + Send + 'static>;
 
 /// An owner-attributed transformation that can only be applied by a scope.
@@ -51,7 +51,7 @@ impl<T> AppliedEffect<T> {
     pub fn new<F, Fut>(output: T, recover: F) -> Self
     where
         F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
     {
         Self {
             output,
@@ -67,11 +67,11 @@ pub(crate) struct Recovery {
 }
 
 impl Recovery {
-    pub(crate) async fn run(mut self) {
+    pub(crate) async fn run(mut self) -> Result<(), BoxError> {
         let recover = self
             .recover
             .take()
             .expect("a retained recovery is consumed exactly once");
-        recover().await;
+        recover().await
     }
 }
