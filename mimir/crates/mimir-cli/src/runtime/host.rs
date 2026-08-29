@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-use super::SessionEventPersistence;
+use super::{PluginSelectionPlan, SessionEventPersistence, SessionFrontend, select_plugins};
 
 /// Frontend-neutral process host created exactly once for one CLI invocation.
 #[derive(Clone, Debug)]
@@ -58,7 +58,16 @@ impl RuntimeHost {
         &self,
         request: SessionHostOpen,
     ) -> Result<(SessionHost, Vec<String>)> {
-        SessionHost::open(self, request).await
+        SessionHost::open(self, request, None).await
+    }
+
+    /// Rebuilds one agent generation without rescanning its session-fixed plugin plan.
+    pub(crate) async fn rebuild_session(
+        &self,
+        request: SessionHostOpen,
+        current: &SessionHost,
+    ) -> Result<(SessionHost, Vec<String>)> {
+        SessionHost::open(self, request, Some(current.plugin_selection.clone())).await
     }
 
     /// Installs a composed host as the next logical session and retains the
@@ -117,13 +126,6 @@ impl RuntimeHost {
     async fn retired_session_count(&self) -> usize {
         self.retired_sessions.lock().await.len()
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SessionFrontend {
-    Tui,
-    Headless,
-    Acp,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -218,6 +220,7 @@ pub(crate) struct SessionHost {
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
     context: Context,
+    plugin_selection: PluginSelectionPlan,
 
     tool_extensions: mimir_tools::Extensions,
     completion_rx: mpsc::UnboundedReceiver<SubagentCompletion>,
@@ -243,9 +246,20 @@ impl SessionHost {
     pub(crate) async fn open(
         runtime: &RuntimeHost,
         mut request: SessionHostOpen,
+        plugin_selection: Option<PluginSelectionPlan>,
     ) -> Result<(Self, Vec<String>)> {
         let config_store = runtime.config_store();
         let (credentials, mut warnings) = config_store.load_auth();
+        let plugin_selection = plugin_selection.unwrap_or_else(|| {
+            let selection = select_plugins(
+                config_store,
+                &request.session_config.cwd,
+                request.session_config.project_trusted,
+                request.frontend,
+            );
+            warnings.extend(selection.diagnostics().iter().cloned());
+            selection
+        });
         let connection = if let Some(connection) = request.connection.take() {
             Some(connection)
         } else if request.resolve_default {
@@ -402,6 +416,7 @@ impl SessionHost {
                 subagents,
                 mcp,
                 context,
+                plugin_selection,
 
                 tool_extensions: request.tool_extensions,
                 completion_rx,
@@ -444,6 +459,7 @@ impl SessionHost {
             subagents,
             mcp: McpRuntime::empty(),
             context: Context::new(),
+            plugin_selection: PluginSelectionPlan::default(),
 
             tool_extensions: mimir_tools::Extensions::default(),
             completion_rx,
@@ -469,6 +485,10 @@ impl SessionHost {
 
     pub(crate) fn context(&self) -> &Context {
         &self.context
+    }
+
+    pub(crate) fn plugin_selection(&self) -> &PluginSelectionPlan {
+        &self.plugin_selection
     }
 
     /// Keeps the logical session Context stable while replacing an agent generation.
@@ -1031,7 +1051,33 @@ mod shutdown_outcome_tests {
                 .mount(Arc::new(SiblingProvider))
                 .await
                 .expect("generation context should accept marker service");
-            let next = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
+            std::fs::create_dir_all(
+                tempdir
+                    .path()
+                    .join("plugins")
+                    .join(format!("com.example.later-{index}")),
+            )
+            .expect("later plugin directory should be created");
+            let (next, warnings) = runtime
+                .rebuild_session(
+                    SessionHostOpen {
+                        session_config: SessionConfig::with_id(tempdir.path(), &id),
+                        mode: SessionMode::Build,
+                        frontend,
+                        interactive: frontend == SessionFrontend::Tui,
+                        connection: None,
+                        resolve_default: false,
+                        completion_callback: None,
+                        mcp_servers: Vec::new(),
+                        require_trace: false,
+                        tool_extensions: mimir_tools::Extensions::default(),
+                    },
+                    &current,
+                )
+                .await
+                .expect("agent generation should rebuild");
+            assert!(warnings.is_empty());
+            assert_eq!(next.plugin_selection(), current.plugin_selection());
 
             assert!(
                 runtime

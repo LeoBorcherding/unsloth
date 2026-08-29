@@ -43,6 +43,9 @@ fn tui_opens_a_fresh_session_and_settles_on_quit() {
     )
     .expect("write isolated provider metadata");
 
+    install_invalid_plugin(&agent_dir, "com.example.first");
+    install_invalid_plugin(&agent_dir, "com.example.second");
+
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 30,
@@ -134,6 +137,11 @@ fn tui_opens_a_fresh_session_and_settles_on_quit() {
         "TUI did not render the configured fresh session: {output}"
     );
     assert!(
+        output.contains("com.example.first") && output.contains("com.example.second"),
+        "TUI did not render the complete plugin diagnostic set: {output}"
+    );
+
+    assert!(
         !output.contains("did not settle"),
         "TUI cleanup failed: {output}"
     );
@@ -141,6 +149,10 @@ fn tui_opens_a_fresh_session_and_settles_on_quit() {
         !output.contains("cleanup timed out"),
         "TUI cleanup timed out: {output}"
     );
+}
+
+fn install_invalid_plugin(agent_dir: &std::path::Path, id: &str) {
+    fs::create_dir_all(agent_dir.join("plugins").join(id)).expect("create invalid plugin package");
 }
 
 fn wait_until(timeout: Duration, predicate: impl Fn() -> bool) -> Result<(), String> {

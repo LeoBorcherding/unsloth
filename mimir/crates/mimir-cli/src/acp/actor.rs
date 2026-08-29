@@ -220,24 +220,27 @@ impl SessionActor {
         next_config.thinking_effort = effective.reasoning;
         let (mut rebuilt, warnings) = self
             .runtime
-            .open_session(SessionHostOpen {
-                session_config: next_config,
-                mode: effective.mode,
+            .rebuild_session(
+                SessionHostOpen {
+                    session_config: next_config,
+                    mode: effective.mode,
 
-                frontend: SessionFrontend::Acp,
-                interactive: false,
-                connection: None,
+                    frontend: SessionFrontend::Acp,
+                    interactive: false,
+                    connection: None,
 
-                resolve_default: true,
-                completion_callback: None,
-                mcp_servers: self.session_mcp.clone(),
-                require_trace: false,
+                    resolve_default: true,
+                    completion_callback: None,
+                    mcp_servers: self.session_mcp.clone(),
+                    require_trace: false,
 
-                tool_extensions: self.terminal.as_ref().map_or_else(
-                    mimir_tools::Extensions::default,
-                    AcpTerminalRuntime::extensions,
-                ),
-            })
+                    tool_extensions: self.terminal.as_ref().map_or_else(
+                        mimir_tools::Extensions::default,
+                        AcpTerminalRuntime::extensions,
+                    ),
+                },
+                old,
+            )
             .await
             .map_err(|error| {
                 invalid_request(format!("selected ACP config is unavailable: {error}"))

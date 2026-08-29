@@ -171,6 +171,35 @@ async fn new_session_invalidates_pending_clipboard_completion() {
 }
 
 #[tokio::test]
+async fn new_session_surfaces_plugin_diagnostics_in_the_transcript() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let package = app
+        .config_store()
+        .agent_dir()
+        .join("plugins")
+        .join("com.example.broken");
+    std::fs::create_dir_all(&package).expect("plugin package should be created");
+    std::fs::write(
+        package.join(mimir_plugin::MANIFEST_FILE_NAME),
+        "not valid toml = [",
+    )
+    .expect("invalid manifest should be written");
+
+    app.start_new_session()
+        .await
+        .expect("new session should start");
+
+    assert!(app.state.transcript.turns.iter().any(|turn| {
+        let text = turn.text_content();
+        turn.role == crate::state::TurnRole::System
+            && text.contains("Startup diagnostics:")
+            && text.contains("frontend=tui")
+            && text.contains("stage=manifest")
+    }));
+    assert_eq!(app.state.view.status, "1 startup diagnostic(s)");
+}
+
+#[tokio::test]
 async fn enter_on_session_resumes_active_branch_projection() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = std::env::current_dir().expect("current directory should be available");

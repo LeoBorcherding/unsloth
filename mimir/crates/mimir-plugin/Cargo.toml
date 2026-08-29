@@ -1,0 +1,17 @@
+[package]
+name = "mimir-plugin"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mimir WebAssembly plugin package integration"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+semver.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

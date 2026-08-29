@@ -2155,6 +2155,7 @@ dependencies = [
  "mimir-agent",
  "mimir-hooks",
  "mimir-memory",
+ "mimir-plugin",
  "mimir-provider",
  "mimir-runtime",
  "mimir-tools",
@@ -2218,6 +2219,16 @@ dependencies = [
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mimir-plugin"
+version = "0.2.3"
+dependencies = [
+ "semver",
+ "serde",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

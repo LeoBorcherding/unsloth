@@ -440,7 +440,8 @@ impl App {
         let mut next_config = self.host.session_config.clone();
         next_config.id = mimir_memory::new_session_id();
         let connected = self.host.connected_provider.clone();
-        self.replace_tui_session(next_config, connected, None)
+        let warnings = self
+            .replace_tui_session(next_config, connected, None)
             .await?;
 
         self.pending_subagent_completions.clear();
@@ -452,6 +453,8 @@ impl App {
             } else {
                 "New session · connect a model"
             });
+
+        self.show_startup_warnings(warnings);
         Ok(())
     }
 
@@ -460,7 +463,7 @@ impl App {
         session_config: SessionConfig,
         connection: Option<Connection>,
         projection: Option<&SessionProjectionSnapshot>,
-    ) -> color_eyre::Result<()> {
+    ) -> color_eyre::Result<Vec<String>> {
         let event_sender = self.events.sender();
         let mode = self.session_mode();
         let (next, warnings) = self
@@ -502,10 +505,7 @@ impl App {
                 shutdown.mcp_settled
             ));
         }
-        if let Some(warning) = warnings.first() {
-            self.state.set_status(format!("Config warning: {warning}"));
-        }
-        Ok(())
+        Ok(warnings)
     }
     pub(super) fn arm_quit(&mut self) {
         if self.quit_armed {
@@ -718,7 +718,8 @@ impl App {
         let mut next_config = self.host.session_config.clone();
         next_config.id.clone_from(&session.id);
         let connection = self.host.connected_provider.clone();
-        self.replace_tui_session(next_config, connection, Some(&projection))
+        let warnings = self
+            .replace_tui_session(next_config, connection, Some(&projection))
             .await?;
 
         self.pending_subagent_completions.clear();
@@ -733,6 +734,8 @@ impl App {
             } else {
                 "Session selected · connect a model"
             });
+
+        self.show_startup_warnings(warnings);
         Ok(())
     }
 
@@ -949,7 +952,8 @@ impl App {
         let mut next_config = self.host.session_config.clone();
         next_config.id.clone_from(&result.target_session_id);
         let connection = self.host.connected_provider.clone();
-        self.replace_tui_session(next_config, connection, Some(&result.projection))
+        let warnings = self
+            .replace_tui_session(next_config, connection, Some(&result.projection))
             .await?;
 
         self.pending_subagent_completions.clear();
@@ -971,6 +975,8 @@ impl App {
             self.state.restore_prompt_text(&prompt);
         }
         self.state.set_status(status);
+
+        self.show_startup_warnings(warnings);
         Ok(())
     }
 

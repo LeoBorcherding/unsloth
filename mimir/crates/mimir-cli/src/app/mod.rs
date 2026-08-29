@@ -408,7 +408,7 @@ impl App {
         let (provider_credentials, auth_warnings) = runtime.config_store().load_auth();
         warnings.extend(auth_warnings);
         let startup_splash = startup_splash_info(&host.session_config, &host.mcp);
-        let app = Self {
+        let mut app = Self {
             state: AppState::for_session(&host.session_config.id),
             host,
             startup_splash,
@@ -441,13 +441,7 @@ impl App {
             pending_tree_fork: None,
             catalog_refresh: None,
         };
-        #[cfg(not(test))]
-        let mut app = app;
-
-        #[cfg(not(test))]
-        app.show_startup_warning(warnings);
-        #[cfg(test)]
-        let _ = warnings;
+        app.show_startup_warnings(warnings);
         app
     }
 
@@ -508,11 +502,14 @@ impl App {
             || settings.default_model.as_deref() != Some(model)
     }
 
-    #[cfg(not(test))]
-    fn show_startup_warning(&mut self, warnings: Vec<String>) {
-        if let Some(warning) = warnings.into_iter().next() {
-            self.state.set_status(format!("Config warning: {warning}"));
+    fn show_startup_warnings(&mut self, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            return;
         }
+        self.state
+            .push_system(format!("Startup diagnostics:\n• {}", warnings.join("\n• ")));
+        self.state
+            .set_status(format!("{} startup diagnostic(s)", warnings.len()));
     }
 
     pub(super) fn refresh_plan_status(&mut self) {

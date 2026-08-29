@@ -319,6 +319,11 @@ impl AcpProcess {
             .expect("canonicalize ACP sandbox")
     }
 
+    fn install_invalid_plugin(&self, id: &str) {
+        fs::create_dir_all(self.root().join("agent/plugins").join(id))
+            .expect("create invalid plugin package");
+    }
+
     fn cwd(&self, name: &str) -> PathBuf {
         let cwd = self.root().join(name);
         fs::create_dir_all(&cwd).expect("create session cwd");
@@ -1391,4 +1396,20 @@ fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
     assert_agent_chunk(&acp, &session_id, "MCP fixture used");
     assert_prompt_end_turn(&acp.response(4), 4);
     acp.finish();
+}
+
+#[test]
+fn acp_surfaces_every_attributed_plugin_diagnostic() {
+    let mut acp = AcpProcess::start();
+    acp.install_invalid_plugin("com.example.first");
+    acp.install_invalid_plugin("com.example.second");
+    let cwd = acp.cwd("plugin-diagnostics");
+    initialize(&mut acp, 1);
+    new_session(&mut acp, 2, &cwd);
+
+    let stderr = acp.finish();
+    assert!(stderr.contains("com.example.first"), "{stderr}");
+    assert!(stderr.contains("com.example.second"), "{stderr}");
+    assert!(stderr.contains("frontend=acp"), "{stderr}");
+    assert!(stderr.contains("stage=manifest"), "{stderr}");
 }
