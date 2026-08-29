@@ -1,7 +1,74 @@
 package mimir:plugin@0.1.0;
 
-/// The one current Mimir plugin world. Domain capabilities are added as typed
-/// interfaces; the carrier itself exposes only lifecycle activation.
+/// Immutable non-secret configuration selected for this plugin.
+interface configuration {
+    get: func() -> string;
+}
+
+/// Immutable, opaque context for the current host-attributed operation.
+interface operation-context {
+    enum frontend {
+        tui,
+        headless,
+        acp,
+    }
+
+    record snapshot {
+        frontend: frontend,
+        session-id: string,
+        workspace-id: string,
+        operation-id: string,
+        deadline-remaining-ms: option<u64>,
+        cancelled: bool,
+        available-capabilities: list<string>,
+    }
+
+    current: func() -> snapshot;
+    is-cancelled: func() -> bool;
+}
+
+/// Structured, owner-attributed diagnostics.
+interface diagnostics {
+    enum severity {
+        info,
+        warning,
+        error,
+    }
+
+    emit: func(severity: severity, code: string, message: string);
+}
+
+/// Durable storage isolated by plugin and explicit global/workspace scope.
+interface private-storage {
+    enum storage-scope {
+        global,
+        workspace,
+    }
+
+    record entry {
+        revision: u64,
+        value: list<u8>,
+    }
+
+    variant storage-error {
+        invalid-key,
+        revision-conflict(option<u64>),
+        quota-exceeded,
+        unavailable(string),
+    }
+
+    get: func(scope: storage-scope, key: string) -> result<option<entry>, storage-error>;
+    put: func(scope: storage-scope, key: string, expected-revision: u64, value: list<u8>) -> result<u64, storage-error>;
+    delete: func(scope: storage-scope, key: string, expected-revision: u64) -> result<_, storage-error>;
+}
+
+/// The one current Mimir plugin world. Imports are linked only when declared
+/// in the manifest; the carrier itself adds no ambient WASI authority.
 world plugin {
+    import configuration;
+    import operation-context;
+    import diagnostics;
+    import private-storage;
+
     export activate: func();
 }

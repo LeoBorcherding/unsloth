@@ -5,12 +5,19 @@
 //! policy owned by `mimir-cli`.
 
 mod carrier;
+mod foundation;
 
 #[cfg(test)]
 mod carrier_tests;
 
 pub use carrier::{
     CarrierDiagnostic, CarrierStage, GuestComponent, InstanceFactory, MountedPlugin, PluginRuntime,
+};
+
+pub use foundation::{
+    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, DiagnosticSeverity, FoundationDiagnostic,
+    FoundationHost, OPERATION_CONTEXT_CAPABILITY, OperationSnapshot, PRIVATE_STORAGE_CAPABILITY,
+    StorageEntry, StorageError, StorageScope,
 };
 
 use std::{
@@ -30,6 +37,7 @@ pub const SUPPORTED_CONTRACT: &str = "mimir:plugin@0.1.0";
 pub const SUPPORTED_CAPABILITIES: &[&str] = &[
     "agent-interception",
     "agent-invocation",
+    "configuration",
     "agent-profiles",
     "diagnostics",
     "human-commands",

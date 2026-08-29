@@ -373,6 +373,11 @@ impl ActivationScope {
         self.owner
     }
 
+    /// Returns the host-assigned generation of this activation.
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub const fn parent(&self) -> Option<MountId> {
         self.parent
     }

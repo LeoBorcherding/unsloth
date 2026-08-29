@@ -100,6 +100,55 @@ const IMPORTING_COMPONENT: &str = r#"
   (export "activate" (func $activate)))
 "#;
 
+const OPERATION_CONTEXT_COMPONENT: &str = r#"
+(component
+  (type $operation-context-type
+    (instance
+      (type $is-cancelled-type (func (result bool)))
+      (export "is-cancelled" (func (type $is-cancelled-type)))))
+  (import "mimir:plugin/operation-context@0.1.0"
+    (instance $operation-context (type $operation-context-type)))
+  (alias export $operation-context "is-cancelled" (func $is-cancelled))
+  (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
+  (core module $module
+    (import "host" "is-cancelled" (func $is-cancelled (result i32)))
+    (func (export "activate")
+      call $is-cancelled
+      drop))
+  (core instance $host
+    (export "is-cancelled" (func $is-cancelled-lowered)))
+  (core instance $instance
+    (instantiate $module
+      (with "host" (instance $host))))
+  (func $activate (canon lift (core func $instance "activate")))
+  (export "activate" (func $activate)))
+"#;
+const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
+(component
+  (type $operation-context-type
+    (instance
+      (type $is-cancelled-type (func (result bool)))
+      (export "is-cancelled" (func (type $is-cancelled-type)))))
+  (import "mimir:plugin/operation-context@0.1.0"
+    (instance $operation-context (type $operation-context-type)))
+  (alias export $operation-context "is-cancelled" (func $is-cancelled))
+  (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
+  (core module $module
+    (import "host" "is-cancelled" (func $is-cancelled (result i32)))
+    (func $start
+      call $is-cancelled
+      drop)
+    (start $start)
+    (func (export "activate")))
+  (core instance $host
+    (export "is-cancelled" (func $is-cancelled-lowered)))
+  (core instance $instance
+    (instantiate $module
+      (with "host" (instance $host))))
+  (func $activate (canon lift (core func $instance "activate")))
+  (export "activate" (func $activate)))
+"#;
+
 fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
@@ -249,6 +298,90 @@ fn nonterminating_instantiation_exhausts_its_fuel_budget() {
 }
 
 #[tokio::test]
+async fn foundation_import_requires_manifest_declaration_and_host_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let bytes = component(OPERATION_CONTEXT_COMPONENT);
+
+    let undeclared = package(temp.path(), "com.example.undeclared", &bytes);
+    let error = runtime
+        .compile(&undeclared)
+        .unwrap()
+        .instantiate()
+        .unwrap_err();
+    assert_eq!(error.stage, CarrierStage::Linking);
+    assert!(
+        error.message.contains("operation-context"),
+        "{}",
+        error.message
+    );
+
+    let mut declared = package(temp.path(), "com.example.declared", &bytes);
+    declared.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
+    let guest = runtime.compile(&declared).unwrap().instantiate().unwrap();
+    let context = Context::new();
+    let storage_root = temp.path().join("storage");
+    let foundation = crate::FoundationHost::new(
+        storage_root.clone(),
+        Frontend::Headless,
+        "session-secret",
+        "/private/workspace",
+    );
+    let foundation_mount = context.mount(Arc::new(foundation)).await.unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+    assert_eq!(runtime.live_instance_count(), 1);
+
+    foundation_mount.retire().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            storage_root,
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+        )))
+        .await
+        .unwrap();
+    assert!(mount.failure().await.is_none());
+    assert_eq!(runtime.live_instance_count(), 1);
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn foundation_imports_are_scoped_before_guest_initializers_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let mut package = package(
+        temp.path(),
+        "com.example.initializer",
+        &component(INITIALIZER_OPERATION_CONTEXT_COMPONENT),
+    );
+    package.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
+    let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+    assert_eq!(runtime.live_instance_count(), 0);
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+    assert_eq!(runtime.live_instance_count(), 1);
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
 async fn activation_trap_is_sticky_and_does_not_disturb_a_sibling() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
@@ -312,6 +445,73 @@ async fn nonterminating_activation_is_budgeted_and_sibling_isolated() {
     assert!(failure[0].message().contains("fuel"));
     assert!(sibling.failure().await.is_none());
     assert_eq!(runtime.live_instance_count(), 1);
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+#[tokio::test]
+async fn activation_deadline_is_enforced_and_attributed_as_activation_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime =
+        PluginRuntime::with_activation_timeout(std::time::Duration::from_millis(20)).unwrap();
+    let spinning = package(
+        temp.path(),
+        "com.example.deadline",
+        &component(SPINNING_ACTIVATION),
+    );
+    let spinning = runtime.compile(&spinning).unwrap().instantiate().unwrap();
+    let context = Context::new();
+
+    let failed = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        context.mount(Arc::new(spinning)),
+    )
+    .await
+    .expect("deadline must settle activation")
+    .unwrap();
+    let failure = failed.failure().await.unwrap();
+    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
+    assert!(failure[0].message().contains("deadline exceeded"));
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn scoped_guest_initialization_obeys_deadline_and_recovers_effect() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime =
+        PluginRuntime::with_activation_timeout(std::time::Duration::from_millis(20)).unwrap();
+    let mut spinning = package(
+        temp.path(),
+        "com.example.initializer-deadline",
+        &component(SPINNING_INSTANTIATION),
+    );
+    spinning.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
+    let guest = runtime.compile(&spinning).unwrap().instantiate().unwrap();
+    assert_eq!(runtime.live_instance_count(), 0);
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+        )))
+        .await
+        .unwrap();
+    let failed = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        context.mount(Arc::new(guest)),
+    )
+    .await
+    .expect("initializer deadline must settle activation")
+    .unwrap();
+    let failure = failed.failure().await.unwrap();
+    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
+    assert!(failure[0].message().contains("deadline exceeded"));
+    assert_eq!(runtime.live_instance_count(), 0);
 
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);

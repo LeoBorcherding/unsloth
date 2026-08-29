@@ -6,6 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -15,7 +16,15 @@ use mimir_runtime::{
 use sha2::{Digest, Sha256};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline, component};
 
-use crate::Package;
+use crate::{
+    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, OPERATION_CONTEXT_CAPABILITY,
+    PRIVATE_STORAGE_CAPABILITY, Package,
+    foundation::{
+        CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
+        OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PrivateStorageService,
+        StorageError, StorageScope, foundation_requirements,
+    },
+};
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -25,7 +34,6 @@ mod bindings {
 }
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
-
 const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
@@ -114,6 +122,7 @@ pub struct PluginRuntime {
     counters: Arc<RuntimeCounters>,
 
     activation_fuel: u64,
+    activation_timeout: Option<Duration>,
 }
 
 impl fmt::Debug for PluginRuntime {
@@ -133,6 +142,18 @@ impl PluginRuntime {
     }
 
     pub(crate) fn with_activation_fuel(activation_fuel: u64) -> Result<Self, String> {
+        Self::with_activation_limits(activation_fuel, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
+        Self::with_activation_limits(u64::MAX, Some(activation_timeout))
+    }
+
+    fn with_activation_limits(
+        activation_fuel: u64,
+        activation_timeout: Option<Duration>,
+    ) -> Result<Self, String> {
         let mut config = Config::new();
         config
             .wasm_component_model(true)
@@ -144,6 +165,7 @@ impl PluginRuntime {
             cache: Mutex::new(HashMap::new()),
             counters: Arc::new(RuntimeCounters::default()),
             activation_fuel,
+            activation_timeout,
         })
     }
 
@@ -182,7 +204,7 @@ impl PluginRuntime {
                 CarrierDiagnostic::new(
                     package,
                     CarrierStage::Compilation,
-                    format!("cannot compile Component Model artifact: {error}"),
+                    format!("cannot compile Component Model artifact: {error:#}"),
                 )
             })?;
             let component = Arc::new(component);
@@ -198,6 +220,7 @@ impl PluginRuntime {
             fingerprint,
 
             activation_fuel: self.activation_fuel,
+            activation_timeout: self.activation_timeout,
         })
     }
 
@@ -224,6 +247,7 @@ pub struct InstanceFactory {
     fingerprint: [u8; 32],
 
     activation_fuel: u64,
+    activation_timeout: Option<Duration>,
 }
 
 impl fmt::Debug for InstanceFactory {
@@ -251,7 +275,100 @@ impl InstanceFactory {
 
     /// Links and instantiates a fresh session-owned guest without ambient WASI.
     pub fn instantiate(&self) -> Result<GuestComponent, CarrierDiagnostic> {
-        let linker = component::Linker::<GuestStore>::new(&self.engine);
+        self.instantiate_with_configuration("{}".to_string())
+    }
+
+    pub fn instantiate_with_configuration(
+        &self,
+        configuration: String,
+    ) -> Result<GuestComponent, CarrierDiagnostic> {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let instance = if self.uses_foundation() {
+            self.preinstantiate()?;
+            None
+        } else {
+            Some(self.create_instance(configuration.clone(), interrupted.clone(), None)?)
+        };
+        Ok(GuestComponent {
+            plugin_id: self.package.id.clone(),
+            capabilities: self.package.capabilities.clone(),
+            factory: self.clone(),
+            configuration: configuration.into(),
+            activation_timeout: self.activation_timeout,
+            instance: Arc::new(Mutex::new(instance)),
+            interrupt: GuestInterrupt {
+                engine: self.engine.clone(),
+                interrupted,
+            },
+        })
+    }
+
+    fn uses_foundation(&self) -> bool {
+        self.package.capabilities.iter().any(|capability| {
+            matches!(
+                capability.as_str(),
+                CONFIGURATION_CAPABILITY
+                    | OPERATION_CONTEXT_CAPABILITY
+                    | DIAGNOSTICS_CAPABILITY
+                    | PRIVATE_STORAGE_CAPABILITY
+            )
+        })
+    }
+
+    fn preinstantiate(&self) -> Result<bindings::PluginPre<GuestStore>, CarrierDiagnostic> {
+        let mut linker = component::Linker::<GuestStore>::new(&self.engine);
+        let declared = |capability: &str| {
+            self.package
+                .capabilities
+                .iter()
+                .any(|declared| declared == capability)
+        };
+        let linked =
+            if declared(CONFIGURATION_CAPABILITY) {
+                bindings::mimir::plugin::configuration::add_to_linker::<
+                    _,
+                    component::HasSelf<GuestStore>,
+                >(&mut linker, |store| store)
+            } else {
+                Ok(())
+            }
+            .and_then(|()| {
+                if declared(OPERATION_CONTEXT_CAPABILITY) {
+                    bindings::mimir::plugin::operation_context::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(DIAGNOSTICS_CAPABILITY) {
+                    bindings::mimir::plugin::diagnostics::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(PRIVATE_STORAGE_CAPABILITY) {
+                    bindings::mimir::plugin::private_storage::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            });
+        linked.map_err(|error| {
+            CarrierDiagnostic::new(
+                &self.package,
+                CarrierStage::Linking,
+                format!("cannot link declared foundation capability: {error}"),
+            )
+        })?;
         let pre = linker.instantiate_pre(&self.component).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
@@ -259,16 +376,27 @@ impl InstanceFactory {
                 format!("component imports do not match the exact Mimir world: {error}"),
             )
         })?;
-        let pre = bindings::PluginPre::new(pre).map_err(|error| {
+        bindings::PluginPre::new(pre).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
                 format!("component exports do not match the exact Mimir world: {error}"),
             )
-        })?;
-        let interrupted = Arc::new(AtomicBool::new(false));
+        })
+    }
+
+    fn create_instance(
+        &self,
+        configuration: String,
+        interrupted: Arc<AtomicBool>,
+        activation: Option<GuestActivation>,
+    ) -> Result<GuestInstance, CarrierDiagnostic> {
+        let pre = self.preinstantiate()?;
         let callback_interrupted = interrupted.clone();
-        let mut store = Store::new(&self.engine, GuestStore::new());
+        let mut store = Store::new(
+            &self.engine,
+            GuestStore::new(self.package.id.clone(), configuration, activation),
+        );
         store.limiter(|state| &mut state.limits);
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(move |_| {
@@ -293,31 +421,32 @@ impl InstanceFactory {
             )
         })?;
         self.counters.live_instances.fetch_add(1, Ordering::SeqCst);
-        let instance = GuestInstance {
+        Ok(GuestInstance {
             store,
             bindings,
             counters: self.counters.clone(),
-
             activation_fuel: self.activation_fuel,
-        };
-        Ok(GuestComponent {
-            plugin_id: self.package.id.clone(),
-            instance: Arc::new(Mutex::new(Some(instance))),
-
-            interrupt: GuestInterrupt {
-                engine: self.engine.clone(),
-                interrupted,
-            },
         })
     }
 }
 
 struct GuestStore {
     limits: StoreLimits,
+    plugin_id: String,
+    configuration: String,
+    activation: Option<GuestActivation>,
+}
+
+#[derive(Clone)]
+
+struct GuestActivation {
+    context: OperationContext,
+    diagnostics: Option<DiagnosticsService>,
+    storage: Option<PrivateStorageService>,
 }
 
 impl GuestStore {
-    fn new() -> Self {
+    fn new(plugin_id: String, configuration: String, activation: Option<GuestActivation>) -> Self {
         Self {
             limits: StoreLimitsBuilder::new()
                 .memory_size(MAX_LINEAR_MEMORY_BYTES)
@@ -327,7 +456,159 @@ impl GuestStore {
                 .tables(MAX_TABLES)
                 .trap_on_grow_failure(true)
                 .build(),
+            plugin_id,
+            configuration,
+            activation,
         }
+    }
+
+    fn activation(&self) -> &GuestActivation {
+        self.activation
+            .as_ref()
+            .expect("foundation imports are callable only during activation")
+    }
+}
+
+impl bindings::mimir::plugin::configuration::Host for GuestStore {
+    fn get(&mut self) -> String {
+        self.configuration.clone()
+    }
+}
+
+impl bindings::mimir::plugin::operation_context::Host for GuestStore {
+    fn current(&mut self) -> bindings::mimir::plugin::operation_context::Snapshot {
+        let snapshot = self.activation().context.snapshot();
+        bindings::mimir::plugin::operation_context::Snapshot {
+            frontend: match snapshot.frontend {
+                crate::Frontend::Tui => bindings::mimir::plugin::operation_context::Frontend::Tui,
+                crate::Frontend::Headless => {
+                    bindings::mimir::plugin::operation_context::Frontend::Headless
+                }
+                crate::Frontend::Acp => bindings::mimir::plugin::operation_context::Frontend::Acp,
+            },
+            session_id: snapshot.session_id,
+            workspace_id: snapshot.workspace_id,
+            operation_id: snapshot.operation_id,
+            deadline_remaining_ms: snapshot.deadline_remaining_ms,
+            cancelled: snapshot.cancelled,
+            available_capabilities: snapshot.available_capabilities,
+        }
+    }
+
+    fn is_cancelled(&mut self) -> bool {
+        self.activation().context.is_cancelled()
+    }
+}
+
+impl bindings::mimir::plugin::diagnostics::Host for GuestStore {
+    fn emit(
+        &mut self,
+        severity: bindings::mimir::plugin::diagnostics::Severity,
+        code: String,
+        message: String,
+    ) {
+        let severity = match severity {
+            bindings::mimir::plugin::diagnostics::Severity::Info => crate::DiagnosticSeverity::Info,
+            bindings::mimir::plugin::diagnostics::Severity::Warning => {
+                crate::DiagnosticSeverity::Warning
+            }
+            bindings::mimir::plugin::diagnostics::Severity::Error => {
+                crate::DiagnosticSeverity::Error
+            }
+        };
+        let activation = self.activation();
+        activation
+            .diagnostics
+            .as_ref()
+            .expect("declared diagnostics service is available")
+            .emit(&activation.context, severity, code, message);
+    }
+}
+
+fn wit_scope(scope: bindings::mimir::plugin::private_storage::StorageScope) -> StorageScope {
+    match scope {
+        bindings::mimir::plugin::private_storage::StorageScope::Global => StorageScope::Global,
+        bindings::mimir::plugin::private_storage::StorageScope::Workspace => {
+            StorageScope::Workspace
+        }
+    }
+}
+
+fn wit_storage_error(
+    error: StorageError,
+) -> bindings::mimir::plugin::private_storage::StorageError {
+    match error {
+        StorageError::InvalidKey => {
+            bindings::mimir::plugin::private_storage::StorageError::InvalidKey
+        }
+        StorageError::RevisionConflict { current } => {
+            bindings::mimir::plugin::private_storage::StorageError::RevisionConflict(current)
+        }
+        StorageError::QuotaExceeded => {
+            bindings::mimir::plugin::private_storage::StorageError::QuotaExceeded
+        }
+        StorageError::Unavailable(message) => {
+            bindings::mimir::plugin::private_storage::StorageError::Unavailable(message)
+        }
+    }
+}
+
+impl bindings::mimir::plugin::private_storage::Host for GuestStore {
+    fn get(
+        &mut self,
+        scope: bindings::mimir::plugin::private_storage::StorageScope,
+        key: String,
+    ) -> Result<
+        Option<bindings::mimir::plugin::private_storage::Entry>,
+        bindings::mimir::plugin::private_storage::StorageError,
+    > {
+        self.activation()
+            .storage
+            .as_ref()
+            .expect("declared private storage service is available")
+            .get(&self.plugin_id, wit_scope(scope), &key)
+            .map(|entry| {
+                entry.map(|entry| bindings::mimir::plugin::private_storage::Entry {
+                    revision: entry.revision,
+                    value: entry.value,
+                })
+            })
+            .map_err(wit_storage_error)
+    }
+
+    fn put(
+        &mut self,
+        scope: bindings::mimir::plugin::private_storage::StorageScope,
+        key: String,
+        expected_revision: u64,
+        value: Vec<u8>,
+    ) -> Result<u64, bindings::mimir::plugin::private_storage::StorageError> {
+        self.activation()
+            .storage
+            .as_ref()
+            .expect("declared private storage service is available")
+            .put(
+                &self.plugin_id,
+                wit_scope(scope),
+                &key,
+                expected_revision,
+                value,
+            )
+            .map_err(wit_storage_error)
+    }
+
+    fn delete(
+        &mut self,
+        scope: bindings::mimir::plugin::private_storage::StorageScope,
+        key: String,
+        expected_revision: u64,
+    ) -> Result<(), bindings::mimir::plugin::private_storage::StorageError> {
+        self.activation()
+            .storage
+            .as_ref()
+            .expect("declared private storage service is available")
+            .delete(&self.plugin_id, wit_scope(scope), &key, expected_revision)
+            .map_err(wit_storage_error)
     }
 }
 
@@ -348,6 +629,13 @@ impl Drop for GuestInstance {
 /// One pre-linked, pre-instantiated guest adapted into an ordinary Component.
 pub struct GuestComponent {
     plugin_id: String,
+
+    capabilities: Vec<String>,
+
+    factory: InstanceFactory,
+    configuration: Arc<str>,
+    activation_timeout: Option<Duration>,
+
     instance: Arc<Mutex<Option<GuestInstance>>>,
 
     interrupt: GuestInterrupt,
@@ -387,11 +675,55 @@ impl GuestComponent {
 
 struct GuestLease {
     instance: Arc<Mutex<Option<GuestInstance>>>,
-
+    factory: InstanceFactory,
+    configuration: Arc<str>,
     interrupt: GuestInterrupt,
 }
 
 impl GuestLease {
+    fn ensure_instance(&self, activation: Option<GuestActivation>) -> Result<(), BoxError> {
+        if self
+            .instance
+            .lock()
+            .map_err(|_| {
+                Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
+            })?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let instance = self
+            .factory
+            .create_instance(
+                self.configuration.to_string(),
+                self.interrupt.interrupted.clone(),
+                activation,
+            )
+            .map_err(|error| {
+                Box::new(std::io::Error::other(format!(
+                    "cannot recreate guest instance: {error}"
+                ))) as BoxError
+            })?;
+        let mut slot = self.instance.lock().map_err(|_| {
+            Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
+        })?;
+        if slot.is_none() {
+            *slot = Some(instance);
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, activation: GuestActivation) -> Result<(), BoxError> {
+        let mut instance = self.instance.lock().map_err(|_| {
+            Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
+        })?;
+        let instance = instance.as_mut().ok_or_else(|| {
+            Box::new(std::io::Error::other("guest instance has retired")) as BoxError
+        })?;
+        instance.store.data_mut().activation = Some(activation);
+        Ok(())
+    }
+
     fn activate(&self) -> Result<(), BoxError> {
         let mut instance = self.instance.lock().map_err(|_| {
             Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
@@ -421,8 +753,72 @@ impl GuestLease {
 
 #[async_trait]
 impl Component for GuestComponent {
+    fn spec(&self) -> mimir_runtime::ComponentSpec {
+        foundation_requirements(&self.capabilities)
+    }
+
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let uses_foundation = self.capabilities.iter().any(|capability| {
+            matches!(
+                capability.as_str(),
+                CONFIGURATION_CAPABILITY
+                    | OPERATION_CONTEXT_CAPABILITY
+                    | DIAGNOSTICS_CAPABILITY
+                    | PRIVATE_STORAGE_CAPABILITY
+            )
+        });
+        let gate = scope.use_gate().await?;
+        let deadline = self
+            .activation_timeout
+            .map(|timeout| tokio::time::Instant::now() + timeout);
+        let operation_context = if uses_foundation {
+            let service: mimir_runtime::ServiceBorrow<OperationContextService> =
+                scope.require(OPERATION_CONTEXT_SERVICE).await?;
+            Some(service.activation(
+                &self.plugin_id,
+                scope.owner(),
+                scope.generation(),
+                &self.capabilities,
+                gate.clone(),
+                deadline,
+            ))
+        } else {
+            None
+        };
+        if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == CONFIGURATION_CAPABILITY)
+        {
+            let _ = scope.require(CONFIGURATION_SERVICE).await?;
+        }
+        let diagnostics = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == DIAGNOSTICS_CAPABILITY)
+        {
+            Some((*scope.require(DIAGNOSTICS_SERVICE).await?).clone())
+        } else {
+            None
+        };
+        let storage = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == PRIVATE_STORAGE_CAPABILITY)
+        {
+            Some((*scope.require(PRIVATE_STORAGE_SERVICE).await?).clone())
+        } else {
+            None
+        };
+        let activation = operation_context.map(|context| GuestActivation {
+            context,
+            diagnostics,
+            storage,
+        });
+
         let instance = self.instance.clone();
+        let factory = self.factory.clone();
+        let configuration = self.configuration.clone();
         let interrupt = self.interrupt.clone();
         let guest = scope
             .install(Effect::new(move |_| async move {
@@ -430,6 +826,8 @@ impl Component for GuestComponent {
                 Ok(AppliedEffect::new(
                     GuestLease {
                         instance,
+                        factory,
+                        configuration,
                         interrupt,
                     },
                     move || async move {
@@ -446,19 +844,41 @@ impl Component for GuestComponent {
                 ))
             }))
             .await?;
-        let gate = scope.use_gate().await?;
         let call = gate.acquire()?;
         guest.interrupt.prepare();
         let cancellation = guest.interrupt.clone();
         let mut execution = tokio::task::spawn_blocking(move || {
             let _call = call;
+            guest.ensure_instance(activation.clone())?;
+            if let Some(activation) = activation {
+                guest.prepare(activation)?;
+            }
             guest.activate()
         });
-        let outcome = tokio::select! {
-            outcome = &mut execution => outcome,
-            () = scope.cancelled() => {
-                cancellation.interrupt();
-                execution.await
+        let outcome = if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                outcome = &mut execution => outcome,
+                () = scope.cancelled() => {
+                    cancellation.interrupt();
+                    execution.await
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    cancellation.interrupt();
+                    let _ = execution.await;
+                    return Err(Box::new(std::io::Error::other(
+                        "guest activation deadline exceeded",
+                    )) as BoxError);
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                outcome = &mut execution => outcome,
+                () = scope.cancelled() => {
+                    cancellation.interrupt();
+                    execution.await
+                }
             }
         };
         match outcome {

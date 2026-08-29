@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use color_eyre::eyre::{Result, eyre};
 use mimir_agent::{ExecutionWindow, RunInput, SessionMode, events::SessionEvent};
 
-use mimir_plugin::{MountedPlugin, PluginRuntime};
+use mimir_plugin::{FoundationHost, MountedPlugin, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
 use mimir_runtime::{
     ActivationScope, Component, ComponentResult, ComponentSpec, Context,
@@ -157,6 +157,8 @@ impl Component for TuiAttachment {
 async fn mount_selected_plugins(
     runtime: &RuntimeHost,
     context: &Context,
+
+    foundation: &FoundationHost,
     selection: &PluginSelectionPlan,
     frontend: SessionFrontend,
     warnings: &mut Vec<String>,
@@ -183,7 +185,7 @@ async fn mount_selected_plugins(
                 continue;
             }
         };
-        let component = match factory.instantiate() {
+        let component = match factory.instantiate_with_configuration(selected.config.to_string()) {
             Ok(component) => component,
             Err(diagnostic) => {
                 warnings.push(diagnostic.attributed(frontend));
@@ -219,6 +221,13 @@ async fn mount_selected_plugins(
                 )
             }));
         }
+        warnings.extend(
+            foundation
+                .take_diagnostics(&plugin_id)
+                .into_iter()
+                .map(|diagnostic| diagnostic.attributed(frontend)),
+        );
+
         mounted.push(MountedPlugin::new(plugin_id, mount));
     }
     mounted
@@ -413,6 +422,19 @@ impl SessionHost {
             return Err(eyre!("agent trace did not start"));
         }
         let context = Context::new();
+
+        let workspace_identity = request.session_config.cwd.to_string_lossy();
+        let foundation = Arc::new(FoundationHost::new(
+            config_store.agent_dir().join("plugin-data"),
+            request.frontend,
+            &request.session_config.id,
+            &workspace_identity,
+        ));
+        if let Err(error) = context.mount(foundation.clone()).await {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
         if request.frontend == SessionFrontend::Tui
             && let Err(error) = context.mount(Arc::new(TuiAttachment)).await
         {
@@ -425,6 +447,7 @@ impl SessionHost {
             mount_selected_plugins(
                 runtime,
                 &context,
+                foundation.as_ref(),
                 &plugin_selection,
                 request.frontend,
                 &mut warnings,

@@ -2459,11 +2459,14 @@ name = "mimir-plugin"
 version = "0.2.3"
 dependencies = [
  "async-trait",
+ "fs2",
  "mimir-runtime",
  "semver",
  "serde",
+ "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "toml",
  "wasmtime",
