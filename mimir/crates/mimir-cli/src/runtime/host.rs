@@ -6,9 +6,12 @@ use crate::plan::PlanDocument;
 use async_trait::async_trait;
 use color_eyre::eyre::{Result, eyre};
 use mimir_agent::{ExecutionWindow, RunInput, SessionMode, events::SessionEvent};
+
+use mimir_plugin::{MountedPlugin, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
 use mimir_runtime::{
-    ActivationScope, Component, ComponentResult, ComponentSpec, Context, ServiceKey,
+    ActivationScope, Component, ComponentResult, ComponentSpec, Context,
+    DiagnosticStage as ContextDiagnosticStage, ServiceKey,
 };
 use tokio::sync::mpsc;
 
@@ -31,6 +34,8 @@ use super::{PluginSelectionPlan, SessionEventPersistence, SessionFrontend, selec
 #[derive(Clone, Debug)]
 pub(crate) struct RuntimeHost {
     config_store: Arc<ConfigStore>,
+
+    plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
     retired_sessions: Arc<tokio::sync::Mutex<Vec<SessionHost>>>,
 
     lifecycle: Arc<tokio::sync::Mutex<()>>,
@@ -44,6 +49,8 @@ impl RuntimeHost {
     pub(crate) fn new(config_store: ConfigStore) -> Self {
         Self {
             config_store: Arc::new(config_store),
+
+            plugin_runtime: PluginRuntime::new().map(Arc::new).map_err(Arc::<str>::from),
             retired_sessions: Arc::new(tokio::sync::Mutex::new(Vec::new())),
 
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
@@ -147,6 +154,76 @@ impl Component for TuiAttachment {
     }
 }
 
+async fn mount_selected_plugins(
+    runtime: &RuntimeHost,
+    context: &Context,
+    selection: &PluginSelectionPlan,
+    frontend: SessionFrontend,
+    warnings: &mut Vec<String>,
+) -> Vec<MountedPlugin> {
+    let mut mounted = Vec::new();
+    for selected in selection.selected() {
+        let package = &selected.package;
+        let plugin_runtime = match &runtime.plugin_runtime {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                warnings.push(format!(
+                    "plugin={} path={} frontend={} stage=runtime: Wasmtime engine initialization failed: {error}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                ));
+                continue;
+            }
+        };
+        let factory = match plugin_runtime.compile(package) {
+            Ok(factory) => factory,
+            Err(diagnostic) => {
+                warnings.push(diagnostic.attributed(frontend));
+                continue;
+            }
+        };
+        let component = match factory.instantiate() {
+            Ok(component) => component,
+            Err(diagnostic) => {
+                warnings.push(diagnostic.attributed(frontend));
+                continue;
+            }
+        };
+        let plugin_id = package.id.clone();
+        let mount = match context.mount(Arc::new(component)).await {
+            Ok(mount) => mount,
+            Err(error) => {
+                warnings.push(format!(
+                    "plugin={} path={} frontend={} stage=mount: {error}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                ));
+                continue;
+            }
+        };
+        if let Some(failures) = mount.failure().await {
+            warnings.extend(failures.into_iter().map(|failure| {
+                let stage = match failure.stage() {
+                    ContextDiagnosticStage::Activation => "activation",
+                    ContextDiagnosticStage::Carrier => "carrier",
+                    ContextDiagnosticStage::Recovery => "recovery",
+                };
+                format!(
+                    "plugin={} path={} frontend={} stage={stage}: {}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                    failure.message(),
+                )
+            }));
+        }
+        mounted.push(MountedPlugin::new(plugin_id, mount));
+    }
+    mounted
+}
+
 /// Inputs needed to compose one Mimir session.
 pub(crate) struct SessionHostOpen {
     pub(crate) session_config: SessionConfig,
@@ -220,6 +297,8 @@ pub(crate) struct SessionHost {
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
     context: Context,
+
+    plugin_mounts: Vec<MountedPlugin>,
     plugin_selection: PluginSelectionPlan,
 
     tool_extensions: mimir_tools::Extensions,
@@ -250,6 +329,8 @@ impl SessionHost {
     ) -> Result<(Self, Vec<String>)> {
         let config_store = runtime.config_store();
         let (credentials, mut warnings) = config_store.load_auth();
+
+        let open_plugins = plugin_selection.is_none();
         let plugin_selection = plugin_selection.unwrap_or_else(|| {
             let selection = select_plugins(
                 config_store,
@@ -339,10 +420,24 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(error.into());
         }
+
+        let plugin_mounts = if open_plugins {
+            mount_selected_plugins(
+                runtime,
+                &context,
+                &plugin_selection,
+                request.frontend,
+                &mut warnings,
+            )
+            .await
+        } else {
+            Vec::new()
+        };
         let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
             request.session_config.dir.clone(),
             &request.session_config.cwd,
         ));
+
         let mut session = MimirSession::new();
         if let Some(connection) = connection.as_ref() {
             let classifier_connection = match connection::classifier_connection(
@@ -416,6 +511,8 @@ impl SessionHost {
                 subagents,
                 mcp,
                 context,
+
+                plugin_mounts,
                 plugin_selection,
 
                 tool_extensions: request.tool_extensions,
@@ -459,6 +556,8 @@ impl SessionHost {
             subagents,
             mcp: McpRuntime::empty(),
             context: Context::new(),
+
+            plugin_mounts: Vec::new(),
             plugin_selection: PluginSelectionPlan::default(),
 
             tool_extensions: mimir_tools::Extensions::default(),
@@ -494,6 +593,8 @@ impl SessionHost {
     /// Keeps the logical session Context stable while replacing an agent generation.
     pub(crate) fn preserve_context_from(&mut self, previous: &mut Self) {
         self.context = std::mem::take(&mut previous.context);
+
+        self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
     }
 
     pub(crate) fn memory(&self) -> &mimir_memory::JsonlSessionStore {
@@ -688,6 +789,8 @@ impl SessionHost {
                 .await
                 .is_ok();
         self.context.shutdown().await;
+
+        self.plugin_mounts.clear();
 
         let mcp_settled = self.mcp.shutdown().await;
         let outcome = SessionHostShutdownOutcome {
@@ -915,6 +1018,90 @@ mod shutdown_outcome_tests {
             .await
             .expect("test session host should open")
             .0
+    }
+
+    fn install_guest(agent_dir: &std::path::Path, id: &str, artifact: &[u8]) {
+        let package = agent_dir.join("plugins").join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join(mimir_plugin::MANIFEST_FILE_NAME),
+            format!(
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = []\n",
+                mimir_plugin::SUPPORTED_CONTRACT
+            ),
+        )
+        .unwrap();
+        std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
+    }
+
+    #[tokio::test]
+    async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let valid = wat::parse_str(
+            r#"(component
+                (core module $m (func (export "activate")))
+                (core instance $i (instantiate $m))
+                (func $activate (canon lift (core func $i "activate")))
+                (export "activate" (func $activate)))"#,
+        )
+        .unwrap();
+        install_guest(tempdir.path(), "com.example.valid", &valid);
+        install_guest(tempdir.path(), "com.example.broken", b"not a component");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+
+        for (index, frontend) in [
+            SessionFrontend::Tui,
+            SessionFrontend::Headless,
+            SessionFrontend::Acp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut host, warnings) = runtime
+                .open_session(SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("guest-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: None,
+                    resolve_default: false,
+                    completion_callback: None,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(host.plugin_mounts.len(), 1);
+            assert_eq!(host.plugin_mounts[0].plugin_id(), "com.example.valid");
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("plugin=com.example.broken"));
+            assert!(warnings[0].contains("stage=compilation"));
+            assert_eq!(
+                runtime
+                    .plugin_runtime
+                    .as_ref()
+                    .unwrap()
+                    .live_instance_count(),
+                1
+            );
+            assert!(runtime.close_session(&mut host).await.completed());
+            assert_eq!(
+                runtime
+                    .plugin_runtime
+                    .as_ref()
+                    .unwrap()
+                    .live_instance_count(),
+                0
+            );
+        }
+        assert_eq!(
+            runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
+            1
+        );
     }
 
     #[tokio::test]

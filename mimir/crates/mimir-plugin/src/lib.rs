@@ -4,6 +4,15 @@
 //! trust, settings precedence, and frontend presentation remain application
 //! policy owned by `mimir-cli`.
 
+mod carrier;
+
+#[cfg(test)]
+mod carrier_tests;
+
+pub use carrier::{
+    CarrierDiagnostic, CarrierStage, GuestComponent, InstanceFactory, MountedPlugin, PluginRuntime,
+};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,

@@ -9,9 +9,16 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+mimir-runtime.workspace = true
 semver.workspace = true
 serde.workspace = true
+sha2.workspace = true
 toml.workspace = true
+
+tokio.workspace = true
+wasmtime.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wat.workspace = true

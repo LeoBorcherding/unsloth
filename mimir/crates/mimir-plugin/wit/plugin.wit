@@ -1,0 +1,7 @@
+package mimir:plugin@0.1.0;
+
+/// The one current Mimir plugin world. Domain capabilities are added as typed
+/// interfaces; the carrier itself exposes only lifecycle activation.
+world plugin {
+    export activate: func();
+}
