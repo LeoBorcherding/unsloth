@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::{
     llm::connection::Connection,
-    runtime::{SessionHost, SessionHostFollowUp, SessionHostOpen},
+    runtime::{RuntimeHost, SessionFrontend, SessionHost, SessionHostFollowUp, SessionHostOpen},
     session::SessionConfig,
 };
 
@@ -22,14 +22,14 @@ use super::{
     events::{RunState, event_record, summary_record},
 };
 
-pub(crate) async fn run(args: RunArgs) -> Result<()> {
+pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     let execution_window = args.run_timeout_seconds.map(|seconds| {
         ExecutionWindow::new(
             std::time::Duration::from_secs(seconds),
             ExecutionBudgetSource::ConfiguredRoot,
         )
     });
-    let config_store = crate::config::ConfigStore::from_env();
+    let config_store = runtime.config_store();
     let (mut session_config, config_warnings) = SessionConfig::new_with_launch_options(
         &config_store,
         args.project_trust_override,
@@ -41,20 +41,23 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     let deadline_session = session_config.clone();
     let preparation = async {
         let prompt = read_prompt(&args.prompt).await?;
-        let (host, warnings) = SessionHost::open(
-            &config_store,
-            SessionHostOpen {
+        let (host, warnings) = runtime
+            .open_session(SessionHostOpen {
                 session_config,
                 mode: args.mode,
+
+                frontend: SessionFrontend::Headless,
                 interactive: false,
                 connection: None,
+
+                resolve_default: true,
+                completion_callback: None,
                 mcp_servers: Vec::new(),
                 require_trace: true,
 
                 tool_extensions: mimir_tools::Extensions::default(),
-            },
-        )
-        .await?;
+            })
+            .await?;
         Ok::<_, color_eyre::Report>((prompt, host, warnings))
     };
     let (prompt, mut host, warnings) = if let Some(window) = execution_window.as_ref() {
@@ -74,10 +77,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
     }
 
     let result = run_prepared_headless(&args, execution_window, prompt, &mut host).await;
-    let mut shutdown = host.shutdown().await;
-    if !shutdown.completed() {
-        shutdown = host.shutdown().await;
-    }
+    let shutdown = runtime.close_session(&mut host).await;
     if shutdown.completed() {
         result
     } else {

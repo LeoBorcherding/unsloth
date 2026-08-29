@@ -17,11 +17,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::ConfigStore,
     headless::AcpArgs,
     mcp::SessionMcpServer,
     plan::PlanStore,
-    runtime::{SessionHost, SessionHostOpen},
+    runtime::{RuntimeHost, SessionFrontend, SessionHostOpen},
     session::{SessionConfig, delete_tool_output_artifacts},
 };
 
@@ -39,13 +38,15 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Concurrency-safe registry scoped to exactly one ACP connection.
 pub(super) struct SessionRegistry {
+    runtime: RuntimeHost,
     args: AcpArgs,
     inner: Mutex<RegistryState<Arc<SessionActor>>>,
 }
 
 impl SessionRegistry {
-    pub(super) fn new(args: AcpArgs) -> Self {
+    pub(super) fn new(runtime: RuntimeHost, args: AcpArgs) -> Self {
         Self {
+            runtime,
             args,
             inner: Mutex::new(RegistryState::default()),
         }
@@ -203,9 +204,9 @@ impl SessionRegistry {
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
     ) -> agent_client_protocol::Result<Arc<SessionActor>> {
-        let store = ConfigStore::from_env();
+        let store = self.runtime.config_store();
         let (mut config, config_warnings) = SessionConfig::for_cwd_with_launch_options(
-            &store,
+            store,
             &cwd,
             self.args.project_trust_override,
             crate::trust::ProjectTrustInteraction::Headless,
@@ -224,13 +225,18 @@ impl SessionRegistry {
 
         let terminal = terminal_supported
             .then(|| AcpTerminalRuntime::new(connection.clone(), SessionId::new(id.clone())));
-        let (mut host, host_warnings) = SessionHost::open(
-            &store,
-            SessionHostOpen {
+        let (mut host, host_warnings) = self
+            .runtime
+            .open_session(SessionHostOpen {
                 session_config: config,
                 mode: SessionMode::Build,
+
+                frontend: SessionFrontend::Acp,
                 interactive: false,
                 connection: None,
+
+                resolve_default: true,
+                completion_callback: None,
                 mcp_servers: mcp_servers.clone(),
                 require_trace: false,
 
@@ -238,10 +244,9 @@ impl SessionRegistry {
                     mimir_tools::Extensions::default,
                     AcpTerminalRuntime::extensions,
                 ),
-            },
-        )
-        .await
-        .map_err(|error| internal(format!("failed to open Mimir session: {error}")))?;
+            })
+            .await
+            .map_err(|error| internal(format!("failed to open Mimir session: {error}")))?;
         for warning in host_warnings {
             eprintln!("ACP session warning: {warning}");
         }
@@ -283,11 +288,12 @@ impl SessionRegistry {
         let restored_projection = match projection_result {
             Ok(projection) => projection,
             Err(error) => {
-                shutdown_opened_host(&mut host).await;
+                self.close_opened_host(&mut host).await;
                 return Err(error);
             }
         };
         match SessionActor::new(
+            self.runtime.clone(),
             host,
             mcp_servers,
             prompt_cancel,
@@ -302,9 +308,17 @@ impl SessionRegistry {
                 Ok(Arc::new(actor))
             }
             Err((error, mut host)) => {
-                shutdown_opened_host(&mut host).await;
+                self.close_opened_host(&mut host).await;
                 Err(error)
             }
+        }
+    }
+
+    async fn close_opened_host(&self, host: &mut crate::runtime::SessionHost) {
+        match tokio::time::timeout(CLEANUP_TIMEOUT, self.runtime.close_session(host)).await {
+            Ok(outcome) if outcome.completed() => {}
+            Ok(_) => eprintln!("ACP cleanup warning: opened session host did not settle"),
+            Err(_) => eprintln!("ACP cleanup warning: opened session host cleanup timed out"),
         }
     }
 
@@ -561,22 +575,6 @@ fn delete_transition_error(error: TransitionError) -> agent_client_protocol::Err
             debug_assert!(false, "delete transition cannot require an active actor");
             invalid_request("session is not active on this connection")
         }
-    }
-}
-
-async fn shutdown_opened_host(host: &mut SessionHost) {
-    let cleanup = async {
-        for _ in 0..2 {
-            if host.shutdown().await.completed() {
-                return true;
-            }
-        }
-        false
-    };
-    match tokio::time::timeout(CLEANUP_TIMEOUT, cleanup).await {
-        Ok(true) => {}
-        Ok(false) => eprintln!("ACP cleanup warning: opened session host did not settle"),
-        Err(_) => eprintln!("ACP cleanup warning: opened session host cleanup timed out"),
     }
 }
 

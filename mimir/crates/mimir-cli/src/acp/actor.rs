@@ -18,9 +18,8 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::ConfigStore,
     mcp::SessionMcpServer,
-    runtime::{SessionHost, SessionHostFollowUp, SessionHostOpen},
+    runtime::{RuntimeHost, SessionFrontend, SessionHost, SessionHostFollowUp, SessionHostOpen},
 };
 
 use super::{
@@ -33,8 +32,6 @@ use super::{
 use super::terminal::AcpTerminalRuntime;
 
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-
-const HOST_CLEANUP_ATTEMPTS: usize = 2;
 
 #[derive(Default)]
 struct ActorLifecycle {
@@ -81,13 +78,13 @@ impl ActorLifecycle {
 }
 
 pub(super) struct SessionActor {
+    runtime: RuntimeHost,
     host: Mutex<Option<SessionHost>>,
     lifecycle: StdMutex<ActorLifecycle>,
     host_operation: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     config: StdMutex<ConfigState>,
     config_pending: StdMutex<Option<ConfigState>>,
-    superseded_hosts: Mutex<Vec<SessionHost>>,
     memory: mimir_memory::JsonlSessionStore,
     session_id: String,
 
@@ -101,6 +98,7 @@ pub(super) struct SessionActor {
 
 impl SessionActor {
     pub(super) fn new(
+        runtime: RuntimeHost,
         host: SessionHost,
         mcp_servers: Vec<SessionMcpServer>,
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
@@ -127,13 +125,13 @@ impl SessionActor {
             host.connection().context_window(),
         );
         Ok(Self {
+            runtime,
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ActorLifecycle::default()),
             host_operation: Mutex::new(()),
             prompt_cancel,
             config_pending: StdMutex::new(restored_projection.is_some().then(|| config.clone())),
             config: StdMutex::new(config),
-            superseded_hosts: Mutex::new(Vec::new()),
             memory,
             session_id,
 
@@ -220,13 +218,18 @@ impl SessionActor {
         next_config.default_provider = Some(effective.provider.clone());
         next_config.default_model = Some(effective.model.clone());
         next_config.thinking_effort = effective.reasoning;
-        let (mut rebuilt, warnings) = SessionHost::open(
-            &ConfigStore::from_env(),
-            SessionHostOpen {
+        let (mut rebuilt, warnings) = self
+            .runtime
+            .open_session(SessionHostOpen {
                 session_config: next_config,
                 mode: effective.mode,
+
+                frontend: SessionFrontend::Acp,
                 interactive: false,
                 connection: None,
+
+                resolve_default: true,
+                completion_callback: None,
                 mcp_servers: self.session_mcp.clone(),
                 require_trace: false,
 
@@ -234,14 +237,15 @@ impl SessionActor {
                     mimir_tools::Extensions::default,
                     AcpTerminalRuntime::extensions,
                 ),
-            },
-        )
-        .await
-        .map_err(|error| invalid_request(format!("selected ACP config is unavailable: {error}")))?;
+            })
+            .await
+            .map_err(|error| {
+                invalid_request(format!("selected ACP config is unavailable: {error}"))
+            })?;
         if rebuilt.connection().provider_id() != effective.provider
             || rebuilt.connection().model() != effective.model
         {
-            settle_host(&mut rebuilt).await;
+            let _ = self.runtime.close_session(&mut rebuilt).await;
             return Err(invalid_request(
                 "selected ACP provider/model did not resolve exactly",
             ));
@@ -250,13 +254,13 @@ impl SessionActor {
             .restore(mimir_memory::SessionLeafTarget::Default)
             .await
         {
-            settle_host(&mut rebuilt).await;
+            let _ = self.runtime.close_session(&mut rebuilt).await;
             return Err(internal(format!(
                 "failed to restore rebuilt ACP session: {error}"
             )));
         }
         if let Err(error) = self.ensure_rebuild_allowed(prompt_cancel) {
-            settle_host(&mut rebuilt).await;
+            let _ = self.runtime.close_session(&mut rebuilt).await;
             return Err(error);
         }
 
@@ -271,7 +275,7 @@ impl SessionActor {
                 )
                 .await
             {
-                settle_host(&mut rebuilt).await;
+                let _ = self.runtime.close_session(&mut rebuilt).await;
                 return Err(internal(format!("failed to persist ACP config: {error}")));
             }
         }
@@ -280,22 +284,21 @@ impl SessionActor {
         }
 
         let subagents = rebuilt.subagents().clone();
-
         let context_window = rebuilt.connection().context_window();
-        let old = locked
-            .replace(rebuilt)
+        let current = locked
+            .as_mut()
             .ok_or_else(|| invalid_request("session is closed"))?;
+        let shutdown = self.runtime.replace_session(current, rebuilt, true).await;
         *self.config.lock().expect("ACP config mutex poisoned") = selected.clone();
         *self.subagents.lock().expect("ACP subagent mutex poisoned") = subagents;
-
         self.activity
             .lock()
             .expect("ACP activity mutex poisoned")
             .set_context_size(context_window);
         drop(locked);
-
-        self.superseded_hosts.lock().await.push(old);
-        self.cleanup_superseded_hosts().await;
+        if !shutdown.completed() {
+            return Err(internal("replaced ACP session host did not settle"));
+        }
         Ok(())
     }
 
@@ -313,26 +316,6 @@ impl SessionActor {
             ));
         }
         Ok(())
-    }
-
-    async fn cleanup_superseded_hosts(&self) {
-        let mut hosts = {
-            let mut locked = self.superseded_hosts.lock().await;
-            std::mem::take(&mut *locked)
-        };
-        let mut outcomes = Vec::new();
-        for mut host in hosts.drain(..) {
-            let settled = settle_host(&mut host).await;
-            outcomes.push((host, settled));
-        }
-        let retry = retain_unsettled(outcomes);
-        if !retry.is_empty() {
-            eprintln!(
-                "ACP cleanup warning: {} superseded session host(s) remain for retry",
-                retry.len()
-            );
-            self.superseded_hosts.lock().await.extend(retry);
-        }
     }
 
     async fn recover_after_hard_cancel(&self) -> agent_client_protocol::Result<()> {
@@ -891,23 +874,19 @@ impl SessionActor {
     }
 
     pub(super) async fn shutdown(&self) -> agent_client_protocol::Result<()> {
-        // Serialize with host rebuilds so their displaced-host cleanup cannot be
-        // temporarily invisible while retirement decides cleanup has settled.
         let _host_operation = self.host_operation.lock().await;
         let active_completed = {
             let mut locked = self.host.lock().await;
             match locked.as_mut() {
-                Some(host) => settle_host(host).await,
+                Some(host) => self.runtime.close_session(host).await.completed(),
                 None => true,
             }
         };
-        self.cleanup_superseded_hosts().await;
-        let superseded_completed = self.superseded_hosts.lock().await.is_empty();
 
         if let Some(terminal) = &self.terminal {
             terminal.shutdown().await;
         }
-        if !active_completed || !superseded_completed {
+        if !active_completed {
             return Err(internal("session cleanup did not settle"));
         }
         Ok(())
@@ -939,22 +918,6 @@ impl Drop for PromptLease {
             .expect("ACP lifecycle mutex poisoned")
             .finish_prompt();
     }
-}
-
-async fn settle_host(host: &mut SessionHost) -> bool {
-    for _ in 0..HOST_CLEANUP_ATTEMPTS {
-        if host.shutdown().await.completed() {
-            return true;
-        }
-    }
-    false
-}
-
-fn retain_unsettled<T>(outcomes: Vec<(T, bool)>) -> Vec<T> {
-    outcomes
-        .into_iter()
-        .filter_map(|(value, settled)| (!settled).then_some(value))
-        .collect()
 }
 
 fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'static str {
@@ -1058,13 +1021,6 @@ mod tests {
         assert!(map_stop_reason(&mimir_types::StopReason::Error, SessionMode::Plan).is_err());
     }
 
-    #[test]
-    fn cleanup_retry_retains_only_unsettled_resources() {
-        assert_eq!(
-            retain_unsettled(vec![("done", true), ("retry-a", false), ("retry-b", false)]),
-            vec!["retry-a", "retry-b"]
-        );
-    }
     #[test]
     fn compression_outcomes_have_distinct_user_messages() {
         use mimir_agent::HistoryCompressionOutcome;

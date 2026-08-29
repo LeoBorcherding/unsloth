@@ -17,6 +17,8 @@ futures = { workspace = true }
 agent-client-protocol = { workspace = true }
 mimir-agent = { workspace = true }
 
+mimir-runtime = { workspace = true }
+
 mimir-hooks = { workspace = true }
 mimir-memory = { workspace = true }
 mimir-provider = { workspace = true }

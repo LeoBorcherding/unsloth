@@ -149,11 +149,6 @@ pub enum AppEvent {
         request_id: u64,
         result: Box<Result<RebuiltAgent, String>>,
     },
-    SessionAgentAttached {
-        request_id: u64,
-        session_id: String,
-        result: Box<Result<RebuiltAgent, String>>,
-    },
     SubagentCompleted {
         session_id: String,
         run_id: String,

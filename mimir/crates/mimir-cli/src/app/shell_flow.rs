@@ -18,7 +18,7 @@ impl App {
             return;
         }
 
-        if !self.session.has_agent() {
+        if !self.host.session.has_agent() {
             self.state.push_shell_transcript(
                 command,
                 "No agent is connected yet. Type / and choose /model.",
@@ -32,7 +32,7 @@ impl App {
         let request_id = self.next_background_request_id();
         let command = command.to_string();
 
-        let agent = match self.session.begin_tool_operation(request_id) {
+        let agent = match self.host.session.begin_tool_operation(request_id) {
             Ok(agent) => agent,
             Err(error) => {
                 self.state
@@ -101,16 +101,16 @@ impl App {
         result: Result<FinishedTool, String>,
     ) {
         let Some(pending) = self.pending_shell_command.take() else {
-            release_shell_result_artifact(&self.session, &result).await;
+            release_shell_result_artifact(&self.host.session, &result).await;
             return;
         };
         if pending.request_id != request_id {
-            release_shell_result_artifact(&self.session, &result).await;
+            release_shell_result_artifact(&self.host.session, &result).await;
             self.pending_shell_command = Some(pending);
             return;
         }
-        if !self.session.finish_tool_operation(request_id) {
-            release_shell_result_artifact(&self.session, &result).await;
+        if !self.host.session.finish_tool_operation(request_id) {
+            release_shell_result_artifact(&self.host.session, &result).await;
             return;
         }
         let command = pending.command;
@@ -159,7 +159,7 @@ impl App {
                 )
                 .write_to_details(&mut details);
                 let message = Message::user_with_details(context, details);
-                if let Err(error) = self.session.append_message(message).await {
+                if let Err(error) = self.host.session.append_message(message).await {
                     self.state
                         .push_system(format!("Error adding Shell context: {error}"));
                     final_status = "Shell context failed";

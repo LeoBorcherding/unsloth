@@ -110,22 +110,6 @@ impl McpRuntime {
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
-    #[must_use]
-    pub(crate) fn load(
-        agent_dir: impl Into<std::path::PathBuf>,
-        cwd: impl Into<std::path::PathBuf>,
-        project_trusted: bool,
-    ) -> (Self, Vec<String>) {
-        let source = ConfigSource {
-            agent_dir: agent_dir.into(),
-            cwd: cwd.into(),
-            project_trusted,
-        };
-        let loaded = config::load(&source);
-        (Self::from_servers(source, loaded.servers), loaded.warnings)
-    }
-
     pub(crate) fn load_for_session(
         agent_dir: impl Into<std::path::PathBuf>,
         cwd: impl Into<std::path::PathBuf>,

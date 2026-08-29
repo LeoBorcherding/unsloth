@@ -570,10 +570,12 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
     attach_noop_agent(&mut app);
 
     let old = app
+        .host
         .plan_store
         .save_submitted("session-a", &submitted_plan("Old plan"))
         .expect("old plan should save");
-    app.plan_store
+    app.host
+        .plan_store
         .save(
             "session-a",
             "session-a-z-restored-plan",
@@ -640,6 +642,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     attach_noop_agent(&mut app);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",
@@ -661,7 +664,7 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     )
     .expect("accepted plan should restore as implementing state");
 
-    assert!(app.session.plan_artifact().is_none());
+    assert!(app.host.session.plan_artifact().is_none());
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
     assert_eq!(
@@ -692,6 +695,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",
@@ -705,7 +709,8 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.plan_store
+    app.host
+        .plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -734,6 +739,7 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     attach_noop_agent(&mut app);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",
@@ -755,7 +761,8 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
         Some(std::time::SystemTime::UNIX_EPOCH),
         document.markdown,
     );
-    app.plan_store
+    app.host
+        .plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -788,6 +795,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",
@@ -809,7 +817,7 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
 
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
-    assert!(app.session.plan_artifact().is_none());
+    assert!(app.host.session.plan_artifact().is_none());
     assert_eq!(app.state.view.status, "Plan unavailable · file missing");
 }
 
@@ -820,6 +828,7 @@ fn stale_plan_artifact_change_is_ignored() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",
@@ -833,7 +842,8 @@ fn stale_plan_artifact_change_is_ignored() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.plan_store
+    app.host
+        .plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -1151,7 +1161,7 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     };
     app.submit_prompt(prompt);
     assert!(
-        app.session.is_streaming(),
+        app.host.session.is_streaming(),
         "refinement stream should start; status was {}",
         app.state.view.status
     );
@@ -1257,7 +1267,7 @@ async fn slash_plan_feedback_preserves_review_refinement_state() {
 
     app.submit_prompt(prompt_submission("/plan tighten the saved plan"));
     assert!(
-        app.session.is_streaming(),
+        app.host.session.is_streaming(),
         "slash refinement stream should start"
     );
     drain_until_idle(&mut app).await;
@@ -1366,7 +1376,7 @@ async fn bare_enter_without_agent_keeps_plan_review_pending() {
 async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.state.plan.start_session(&session_id);
     assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
@@ -1391,6 +1401,7 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     assert!(app.state.view.dirty);
 
     let follow_up = app
+        .host
         .session
         .pending_follow_up()
         .expect("follow-up should be queued");
@@ -1437,7 +1448,8 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
 
         let run_id = format!("agent-{session_id}");
         let record_completion = |app: &mut App| {
-            app.subagents
+            app.host
+                .subagents
                 .insert_snapshot_for_test(completed_subagent_snapshot(
                     &run_id,
                     "Inspect Plan completion",
@@ -1454,10 +1466,11 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
 
         app.start_next_follow_up_if_idle();
 
-        assert!(!app.session.is_streaming());
+        assert!(!app.host.session.is_streaming());
         assert!(app.pending_subagent_completions.is_empty());
         assert!(
-            app.subagents
+            app.host
+                .subagents
                 .outcome(&run_id)
                 .expect("subagent should remain addressable")
                 .is_some()
@@ -1504,7 +1517,7 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.state.plan.start_session(&session_id);
     assert!(app.state.plan.set_document(PlanDocument::new(
         session_id.clone(),
@@ -1536,7 +1549,7 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     );
     assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_none());
-    assert!(app.session.plan_artifact().is_none());
+    assert!(app.host.session.plan_artifact().is_none());
 }
 
 #[tokio::test]
@@ -1546,6 +1559,7 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
     let original = app
+        .host
         .plan_store
         .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
         .expect("saved plan should write");
@@ -1938,7 +1952,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
         .await
         .expect("fork should preserve the active plan");
 
-    let target_session_id = app.session_config.id.clone();
+    let target_session_id = app.host.session_config.id.clone();
     let projection = memory
         .project_session(&target_session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -1980,7 +1994,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
             .document()
             .expect("forked plan should be restored")
             .session_id,
-        app.session_config.id
+        app.host.session_config.id
     );
     let source_snapshot = store.artifact_snapshot("source-session", &source_lifecycle.artifact);
     assert!(
@@ -1998,6 +2012,7 @@ fn restore_accepted_lifecycle_returns_to_actionable_review() {
     attach_noop_agent(&mut app);
 
     let document = app
+        .host
         .plan_store
         .save(
             "session-a",

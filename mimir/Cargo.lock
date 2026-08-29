@@ -2150,6 +2150,7 @@ dependencies = [
  "mimir-hooks",
  "mimir-memory",
  "mimir-provider",
+ "mimir-runtime",
  "mimir-tools",
  "mimir-types",
  "notify",

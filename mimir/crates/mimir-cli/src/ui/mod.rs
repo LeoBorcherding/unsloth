@@ -537,7 +537,6 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ConfigStore;
     use crate::llm::connection::Connection;
     use crate::session::SessionConfig;
     use crate::ui::layout::PROMPT_HEIGHT;
@@ -559,11 +558,9 @@ mod tests {
 
     fn app_for_cwd(cwd: &std::path::Path) -> App {
         let session_config = SessionConfig::with_id(cwd, mimir_memory::new_session_id());
-        App::new_with_config_store(
+        App::new_with_session_config(
             crate::app::events::EventHandler::new_for_test(),
             session_config,
-            ConfigStore::for_test(),
-            Vec::new(),
         )
     }
 
@@ -597,7 +594,7 @@ mod tests {
     }
 
     fn insert_running_subagent(app: &App, description: &str) {
-        app.subagents
+        app.subagents()
             .insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
                 id: "agent-ui-test".to_string(),
                 agent: "explore".to_string(),

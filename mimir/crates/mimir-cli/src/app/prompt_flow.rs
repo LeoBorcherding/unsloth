@@ -45,7 +45,7 @@ impl App {
         if !prompt.has_images() {
             return true;
         }
-        let Some(connection) = self.connected_provider.as_ref() else {
+        let Some(connection) = self.host.connected_provider.as_ref() else {
             return true;
         };
         if connection.model_supports_image_input() {
@@ -66,7 +66,7 @@ impl App {
             return;
         }
         let input = self.agent_input_for_current_mode(prompt);
-        self.start_agent_input(self.session.route_goal_prompt(input));
+        self.start_agent_input(self.host.session.route_goal_prompt(input));
     }
 
     pub(super) fn start_agent_input(&mut self, input: mimir_agent::RunInput) -> bool {
@@ -79,7 +79,8 @@ impl App {
         echo_user: bool,
     ) -> bool {
         self.clear_stream_control();
-        let input = input.with_active_subagents(self.subagents.active_background_presentations());
+        let input =
+            input.with_active_subagents(self.host.subagents.active_background_presentations());
         if echo_user {
             let prompt = TextPart::new(
                 input.visible_text(),
@@ -87,15 +88,15 @@ impl App {
             );
             self.state.push_user(prompt);
         }
-        if !self.session.has_agent() {
+        if !self.host.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
             return false;
         }
 
-        self.session.set_mode(self.session_mode());
-        if let Err(error) = self.session.start(input) {
+        self.host.session.set_mode(self.session_mode());
+        if let Err(error) = self.host.session.start(input) {
             self.state.fail_stream(error.to_string());
             return false;
         }
@@ -115,11 +116,11 @@ impl App {
         }
         let request_id = self.next_background_request_id();
         let command_id = format!("prompt-{request_id}");
-        let session_id = self.session_config.id.clone();
+        let session_id = self.host.session_config.id.clone();
         let input = self.agent_input_for_current_mode(prompt);
-        let active_goal = self.session.has_active_goal();
+        let active_goal = self.host.session.has_active_goal();
         let steering_text = input.visible_text().to_string();
-        let Some(agent) = self.session.agent() else {
+        let Some(agent) = self.host.session.agent() else {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
@@ -132,9 +133,9 @@ impl App {
         );
         self.state.push_optimistic_user(command_id.clone(), prompt);
 
-        let steered = active_goal && self.session.steer_active(steering_text);
+        let steered = active_goal && self.host.session.steer_active(steering_text);
         let input = if steered {
-            self.session.preserve_active_goal(input)
+            self.host.session.preserve_active_goal(input)
         } else {
             input.realtime_follow_up()
         }
@@ -142,13 +143,13 @@ impl App {
         if steered {
             self.state.set_status("Goal steering queued");
         } else {
-            self.session.push_follow_up(QueuedFollowUp::new(
+            self.host.session.push_follow_up(QueuedFollowUp::new(
                 session_id.clone(),
                 command_id.clone(),
                 input.clone(),
             ));
             self.active_agent_turn_interruption = if matches!(
-                self.session.active_stream_kind(),
+                self.host.session.active_stream_kind(),
                 Some(crate::session::ActiveStreamKind::AgentTurn)
             ) {
                 AgentTurnInterruption::LiveSteering
@@ -156,7 +157,7 @@ impl App {
                 AgentTurnInterruption::None
             };
             self.state.end_parent_agent_execution();
-            self.session.cancel();
+            self.host.session.cancel();
             self.state.cancel_stream();
             self.state.set_status("Follow-up queued");
         }
@@ -194,15 +195,26 @@ impl App {
         agent: std::sync::Arc<mimir_agent::Agent>,
         result: Result<String, String>,
     ) {
-        let is_current_session = session_id == self.session_config.id;
+        let is_current_session = session_id == self.host.session_config.id;
         match result {
             Ok(entry_id) => {
-                if let Some(persistence) = self.session.mark_follow_up_persisted(command_id) {
+                let persistence = self
+                    .host
+                    .session
+                    .mark_follow_up_persisted(command_id)
+                    .or_else(|| {
+                        self.pending_retired_follow_up_cancellations
+                            .remove(&(session_id.to_string(), command_id.to_string()))
+                            .map(|follow_up| {
+                                QueuedFollowUpPersistence::CancelAfterPersist(Box::new(follow_up))
+                            })
+                    });
+                if let Some(persistence) = persistence {
                     match persistence {
                         QueuedFollowUpPersistence::Queued if is_current_session => {
                             self.state.set_status("Follow-up queued");
                             if !self.state.view.is_streaming
-                                && !self.session.is_streaming()
+                                && !self.host.session.is_streaming()
                                 && self.pending_agent_rebuild.is_none()
                             {
                                 self.start_next_follow_up_if_idle();
@@ -223,7 +235,9 @@ impl App {
                 }
             }
             Err(error) => {
-                let removed = self.session.remove_follow_up(command_id).is_some();
+                self.pending_retired_follow_up_cancellations
+                    .remove(&(session_id.to_string(), command_id.to_string()));
+                let removed = self.host.session.remove_follow_up(command_id).is_some();
                 if is_current_session {
                     if removed {
                         self.state.discard_optimistic_user(command_id);
@@ -232,7 +246,7 @@ impl App {
                         .push_system(format!("Error saving follow-up prompt: {error}"));
                     self.state.set_status("Follow-up not saved");
                     if !self.state.view.is_streaming
-                        && !self.session.is_streaming()
+                        && !self.host.session.is_streaming()
                         && self.pending_agent_rebuild.is_none()
                     {
                         self.start_next_follow_up_if_idle();
@@ -247,7 +261,7 @@ impl App {
     }
 
     pub(super) async fn cancel_pending_goal_follow_ups(&mut self) {
-        let queued = self.session.drain_goal_follow_ups_for_cancel();
+        let queued = self.host.session.drain_goal_follow_ups_for_cancel();
         self.discard_cancelled_follow_up_rows(&queued);
         self.cancel_follow_ups(queued).await;
     }
@@ -255,7 +269,7 @@ impl App {
     async fn cancel_follow_ups(&mut self, queued: Vec<QueuedFollowUp>) {
         for follow_up in queued {
             if !follow_up.persisted() {
-                self.session.retain_late_cancelled_follow_up(follow_up);
+                self.host.session.retain_late_cancelled_follow_up(follow_up);
                 continue;
             }
 
@@ -281,7 +295,13 @@ impl App {
                     None,
                 );
             } else {
-                self.session.retain_late_cancelled_follow_up(follow_up);
+                self.pending_retired_follow_up_cancellations.insert(
+                    (
+                        follow_up.session_id().to_string(),
+                        follow_up.command_id().to_string(),
+                    ),
+                    follow_up,
+                );
             }
         }
     }
@@ -295,8 +315,8 @@ impl App {
         if result.is_ok() {
             return;
         }
-        self.session.remove_follow_up(command_id);
-        if session_id != self.session_config.id {
+        self.host.session.remove_follow_up(command_id);
+        if session_id != self.host.session_config.id {
             return;
         }
         let error = result.expect_err("error branch should carry message");
@@ -306,7 +326,7 @@ impl App {
     }
 
     fn drain_pending_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
-        let queued = self.session.drain_follow_ups_for_cancel();
+        let queued = self.host.session.drain_follow_ups_for_cancel();
         self.discard_cancelled_follow_up_rows(&queued);
         queued
     }
@@ -330,11 +350,11 @@ impl App {
         let session_id = follow_up.session_id().to_string();
         let command_id = follow_up.command_id().to_string();
         let agent = agent.or_else(|| {
-            (self.session_config.id == session_id)
-                .then(|| self.session.agent())
+            (self.host.session_config.id == session_id)
+                .then(|| self.host.session.agent())
                 .flatten()
         });
-        let memory = self.memory.clone();
+        let memory = self.host.memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result =
@@ -354,13 +374,13 @@ impl App {
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
             || self.pending_compression.is_some()
-            || self.session.is_streaming()
+            || self.host.session.is_streaming()
             || self.stream_control_blocks_idle_work()
-            || !self.session.has_agent()
+            || !self.host.session.has_agent()
         {
             return;
         }
-        if let Some(follow_up) = self.session.pop_next_ready_follow_up() {
+        if let Some(follow_up) = self.host.session.pop_next_ready_follow_up() {
             let echo_user = if follow_up.displayed() {
                 !self.state.promote_optimistic_user(follow_up.command_id())
             } else {
@@ -370,11 +390,11 @@ impl App {
             self.start_agent_input_with_user_echo(input, echo_user);
             return;
         }
-        if self.session.has_pending_follow_ups() {
+        if self.host.session.has_pending_follow_ups() {
             return;
         }
 
-        if self.session.goal_record().is_some() && !self.session.goal_phase_is_active() {
+        if self.host.session.goal_record().is_some() && !self.host.session.goal_phase_is_active() {
             self.settle_stopped_goal();
             return;
         }
@@ -395,8 +415,8 @@ impl App {
                 .collect::<Vec<_>>();
             let completions = run_ids
                 .into_iter()
-                .filter(|run_id| self.subagents.claim_completion(run_id))
-                .filter_map(|run_id| self.subagents.outcome(&run_id).ok().flatten())
+                .filter(|run_id| self.host.subagents.claim_completion(run_id))
+                .filter_map(|run_id| self.host.subagents.outcome(&run_id).ok().flatten())
                 .filter_map(|outcome| {
                     crate::subagents::runs::completion_context(
                         &outcome,
@@ -409,13 +429,13 @@ impl App {
             }
             let status = integration_status(completions.len());
             let input = mimir_agent::RunInput::subagent_completion_follow_up(completions);
-            let input = if self.session.has_active_goal() {
-                self.session.preserve_active_goal(input)
+            let input = if self.host.session.has_active_goal() {
+                self.host.session.preserve_active_goal(input)
             } else {
                 input
             };
             self.start_agent_input_with_user_echo(input, false);
-            if self.session.is_streaming() {
+            if self.host.session.is_streaming() {
                 self.state.set_status(status);
             }
             return;
@@ -428,11 +448,15 @@ impl App {
                 .pending_subagent_completions
                 .len()
                 .min(crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS);
-            let completions = self
+            let run_ids = self
                 .pending_subagent_completions
                 .drain(..batch_len)
-                .filter(|run_id| self.subagents.claim_completion(run_id))
-                .filter_map(|run_id| self.subagents.outcome(&run_id).ok().flatten())
+                .collect::<Vec<_>>();
+            let subagents = &self.host.subagents;
+            let completions = run_ids
+                .into_iter()
+                .filter(|run_id| subagents.claim_completion(run_id))
+                .filter_map(|run_id| subagents.outcome(&run_id).ok().flatten())
                 .filter_map(|outcome| {
                     crate::subagents::runs::completion_context(
                         &outcome,
@@ -443,7 +467,7 @@ impl App {
             if completions.is_empty() {
                 continue;
             }
-            let Some(agent) = self.session.agent() else {
+            let Some(agent) = self.host.session.agent() else {
                 return;
             };
             let command_id = format!("prompt-plan-{}", mimir_memory::new_session_id());
@@ -462,10 +486,10 @@ impl App {
     }
 
     pub(super) fn handle_subagent_completed(&mut self, session_id: &str, run_id: &str) {
-        if session_id != self.session_config.id {
+        if session_id != self.host.session_config.id {
             return;
         }
-        if !self.subagents.completion_is_pending(run_id)
+        if !self.host.subagents.completion_is_pending(run_id)
             || self
                 .pending_subagent_completions
                 .iter()
@@ -473,7 +497,7 @@ impl App {
         {
             return;
         }
-        let Ok(Some(outcome)) = self.subagents.outcome(run_id) else {
+        let Ok(Some(outcome)) = self.host.subagents.outcome(run_id) else {
             return;
         };
 
@@ -489,7 +513,7 @@ impl App {
     }
 
     fn should_reload_plan_before_prompt(&self) -> bool {
-        self.session.has_agent()
+        self.host.session.has_agent()
             && self.state.is_plan_mode()
             && self.state.plan.has_document()
             && !self.state.plan.is_implementing()
@@ -529,11 +553,11 @@ impl App {
         follow_up: &QueuedFollowUp,
         status: mimir_memory::PromptCommandStatus,
     ) -> color_eyre::Result<()> {
-        let agent = (self.session_config.id == follow_up.session_id())
-            .then(|| self.session.agent())
+        let agent = (self.host.session_config.id == follow_up.session_id())
+            .then(|| self.host.session.agent())
             .flatten();
         persist_follow_up_status_with_store(
-            &self.memory,
+            &self.host.memory,
             agent,
             follow_up,
             status,
@@ -542,13 +566,13 @@ impl App {
         .await
     }
     pub(super) fn queue_context_compression(&mut self) {
-        if !self.session.has_agent() {
+        if !self.host.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
             return;
         }
-        if self.session.is_streaming() {
+        if self.host.session.is_streaming() {
             self.state
                 .push_system("Finish or cancel the active task before compressing context.");
             self.state.set_status("Compression not started");
@@ -559,11 +583,11 @@ impl App {
                 .set_status("Context compression is already running");
             return;
         }
-        let Some(agent) = self.session.agent() else {
+        let Some(agent) = self.host.session.agent() else {
             return;
         };
         let request_id = self.next_background_request_id();
-        let session_id = self.session_config.id.clone();
+        let session_id = self.host.session_config.id.clone();
         let cancellation = tokio_util::sync::CancellationToken::new();
         self.pending_compression = Some(super::PendingCompression {
             request_id,
@@ -603,7 +627,7 @@ impl App {
             return;
         }
         self.pending_compression = None;
-        if session_id != self.session_config.id {
+        if session_id != self.host.session_config.id {
             return;
         }
         match result {
@@ -707,11 +731,11 @@ impl App {
     }
 
     fn persist_goal_changes(&self) {
-        let Some(context) = self.session.goal_context() else {
+        let Some(context) = self.host.session.goal_context() else {
             return;
         };
-        let memory = self.memory.clone();
-        let session_id = self.session_config.id.clone();
+        let memory = self.host.memory.clone();
+        let session_id = self.host.session_config.id.clone();
         tokio::spawn(async move {
             if let Err(error) = crate::goal::persist_changes(&memory, &session_id, &context).await {
                 tracing::warn!(%error, "failed to persist goal command");
@@ -735,13 +759,13 @@ impl App {
                         .expect("parsed goal objective is the submitted prompt suffix")
                         .into_agent_input()
                 });
-                match self.session.lower_goal(command, input, None) {
+                match self.host.session.lower_goal(command, input, None) {
                     Ok(crate::goal::GoalAction::Start(goal)) => {
                         self.close_goal_view();
                         self.set_input_mode(InputMode::Chat);
                         self.state.set_status_items(Vec::new());
                         if self.start_agent_input(goal.input()) {
-                            self.session.commit_goal(goal);
+                            self.host.session.commit_goal(goal);
                         }
                     }
                     Ok(crate::goal::GoalAction::Resume(goal)) => {
@@ -749,7 +773,7 @@ impl App {
                         self.set_input_mode(InputMode::Chat);
                         self.state.set_status_items(Vec::new());
                         if self.start_agent_input_with_user_echo(goal.input(), false) {
-                            self.session.commit_goal(goal);
+                            self.host.session.commit_goal(goal);
                         }
                     }
                     Ok(crate::goal::GoalAction::Show(Some(record))) => {
@@ -778,8 +802,8 @@ impl App {
                     }
                     Ok(crate::goal::GoalAction::Cleared(record)) => {
                         self.persist_goal_changes();
-                        self.subagents.settle_goal(&record.id);
-                        self.session.settle_terminal_goal();
+                        self.host.subagents.settle_goal(&record.id);
+                        self.host.session.settle_terminal_goal();
                         self.state.push_system("Goal cleared.");
                         self.state.set_status("Goal cleared");
                     }
@@ -808,7 +832,7 @@ impl App {
                 self.submit_init_input(input);
             }
             SessionCommand::Plan { task } => {
-                if self.session.has_active_goal() {
+                if self.host.session.has_active_goal() {
                     self.state.push_system(
                         "Clear the active goal with /goal clear before entering Plan mode.",
                     );
@@ -832,12 +856,12 @@ impl App {
 
     fn run_mcp_command(&mut self, command: McpCommand) {
         let request_id = self.next_background_request_id();
-        let session_id = self.session_config.id.clone();
+        let session_id = self.host.session_config.id.clone();
         self.pending_mcp_command = Some(super::PendingMcpCommand {
             request_id,
             session_id: session_id.clone(),
         });
-        let mcp = self.mcp.clone();
+        let mcp = self.host.mcp.clone();
         let sender = self.events.sender();
         self.state.set_status("MCP");
         tokio::spawn(async move {
@@ -879,12 +903,12 @@ impl App {
         let current = self.pending_mcp_command.as_ref().is_some_and(|pending| {
             pending.request_id == request_id && pending.session_id == session_id
         });
-        if !current || self.session_config.id != session_id {
+        if !current || self.host.session_config.id != session_id {
             return;
         }
         self.pending_mcp_command = None;
         self.startup_splash
-            .set_mcp_server_names(self.mcp.configured_names());
+            .set_mcp_server_names(self.host.mcp.configured_names());
         if reload_catalog && let Some(subagent_warnings) = self.reconfigure_subagents() {
             warnings.extend(subagent_warnings);
         }
@@ -938,8 +962,8 @@ impl App {
     }
 
     fn next_thinking_effort_for_current_model(&self) -> ThinkingEffort {
-        let current = self.session_config.thinking_effort;
-        let Some(connection) = self.connected_provider.as_ref() else {
+        let current = self.host.session_config.thinking_effort;
+        let Some(connection) = self.host.connected_provider.as_ref() else {
             return current.next();
         };
         current.next_for_model(
@@ -949,7 +973,7 @@ impl App {
     }
 
     fn clamp_thinking_effort_for_current_model(&self, effort: ThinkingEffort) -> ThinkingEffort {
-        let Some(connection) = self.connected_provider.as_ref() else {
+        let Some(connection) = self.host.connected_provider.as_ref() else {
             return effort;
         };
         effort.clamp_for_model(
@@ -983,7 +1007,7 @@ impl App {
     }
 
     pub(super) fn sync_agent_mode(&self) {
-        self.session.set_mode(self.session_mode());
+        self.host.session.set_mode(self.session_mode());
     }
 
     pub(super) fn session_mode(&self) -> mimir_agent::SessionMode {

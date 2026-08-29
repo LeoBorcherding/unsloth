@@ -65,7 +65,7 @@ impl App {
             if self.state.is_shell_mode() {
                 self.state.commit_input_submission(&prompt);
                 self.run_user_shell(prompt.text());
-            } else if self.session.is_streaming() {
+            } else if self.host.session.is_streaming() {
                 let command = parse_inline_command(prompt.text());
                 self.state.commit_input_submission(&prompt);
                 let command = match command {
@@ -79,7 +79,7 @@ impl App {
                         command @ crate::commands::TuiCommand::Session(
                             crate::commands::SessionCommand::Plan { .. },
                         ),
-                    )) if self.session.has_active_goal() => Some(Ok(command)),
+                    )) if self.host.session.has_active_goal() => Some(Ok(command)),
                     _ => None,
                 };
                 if let Some(command) = command {
@@ -121,7 +121,7 @@ impl App {
                 .set_status("Image input is not supported with slash commands");
             return false;
         }
-        if !self.session.has_agent() {
+        if !self.host.session.has_agent() {
             self.state
                 .push_system("Connect a model before submitting images.");
             self.state.set_status("No agent attached");
@@ -398,9 +398,10 @@ impl App {
             self.mention_file_search = None;
             return;
         };
-        let skills = crate::skills::skill_catalog_for_session(&self.session_config).metas();
+        let skills = crate::skills::skill_catalog_for_session(&self.host.session_config).metas();
         let plan_mode = self.state.is_plan_mode();
         let subagents = self
+            .host
             .subagents
             .types()
             .into_iter()
@@ -439,7 +440,7 @@ impl App {
 
     fn mention_file_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
         if self.mention_file_search.is_none() {
-            let root = checked_search_root(&self.session_config.cwd).ok()?;
+            let root = checked_search_root(&self.host.session_config.cwd).ok()?;
             let sender = self.events.sender();
             let notify = std::sync::Arc::new(move || {
                 let _ = sender.send(Event::App(AppEvent::MentionSearchUpdated));

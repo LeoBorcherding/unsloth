@@ -132,7 +132,7 @@ impl App {
             return;
         };
 
-        if self.session.answer_user_question(response.clone()) {
+        if self.host.session.answer_user_question(response.clone()) {
             self.state
                 .transcript
                 .promote_answered_user_request(response);

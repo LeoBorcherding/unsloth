@@ -32,12 +32,12 @@ pub(crate) struct ServerState {
 }
 
 impl ServerState {
-    fn new(args: AcpArgs) -> Self {
+    fn new(runtime: crate::runtime::RuntimeHost, args: AcpArgs) -> Self {
         Self {
             initialized: AtomicBool::new(false),
 
             terminal_supported: AtomicBool::new(false),
-            sessions: SessionRegistry::new(args),
+            sessions: SessionRegistry::new(runtime, args),
         }
     }
 
@@ -98,8 +98,11 @@ pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> Initiali
         .agent_info(Implementation::new("mimir", env!("CARGO_PKG_VERSION")).title("Mimir"))
 }
 
-pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
-    let state = Arc::new(ServerState::new(args));
+pub(crate) async fn run(
+    runtime: crate::runtime::RuntimeHost,
+    args: AcpArgs,
+) -> color_eyre::Result<()> {
+    let state = Arc::new(ServerState::new(runtime, args));
     let initialize_state = Arc::clone(&state);
     let new_state = Arc::clone(&state);
     let load_state = Arc::clone(&state);
@@ -311,9 +314,12 @@ mod tests {
 
     #[test]
     fn unsupported_client_version_negotiates_latest_stable_v1() {
-        let state = ServerState::new(AcpArgs {
-            project_trust_override: None,
-        });
+        let state = ServerState::new(
+            crate::runtime::RuntimeHost::new(crate::config::ConfigStore::for_test()),
+            AcpArgs {
+                project_trust_override: None,
+            },
+        );
         let request: InitializeRequest = serde_json::from_value(serde_json::json!({
             "protocolVersion": 77,
             "clientCapabilities": {}

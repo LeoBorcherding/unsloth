@@ -42,7 +42,7 @@ async fn only_parent_agent_runs_activate_task_metrics() {
         app.state.status.items()[0].status,
         mimir_tools::status_update::StatusItemStatus::InProgress
     );
-    app.session.hard_cancel();
+    app.host.session.hard_cancel();
 
     app.state.begin_stream();
     assert!(app.state.active_task_metrics().is_none());
@@ -96,7 +96,7 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         SessionConfig::with_id(temp.path(), session_id),
     );
     attach_noop_agent(&mut app);
-    let agent = app.session.agent().expect("agent should be attached");
+    let agent = app.host.session.agent().expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-live",
         mimir_tools::tool_names::UPDATE_STATUS,
@@ -109,11 +109,13 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
             "total": 1
         }),
     )]);
-    app.memory
+    app.host
+        .memory
         .checkpoint(session_id, &[Message::user("compacted history")], &[])
         .await
         .expect("projection history should checkpoint");
     let projection = app
+        .host
         .memory
         .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -192,7 +194,7 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
     app.submit_prompt(prompt_submission("cancel me"));
     wait_for_active_session_entry(&app).await;
@@ -206,7 +208,7 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
         .await
         .unwrap();
     assert_eq!(app.state.view.status, "Rewinding stream");
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -230,7 +232,7 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
     app.submit_prompt(prompt_submission("rewrite this"));
     wait_for_active_session_entry(&app).await;
@@ -264,7 +266,7 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
     app.submit_prompt(prompt_submission("rerun the checks"));
     wait_for_active_session_entry(&app).await;
@@ -311,7 +313,7 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
     app.submit_prompt(prompt_submission("rewrite this"));
     wait_for_active_session_entry(&app).await;
@@ -325,13 +327,13 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
         .unwrap();
     drain_until_stream_cancelled(&mut app).await;
     assert_eq!(app.state.view.status, "Operation aborted");
-    assert!(!app.session.is_streaming());
+    assert!(!app.host.session.is_streaming());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
     assert_eq!(
-        app.session.active_stream_kind(),
+        app.host.session.active_stream_kind(),
         Some(ActiveStreamKind::TreeNavigation)
     );
     drain_until_idle(&mut app).await;
@@ -361,7 +363,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
         .unwrap();
 
     assert!(!app.state.transcript_expansion_is_open());
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -413,7 +415,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -457,7 +459,7 @@ async fn first_cancel_hard_aborts_active_agent_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     app.submit_prompt(prompt_submission("cancel me"));
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
 
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
         index: 0,
@@ -466,7 +468,7 @@ async fn first_cancel_hard_aborts_active_agent_stream() {
     app.state.view.set_model_retry(1, 3, Duration::from_secs(1));
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(!app.session.is_streaming());
+    assert!(!app.host.session.is_streaming());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Operation aborted");
     assert_eq!(
@@ -601,7 +603,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     assert!(!request.notes_visible());
     assert_eq!(request.current_freeform_answer(), "draft notes");
     assert_eq!(app.state.prompt.text(), "draft notes");
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(!app.state.view.is_cancelling_stream());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))

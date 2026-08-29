@@ -62,7 +62,7 @@ async fn append_started_run(
 fn execution_started_refreshes_status_from_the_session_agent() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    let agent = app.session.agent().expect("agent should be attached");
+    let agent = app.host.session.agent().expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-1",
         mimir_tools::tool_names::UPDATE_STATUS,
@@ -95,7 +95,7 @@ async fn stale_mcp_completion_does_not_update_a_new_session() {
     else {
         panic!("expected MCP completion event");
     };
-    app.start_new_session().unwrap();
+    app.start_new_session().await.unwrap();
     let status = app.state.view.status.clone();
 
     app.handle_app_event(completion).await.unwrap();
@@ -154,12 +154,14 @@ async fn inline_sessions_command_opens_sessions_overlay() {
     assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
 }
 
-#[test]
-fn new_session_invalidates_pending_clipboard_completion() {
+#[tokio::test]
+async fn new_session_invalidates_pending_clipboard_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.pending_clipboard_paste = Some(7);
 
-    app.start_new_session().expect("new session should start");
+    app.start_new_session()
+        .await
+        .expect("new session should start");
     let status = app.state.view.status.clone();
     app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
 
@@ -246,7 +248,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    assert_eq!(app.session_config.id, "session-a");
+    assert_eq!(app.host.session_config.id, "session-a");
     assert!(matches!(app.state.view.overlay, Overlay::None));
     let contents = app
         .state
@@ -393,7 +395,7 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
 
     let durable_tail = memory
         .append_entries(
-            &app.session_config.id,
+            &app.host.session_config.id,
             mimir_memory::SessionAppendParent::Active,
             &[
                 mimir_memory::SessionAppendItem::Message(Message::user(
@@ -431,7 +433,7 @@ async fn manual_tree_summary_reads_the_durable_leaf_not_stale_app_state() {
     assert!(summary_input.contains("durable descendant answer"));
     assert_eq!(
         memory
-            .active_leaf_target(&app.session_config.id)
+            .active_leaf_target(&app.host.session_config.id)
             .await
             .unwrap(),
         mimir_memory::SessionLeafTarget::Entry(durable_leaf_id),
@@ -476,10 +478,10 @@ async fn fork_tree_session_retains_selected_assistant() {
         .await
         .expect("fork should create a new session");
 
-    assert_ne!(app.session_config.id, "source-session");
+    assert_ne!(app.host.session_config.id, "source-session");
     assert_eq!(
         app.state.plan.session_id(),
-        Some(app.session_config.id.as_str())
+        Some(app.host.session_config.id.as_str())
     );
     let contents = app
         .state
@@ -574,7 +576,7 @@ async fn fork_tree_session_retains_selected_tool_result() {
         .expect("fork should create a new session");
 
     let messages = memory
-        .load(&app.session_config.id)
+        .load(&app.host.session_config.id)
         .await
         .expect("forked session should load");
     assert_eq!(

@@ -233,7 +233,7 @@ fn visible_widget_snapshots(
     let Some(scope) = widget_scope(app.subagent_widget_mode()) else {
         return Vec::new();
     };
-    app.subagents
+    app.subagents()
         .query_live(crate::subagents::runs::SubagentLiveQuery::snapshots(
             scope,
             terminal_retention,
@@ -272,7 +272,7 @@ pub(crate) fn tick_snapshots(
             TERMINAL_ROW_RETENTION.saturating_add(TERMINAL_EXPIRY_REDRAW_GRACE),
         );
     }
-    let result = app.subagents.query_live(query);
+    let result = app.subagents().query_live(query);
     let visible_ids = widget_terminal
         .and_then(|terminal| {
             let snapshots = result
@@ -606,7 +606,7 @@ mod tests {
     use crate::{
         app::events::EventHandler,
         commands::CommandPalette,
-        config::{ConfigStore, SubagentSettings},
+        config::SubagentSettings,
         session::SessionConfig,
         state::{Overlay, ReferenceToken},
         subagents::runs::{SubagentSnapshot, SubagentStatus},
@@ -619,12 +619,7 @@ mod tests {
             widget_mode,
             ..SubagentSettings::default()
         };
-        App::new_with_config_store(
-            EventHandler::new_for_test(),
-            session_config,
-            ConfigStore::for_test(),
-            Vec::new(),
-        )
+        App::new_with_session_config(EventHandler::new_for_test(), session_config)
     }
 
     fn snapshot(
@@ -735,7 +730,7 @@ mod tests {
     }
 
     fn insert(app: &App, snapshot: SubagentSnapshot) {
-        app.subagents.insert_snapshot_for_test(snapshot);
+        app.subagents().insert_snapshot_for_test(snapshot);
     }
 
     fn prepared_height(app: &App, terminal_height: u16) -> u16 {

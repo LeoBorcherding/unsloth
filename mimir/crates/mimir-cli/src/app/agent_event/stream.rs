@@ -101,7 +101,7 @@ impl App {
 
     pub(super) fn handle_tool_finished(&mut self, tool: &mimir_agent::FinishedTool) {
         let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
-        let artifact_root = self.session_config.tool_output_artifact_dir().ok();
+        let artifact_root = self.host.session_config.tool_output_artifact_dir().ok();
         self.state
             .finish_tool_with_artifact_root(tool, artifact_root.as_deref());
         if refresh_status {

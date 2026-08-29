@@ -1334,7 +1334,7 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         .subagent_tool_output_artifact_dir(&second_id)
         .expect("second child root");
     let mut app = crate::app::App::new();
-    app.subagents = runs.clone();
+    app.replace_subagents_for_test(runs.clone());
 
     app.set_subagent_widget_mode_for_test(crate::config::AgentWidgetMode::Background);
     let active_snapshots = runs
@@ -1421,7 +1421,7 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         "invalid artifact identity must fail before provider execution"
     );
 
-    app.subagents = failing_runs.clone();
+    app.replace_subagents_for_test(failing_runs.clone());
     let lingering_widget = rendered_app_text(&app, 120, 24);
     assert!(lingering_widget.contains("immediate builder failure"));
     assert!(lingering_widget.contains("failed"));

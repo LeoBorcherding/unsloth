@@ -20,7 +20,7 @@ impl App {
     }
 
     pub(super) async fn implement_current_plan(&mut self) {
-        if !self.session.has_agent() {
+        if !self.host.session.has_agent() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
@@ -137,7 +137,7 @@ impl App {
 
     pub(super) fn clear_current_plan(&mut self) {
         self.state.plan.clear_document();
-        self.session.clear_plan_artifact();
+        self.host.session.clear_plan_artifact();
         self.plan_watcher.clear();
     }
 
@@ -198,7 +198,7 @@ impl App {
             self.state.request_redraw();
             return;
         }
-        if session_id != self.session_config.id {
+        if session_id != self.host.session_config.id {
             self.state.set_status("Plan ignored · session mismatch");
             self.state.request_redraw();
             return;
@@ -215,12 +215,13 @@ impl App {
     ) {
         let current_document = self.state.plan.document().cloned();
         let saved = if let Some(document) = current_document.as_ref().filter(|document| {
-            document.session_id == self.session_config.id && document.path.exists()
+            document.session_id == self.host.session_config.id && document.path.exists()
         }) {
-            self.plan_store.save_submitted_document(document, plan)
+            self.host.plan_store.save_submitted_document(document, plan)
         } else {
-            self.plan_store
-                .save_submitted(&self.session_config.id, plan)
+            self.host
+                .plan_store
+                .save_submitted(&self.host.session_config.id, plan)
         };
 
         match saved {
@@ -233,9 +234,12 @@ impl App {
                         notice_kind,
                         Some(tool_id.to_string()),
                     );
-                    if self.session.has_agent()
-                        && let Err(error) =
-                            self.session.append_plan_lifecycle(lifecycle.clone()).await
+                    if self.host.session.has_agent()
+                        && let Err(error) = self
+                            .host
+                            .session
+                            .append_plan_lifecycle(lifecycle.clone())
+                            .await
                     {
                         self.state
                             .push_system(format!("Error saving plan lifecycle: {error}"));
@@ -268,8 +272,9 @@ impl App {
         };
 
         let snapshot = self
+            .host
             .plan_store
-            .artifact_snapshot(&self.session_config.id, &lifecycle.artifact);
+            .artifact_snapshot(&self.host.session_config.id, &lifecycle.artifact);
         let document = match crate::plan::PlanStore::load_artifact(&snapshot) {
             Ok(Some(document)) => document,
             Ok(None) => {
@@ -319,8 +324,9 @@ impl App {
         };
 
         match self
+            .host
             .plan_store
-            .save(&self.session_config.id, &plan.slug, &plan.markdown)
+            .save(&self.host.session_config.id, &plan.slug, &plan.markdown)
         {
             Ok(document) => {
                 let path = document.path.display().to_string();
@@ -383,7 +389,7 @@ impl App {
 
     pub(super) fn sync_runtime_plan_artifact(&self) {
         let Some(document) = self.state.plan.document() else {
-            self.session.clear_plan_artifact();
+            self.host.session.clear_plan_artifact();
             return;
         };
         if !self
@@ -392,11 +398,12 @@ impl App {
             .lifecycle()
             .is_some_and(|lifecycle| lifecycle.status.is_refinable())
         {
-            self.session.clear_plan_artifact();
+            self.host.session.clear_plan_artifact();
             return;
         }
 
-        self.session
+        self.host
+            .session
             .set_plan_artifact(mimir_tools::PlanFileArtifact::new(
                 document.path.clone(),
                 Some(document.display_name()),
@@ -418,8 +425,9 @@ impl App {
             });
         let lifecycle =
             document.lifecycle(status, notice_kind, source_tool_id.map(ToString::to_string));
-        if self.session.has_agent() {
-            self.session
+        if self.host.session.has_agent() {
+            self.host
+                .session
                 .append_plan_lifecycle(lifecycle.clone())
                 .await?;
         }

@@ -20,7 +20,7 @@ async fn compression_blocks_submit_without_clearing_the_draft() {
 async fn manual_compression_runs_immediately_while_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     memory
         .append_entries(
             &session_id,
@@ -78,10 +78,10 @@ async fn manual_compression_failure_is_visible() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let agent = mimir_agent::Agent::builder()
         .provider(NoopProvider)
-        .session_id(app.session_config.id.clone())
+        .session_id(app.host.session_config.id.clone())
         .build()
         .expect("agent without a session store should build");
-    app.session.attach_agent(Arc::new(agent));
+    app.host.session.attach_agent(Arc::new(agent));
 
     app.submit_prompt(prompt_submission("/compress"));
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
@@ -105,12 +105,13 @@ async fn manual_compression_failure_is_visible() {
 async fn completed_manual_compression_releases_pending_subagent_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.subagents
+    app.host
+        .subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-later", "Inspect auth"));
-    app.handle_subagent_completed(&app.session_config.id.clone(), "agent-later");
+    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-later");
     assert_eq!(app.pending_subagent_completions.len(), 1);
 
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.pending_compression = Some(PendingCompression {
         request_id: 42,
         session_id: session_id.clone(),
@@ -124,13 +125,13 @@ async fn completed_manual_compression_releases_pending_subagent_follow_up() {
     );
 
     assert!(app.pending_subagent_completions.is_empty());
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
 }
 
 #[test]
 fn stale_manual_compression_completion_preserves_pending_request_and_reports_revision_change() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.pending_compression = Some(PendingCompression {
         request_id: 42,
         session_id: session_id.clone(),
@@ -167,6 +168,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let document = app
+        .host
         .plan_store
         .save(
             session_id,
@@ -225,7 +227,7 @@ async fn manual_compression_after_saved_plan_keeps_chat_input_mode() {
 #[tokio::test]
 async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let old_session_id = app.session_config.id.clone();
+    let old_session_id = app.host.session_config.id.clone();
     let cancellation = CancellationToken::new();
     app.pending_compression = Some(PendingCompression {
         request_id: 42,
@@ -234,15 +236,17 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
         started_at: Instant::now(),
     });
 
-    app.start_new_session().expect("new session should start");
+    app.start_new_session()
+        .await
+        .expect("new session should start");
 
     assert!(cancellation.is_cancelled());
-    let new_session_id = app.session_config.id.clone();
+    let new_session_id = app.host.session_config.id.clone();
     app.handle_compression_finished(
         42,
         &old_session_id,
         Ok(mimir_agent::HistoryCompressionOutcome::SessionChanged),
     );
-    assert_eq!(app.session_config.id, new_session_id);
+    assert_eq!(app.host.session_config.id, new_session_id);
     assert_eq!(app.state.view.status, "New session · connect a model");
 }
