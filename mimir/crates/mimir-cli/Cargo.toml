@@ -82,7 +82,7 @@ dirs = { workspace = true }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-
+portable-pty = "0.9"
 tokio = { workspace = true, features = ["test-util"] }
 
 # Release profile settings are inherited from the workspace root.
