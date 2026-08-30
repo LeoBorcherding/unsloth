@@ -1,0 +1,955 @@
+//! Live attributed prompt-section and lazy-skill registry.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+    path::Path,
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+const MAX_RETIRED_GENERATIONS_PER_KIND: usize = 1024;
+
+const CACHE_IDENTITY_HEX: &[u8; 16] = b"0123456789abcdef";
+
+use sha2::{Digest, Sha256};
+
+/// Never-reused identity for one prompt or skill contribution.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PromptGeneration(u64);
+
+impl PromptGeneration {
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for PromptGeneration {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// Activation owner identity plus the stable qualifier for guest-local names.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PromptOwner {
+    id: Arc<str>,
+    guest_qualifier: Option<Arc<str>>,
+}
+
+impl PromptOwner {
+    #[must_use]
+    pub fn native(id: impl Into<Arc<str>>) -> Self {
+        Self {
+            id: id.into(),
+            guest_qualifier: None,
+        }
+    }
+
+    #[must_use]
+    pub fn guest(plugin_id: impl Into<Arc<str>>, activation_owner: impl Into<Arc<str>>) -> Self {
+        Self {
+            id: activation_owner.into(),
+            guest_qualifier: Some(plugin_id.into()),
+        }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[must_use]
+    pub fn guest_qualifier(&self) -> Option<&str> {
+        self.guest_qualifier.as_deref()
+    }
+
+    #[must_use]
+    pub const fn is_guest(&self) -> bool {
+        self.guest_qualifier.is_some()
+    }
+
+    fn effective_name(&self, local_name: &str) -> String {
+        if let Some(qualifier) = &self.guest_qualifier {
+            format!("{qualifier}:{local_name}")
+        } else {
+            local_name.to_string()
+        }
+    }
+}
+
+/// Host-controlled trust band. Lower bands render first.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PromptLayer {
+    Base,
+    User,
+    Project,
+    Plugin,
+}
+
+/// Whether a section belongs to the stable contract or this request only.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PromptStability {
+    Stable,
+    RequestLocal,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptSectionSpec {
+    pub local_name: String,
+    pub content: String,
+    pub stability: PromptStability,
+    pub layer: PromptLayer,
+    pub order: i32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SkillDescriptor {
+    pub local_name: String,
+    pub description: String,
+    pub source_path: Option<String>,
+    pub bundled: bool,
+    pub layer: PromptLayer,
+    pub order: i32,
+}
+
+pub type SkillLoadResult = Result<String, String>;
+pub type SkillBodyLoader = Arc<dyn Fn(Option<&str>) -> SkillLoadResult + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum ContributionKind {
+    Section,
+    Skill,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptContribution {
+    owner: PromptOwner,
+    generation: PromptGeneration,
+    kind: ContributionKind,
+}
+
+impl PromptContribution {
+    #[must_use]
+    pub fn owner(&self) -> &PromptOwner {
+        &self.owner
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> PromptGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum PromptRegistryError {
+    #[error("prompt contribution name is invalid: {0}")]
+    InvalidName(String),
+    #[error("prompt contribution `{0}` already exists")]
+    DuplicateName(String),
+    #[error("guest contributions must use the plugin trust layer")]
+    GuestTrustLayer,
+    #[error("unknown prompt generation {0}")]
+    UnknownGeneration(PromptGeneration),
+    #[error("prompt generation {expected} is stale; current is {current:?}")]
+    StaleGeneration {
+        expected: PromptGeneration,
+        current: Option<PromptGeneration>,
+    },
+    #[error("owner `{owner}` does not own prompt generation {generation}")]
+    WrongOwner {
+        owner: String,
+        generation: PromptGeneration,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct SectionRecord {
+    owner: PromptOwner,
+    generation: PromptGeneration,
+    effective_name: Arc<str>,
+    spec: PromptSectionSpec,
+}
+
+struct SkillRecord {
+    owner: PromptOwner,
+    generation: PromptGeneration,
+    effective_name: Arc<str>,
+    descriptor: SkillDescriptor,
+    loader: SkillBodyLoader,
+    body: OnceLock<Result<Arc<str>, Arc<str>>>,
+}
+
+#[derive(Clone, Debug)]
+struct RetiredRecord {
+    owner: PromptOwner,
+    effective_name: Arc<str>,
+}
+
+impl fmt::Debug for SkillRecord {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SkillRecord")
+            .field("owner", &self.owner)
+            .field("generation", &self.generation)
+            .field("effective_name", &self.effective_name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct RegistryState {
+    sections: HashMap<PromptGeneration, Arc<SectionRecord>>,
+    skills: HashMap<PromptGeneration, Arc<SkillRecord>>,
+    retired_sections: HashMap<PromptGeneration, RetiredRecord>,
+    retired_section_order: VecDeque<PromptGeneration>,
+    retired_skills: HashMap<PromptGeneration, RetiredRecord>,
+    retired_skill_order: VecDeque<PromptGeneration>,
+    current_sections: HashMap<String, PromptGeneration>,
+    current_skills: HashMap<String, PromptGeneration>,
+}
+
+impl RegistryState {
+    fn retire_section(&mut self, generation: PromptGeneration, record: RetiredRecord) {
+        retire_record(
+            &mut self.retired_sections,
+            &mut self.retired_section_order,
+            generation,
+            record,
+        );
+    }
+
+    fn retire_skill(&mut self, generation: PromptGeneration, record: RetiredRecord) {
+        retire_record(
+            &mut self.retired_skills,
+            &mut self.retired_skill_order,
+            generation,
+            record,
+        );
+    }
+}
+
+fn retire_record(
+    records: &mut HashMap<PromptGeneration, RetiredRecord>,
+    order: &mut VecDeque<PromptGeneration>,
+    generation: PromptGeneration,
+    record: RetiredRecord,
+) {
+    if records.len() >= MAX_RETIRED_GENERATIONS_PER_KIND
+        && let Some(oldest) = order.pop_front()
+    {
+        records.remove(&oldest);
+    }
+    records.insert(generation, record);
+    order.push_back(generation);
+}
+
+#[derive(Clone)]
+pub struct PromptContextRegistry {
+    state: Arc<RwLock<RegistryState>>,
+    next_generation: Arc<AtomicU64>,
+}
+
+impl Default for PromptContextRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for PromptContextRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PromptContextRegistry")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PromptContextRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(RwLock::new(RegistryState::default())),
+            next_generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn add_section(
+        &self,
+        owner: PromptOwner,
+        spec: PromptSectionSpec,
+    ) -> Result<PromptContribution, PromptRegistryError> {
+        validate_name(&spec.local_name)?;
+        validate_layer(&owner, spec.layer)?;
+        let effective_name = owner.effective_name(&spec.local_name);
+        let mut state = self.state.write().expect("prompt registry write lock");
+        if state.current_sections.contains_key(&effective_name) {
+            return Err(PromptRegistryError::DuplicateName(effective_name));
+        }
+        let generation = self.next_generation();
+        state.sections.insert(
+            generation,
+            Arc::new(SectionRecord {
+                owner: owner.clone(),
+                generation,
+                effective_name: effective_name.clone().into(),
+                spec,
+            }),
+        );
+        state.current_sections.insert(effective_name, generation);
+        Ok(PromptContribution {
+            owner,
+            generation,
+            kind: ContributionKind::Section,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn replace_section(
+        &self,
+        owner: PromptOwner,
+        expected: PromptGeneration,
+        spec: PromptSectionSpec,
+    ) -> Result<PromptContribution, PromptRegistryError> {
+        validate_name(&spec.local_name)?;
+        validate_layer(&owner, spec.layer)?;
+        let effective_name = owner.effective_name(&spec.local_name);
+        let mut state = self.state.write().expect("prompt registry write lock");
+        let old = state
+            .sections
+            .get(&expected)
+            .cloned()
+            .ok_or(PromptRegistryError::UnknownGeneration(expected))?;
+        verify_owner(&owner, expected, &old.owner)?;
+        let current = state
+            .current_sections
+            .get(old.effective_name.as_ref())
+            .copied();
+        if current != Some(expected) || old.effective_name.as_ref() != effective_name {
+            return Err(PromptRegistryError::StaleGeneration { expected, current });
+        }
+        let generation = self.next_generation();
+        state.sections.insert(
+            generation,
+            Arc::new(SectionRecord {
+                owner: owner.clone(),
+                generation,
+                effective_name: effective_name.clone().into(),
+                spec,
+            }),
+        );
+        state.current_sections.insert(effective_name, generation);
+        state.sections.remove(&expected);
+        state.retire_section(
+            expected,
+            RetiredRecord {
+                owner: old.owner.clone(),
+                effective_name: old.effective_name.clone(),
+            },
+        );
+
+        Ok(PromptContribution {
+            owner,
+            generation,
+            kind: ContributionKind::Section,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn add_skill(
+        &self,
+        owner: PromptOwner,
+        descriptor: SkillDescriptor,
+        loader: SkillBodyLoader,
+    ) -> Result<PromptContribution, PromptRegistryError> {
+        validate_name(&descriptor.local_name)?;
+        validate_layer(&owner, descriptor.layer)?;
+        let effective_name = owner.effective_name(&descriptor.local_name);
+        let canonical_name = canonical_skill_name(&effective_name);
+        let mut state = self.state.write().expect("prompt registry write lock");
+        if state.current_skills.contains_key(&canonical_name) {
+            return Err(PromptRegistryError::DuplicateName(effective_name));
+        }
+        let generation = self.next_generation();
+        state.skills.insert(
+            generation,
+            Arc::new(SkillRecord {
+                owner: owner.clone(),
+                generation,
+                effective_name: effective_name.clone().into(),
+                descriptor,
+                loader,
+                body: OnceLock::new(),
+            }),
+        );
+        state.current_skills.insert(canonical_name, generation);
+        Ok(PromptContribution {
+            owner,
+            generation,
+            kind: ContributionKind::Skill,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn replace_skill(
+        &self,
+        owner: PromptOwner,
+        expected: PromptGeneration,
+        descriptor: SkillDescriptor,
+        loader: SkillBodyLoader,
+    ) -> Result<PromptContribution, PromptRegistryError> {
+        validate_name(&descriptor.local_name)?;
+        validate_layer(&owner, descriptor.layer)?;
+        let effective_name = owner.effective_name(&descriptor.local_name);
+        let canonical_name = canonical_skill_name(&effective_name);
+        let mut state = self.state.write().expect("prompt registry write lock");
+        let old = state
+            .skills
+            .get(&expected)
+            .cloned()
+            .ok_or(PromptRegistryError::UnknownGeneration(expected))?;
+        verify_owner(&owner, expected, &old.owner)?;
+        let current = state
+            .current_skills
+            .get(&canonical_skill_name(old.effective_name.as_ref()))
+            .copied();
+        if current != Some(expected) || old.effective_name.as_ref() != effective_name {
+            return Err(PromptRegistryError::StaleGeneration { expected, current });
+        }
+        let generation = self.next_generation();
+        state.skills.insert(
+            generation,
+            Arc::new(SkillRecord {
+                owner: owner.clone(),
+                generation,
+                effective_name: effective_name.clone().into(),
+                descriptor,
+                loader,
+                body: OnceLock::new(),
+            }),
+        );
+        state.current_skills.insert(canonical_name, generation);
+        state.skills.remove(&expected);
+        state.retire_skill(
+            expected,
+            RetiredRecord {
+                owner: old.owner.clone(),
+                effective_name: old.effective_name.clone(),
+            },
+        );
+        Ok(PromptContribution {
+            owner,
+            generation,
+            kind: ContributionKind::Skill,
+        })
+    }
+
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn withdraw(&self, contribution: &PromptContribution) -> Result<(), PromptRegistryError> {
+        let mut state = self.state.write().expect("prompt registry write lock");
+        match contribution.kind {
+            ContributionKind::Section => {
+                let Some(record) = state.sections.get(&contribution.generation).cloned() else {
+                    let retired = state.retired_sections.get(&contribution.generation).ok_or(
+                        PromptRegistryError::UnknownGeneration(contribution.generation),
+                    )?;
+                    verify_owner(&contribution.owner, contribution.generation, &retired.owner)?;
+                    return Err(PromptRegistryError::StaleGeneration {
+                        expected: contribution.generation,
+                        current: state
+                            .current_sections
+                            .get(retired.effective_name.as_ref())
+                            .copied(),
+                    });
+                };
+                verify_owner(&contribution.owner, contribution.generation, &record.owner)?;
+                let name = record.effective_name.clone();
+                let current = state.current_sections.get(name.as_ref()).copied();
+                if current != Some(contribution.generation) {
+                    return Err(PromptRegistryError::StaleGeneration {
+                        expected: contribution.generation,
+                        current,
+                    });
+                }
+                state.current_sections.remove(name.as_ref());
+                state.sections.remove(&contribution.generation);
+                state.retire_section(
+                    contribution.generation,
+                    RetiredRecord {
+                        owner: record.owner.clone(),
+                        effective_name: name,
+                    },
+                );
+            }
+            ContributionKind::Skill => {
+                let Some(record) = state.skills.get(&contribution.generation).cloned() else {
+                    let retired = state.retired_skills.get(&contribution.generation).ok_or(
+                        PromptRegistryError::UnknownGeneration(contribution.generation),
+                    )?;
+                    verify_owner(&contribution.owner, contribution.generation, &retired.owner)?;
+                    return Err(PromptRegistryError::StaleGeneration {
+                        expected: contribution.generation,
+                        current: state
+                            .current_skills
+                            .get(&canonical_skill_name(retired.effective_name.as_ref()))
+                            .copied(),
+                    });
+                };
+                verify_owner(&contribution.owner, contribution.generation, &record.owner)?;
+                let name = record.effective_name.clone();
+                let canonical_name = canonical_skill_name(name.as_ref());
+                let current = state.current_skills.get(&canonical_name).copied();
+                if current != Some(contribution.generation) {
+                    return Err(PromptRegistryError::StaleGeneration {
+                        expected: contribution.generation,
+                        current,
+                    });
+                }
+                state.current_skills.remove(&canonical_name);
+                state.skills.remove(&contribution.generation);
+                state.retire_skill(
+                    contribution.generation,
+                    RetiredRecord {
+                        owner: record.owner.clone(),
+                        effective_name: name,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn snapshot(&self) -> PromptContextSnapshot {
+        let state = self.state.read().expect("prompt registry read lock");
+        let mut sections = state
+            .current_sections
+            .values()
+            .filter_map(|generation| state.sections.get(generation).cloned())
+            .collect::<Vec<_>>();
+        sections.sort_by(|left, right| section_key(left).cmp(&section_key(right)));
+        let mut skills = state
+            .current_skills
+            .values()
+            .filter_map(|generation| state.skills.get(generation).cloned())
+            .collect::<Vec<_>>();
+        skills.sort_by(|left, right| skill_key(left).cmp(&skill_key(right)));
+        PromptContextSnapshot { sections, skills }
+    }
+
+    fn next_generation(&self) -> PromptGeneration {
+        PromptGeneration(self.next_generation.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+fn section_key(record: &SectionRecord) -> (PromptLayer, i32, &str, &str, PromptGeneration) {
+    (
+        record.spec.layer,
+        record.spec.order,
+        record.owner.id(),
+        &record.spec.local_name,
+        record.generation,
+    )
+}
+
+fn skill_key(record: &SkillRecord) -> (PromptLayer, i32, &str, &str, PromptGeneration) {
+    (
+        record.descriptor.layer,
+        record.descriptor.order,
+        record.owner.id(),
+        &record.descriptor.local_name,
+        record.generation,
+    )
+}
+
+fn canonical_skill_name(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn validate_name(name: &str) -> Result<(), PromptRegistryError> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(PromptRegistryError::InvalidName(name.to_string()));
+    }
+    Ok(())
+}
+
+fn validate_layer(owner: &PromptOwner, layer: PromptLayer) -> Result<(), PromptRegistryError> {
+    if owner.is_guest() && layer != PromptLayer::Plugin {
+        return Err(PromptRegistryError::GuestTrustLayer);
+    }
+    Ok(())
+}
+
+fn verify_owner(
+    expected: &PromptOwner,
+    generation: PromptGeneration,
+    actual: &PromptOwner,
+) -> Result<(), PromptRegistryError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(PromptRegistryError::WrongOwner {
+            owner: expected.id().to_string(),
+            generation,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PromptContextSnapshot {
+    sections: Vec<Arc<SectionRecord>>,
+    skills: Vec<Arc<SkillRecord>>,
+}
+
+impl PromptContextSnapshot {
+    pub fn sections(
+        &self,
+        stability: PromptStability,
+    ) -> impl Iterator<Item = PinnedPromptSection<'_>> {
+        self.sections
+            .iter()
+            .filter(move |record| record.spec.stability == stability)
+            .map(|record| PinnedPromptSection { record })
+    }
+
+    pub fn skills(&self) -> impl Iterator<Item = PinnedSkill> + '_ {
+        self.skills
+            .iter()
+            .cloned()
+            .map(|record| PinnedSkill { record })
+    }
+
+    #[must_use]
+    pub fn find_skill_named(&self, name: &str) -> Option<PinnedSkill> {
+        self.skills.iter().find_map(|record| {
+            record
+                .effective_name
+                .eq_ignore_ascii_case(name)
+                .then(|| PinnedSkill {
+                    record: Arc::clone(record),
+                })
+        })
+    }
+
+    #[must_use]
+    pub fn find_skill(&self, name: &str, source_path: Option<&Path>) -> Option<PinnedSkill> {
+        self.skills.iter().find_map(|record| {
+            let name_matches = record.effective_name.eq_ignore_ascii_case(name);
+            let path_matches = match (source_path, record.descriptor.source_path.as_deref()) {
+                (Some(selected), Some(registered)) => Path::new(registered) == selected,
+                (None, None) => true,
+                _ => false,
+            };
+            (name_matches && path_matches).then(|| PinnedSkill {
+                record: Arc::clone(record),
+            })
+        })
+    }
+
+    /// Generation identity folded into request-cache identity without changing prompt text.
+    #[must_use]
+    pub fn cache_identity(&self) -> String {
+        let mut hasher = Sha256::new();
+        for section in &self.sections {
+            hasher.update(b"section\0");
+            hasher.update(section.generation.get().to_le_bytes());
+            hasher.update(section.effective_name.as_bytes());
+        }
+        for skill in &self.skills {
+            hasher.update(b"skill\0");
+            hasher.update(skill.generation.get().to_le_bytes());
+            hasher.update(skill.effective_name.as_bytes());
+        }
+        let digest = hasher.finalize();
+        let mut identity = String::with_capacity(32);
+        for byte in &digest[..16] {
+            identity.push(char::from(CACHE_IDENTITY_HEX[(byte >> 4) as usize]));
+            identity.push(char::from(CACHE_IDENTITY_HEX[(byte & 0x0f) as usize]));
+        }
+        identity
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PinnedPromptSection<'a> {
+    record: &'a Arc<SectionRecord>,
+}
+
+impl PinnedPromptSection<'_> {
+    #[must_use]
+    pub fn owner(&self) -> &PromptOwner {
+        &self.record.owner
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> PromptGeneration {
+        self.record.generation
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.record.effective_name
+    }
+
+    #[must_use]
+    pub fn content(&self) -> &str {
+        &self.record.spec.content
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PinnedSkill {
+    record: Arc<SkillRecord>,
+}
+
+impl PinnedSkill {
+    #[must_use]
+    pub fn owner(&self) -> &PromptOwner {
+        &self.record.owner
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> PromptGeneration {
+        self.record.generation
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.record.effective_name
+    }
+
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.record.descriptor.description
+    }
+
+    #[must_use]
+    pub fn source_path(&self) -> Option<&str> {
+        self.record.descriptor.source_path.as_deref()
+    }
+
+    #[must_use]
+    pub fn bundled(&self) -> bool {
+        self.record.descriptor.bundled
+    }
+
+    #[must_use]
+    pub fn source_label(&self) -> String {
+        if let Some(path) = self.source_path() {
+            path.to_string()
+        } else if self.bundled() {
+            format!("bundled://{}", self.name())
+        } else if self.owner().is_guest() {
+            format!("plugin://{}", self.name())
+        } else {
+            format!("registry://{}", self.name())
+        }
+    }
+
+    pub fn load_body(&self) -> SkillLoadResult {
+        self.record
+            .body
+            .get_or_init(|| (self.record.loader)(None).map(Arc::from).map_err(Arc::from))
+            .as_ref()
+            .map(ToString::to_string)
+            .map_err(ToString::to_string)
+    }
+
+    pub fn load_document(&self, relative_path: &str) -> SkillLoadResult {
+        (self.record.loader)(Some(relative_path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn section(name: &str, content: &str, layer: PromptLayer) -> PromptSectionSpec {
+        PromptSectionSpec {
+            local_name: name.to_string(),
+            content: content.to_string(),
+            stability: PromptStability::Stable,
+            layer,
+            order: 0,
+        }
+    }
+
+    fn skill(name: &str, layer: PromptLayer) -> SkillDescriptor {
+        SkillDescriptor {
+            local_name: name.to_string(),
+            description: format!("{name} description"),
+            source_path: None,
+            bundled: false,
+            layer,
+            order: 0,
+        }
+    }
+
+    #[test]
+    fn trust_order_and_guest_qualification_are_host_controlled() {
+        let registry = PromptContextRegistry::new();
+        registry
+            .add_section(
+                PromptOwner::guest("com.example.z", "activation-z"),
+                section("context", "guest-z", PromptLayer::Plugin),
+            )
+            .unwrap();
+        registry
+            .add_section(
+                PromptOwner::native("mimir.project"),
+                section("project", "project", PromptLayer::Project),
+            )
+            .unwrap();
+        registry
+            .add_section(
+                PromptOwner::guest("com.example.a", "activation-a"),
+                section("context", "guest-a", PromptLayer::Plugin),
+            )
+            .unwrap();
+        assert!(matches!(
+            registry.add_section(
+                PromptOwner::guest("com.example.bad", "activation-bad"),
+                section("base", "bad", PromptLayer::Base),
+            ),
+            Err(PromptRegistryError::GuestTrustLayer)
+        ));
+
+        let snapshot = registry.snapshot();
+        let names = snapshot
+            .sections(PromptStability::Stable)
+            .map(|section| section.name().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            ["project", "com.example.a:context", "com.example.z:context"]
+        );
+    }
+
+    #[test]
+    fn pinned_generations_survive_replacement_and_exact_recovery() {
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.native");
+        let first = registry
+            .add_section(owner.clone(), section("rules", "old", PromptLayer::Base))
+            .unwrap();
+        let pinned = registry.snapshot();
+        let second = registry
+            .replace_section(
+                owner,
+                first.generation(),
+                section("rules", "new", PromptLayer::Base),
+            )
+            .unwrap();
+
+        assert_eq!(
+            pinned
+                .sections(PromptStability::Stable)
+                .next()
+                .unwrap()
+                .content(),
+            "old"
+        );
+        assert_eq!(
+            registry
+                .snapshot()
+                .sections(PromptStability::Stable)
+                .next()
+                .unwrap()
+                .content(),
+            "new"
+        );
+        assert!(matches!(
+            registry.withdraw(&first),
+            Err(PromptRegistryError::StaleGeneration { .. })
+        ));
+        registry.withdraw(&second).unwrap();
+        assert_eq!(
+            registry
+                .snapshot()
+                .sections(PromptStability::Stable)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn skill_body_is_lazy_cached_and_pinned_across_replacement() {
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.skills");
+        let loads = Arc::new(AtomicUsize::new(0));
+        let first_loads = Arc::clone(&loads);
+        let first = registry
+            .add_skill(
+                owner.clone(),
+                skill("deploy", PromptLayer::Project),
+                Arc::new(move |_| {
+                    first_loads.fetch_add(1, Ordering::SeqCst);
+                    Ok("old body".to_string())
+                }),
+            )
+            .unwrap();
+        let pinned = registry.snapshot().skills().next().unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        registry
+            .replace_skill(
+                owner,
+                first.generation(),
+                skill("deploy", PromptLayer::Project),
+                Arc::new(|_| Ok("new body".to_string())),
+            )
+            .unwrap();
+        assert_eq!(pinned.load_body().unwrap(), "old body");
+        assert_eq!(pinned.load_body().unwrap(), "old body");
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            registry
+                .snapshot()
+                .skills()
+                .next()
+                .unwrap()
+                .load_body()
+                .unwrap(),
+            "new body"
+        );
+    }
+
+    #[test]
+    fn generation_changes_cache_identity_even_for_equal_content() {
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.native");
+        let first = registry
+            .add_section(owner.clone(), section("same", "same", PromptLayer::Base))
+            .unwrap();
+        let before = registry.snapshot().cache_identity();
+        registry
+            .replace_section(
+                owner,
+                first.generation(),
+                section("same", "same", PromptLayer::Base),
+            )
+            .unwrap();
+        assert_ne!(before, registry.snapshot().cache_identity());
+    }
+}

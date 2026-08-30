@@ -32,6 +32,8 @@ impl<'a> ContextManager<'a> {
         &self,
         request_guidance: &[RequestGuidance],
         selection: SelectedMode,
+
+        prompt_context: Option<&mimir_tools::prompt_context::PromptContextSnapshot>,
         execution: &ExecutionController,
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
@@ -43,12 +45,15 @@ impl<'a> ContextManager<'a> {
             self.agent.runtime.artifact_filesystem.as_ref(),
         );
         crate::images::prepare_message_images(self.agent, &mut messages)?;
-        let request_bundle = request::build_completion_request_with_guidance(
+        let request_bundle = request::build_completion_request_with_prompt_context(
             self.agent,
             messages,
             request_guidance.to_vec(),
             selection,
             execution,
+            prompt_context
+                .cloned()
+                .unwrap_or_else(|| self.agent.prompt_context.snapshot()),
         );
         let analysis = request_context_analysis(&request_bundle.request);
 

@@ -12,6 +12,8 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         active_code_selection(),
         crate::events::SteeringGate::default(),
 
+        agent.prompt_context.snapshot(),
+
     );
     let mut goal = StreamingRunState::new(
         &agent,
@@ -19,6 +21,8 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
+
+        agent.prompt_context.snapshot(),
 
     );
 
@@ -141,9 +145,22 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
 async fn accepted_plan_intent_is_request_local_system_text() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
+    let prompt_context = mimir_tools::prompt_context::PromptContextRegistry::new();
+    prompt_context
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: "base".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("base")
+        .prompt_context_registry(prompt_context)
         .build()
         .expect("agent should build");
 
@@ -334,6 +351,8 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         request,
 
         tool_snapshot: mimir_tools::ToolCatalogSnapshot::default(),
+
+        prompt_context: mimir_tools::prompt_context::PromptContextSnapshot::default(),
     };
     let analysis = crate::runner::context_events::request_context_analysis(&bundle.request);
     let accounted = request_input_tokens(&bundle, &analysis);
@@ -801,6 +820,8 @@ async fn admitted_tool_use_executes_and_continues() {
         active_code_selection(),
         crate::events::SteeringGate::default(),
 
+        agent.prompt_context.snapshot(),
+
     );
 
     assert_eq!(
@@ -824,10 +845,39 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
             Arc::new(CatalogValueTool("original generation")),
         )
         .expect("original catalog contribution should install");
+
+    let prompt_context = mimir_tools::prompt_context::PromptContextRegistry::new();
+    let prompt_owner = mimir_tools::prompt_context::PromptOwner::native("mimir.test.live");
+    let stable_prompt = prompt_context
+        .add_section(
+            prompt_owner.clone(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "stable".to_string(),
+                content: "stable prompt generation one".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("stable prompt contribution should install");
+    let local_prompt = prompt_context
+        .add_section(
+            prompt_owner.clone(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "local".to_string(),
+                content: "local prompt generation one".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::RequestLocal,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("local prompt contribution should install");
     let agent = Arc::new(
         Agent::builder()
             .provider(provider.clone())
             .tool_catalog(catalog.view())
+
+            .prompt_context_registry(prompt_context.clone())
             .build()
             .expect("agent should build"),
     );
@@ -853,6 +903,33 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
     );
     assert!(catalog.view().snapshot().get("CatalogTool").is_none());
 
+    prompt_context
+        .replace_section(
+            prompt_owner.clone(),
+            stable_prompt.generation(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "stable".to_string(),
+                content: "stable prompt generation two".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("stable prompt generation should replace");
+    prompt_context
+        .replace_section(
+            prompt_owner,
+            local_prompt.generation(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "local".to_string(),
+                content: "local prompt generation two".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::RequestLocal,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("local prompt generation should replace");
+
     provider.release.notify_one();
     let events = tokio::time::timeout(Duration::from_secs(2), run)
         .await
@@ -872,6 +949,27 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
     assert_eq!(requests.len(), 2);
     assert!(requests[0].tools.iter().any(|tool| tool.name == "CatalogTool"));
     assert!(!requests[1].tools.iter().any(|tool| tool.name == "CatalogTool"));
+
+    let first_stable = requests[0].instructions.stable.as_deref().unwrap_or_default();
+    let second_stable = requests[1].instructions.stable.as_deref().unwrap_or_default();
+    assert!(first_stable.contains("stable prompt generation one"));
+    assert!(!first_stable.contains("stable prompt generation two"));
+    assert!(second_stable.contains("stable prompt generation two"));
+    assert!(!second_stable.contains("stable prompt generation one"));
+    let first_local = requests[0]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
+    let second_local = requests[1]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
+    assert!(first_local.contains("local prompt generation one"));
+    assert!(!first_local.contains("local prompt generation two"));
+    assert!(second_local.contains("local prompt generation two"));
+    assert!(!second_local.contains("local prompt generation one"));
 }
 
 

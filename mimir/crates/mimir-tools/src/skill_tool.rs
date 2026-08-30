@@ -3,26 +3,17 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
-use crate::skills::discovery;
 use crate::{
     PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
     ToolPresentation, ToolPreviewPolicy, ToolResult,
 };
-pub struct SkillTool {
-    /// Project root for skill discovery.
-    project_root: Option<std::path::PathBuf>,
-}
+pub struct SkillTool;
 
 impl SkillTool {
-    pub fn new() -> Self {
-        Self { project_root: None }
-    }
-
-    pub fn with_project_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.project_root = Some(root.into());
-        self
+    pub const fn new() -> Self {
+        Self
     }
 }
 
@@ -94,110 +85,52 @@ impl Tool for SkillTool {
             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
         };
 
-        let project_root = self.project_root.as_deref();
         let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) else {
             return ToolResult::error("read_skill requires a non-empty name.");
         };
-
-        let loaded = discovery::load_skill(name, project_root);
-
-        match loaded {
-            Some(skill) => {
-                if let Some(path) = input.path.as_deref().filter(|path| !path.trim().is_empty()) {
-                    return read_skill_path(&skill, path, &ctx.working_dir);
-                }
-
-                let meta = serde_json::json!({
-                    "skill_name": skill.meta.name,
-                    "bundled": skill.meta.bundled,
-                    "path": skill.meta.path,
-                });
-
-                ToolResult::success(skill.content).with_metadata(meta)
+        let Some(catalog) = ctx
+            .extensions
+            .get::<crate::prompt_context::PromptContextSnapshot>()
+        else {
+            return ToolResult::error("The active skill catalog is unavailable.");
+        };
+        let Some(skill) = catalog.find_skill_named(name) else {
+            let suggestions = catalog
+                .skills()
+                .filter(|skill| skill.name().contains(name) || name.contains(skill.name()))
+                .map(|skill| skill.name().to_string())
+                .take(5)
+                .collect::<Vec<_>>();
+            let mut message = format!("Skill '{name}' not found.");
+            if !suggestions.is_empty() {
+                message.push_str(&format!("\n\nDid you mean: {}?", suggestions.join(", ")));
             }
-            None => {
-                // Suggest similar skills
-                let all = discovery::discover_catalog(project_root).metas();
-                let suggestions: Vec<&str> = all
-                    .iter()
-                    .filter(|s| s.name.contains(name) || name.contains(&s.name))
-                    .map(|s| s.name.as_str())
-                    .take(5)
-                    .collect();
+            message.push_str("\n\nUse the exact skill name from the active skill instructions.");
+            return ToolResult::error(message);
+        };
 
-                let mut msg = format!("Skill '{name}' not found.");
-                if !suggestions.is_empty() {
-                    msg.push_str(&format!("\n\nDid you mean: {}?", suggestions.join(", ")));
-                }
-                msg.push_str("\n\nUse the exact skill name from the active skill instructions.");
-                ToolResult::error(msg)
+        if let Some(path) = input.path.as_deref().filter(|path| !path.trim().is_empty()) {
+            if let Err(error) = validate_relative_skill_path(path) {
+                return ToolResult::error(error);
             }
+            return match skill.load_document(path) {
+                Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
+                    "skill_name": skill.name(),
+                    "path": path,
+                })),
+                Err(error) => ToolResult::error(error),
+            };
+        }
+
+        match skill.load_body() {
+            Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
+                "skill_name": skill.name(),
+                "bundled": skill.bundled(),
+                "path": skill.source_path(),
+            })),
+            Err(error) => ToolResult::error(error),
         }
     }
-}
-
-fn read_skill_path(
-    skill: &crate::skills::LoadedSkill,
-    relative_path: &str,
-    working_dir: &Path,
-) -> ToolResult {
-    let Some(root) = skill_root(skill) else {
-        return ToolResult::error("read_skill path is only available for directory-backed skills.");
-    };
-    if let Err(error) = validate_relative_skill_path(relative_path) {
-        return ToolResult::error(error);
-    }
-
-    let resolved = root.join(relative_path);
-    let canonical_root = match root.canonicalize() {
-        Ok(path) => path,
-        Err(error) => {
-            return ToolResult::error(crate::path_guidance::path_io_error(
-                "Failed to read skill doc",
-                &error,
-                "path",
-                relative_path,
-                &root,
-                working_dir,
-            ));
-        }
-    };
-    let canonical_target = match resolved.canonicalize() {
-        Ok(path) => path,
-        Err(error) => {
-            return ToolResult::error(crate::path_guidance::path_io_error(
-                "Failed to read skill doc",
-                &error,
-                "path",
-                relative_path,
-                &resolved,
-                working_dir,
-            ));
-        }
-    };
-    if !canonical_target.starts_with(&canonical_root) {
-        return ToolResult::error("read_skill path must stay inside the named skill directory.");
-    }
-
-    match std::fs::read_to_string(&canonical_target) {
-        Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
-            "skill_name": skill.meta.name,
-            "path": canonical_target.display().to_string(),
-        })),
-        Err(error) => ToolResult::error(crate::path_guidance::path_io_error(
-            "Failed to read skill doc",
-            &error,
-            "path",
-            relative_path,
-            &canonical_target,
-            working_dir,
-        )),
-    }
-}
-
-fn skill_root(skill: &crate::skills::LoadedSkill) -> Option<PathBuf> {
-    let skill_file = skill.meta.path.as_deref()?;
-    Path::new(skill_file).parent().map(Path::to_path_buf)
 }
 
 fn validate_relative_skill_path(path: &str) -> std::result::Result<(), String> {
@@ -221,7 +154,65 @@ mod tests {
     use super::*;
 
     fn test_ctx() -> ToolContext {
-        crate::test_support::tool_context_with_session(std::env::temp_dir(), "skill-test")
+        let ctx =
+            crate::test_support::tool_context_with_session(std::env::temp_dir(), "skill-test");
+        ctx.extensions
+            .insert(crate::prompt_context::PromptContextSnapshot::default());
+        ctx
+    }
+
+    fn project_skill_ctx(root: &Path, name: &str) -> ToolContext {
+        let skill = crate::skills::discovery::discover_catalog(Some(root))
+            .find(name)
+            .cloned()
+            .expect("project skill should be discovered");
+        let source_path = skill.meta.path.clone();
+        let loader_path = source_path.clone();
+        let body = skill.content;
+        let registry = crate::prompt_context::PromptContextRegistry::new();
+        registry
+            .add_skill(
+                crate::prompt_context::PromptOwner::native("mimir.test"),
+                crate::prompt_context::SkillDescriptor {
+                    local_name: skill.meta.name,
+                    description: skill.meta.description,
+                    source_path,
+                    bundled: skill.meta.bundled,
+                    layer: crate::prompt_context::PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(move |relative_path| match relative_path {
+                    None => Ok(body.clone()),
+                    Some(relative_path) => {
+                        let root = loader_path
+                            .as_deref()
+                            .and_then(|path| Path::new(path).parent())
+                            .ok_or_else(|| {
+                                "read_skill path is only available for directory-backed skills."
+                                    .to_string()
+                            })?;
+                        let canonical_root = root
+                            .canonicalize()
+                            .map_err(|error| format!("Failed to read skill doc: {error}"))?;
+                        let target = root
+                            .join(relative_path)
+                            .canonicalize()
+                            .map_err(|error| format!("Failed to read skill doc: {error}"))?;
+                        if !target.starts_with(canonical_root) {
+                            return Err(
+                                "read_skill path must stay inside the named skill directory."
+                                    .to_string(),
+                            );
+                        }
+                        std::fs::read_to_string(target)
+                            .map_err(|error| format!("Failed to read skill doc: {error}"))
+                    }
+                }),
+            )
+            .expect("project skill contribution should succeed");
+        let ctx = crate::test_support::tool_context_with_session(root, "skill-test");
+        ctx.extensions.insert(registry.snapshot());
+        ctx
     }
     #[tokio::test]
     async fn skill_required_name_execution_and_contract_matrix() {
@@ -292,11 +283,8 @@ mod tests {
         )
         .unwrap();
 
-        let tool = SkillTool::new().with_project_root(tmp.path());
-        let ctx = ToolContext {
-            working_dir: tmp.path().to_path_buf(),
-            ..test_ctx()
-        };
+        let tool = SkillTool::new();
+        let ctx = project_skill_ctx(tmp.path(), "my-deploy");
 
         let r = tool
             .execute(serde_json::json!({"name": "my-deploy"}), &ctx)
@@ -316,11 +304,8 @@ mod tests {
         )
         .unwrap();
 
-        let tool = SkillTool::new().with_project_root(tmp.path());
-        let ctx = ToolContext {
-            working_dir: tmp.path().to_path_buf(),
-            ..test_ctx()
-        };
+        let tool = SkillTool::new();
+        let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
 
         let r = tool
             .execute(serde_json::json!({"name": "aws-deploy"}), &ctx)
@@ -341,11 +326,8 @@ mod tests {
         .unwrap();
         std::fs::write(skill_dir.join("docs/guide.md"), "Use CDK.").unwrap();
 
-        let tool = SkillTool::new().with_project_root(tmp.path());
-        let ctx = ToolContext {
-            working_dir: tmp.path().to_path_buf(),
-            ..test_ctx()
-        };
+        let tool = SkillTool::new();
+        let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
 
         let r = tool
             .execute(
@@ -373,11 +355,8 @@ mod tests {
         )
         .unwrap();
 
-        let tool = SkillTool::new().with_project_root(tmp.path());
-        let ctx = ToolContext {
-            working_dir: tmp.path().to_path_buf(),
-            ..test_ctx()
-        };
+        let tool = SkillTool::new();
+        let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
 
         let absolute = tool
             .execute(
@@ -421,11 +400,8 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let tool = SkillTool::new().with_project_root(tmp.path());
-            let ctx = ToolContext {
-                working_dir: tmp.path().to_path_buf(),
-                ..test_ctx()
-            };
+            let tool = SkillTool::new();
+            let ctx = project_skill_ctx(tmp.path(), "aws-deploy");
 
             let r = tool
                 .execute(

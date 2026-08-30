@@ -21,6 +21,8 @@ pub const OPERATION_CONTEXT_CAPABILITY: &str = "operation-context";
 pub const DIAGNOSTICS_CAPABILITY: &str = "diagnostics";
 pub const PRIVATE_STORAGE_CAPABILITY: &str = "private-storage";
 
+pub const PROMPT_CONTEXT_CAPABILITY: &str = "prompt-context";
+
 pub const CONFIGURATION_SERVICE: ServiceKey<ConfigurationService> =
     ServiceKey::new("mimir.plugin.configuration");
 pub const OPERATION_CONTEXT_SERVICE: ServiceKey<OperationContextService> =
@@ -29,6 +31,9 @@ pub const DIAGNOSTICS_SERVICE: ServiceKey<DiagnosticsService> =
     ServiceKey::new("mimir.plugin.diagnostics");
 pub const PRIVATE_STORAGE_SERVICE: ServiceKey<PrivateStorageService> =
     ServiceKey::new("mimir.plugin.private-storage");
+
+pub const PROMPT_CONTEXT_SERVICE: ServiceKey<mimir_tools::prompt_context::PromptContextRegistry> =
+    ServiceKey::new("mimir.plugin.prompt-context");
 
 /// Marker for the immutable per-package configuration carried by the guest adapter.
 #[derive(Clone, Copy, Debug)]
@@ -634,6 +639,8 @@ pub struct FoundationHost {
     operation_context: OperationContextService,
     diagnostics: DiagnosticsService,
     private_storage: PrivateStorageService,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 }
 
 impl FoundationHost {
@@ -642,6 +649,8 @@ impl FoundationHost {
         frontend: Frontend,
         session_identity: &str,
         workspace_identity: impl AsRef<Path>,
+
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     ) -> Self {
         let workspace_identity = workspace_identity.as_ref();
         Self {
@@ -653,6 +662,8 @@ impl FoundationHost {
             ),
             diagnostics: DiagnosticsService::default(),
             private_storage: PrivateStorageService::new(storage_root, workspace_identity),
+
+            prompt_context,
         }
     }
 
@@ -669,6 +680,7 @@ impl Component for FoundationHost {
             .provide(OPERATION_CONTEXT_SERVICE)
             .provide(DIAGNOSTICS_SERVICE)
             .provide(PRIVATE_STORAGE_SERVICE)
+            .provide(PROMPT_CONTEXT_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
@@ -683,6 +695,10 @@ impl Component for FoundationHost {
             .await?;
         scope
             .provide(PRIVATE_STORAGE_SERVICE, self.private_storage.clone())
+            .await?;
+
+        scope
+            .provide(PROMPT_CONTEXT_SERVICE, self.prompt_context.clone())
             .await?;
         Ok(())
     }
@@ -702,6 +718,7 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
                 | OPERATION_CONTEXT_CAPABILITY
                 | DIAGNOSTICS_CAPABILITY
                 | PRIVATE_STORAGE_CAPABILITY
+                | PROMPT_CONTEXT_CAPABILITY
         )
     }) {
         spec = spec.require(OPERATION_CONTEXT_SERVICE);
@@ -714,6 +731,10 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
     }
     if capabilities.contains(PRIVATE_STORAGE_CAPABILITY) {
         spec = spec.require(PRIVATE_STORAGE_SERVICE);
+    }
+
+    if capabilities.contains(PROMPT_CONTEXT_CAPABILITY) {
+        spec = spec.require(PROMPT_CONTEXT_SERVICE);
     }
     spec
 }
@@ -749,6 +770,7 @@ mod tests {
                 Frontend::Headless,
                 "session",
                 temp.path(),
+                mimir_tools::prompt_context::PromptContextRegistry::new(),
             )))
             .await
             .unwrap();

@@ -277,6 +277,8 @@ pub struct Agent {
     execution_provider_id: String,
     router: Option<turn_mode::router::ModeRouter>,
     tools: mimir_tools::ToolCatalogView,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     model: ModelSettings,
     prompts: PromptSettings,
     runtime: RuntimeSettings,
@@ -302,7 +304,6 @@ struct ModelSettings {
 
 #[derive(Default)]
 struct PromptSettings {
-    system_prompt: Option<String>,
     role_prompt: Option<String>,
 }
 
@@ -335,7 +336,6 @@ struct RuntimeSettings {
     active_run_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
-    available_skills: Vec<contract::SkillSummary>,
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
@@ -419,6 +419,12 @@ impl Agent {
     pub fn mode(&self) -> SessionMode {
         self.selected_mode()
             .map_or(SessionMode::Build, SelectedMode::session_mode)
+    }
+
+    /// Captures the live prompt and skill generations visible to this agent.
+    #[must_use]
+    pub fn prompt_context_snapshot(&self) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.snapshot()
     }
 
     /// Set the current session access mode.

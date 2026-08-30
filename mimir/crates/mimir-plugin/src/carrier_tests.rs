@@ -149,6 +149,8 @@ const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
   (export "activate" (func $activate)))
 "#;
 
+const PROMPT_CONTEXT_COMPONENT: &str = include_str!("prompt_context_guest.wat");
+
 fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
@@ -326,6 +328,7 @@ async fn foundation_import_requires_manifest_declaration_and_host_scope() {
         Frontend::Headless,
         "session-secret",
         "/private/workspace",
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
     );
     let foundation_mount = context.mount(Arc::new(foundation)).await.unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
@@ -340,6 +343,7 @@ async fn foundation_import_requires_manifest_declaration_and_host_scope() {
             Frontend::Headless,
             "session-secret",
             "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
         )))
         .await
         .unwrap();
@@ -370,6 +374,7 @@ async fn foundation_imports_are_scoped_before_guest_initializers_run() {
             Frontend::Headless,
             "session-secret",
             "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
         )))
         .await
         .unwrap();
@@ -378,6 +383,164 @@ async fn foundation_imports_are_scoped_before_guest_initializers_run() {
     assert_eq!(runtime.live_instance_count(), 1);
 
     context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
+    use mimir_tools::prompt_context::{
+        PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
+        SkillDescriptor,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let mut package = package(
+        temp.path(),
+        "com.example.prompt-context",
+        &component(PROMPT_CONTEXT_COMPONENT),
+    );
+    package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
+    let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+
+    let registry = PromptContextRegistry::new();
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            registry.clone(),
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+
+    let native = PromptContextRegistry::new();
+    let owner = PromptOwner::guest(package.id.clone(), "native-parity");
+    let original = native
+        .add_section(
+            owner.clone(),
+            PromptSectionSpec {
+                local_name: "rules".to_string(),
+                content: "guest rules".to_string(),
+                stability: PromptStability::RequestLocal,
+                layer: PromptLayer::Plugin,
+                order: 7,
+            },
+        )
+        .unwrap();
+    native
+        .replace_section(
+            owner.clone(),
+            original.generation(),
+            PromptSectionSpec {
+                local_name: "rules".to_string(),
+                content: "guest rules replaced".to_string(),
+                stability: PromptStability::RequestLocal,
+                layer: PromptLayer::Plugin,
+                order: 7,
+            },
+        )
+        .unwrap();
+    let temporary = native
+        .add_section(
+            owner.clone(),
+            PromptSectionSpec {
+                local_name: "temporary".to_string(),
+                content: "drop me".to_string(),
+                stability: PromptStability::Stable,
+                layer: PromptLayer::Plugin,
+                order: 99,
+            },
+        )
+        .unwrap();
+    native.withdraw(&temporary).unwrap();
+    let skill = native
+        .add_skill(
+            owner.clone(),
+            SkillDescriptor {
+                local_name: "deploy".to_string(),
+                description: "guest deploy".to_string(),
+                source_path: None,
+                bundled: false,
+                layer: PromptLayer::Plugin,
+                order: 9,
+            },
+            Arc::new(|_| Ok("guest body".to_string())),
+        )
+        .unwrap();
+    native
+        .replace_skill(
+            owner,
+            skill.generation(),
+            SkillDescriptor {
+                local_name: "deploy".to_string(),
+                description: "guest deploy replaced".to_string(),
+                source_path: None,
+                bundled: false,
+                layer: PromptLayer::Plugin,
+                order: 9,
+            },
+            Arc::new(|_| Ok("new guest body".to_string())),
+        )
+        .unwrap();
+
+    let actual = registry.snapshot();
+    let expected = native.snapshot();
+    let actual_section = actual
+        .sections(PromptStability::RequestLocal)
+        .next()
+        .unwrap();
+    let expected_section = expected
+        .sections(PromptStability::RequestLocal)
+        .next()
+        .unwrap();
+    assert_eq!(actual_section.name(), expected_section.name());
+    assert_eq!(actual_section.content(), expected_section.content());
+
+    assert_eq!(
+        actual_section.owner().guest_qualifier(),
+        Some(package.id.as_str())
+    );
+    assert_ne!(actual_section.owner().id(), package.id);
+    assert!(
+        actual_section
+            .owner()
+            .id()
+            .contains(&mount.id().to_string())
+    );
+    assert!(actual_section.owner().id().ends_with(":1"));
+    assert_eq!(actual_section.generation(), expected_section.generation());
+    assert!(actual.sections(PromptStability::Stable).next().is_none());
+
+    let actual_skill = actual.skills().next().unwrap();
+    let expected_skill = expected.skills().next().unwrap();
+    assert_eq!(actual_skill.name(), expected_skill.name());
+    assert_eq!(actual_skill.description(), expected_skill.description());
+
+    assert_eq!(
+        actual_skill.source_label(),
+        "plugin://com.example.prompt-context:deploy"
+    );
+    assert_eq!(actual_skill.generation(), expected_skill.generation());
+    assert_eq!(
+        actual_skill.load_body().unwrap(),
+        expected_skill.load_body().unwrap()
+    );
+    assert_eq!(actual.cache_identity(), expected.cache_identity());
+
+    context.shutdown().await;
+    let cleaned = registry.snapshot();
+    assert!(
+        cleaned
+            .sections(PromptStability::RequestLocal)
+            .next()
+            .is_none()
+    );
+    assert!(cleaned.skills().next().is_none());
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
@@ -498,6 +661,7 @@ async fn scoped_guest_initialization_obeys_deadline_and_recovers_effect() {
             Frontend::Headless,
             "session-secret",
             "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
         )))
         .await
         .unwrap();
@@ -577,11 +741,15 @@ async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
 
 #[tokio::test]
 async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
+    use mimir_tools::prompt_context::{PromptContextRegistry, PromptStability};
+
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    let bytes = component(VALID_COMPONENT);
-    let failed_package = package(temp.path(), "com.example.failed", &bytes);
-    let sibling_package = package(temp.path(), "com.example.sibling", &bytes);
+    let bytes = component(PROMPT_CONTEXT_COMPONENT);
+    let mut failed_package = package(temp.path(), "com.example.failed", &bytes);
+    failed_package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
+    let mut sibling_package = package(temp.path(), "com.example.sibling", &bytes);
+    sibling_package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
     let failed = runtime
         .compile(&failed_package)
         .unwrap()
@@ -592,10 +760,43 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
         .unwrap()
         .instantiate()
         .unwrap();
+    let registry = PromptContextRegistry::new();
     let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            registry.clone(),
+        )))
+        .await
+        .unwrap();
     let failed = context.mount(Arc::new(failed)).await.unwrap();
     let sibling = context.mount(Arc::new(sibling)).await.unwrap();
     assert_eq!(runtime.live_instance_count(), 2);
+
+    let installed = registry.snapshot();
+    assert!(
+        installed
+            .sections(PromptStability::RequestLocal)
+            .any(|section| section.name() == "com.example.failed:rules")
+    );
+    assert!(
+        installed
+            .sections(PromptStability::RequestLocal)
+            .any(|section| section.name() == "com.example.sibling:rules")
+    );
+    assert!(
+        installed
+            .find_skill_named("com.example.failed:deploy")
+            .is_some()
+    );
+    assert!(
+        installed
+            .find_skill_named("com.example.sibling:deploy")
+            .is_some()
+    );
 
     failed.carrier_failed("store became unusable").await;
 
@@ -603,7 +804,35 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Carrier);
     assert!(sibling.failure().await.is_none());
     assert_eq!(runtime.live_instance_count(), 1);
+    let recovered = registry.snapshot();
+    assert!(
+        recovered
+            .sections(PromptStability::RequestLocal)
+            .all(|section| section.name() != "com.example.failed:rules")
+    );
+    assert!(
+        recovered
+            .sections(PromptStability::RequestLocal)
+            .any(|section| section.name() == "com.example.sibling:rules")
+    );
+    assert!(
+        recovered
+            .find_skill_named("com.example.failed:deploy")
+            .is_none()
+    );
+    assert!(
+        recovered
+            .find_skill_named("com.example.sibling:deploy")
+            .is_some()
+    );
 
     context.shutdown().await;
+    assert!(
+        registry
+            .snapshot()
+            .sections(PromptStability::RequestLocal)
+            .next()
+            .is_none()
+    );
     assert_eq!(runtime.live_instance_count(), 0);
 }

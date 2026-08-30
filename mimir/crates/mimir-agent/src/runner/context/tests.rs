@@ -403,7 +403,7 @@ fn request_is_constructed_once_after_context_framing() {
     let execution = crate::ExecutionController::new(None);
 
     ContextManager::new(&agent)
-        .build_request(&[], selection, &execution)
+        .build_request(&[], selection, None, &execution)
         .expect("request should build");
 
     assert_eq!(cache_policy_calls.load(Ordering::Relaxed), 1);

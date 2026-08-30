@@ -115,6 +115,7 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     let builder = MimirAgentBuilder::new(
         SessionConfig::with_id(".", "isolated-extensions"),
         crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
     );
     builder.tool_extensions.insert(41_u8);
 
@@ -214,7 +215,11 @@ async fn built_mimir_agent_records_tools() {
         .expect("trace should start")
         .expect("trace should be enabled");
 
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty());
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    );
     let _agent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -308,6 +313,7 @@ fn summary_integration_fixture(
         session.clone(),
         mcp,
         tools.catalog,
+        crate::skills::prompt_context_registry_for_session(&session),
         &config_store,
         &credentials,
     );
@@ -695,7 +701,11 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
 #[test]
 fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let builder = MimirAgentBuilder::new(session, crate::mcp::McpRuntime::empty());
+    let builder = MimirAgentBuilder::new(
+        session,
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    );
     let scope =
         crate::subagents::definition::McpServerScope::Named(BTreeSet::from(
             ["missing".to_string()],

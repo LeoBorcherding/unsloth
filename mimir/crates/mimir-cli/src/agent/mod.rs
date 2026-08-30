@@ -41,6 +41,8 @@ pub(crate) struct MimirAgentBuilder {
 
     tool_catalog: mimir_tools::ToolCatalog,
 
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+
     tool_extensions: mimir_tools::Extensions,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
@@ -60,6 +62,7 @@ impl MimirAgentBuilder {
         session: SessionConfig,
         mcp: McpRuntime,
         tool_catalog: mimir_tools::ToolCatalog,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     ) -> Self {
         let artifact_sessions = session.dir.join("artifacts").join("sessions");
         if let Err(error) =
@@ -72,7 +75,6 @@ impl MimirAgentBuilder {
             );
         }
         let usage_journal = Arc::new(UsageJournal::new(session.dir.join("usage.jsonl")));
-
         Self {
             session,
             explicit_summary_connection: None,
@@ -80,6 +82,8 @@ impl MimirAgentBuilder {
             usage_journal,
             mcp,
             tool_catalog,
+
+            prompt_context,
             tool_extensions: mimir_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
@@ -87,10 +91,14 @@ impl MimirAgentBuilder {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(session: SessionConfig, mcp: McpRuntime) -> Self {
+    pub(crate) fn new(
+        session: SessionConfig,
+        mcp: McpRuntime,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+    ) -> Self {
         let runs = SubagentRuns::new(session.id.clone(), session.subagents.max_concurrent, |_| {});
         let tools = session_tool_catalog(&session, runs, mcp.clone());
-        Self::new_with_catalog(session, mcp, tools.catalog)
+        Self::new_with_catalog(session, mcp, tools.catalog, prompt_context)
     }
 
     pub(crate) fn with_tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
@@ -106,6 +114,7 @@ impl MimirAgentBuilder {
         session: SessionConfig,
         mcp: McpRuntime,
         tool_catalog: mimir_tools::ToolCatalog,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
         config_store: &ConfigStore,
         credentials: &std::collections::HashMap<
             String,
@@ -114,7 +123,7 @@ impl MimirAgentBuilder {
     ) -> (Self, Option<String>) {
         let (explicit_summary_connection, warning) =
             crate::llm::connection::configured_summary_connection(&session, credentials);
-        let mut builder = Self::new_with_catalog(session, mcp, tool_catalog);
+        let mut builder = Self::new_with_catalog(session, mcp, tool_catalog, prompt_context);
         builder.usage_journal = Arc::new(UsageJournal::new(config_store.usage_journal_path()));
         builder.explicit_summary_connection = explicit_summary_connection;
         (builder, warning)
@@ -139,6 +148,12 @@ impl MimirAgentBuilder {
 
     pub(crate) fn tool_catalog(&self) -> &mimir_tools::ToolCatalog {
         &self.tool_catalog
+    }
+
+    pub(crate) fn prompt_context_snapshot(
+        &self,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.snapshot()
     }
 
     pub(crate) fn build_parent(
@@ -364,9 +379,7 @@ impl MimirAgentBuilder {
             mcp_enabled,
         );
         let installed_tool_names = catalog_installed_tool_names(&tool_view);
-        let guideline_context = guideline_context(&session.cwd);
         let available_tools = catalog_model_visible_tool_names(mode, &tool_view);
-        let available_skills = crate::skills::skill_summaries_for_session(session);
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = mimir_agent::Agent::builder()
@@ -380,12 +393,11 @@ impl MimirAgentBuilder {
             )
             .model(model)
             .tool_catalog(tool_view)
-            .system_prompt(guideline_context)
+            .prompt_context_registry(self.prompt_context.clone())
             .working_dir(session.cwd.clone())
             .shared_memory(session_memory)
             .shared_usage_journal(Arc::clone(&self.usage_journal))
             .root_session_id(session.id.clone())
-            .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)

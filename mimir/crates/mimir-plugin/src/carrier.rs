@@ -18,11 +18,11 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDea
 
 use crate::{
     CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, OPERATION_CONTEXT_CAPABILITY,
-    PRIVATE_STORAGE_CAPABILITY, Package,
+    PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package,
     foundation::{
         CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
-        OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PrivateStorageService,
-        StorageError, StorageScope, foundation_requirements,
+        OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PROMPT_CONTEXT_SERVICE,
+        PrivateStorageService, StorageError, StorageScope, foundation_requirements,
     },
 };
 
@@ -39,6 +39,13 @@ const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
 const MAX_MEMORIES: usize = 4;
 const MAX_TABLES: usize = 4;
+
+const MAX_GUEST_PROMPT_SECTION_BYTES: usize = 64 * 1024;
+const MAX_GUEST_SKILL_DESCRIPTION_BYTES: usize = 4 * 1024;
+const MAX_GUEST_SKILL_BODY_BYTES: usize = 256 * 1024;
+const MAX_GUEST_PROMPT_ACTIVE_CONTRIBUTIONS: usize = 64;
+const MAX_GUEST_PROMPT_RETAINED_BYTES: usize = 1024 * 1024;
+const MAX_GUEST_PROMPT_GENERATIONS: usize = 256;
 
 /// The carrier stages that can reject a package before or during mounting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -311,6 +318,7 @@ impl InstanceFactory {
                     | OPERATION_CONTEXT_CAPABILITY
                     | DIAGNOSTICS_CAPABILITY
                     | PRIVATE_STORAGE_CAPABILITY
+                    | PROMPT_CONTEXT_CAPABILITY
             )
         })
     }
@@ -355,6 +363,16 @@ impl InstanceFactory {
             .and_then(|()| {
                 if declared(PRIVATE_STORAGE_CAPABILITY) {
                     bindings::mimir::plugin::private_storage::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(PROMPT_CONTEXT_CAPABILITY) {
+                    bindings::mimir::plugin::prompt_context::add_to_linker::<
                         _,
                         component::HasSelf<GuestStore>,
                     >(&mut linker, |store| store)
@@ -438,11 +456,13 @@ struct GuestStore {
 }
 
 #[derive(Clone)]
-
 struct GuestActivation {
+    prompt_owner: mimir_tools::prompt_context::PromptOwner,
     context: OperationContext,
     diagnostics: Option<DiagnosticsService>,
     storage: Option<PrivateStorageService>,
+    prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
+    prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
 }
 
 impl GuestStore {
@@ -612,6 +632,365 @@ impl bindings::mimir::plugin::private_storage::Host for GuestStore {
     }
 }
 
+fn wit_prompt_stability(
+    stability: bindings::mimir::plugin::prompt_context::SectionStability,
+) -> mimir_tools::prompt_context::PromptStability {
+    match stability {
+        bindings::mimir::plugin::prompt_context::SectionStability::Stable => {
+            mimir_tools::prompt_context::PromptStability::Stable
+        }
+        bindings::mimir::plugin::prompt_context::SectionStability::RequestLocal => {
+            mimir_tools::prompt_context::PromptStability::RequestLocal
+        }
+    }
+}
+
+fn guest_section(
+    name: String,
+    content: String,
+    stability: bindings::mimir::plugin::prompt_context::SectionStability,
+    order: i32,
+) -> mimir_tools::prompt_context::PromptSectionSpec {
+    mimir_tools::prompt_context::PromptSectionSpec {
+        local_name: name,
+        content,
+        stability: wit_prompt_stability(stability),
+        layer: mimir_tools::prompt_context::PromptLayer::Plugin,
+        order,
+    }
+}
+
+fn guest_skill(
+    name: String,
+    description: String,
+    order: i32,
+) -> mimir_tools::prompt_context::SkillDescriptor {
+    mimir_tools::prompt_context::SkillDescriptor {
+        local_name: name,
+        description,
+        source_path: None,
+        bundled: false,
+        layer: mimir_tools::prompt_context::PromptLayer::Plugin,
+        order,
+    }
+}
+
+fn guest_skill_loader(body: String) -> mimir_tools::prompt_context::SkillBodyLoader {
+    let body: Arc<str> = body.into();
+    Arc::new(move |relative_path| match relative_path {
+        None => Ok(body.to_string()),
+        Some(_) => Err("guest skills do not expose additional documents".to_string()),
+    })
+}
+
+struct TrackedPromptContribution {
+    contribution: mimir_tools::prompt_context::PromptContribution,
+    retained_bytes: usize,
+}
+
+#[derive(Default)]
+struct GuestPromptContributions {
+    active: HashMap<u64, TrackedPromptContribution>,
+    retained_bytes: usize,
+    generations: usize,
+}
+
+impl GuestPromptContributions {
+    fn check_add(&self, retained_bytes: usize) -> Result<(), String> {
+        self.check_generation_budget()?;
+        if self.active.len() >= MAX_GUEST_PROMPT_ACTIVE_CONTRIBUTIONS {
+            return Err("prompt-context active contribution limit exceeded".to_string());
+        }
+        self.check_retained_bytes(self.retained_bytes, retained_bytes)
+    }
+
+    fn check_replace(&self, expected: u64, retained_bytes: usize) -> Result<(), String> {
+        self.check_generation_budget()?;
+        let current = self
+            .active
+            .get(&expected)
+            .ok_or_else(|| format!("prompt generation {expected} is not active"))?;
+        self.check_retained_bytes(
+            self.retained_bytes.saturating_sub(current.retained_bytes),
+            retained_bytes,
+        )
+    }
+
+    fn check_generation_budget(&self) -> Result<(), String> {
+        if self.generations >= MAX_GUEST_PROMPT_GENERATIONS {
+            Err("prompt-context generation limit exceeded".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_retained_bytes(&self, base: usize, added: usize) -> Result<(), String> {
+        if base.saturating_add(added) > MAX_GUEST_PROMPT_RETAINED_BYTES {
+            Err("prompt-context retained-byte limit exceeded".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn add(
+        &mut self,
+        generation: u64,
+        contribution: mimir_tools::prompt_context::PromptContribution,
+        retained_bytes: usize,
+    ) {
+        self.generations += 1;
+        self.retained_bytes += retained_bytes;
+        self.active.insert(
+            generation,
+            TrackedPromptContribution {
+                contribution,
+                retained_bytes,
+            },
+        );
+    }
+
+    fn replace(
+        &mut self,
+        expected: u64,
+        generation: u64,
+        contribution: mimir_tools::prompt_context::PromptContribution,
+        retained_bytes: usize,
+    ) {
+        let previous = self
+            .active
+            .remove(&expected)
+            .expect("replacement was checked while holding the contribution lock");
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_sub(previous.retained_bytes)
+            .saturating_add(retained_bytes);
+        self.generations += 1;
+        self.active.insert(
+            generation,
+            TrackedPromptContribution {
+                contribution,
+                retained_bytes,
+            },
+        );
+    }
+
+    fn remove(&mut self, generation: u64) -> Option<TrackedPromptContribution> {
+        let removed = self.active.remove(&generation)?;
+        self.retained_bytes = self.retained_bytes.saturating_sub(removed.retained_bytes);
+        Some(removed)
+    }
+}
+
+fn guest_section_retained_bytes(name: &str, content: &str) -> Result<usize, String> {
+    if content.len() > MAX_GUEST_PROMPT_SECTION_BYTES {
+        return Err("prompt-context section content limit exceeded".to_string());
+    }
+    Ok(name.len().saturating_add(content.len()))
+}
+
+fn guest_skill_retained_bytes(name: &str, description: &str, body: &str) -> Result<usize, String> {
+    if description.len() > MAX_GUEST_SKILL_DESCRIPTION_BYTES {
+        return Err("prompt-context skill description limit exceeded".to_string());
+    }
+    if body.len() > MAX_GUEST_SKILL_BODY_BYTES {
+        return Err("prompt-context skill body limit exceeded".to_string());
+    }
+    Ok(name
+        .len()
+        .saturating_add(description.len())
+        .saturating_add(body.len()))
+}
+
+impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
+    fn add_section(
+        &mut self,
+        name: String,
+        content: String,
+        stability: bindings::mimir::plugin::prompt_context::SectionStability,
+        order: i32,
+    ) -> Result<u64, String> {
+        let retained_bytes = guest_section_retained_bytes(&name, &content)?;
+        let owner = self.activation().prompt_owner.clone();
+        let activation = self.activation();
+        let mut tracked = activation
+            .prompt_contributions
+            .lock()
+            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
+        tracked.check_add(retained_bytes)?;
+        let contribution = activation
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+            .add_section(owner, guest_section(name, content, stability, order))
+            .map_err(|error| error.to_string())?;
+        let generation = contribution.generation().get();
+        tracked.add(generation, contribution, retained_bytes);
+        Ok(generation)
+    }
+
+    fn replace_section(
+        &mut self,
+        expected_generation: u64,
+        name: String,
+        content: String,
+        stability: bindings::mimir::plugin::prompt_context::SectionStability,
+        order: i32,
+    ) -> Result<u64, String> {
+        let retained_bytes = guest_section_retained_bytes(&name, &content)?;
+        let owner = self.activation().prompt_owner.clone();
+        let activation = self.activation();
+        let mut tracked = activation
+            .prompt_contributions
+            .lock()
+            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
+        tracked.check_replace(expected_generation, retained_bytes)?;
+        let expected = tracked
+            .active
+            .get(&expected_generation)
+            .expect("replacement was checked while holding the contribution lock");
+        let contribution = activation
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+            .replace_section(
+                owner,
+                expected.contribution.generation(),
+                guest_section(name, content, stability, order),
+            )
+            .map_err(|error| error.to_string())?;
+        let generation = contribution.generation().get();
+        tracked.replace(
+            expected_generation,
+            generation,
+            contribution,
+            retained_bytes,
+        );
+        Ok(generation)
+    }
+
+    fn add_skill(
+        &mut self,
+        name: String,
+        description: String,
+        body: String,
+        order: i32,
+    ) -> Result<u64, String> {
+        let retained_bytes = guest_skill_retained_bytes(&name, &description, &body)?;
+        let owner = self.activation().prompt_owner.clone();
+        let activation = self.activation();
+        let mut tracked = activation
+            .prompt_contributions
+            .lock()
+            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
+        tracked.check_add(retained_bytes)?;
+        let contribution = activation
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+            .add_skill(
+                owner,
+                guest_skill(name, description, order),
+                guest_skill_loader(body),
+            )
+            .map_err(|error| error.to_string())?;
+        let generation = contribution.generation().get();
+        tracked.add(generation, contribution, retained_bytes);
+        Ok(generation)
+    }
+
+    fn replace_skill(
+        &mut self,
+        expected_generation: u64,
+        name: String,
+        description: String,
+        body: String,
+        order: i32,
+    ) -> Result<u64, String> {
+        let retained_bytes = guest_skill_retained_bytes(&name, &description, &body)?;
+        let owner = self.activation().prompt_owner.clone();
+        let activation = self.activation();
+        let mut tracked = activation
+            .prompt_contributions
+            .lock()
+            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
+        tracked.check_replace(expected_generation, retained_bytes)?;
+        let expected = tracked
+            .active
+            .get(&expected_generation)
+            .expect("replacement was checked while holding the contribution lock");
+        let contribution = activation
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+            .replace_skill(
+                owner,
+                expected.contribution.generation(),
+                guest_skill(name, description, order),
+                guest_skill_loader(body),
+            )
+            .map_err(|error| error.to_string())?;
+        let generation = contribution.generation().get();
+        tracked.replace(
+            expected_generation,
+            generation,
+            contribution,
+            retained_bytes,
+        );
+        Ok(generation)
+    }
+
+    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
+        let activation = self.activation();
+        let mut tracked = activation
+            .prompt_contributions
+            .lock()
+            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
+        let contribution = tracked
+            .active
+            .get(&generation)
+            .ok_or_else(|| format!("prompt generation {generation} is not active"))?;
+        activation
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+            .withdraw(&contribution.contribution)
+            .map_err(|error| error.to_string())?;
+        tracked.remove(generation);
+        Ok(())
+    }
+}
+
+fn withdraw_prompt_contributions(
+    registry: &mimir_tools::prompt_context::PromptContextRegistry,
+    tracked: &Mutex<GuestPromptContributions>,
+) -> Result<(), BoxError> {
+    let contributions = tracked
+        .lock()
+        .map_err(|_| {
+            Box::new(std::io::Error::other(
+                "prompt contribution state is unavailable",
+            )) as BoxError
+        })?
+        .active
+        .drain()
+        .map(|(_, tracked)| tracked.contribution)
+        .collect::<Vec<_>>();
+    let mut first_error = None;
+    for contribution in contributions {
+        if let Err(error) = registry.withdraw(&contribution)
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(Box::new(std::io::Error::other(format!(
+            "cannot withdraw guest prompt contribution: {error}"
+        ))) as BoxError),
+        None => Ok(()),
+    }
+}
+
 struct GuestInstance {
     store: Store<GuestStore>,
     bindings: bindings::Plugin,
@@ -765,6 +1144,19 @@ impl Component for GuestComponent {
                     | OPERATION_CONTEXT_CAPABILITY
                     | DIAGNOSTICS_CAPABILITY
                     | PRIVATE_STORAGE_CAPABILITY
+                    | PROMPT_CONTEXT_CAPABILITY
+            )
+        });
+
+        let prompt_owner = uses_foundation.then(|| {
+            mimir_tools::prompt_context::PromptOwner::guest(
+                self.plugin_id.clone(),
+                format!(
+                    "{}:{}:{}",
+                    self.plugin_id,
+                    scope.owner(),
+                    scope.generation()
+                ),
             )
         });
         let gate = scope.use_gate().await?;
@@ -810,10 +1202,34 @@ impl Component for GuestComponent {
         } else {
             None
         };
+
+        let prompt_context = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == PROMPT_CONTEXT_CAPABILITY)
+        {
+            Some((*scope.require(PROMPT_CONTEXT_SERVICE).await?).clone())
+        } else {
+            None
+        };
+        let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let activation = operation_context.map(|context| GuestActivation {
+            prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context,
             diagnostics,
             storage,
+
+            prompt_context,
+            prompt_contributions,
+        });
+
+        let prompt_cleanup = activation.as_ref().and_then(|activation| {
+            activation.prompt_context.as_ref().map(|registry| {
+                (
+                    registry.clone(),
+                    Arc::clone(&activation.prompt_contributions),
+                )
+            })
         });
 
         let instance = self.instance.clone();
@@ -831,6 +1247,10 @@ impl Component for GuestComponent {
                         interrupt,
                     },
                     move || async move {
+                        if let Some((registry, contributions)) = &prompt_cleanup {
+                            withdraw_prompt_contributions(registry, contributions)?;
+                        }
+
                         instance_for_recovery
                             .lock()
                             .map_err(|_| {

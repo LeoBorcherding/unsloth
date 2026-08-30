@@ -212,7 +212,7 @@ impl SessionActor {
         next_config.default_provider = Some(effective.provider.clone());
         next_config.default_model = Some(effective.model.clone());
         next_config.thinking_effort = effective.reasoning;
-        let (next_config, connection, agent, staged_subagents, warnings) = current
+        let (next_config, connection, agent, staged_subagents, mut warnings) = current
             .prepare_agent_generation(&self.runtime, next_config, effective.mode, false)
             .await
             .map_err(|error| {
@@ -246,6 +246,14 @@ impl SessionActor {
                 .await
                 .map_err(|error| internal(format!("failed to persist ACP config: {error}")))?;
         }
+        warnings.extend(current.commit_agent_generation_context(
+            &self.runtime,
+            &next_config,
+            Some(&connection),
+            false,
+            &staged_subagents,
+        ));
+
         for warning in warnings {
             eprintln!("ACP config rebuild warning: {warning}");
         }

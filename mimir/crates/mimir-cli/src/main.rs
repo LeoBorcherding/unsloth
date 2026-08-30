@@ -56,7 +56,7 @@ async fn run() -> color_eyre::Result<()> {
             Ok(())
         }
         headless::Command::Run(args) => headless::run(runtime, args).await,
-        headless::Command::ContractDump(args) => headless::dump_contract(&args),
+        headless::Command::ContractDump(args) => headless::dump_contract(runtime, &args).await,
     }
 }
 

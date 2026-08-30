@@ -31,6 +31,8 @@ pub mod intermediate_answer;
 pub mod line_anchors;
 mod output;
 mod path_guidance;
+
+pub mod prompt_context;
 mod result;
 
 mod retained_terminal;

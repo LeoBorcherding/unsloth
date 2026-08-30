@@ -10,7 +10,7 @@ use mimir_tools::Tool;
 use crate::{
     Agent, AgentIntegrations, ConversationState, Message, MimirError, ModelSettings,
     PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, Usage,
-    contract::SkillSummary, turn_mode::router::ModeRouter,
+    turn_mode::router::ModeRouter,
 };
 
 pub struct AgentBuilder {
@@ -23,6 +23,7 @@ pub struct AgentBuilder {
     execution_provider_id: Option<String>,
     router: Option<ModeRouter>,
     tools: mimir_tools::ToolCatalogView,
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     model: ModelSettings,
     prompts: PromptSettings,
     runtime: BuilderRuntimeSettings,
@@ -35,7 +36,6 @@ struct BuilderRuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
-    available_skills: Vec<SkillSummary>,
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
 
     subagent_report_role: Option<mimir_types::SubagentRole>,
@@ -74,6 +74,8 @@ impl Default for AgentBuilder {
             execution_provider_id: None,
             router: None,
             tools: mimir_tools::ToolCatalog::new().view(),
+
+            prompt_context: mimir_tools::prompt_context::PromptContextRegistry::new(),
             model: ModelSettings {
                 model: None,
                 max_tokens: 16384,
@@ -88,7 +90,6 @@ impl Default for AgentBuilder {
                 tool_output_artifact_dir: None,
                 cancel_token: None,
                 build_brainstorm_enabled: false,
-                available_skills: Vec::new(),
                 subagent_report_sink: None,
 
                 subagent_report_role: None,
@@ -198,9 +199,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the live prompt/context registry for all prompt sections and skills.
     #[must_use]
-    pub fn system_prompt(mut self, s: impl Into<String>) -> Self {
-        self.prompts.system_prompt = Some(s.into());
+    pub fn prompt_context_registry(
+        mut self,
+        registry: mimir_tools::prompt_context::PromptContextRegistry,
+    ) -> Self {
+        self.prompt_context = registry;
         self
     }
 
@@ -361,13 +366,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Attach active Agent Skill summaries for the model contract.
-    #[must_use]
-    pub fn available_skills(mut self, skills: Vec<SkillSummary>) -> Self {
-        self.runtime.available_skills = skills;
-        self
-    }
-
     #[must_use]
     pub fn tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
         self.runtime.tool_extensions = extensions;
@@ -463,6 +461,8 @@ impl AgentBuilder {
             execution_provider_id,
             router,
             tools: self.tools,
+
+            prompt_context: self.prompt_context,
             model: self.model,
             prompts: self.prompts,
             runtime: RuntimeSettings {
@@ -488,7 +488,6 @@ impl AgentBuilder {
                 active_run_tasks: parking_lot::Mutex::new(Vec::new()),
                 selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
-                available_skills: self.runtime.available_skills,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 subagent_report_sink: self.runtime.subagent_report_sink,
 

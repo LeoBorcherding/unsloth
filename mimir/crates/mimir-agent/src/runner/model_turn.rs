@@ -96,6 +96,11 @@ async fn activate_request_frame(
         .replace_with(std::mem::take(&mut context_outcome.ledger));
 
     tool_state.tool_snapshot = request_bundle.tool_snapshot.clone();
+
+    tool_state
+        .tool_ctx
+        .extensions
+        .insert(request_bundle.prompt_context.clone());
     emit_context_snapshot(
         agent,
         event_tx,
@@ -193,6 +198,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     guidance_names: &mut Vec<String>,
     before_request_tokens: u64,
 
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
     model: &str,
     error: &MimirError,
 ) -> Result<Option<request::CompletionRequestBundle>> {
@@ -228,7 +234,13 @@ async fn checkpoint_and_rebuild_after_overflow(
     let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
 
     let (mut request_bundle, analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, request_guidance, *selection, execution)?;
+        context_frame::build_analyzed_request(
+            agent,
+            request_guidance,
+            *selection,
+            Some(prompt_context),
+            execution,
+        )?;
     let context_window = agent.provider.context_window(&request_bundle.model);
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
@@ -391,10 +403,13 @@ fn apply_assembled_checkpoint_outcome(
 ) -> Result<()> {
     match outcome {
         crate::HistoryCompressionOutcome::Applied { .. } => {
+            let prompt_context = request_bundle.prompt_context.clone();
+
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
+                Some(&prompt_context),
                 execution,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
@@ -408,10 +423,13 @@ fn apply_assembled_checkpoint_outcome(
             );
         }
         crate::HistoryCompressionOutcome::TimeUnavailable => {
+            let prompt_context = request_bundle.prompt_context.clone();
+
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
+                Some(&prompt_context),
                 execution,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
@@ -437,8 +455,15 @@ async fn prepare_model_turn(
     execution: &ExecutionController,
 ) -> Result<ModelTurnPreparation> {
     let (mut request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
+    let prompt_context = tool_state.prompt_context_for_request(agent);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, &request_guidance, *selection, execution)?;
+        context_frame::build_analyzed_request(
+            agent,
+            &request_guidance,
+            *selection,
+            Some(&prompt_context),
+            execution,
+        )?;
     if let Some(completion) =
         initial_cancellation(agent, run_cancel, graceful_cancel, &request_bundle.model)?
     {
@@ -955,6 +980,7 @@ async fn recover_context_overflow(
         &mut state.request_guidance,
         &mut state.guidance_names,
         before_request_tokens,
+        &state.request_bundle.prompt_context,
         &state.request_bundle.model,
         error,
     )
@@ -1048,6 +1074,7 @@ async fn rebuild_retry_request(
             agent,
             &state.request_guidance,
             *selection,
+            Some(&state.request_bundle.prompt_context),
             execution,
         )?;
     let context_window = agent.provider.context_window(&rebuilt.model);

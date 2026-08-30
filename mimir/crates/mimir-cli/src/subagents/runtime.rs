@@ -37,6 +37,7 @@ pub(crate) fn configure(
         credentials,
         builder.mcp_runtime(),
         builder.tool_catalog(),
+        &builder.prompt_context_snapshot(),
         interactive,
     );
     let child_builder = builder.clone();
@@ -60,6 +61,8 @@ pub(crate) fn refresh_catalog(
     credentials: &HashMap<String, ProviderCredential>,
     mcp: crate::mcp::McpRuntime,
     tool_catalog: &mimir_tools::ToolCatalog,
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+
     interactive: bool,
 ) -> Vec<String> {
     configure_catalog(
@@ -69,6 +72,7 @@ pub(crate) fn refresh_catalog(
         credentials,
         mcp,
         tool_catalog,
+        prompt_context,
         interactive,
     )
 }
@@ -80,6 +84,8 @@ fn configure_catalog(
     credentials: &HashMap<String, ProviderCredential>,
     mcp: crate::mcp::McpRuntime,
     tool_catalog: &mimir_tools::ToolCatalog,
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+
     interactive: bool,
 ) -> Vec<String> {
     let configured_mcp_servers = mcp.configured_names().into_iter().collect::<Vec<_>>();
@@ -98,10 +104,10 @@ fn configure_catalog(
     let tool_snapshot =
         tool_view.snapshot_where(|tool| crate::agent::tools::mimir_tool_visible(selection, tool));
     let child_tools = tool_snapshot.names();
-    let skills = crate::skills::skill_summaries_for_session(session);
+    let skills = prompt_context.skills().collect::<Vec<_>>();
     let skill_names = skills
         .iter()
-        .map(|skill| skill.name.clone())
+        .map(|skill| skill.name().to_string())
         .collect::<Vec<_>>();
     let catalog =
         AgentCatalog::discover(session, &child_tools, &skill_names, &configured_mcp_servers);
@@ -143,7 +149,12 @@ fn configure_catalog(
         installed_tools: child_tools,
         skill_paths: skills
             .into_iter()
-            .map(|skill| (skill.name, skill.path.map(PathBuf::from)))
+            .map(|skill| {
+                (
+                    skill.name().to_string(),
+                    skill.source_path().map(PathBuf::from),
+                )
+            })
             .collect(),
         parent_connection: parent_connection.clone(),
         session: session.clone(),

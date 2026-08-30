@@ -59,13 +59,9 @@ pub(crate) fn session_tool_catalog(
     add_native(std::sync::Arc::new(
         mimir_tools::ask_user::AskUserQuestionTool,
     ));
-    let skill = mimir_tools::skill_tool::SkillTool::new();
-    let skill = if session.project_trusted {
-        skill.with_project_root(session.cwd.clone())
-    } else {
-        skill
-    };
-    add_native(std::sync::Arc::new(skill));
+    add_native(std::sync::Arc::new(
+        mimir_tools::skill_tool::SkillTool::new(),
+    ));
     add_native(std::sync::Arc::new(subagent_tools::AgentTool::new(
         subagents.clone(),
     )));

@@ -210,6 +210,7 @@ impl App {
             &self.provider_credentials,
             self.host.mcp.clone(),
             &self.host.tool_catalog,
+            &self.host.prompt_context_snapshot(),
             true,
         );
         self.refresh_agents_overlay();
@@ -395,7 +396,18 @@ impl App {
         Ok(())
     }
 
-    fn attach_rebuilt_agent(&mut self, rebuilt: RebuiltAgent) {
+    fn attach_rebuilt_agent(&mut self, mut rebuilt: RebuiltAgent) {
+        let session_config = self.host.session_config.clone();
+        let subagents = self.host.subagents.clone();
+        rebuilt
+            .subagent_warnings
+            .extend(self.host.commit_agent_generation_context(
+                &self.config_store,
+                &session_config,
+                Some(&rebuilt.connection),
+                true,
+                &subagents,
+            ));
         if let Some(warning) = rebuilt.subagent_warnings.first() {
             self.state
                 .push_system(format!("Subagent configuration warning: {warning}"));
@@ -501,7 +513,7 @@ impl App {
         let shutdown = self
             .config_store
             .replace_session(&mut self.host, next, false)
-            .await;
+            .await?;
         if !shutdown.completed() {
             return Err(color_eyre::eyre::eyre!(
                 "replaced TUI session did not settle: parent={:?}, subagents_settled={}, mcp_settled={}",
@@ -584,13 +596,22 @@ impl App {
         self.cancel_pending_agent_rebuild();
         let supports_thinking = connection.model_supports_thinking();
         let mode = self.session_mode();
-        let (agent, warnings) = self.host.build_agent_generation(
+        let (agent, mut warnings) = self.host.build_agent_generation(
             &self.config_store,
             &connection,
             &self.provider_credentials,
             mode,
             true,
         )?;
+        let session_config = self.host.session_config.clone();
+        let subagents = self.host.subagents.clone();
+        warnings.extend(self.host.commit_agent_generation_context(
+            &self.config_store,
+            &session_config,
+            Some(&connection),
+            true,
+            &subagents,
+        ));
         if let Some(warning) = warnings.first() {
             self.state.set_status(format!("Config warning: {warning}"));
         }

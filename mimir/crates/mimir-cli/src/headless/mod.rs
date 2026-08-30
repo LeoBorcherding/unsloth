@@ -42,7 +42,10 @@ pub(crate) fn parse_env() -> Result<Command> {
     args::parse_args(std::env::args_os())
 }
 
-pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
+pub(crate) async fn dump_contract(
+    runtime: crate::runtime::RuntimeHost,
+    args: &ContractDumpArgs,
+) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
     let config_store = crate::config::ConfigStore::from_env();
     let (session_config, _) = SessionConfig::for_cwd_with_launch_options(
@@ -51,41 +54,49 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
-    let tools = contract_dump_tools(&session_config, args.interactive);
     let selection = contract_dump_selection(args, &session_config)?;
-    let skills = crate::skills::skill_summaries_for_session(&session_config);
-
-    let guideline_context = crate::agent::guideline_context(&session_config.cwd);
+    let (mut host, _) = runtime
+        .open_session(crate::runtime::SessionHostOpen {
+            session_config,
+            mode: args.mode,
+            frontend: crate::runtime::SessionFrontend::Headless,
+            interactive: args.interactive,
+            connection: None,
+            resolve_default: false,
+            completion_callback: None,
+            mcp_servers: Vec::new(),
+            require_trace: false,
+            tool_extensions: mimir_tools::Extensions::default(),
+        })
+        .await?;
+    let tools = crate::agent::tools::tool_view_for_agent(
+        &host.tool_catalog,
+        args.interactive,
+        false,
+        true,
+        None,
+        false,
+        true,
+    )
+    .snapshot();
     let tool_contracts = tools
         .iter()
         .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
         .map(|tool| tool.descriptor().contract().clone())
         .collect::<Vec<_>>();
-    let subordinate_guidelines = if guideline_context.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![mimir_agent::contract::ContractBlock::new(
-            "guidelines",
-            guideline_context,
-        )]
-    };
 
     let contract = mimir_agent::contract::render_agent_contract(
         &mimir_agent::contract::AgentContractOptions {
             mode_selection: selection,
             provider: Some(args.provider.clone()),
-            working_directory: Some(session_config.cwd.display().to_string()),
-
-            subordinate_guidelines,
-            available_skills: skills,
+            working_directory: Some(host.session_config.cwd.display().to_string()),
+            prompt_context: host.prompt_context_snapshot(),
             ..Default::default()
         },
         tool_contracts,
     );
-    match args.format {
-        ContractDumpFormat::Json => {
-            print_contract_json(&contract)?;
-        }
+    let result = match args.format {
+        ContractDumpFormat::Json => print_contract_json(&contract),
         ContractDumpFormat::Markdown => {
             println!(
                 "# Agent Contract\n\n## Stable Instructions\n\n{}\n",
@@ -102,9 +113,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
                     serde_json::to_string_pretty(&tool.input_schema)?
                 );
             }
+            Ok(())
         }
+    };
+    let shutdown = host.shutdown().await;
+    if result.is_ok() && !shutdown.completed() {
+        return Err(eyre!("contract dump host did not shut down cleanly"));
     }
-    Ok(())
+    result
 }
 
 fn contract_dump_selection(
@@ -140,6 +156,7 @@ fn print_contract_json(contract: &mimir_agent::contract::AgentContract) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
@@ -711,7 +728,6 @@ mod tests {
                     mode_selection: selection,
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
-                    available_skills: Vec::new(),
                     request_guidance: Vec::new(),
                     ..Default::default()
                 },

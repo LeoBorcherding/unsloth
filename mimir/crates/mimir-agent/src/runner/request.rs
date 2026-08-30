@@ -52,6 +52,8 @@ pub(super) struct CompletionRequestBundle {
     pub(super) message_count: usize,
 
     pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
+
+    pub(super) prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 }
 
 pub(super) struct StreamRequestContext<'a> {
@@ -99,12 +101,31 @@ pub(super) fn build_completion_request(
     build_completion_request_with_guidance(agent, messages, request_guidance, selection, &execution)
 }
 
+#[cfg(test)]
 pub(super) fn build_completion_request_with_guidance(
     agent: &Agent,
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
     selection: SelectedMode,
     execution: &ExecutionController,
+) -> CompletionRequestBundle {
+    build_completion_request_with_prompt_context(
+        agent,
+        messages,
+        request_guidance,
+        selection,
+        execution,
+        agent.prompt_context.snapshot(),
+    )
+}
+
+pub(super) fn build_completion_request_with_prompt_context(
+    agent: &Agent,
+    messages: Vec<Message>,
+    request_guidance: Vec<RequestGuidance>,
+    selection: SelectedMode,
+    execution: &ExecutionController,
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> CompletionRequestBundle {
     let model = super::resolved_model(agent);
 
@@ -131,7 +152,14 @@ pub(super) fn build_completion_request_with_guidance(
         })
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, &messages, request_guidance, selection, execution),
+        &contract_options_for_turn(
+            agent,
+            &messages,
+            request_guidance,
+            selection,
+            execution,
+            prompt_context.clone(),
+        ),
         tool_contracts,
     );
     let cache_policy = agent.provider.cache_hint_policy();
@@ -180,6 +208,8 @@ pub(super) fn build_completion_request_with_guidance(
         message_count,
 
         tool_snapshot,
+
+        prompt_context,
     }
 }
 
@@ -896,6 +926,7 @@ fn contract_options_for_turn(
     request_guidance: Vec<RequestGuidance>,
     selection: SelectedMode,
     execution: &ExecutionController,
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
     let session_id = agent
         .conversation
@@ -909,7 +940,7 @@ fn contract_options_for_turn(
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
-        subordinate_guidelines: subordinate_guidelines(agent),
+        prompt_context,
         dynamic_context: {
             let mut context = plan_lifecycle_context(agent)
                 .into_iter()
@@ -946,7 +977,6 @@ fn contract_options_for_turn(
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
-        available_skills: agent.runtime.available_skills.clone(),
     }
 }
 
@@ -1055,14 +1085,6 @@ fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
             .map(|path| execution_state::display_path(&path, &agent.runtime.working_dir))
             .collect(),
     ))
-}
-
-fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
-    let mut blocks = Vec::new();
-    if let Some(system) = non_empty_prompt(agent.prompts.system_prompt.as_deref()) {
-        blocks.push(ContractBlock::new("guidelines", system));
-    }
-    blocks
 }
 
 fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
@@ -1283,7 +1305,20 @@ mod tests {
             .working_dir("/repo")
             .session_id("cache-session");
         if let Some(system_prompt) = system_prompt {
-            builder = builder.system_prompt(system_prompt);
+            let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+            registry
+                .add_section(
+                    mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+                    mimir_tools::prompt_context::PromptSectionSpec {
+                        local_name: "guidelines".to_string(),
+                        content: system_prompt.to_string(),
+                        stability: mimir_tools::prompt_context::PromptStability::Stable,
+                        layer: mimir_tools::prompt_context::PromptLayer::Project,
+                        order: 0,
+                    },
+                )
+                .unwrap();
+            builder = builder.prompt_context_registry(registry);
         }
         builder.build().expect("cache agent should build")
     }
@@ -1389,6 +1424,178 @@ mod tests {
             .cache_affinity
             .prompt_cache_key
             .expect("cache key should be set")
+    }
+
+    #[test]
+    fn request_pins_prompt_and_skill_generations_across_live_replacement() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
+            SkillDescriptor,
+        };
+
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.test");
+        let stable = registry
+            .add_section(
+                owner.clone(),
+                PromptSectionSpec {
+                    local_name: "stable-marker".to_string(),
+                    content: "stable-old".to_string(),
+                    stability: PromptStability::Stable,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        let request_local = registry
+            .add_section(
+                owner.clone(),
+                PromptSectionSpec {
+                    local_name: "request-marker".to_string(),
+                    content: "request-old".to_string(),
+                    stability: PromptStability::RequestLocal,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        let skill = registry
+            .add_skill(
+                owner.clone(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "old description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_| Ok("old body".to_string())),
+            )
+            .unwrap();
+        let agent = Agent::builder()
+            .provider(CacheProvider("cache-a"))
+            .prompt_context_registry(registry.clone())
+            .build()
+            .unwrap();
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let execution = ExecutionController::new(None);
+        let build_request = || {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("use the live context")],
+                Vec::new(),
+                selection,
+                &execution,
+            )
+        };
+
+        let first = build_request();
+        let first_cache_key = first
+            .request
+            .options
+            .cache_affinity
+            .prompt_cache_key
+            .clone();
+
+        registry
+            .replace_section(
+                owner.clone(),
+                stable.generation(),
+                PromptSectionSpec {
+                    local_name: "stable-marker".to_string(),
+                    content: "stable-new".to_string(),
+                    stability: PromptStability::Stable,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        registry
+            .replace_section(
+                owner.clone(),
+                request_local.generation(),
+                PromptSectionSpec {
+                    local_name: "request-marker".to_string(),
+                    content: "request-new".to_string(),
+                    stability: PromptStability::RequestLocal,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        registry
+            .replace_skill(
+                owner,
+                skill.generation(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "new description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_| Ok("new body".to_string())),
+            )
+            .unwrap();
+
+        let first_stable = first
+            .request
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap_or_default();
+        let first_local = first
+            .request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(first_stable.contains("stable-old"));
+        assert!(!first_stable.contains("stable-new"));
+        assert!(first_local.contains("request-old"));
+        assert!(!first_local.contains("request-new"));
+        assert_eq!(
+            first
+                .prompt_context
+                .find_skill_named("live-skill")
+                .unwrap()
+                .load_body()
+                .unwrap(),
+            "old body"
+        );
+
+        let second = build_request();
+        let second_stable = second
+            .request
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap_or_default();
+        let second_local = second
+            .request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(second_stable.contains("stable-new"));
+        assert!(!second_stable.contains("stable-old"));
+        assert!(second_local.contains("request-new"));
+        assert!(!second_local.contains("request-old"));
+        assert_eq!(
+            second
+                .prompt_context
+                .find_skill_named("live-skill")
+                .unwrap()
+                .load_body()
+                .unwrap(),
+            "new body"
+        );
+        assert_ne!(
+            first_cache_key,
+            second.request.options.cache_affinity.prompt_cache_key
+        );
     }
 
     #[tokio::test(start_paused = true)]

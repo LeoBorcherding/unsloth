@@ -1,3 +1,23 @@
+fn prompt_context(
+    content: &str,
+) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    registry
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: content.to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
+    registry
+}
+
+
 #[tokio::test]
 async fn mode_selection_only_session_history_restore_remembers_mode_selection() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -870,7 +890,9 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("project instructions remain authoritative")
+        .prompt_context_registry(prompt_context(
+            "project instructions remain authoritative",
+        ))
         .build()
         .expect("agent should build");
 
@@ -909,7 +931,7 @@ async fn role_prompt_is_separate_from_project_guidelines() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("project instructions")
+        .prompt_context_registry(prompt_context("project instructions"))
         .role_prompt("specialist instructions")
         .build()
         .expect("agent should build");
@@ -941,7 +963,7 @@ async fn plan_mode_instructions_are_request_local_system_text() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("base instructions")
+        .prompt_context_registry(prompt_context("base instructions"))
         .build()
         .expect("agent should build");
 

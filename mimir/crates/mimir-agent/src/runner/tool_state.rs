@@ -12,6 +12,8 @@ pub(super) struct ToolExecutionState {
     pub(super) context_ledger: ContextLedger,
 
     pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
+
+    pending_prompt_context: Option<mimir_tools::prompt_context::PromptContextSnapshot>,
     pub(super) tool_error_counts: HashMap<String, u32>,
     pub(super) plan_submitted: bool,
     pub(super) terminal_tool_seen: bool,
@@ -32,6 +34,8 @@ impl ToolExecutionState {
                 extensions.insert(mimir_tools::view_image::ImageInputSupport::new(
                     crate::images::model_accepts_images(agent),
                 ));
+
+                extensions.insert(agent.prompt_context.snapshot());
                 if let Some(sink) = &agent.runtime.subagent_report_sink {
                     extensions.insert(sink.clone());
 
@@ -58,10 +62,32 @@ impl ToolExecutionState {
             context_ledger,
 
             tool_snapshot: agent.tools.snapshot(),
+
+            pending_prompt_context: None,
             tool_error_counts: HashMap::new(),
             plan_submitted,
             terminal_tool_seen: false,
         }
+    }
+
+    pub(super) fn pin_first_request_prompt_context(
+        &mut self,
+        snapshot: mimir_tools::prompt_context::PromptContextSnapshot,
+    ) {
+        self.tool_ctx.extensions.insert(snapshot.clone());
+        self.pending_prompt_context = Some(snapshot);
+    }
+
+    pub(super) fn prompt_context_for_request(
+        &mut self,
+        agent: &Agent,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        let snapshot = self
+            .pending_prompt_context
+            .take()
+            .unwrap_or_else(|| agent.prompt_context.snapshot());
+        self.tool_ctx.extensions.insert(snapshot.clone());
+        snapshot
     }
 }
 

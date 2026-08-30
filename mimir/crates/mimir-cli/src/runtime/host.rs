@@ -75,12 +75,73 @@ impl RuntimeHost {
         current: &mut SessionHost,
         mut next: SessionHost,
         preserve_context: bool,
-    ) -> SessionHostShutdownOutcome {
+    ) -> Result<SessionHostShutdownOutcome> {
         let _lifecycle = self.lifecycle.lock().await;
         let previously_retired_settled = self.retry_retired_sessions().await;
         if preserve_context {
             let replacement_context = std::mem::take(&mut next.context);
-            next.preserve_context_from(current);
+            let replacement_prompt_context = next.prompt_context.clone();
+            let replacement_native_prompt_context = next.native_prompt_context.clone();
+            next.stage_prompt_context_from(current);
+            let replacement_agent = match (next.connected_provider.clone(), next.session.agent()) {
+                (Some(connection), Some(retired_agent)) => {
+                    let (credentials, credential_warnings) = self.config_store.load_auth();
+                    for warning in credential_warnings {
+                        tracing::warn!(%warning, "context-preserving agent rebuild credential warning");
+                    }
+                    let mode = next.mode;
+                    let interactive = next.interactive;
+                    match next.build_agent_generation(
+                        self,
+                        &connection,
+                        &credentials,
+                        mode,
+                        interactive,
+                    ) {
+                        Ok((agent, warnings)) => Some((agent, retired_agent, warnings)),
+                        Err(error) => {
+                            next.prompt_context = replacement_prompt_context;
+                            next.native_prompt_context = replacement_native_prompt_context;
+                            next.context = replacement_context;
+                            let _ = Self::close_host(&mut next).await;
+                            return Err(error);
+                        }
+                    }
+                }
+                (None, None) => None,
+                _ => {
+                    next.prompt_context = replacement_prompt_context;
+                    next.native_prompt_context = replacement_native_prompt_context;
+                    next.context = replacement_context;
+                    let _ = Self::close_host(&mut next).await;
+                    return Err(eyre!(
+                        "context-preserving replacement requires agent and connection ownership to agree"
+                    ));
+                }
+            };
+
+            let committed_session = next.session_config.clone();
+            let committed_connection = next.connected_provider.clone();
+            let committed_subagents = next.subagents.clone();
+            for warning in next.commit_agent_generation_context(
+                self,
+                &committed_session,
+                committed_connection.as_ref(),
+                next.interactive,
+                &committed_subagents,
+            ) {
+                tracing::warn!(%warning, "context-preserving catalog refresh warning");
+            }
+            if let Some((agent, retired_agent, warnings)) = replacement_agent {
+                for warning in warnings {
+                    tracing::warn!(%warning, "context-preserving agent rebuild warning");
+                }
+                next.session.attach_agent(Arc::new(agent));
+                if !next.retire_agent_generation(retired_agent).await {
+                    tracing::warn!("staged replacement agent generation is still retiring");
+                }
+            }
+            next.preserve_mounted_context_from(current);
             replacement_context.shutdown().await;
         }
         let mut previous = std::mem::replace(current, next);
@@ -90,7 +151,7 @@ impl RuntimeHost {
             self.retired_sessions.lock().await.push(previous);
         }
         outcome.retired_settled &= previously_retired_settled && previous_settled;
-        outcome
+        Ok(outcome)
     }
 
     /// Closes a session and retries every predecessor retained by this invocation.
@@ -287,6 +348,8 @@ impl SessionHostShutdownOutcome {
 pub(crate) struct SessionHost {
     pub(crate) session_config: SessionConfig,
     pub(crate) mode: SessionMode,
+
+    interactive: bool,
     pub(crate) connected_provider: Option<Connection>,
     pub(crate) connected_model_supports_thinking: bool,
     pub(crate) trace_recorder: Option<AgentTraceRecorder>,
@@ -298,6 +361,10 @@ pub(crate) struct SessionHost {
     pub(crate) mcp: McpRuntime,
 
     pub(crate) tool_catalog: mimir_tools::ToolCatalog,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+
+    native_prompt_context: crate::skills::NativePromptContext,
 
     retired_agent_generations: Vec<Arc<mimir_agent::Agent>>,
 
@@ -329,6 +396,12 @@ impl std::fmt::Debug for SessionHost {
 }
 
 impl SessionHost {
+    pub(crate) fn prompt_context_snapshot(
+        &self,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.snapshot()
+    }
+
     /// Resolves configuration and composes a complete parent-agent session.
     pub(crate) async fn open(
         runtime: &RuntimeHost,
@@ -417,11 +490,16 @@ impl SessionHost {
         }
         let context = Context::new();
 
+        let native_prompt_context =
+            crate::skills::NativePromptContext::for_session(&request.session_config);
+        let prompt_context = native_prompt_context.registry();
+
         let foundation = Arc::new(FoundationHost::new(
             config_store.agent_dir().join("plugin-data"),
             request.frontend,
             &request.session_config.id,
             &request.session_config.cwd,
+            prompt_context.clone(),
         ));
         if let Err(error) = context.mount(foundation.clone()).await {
             context.shutdown().await;
@@ -473,6 +551,7 @@ impl SessionHost {
                 request.session_config.clone(),
                 mcp.clone(),
                 session_tools.catalog.clone(),
+                prompt_context.clone(),
                 config_store,
                 &credentials,
             );
@@ -520,6 +599,8 @@ impl SessionHost {
             Self {
                 session_config: request.session_config,
                 mode: request.mode,
+
+                interactive: request.interactive,
                 connected_provider: connection,
                 connected_model_supports_thinking,
                 trace_recorder,
@@ -531,6 +612,10 @@ impl SessionHost {
                 mcp,
 
                 tool_catalog: session_tools.catalog,
+
+                prompt_context,
+
+                native_prompt_context,
 
                 retired_agent_generations: Vec::new(),
                 web_search_tool: session_tools.web_search,
@@ -573,8 +658,14 @@ impl SessionHost {
             mcp.clone(),
         );
 
+        let native_prompt_context =
+            crate::skills::NativePromptContext::for_session(&session_config);
+        let prompt_context = native_prompt_context.registry();
+
         Self {
             mode: SessionMode::Build,
+
+            interactive: true,
             memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
                 session_config.dir.clone(),
                 &session_config.cwd,
@@ -589,6 +680,10 @@ impl SessionHost {
             subagents,
             mcp,
             tool_catalog: session_tools.catalog,
+
+            prompt_context,
+
+            native_prompt_context,
 
             retired_agent_generations: Vec::new(),
             web_search_tool: session_tools.web_search,
@@ -624,11 +719,54 @@ impl SessionHost {
         &self.context
     }
 
+    fn stage_prompt_context_from(&mut self, previous: &Self) {
+        self.native_prompt_context = previous.native_prompt_context.clone();
+        self.prompt_context = self.native_prompt_context.registry();
+    }
+
+    fn refresh_staged_prompt_context(&mut self) {
+        self.native_prompt_context.refresh(&self.session_config);
+    }
+
+    /// Commits native prompt generations and their derived subagent admission catalog.
+    /// Call only after every fallible generation-build step has succeeded.
+    pub(crate) fn commit_agent_generation_context(
+        &mut self,
+        runtime: &RuntimeHost,
+        session_config: &SessionConfig,
+        connection: Option<&Connection>,
+        interactive: bool,
+        configured_subagents: &SubagentRuns,
+    ) -> Vec<String> {
+        self.native_prompt_context.refresh(session_config);
+        let Some(connection) = connection else {
+            return Vec::new();
+        };
+        let (credentials, mut warnings) = runtime.config_store().load_auth();
+        warnings.extend(crate::subagents::runtime::refresh_catalog(
+            configured_subagents,
+            connection,
+            session_config,
+            &credentials,
+            self.mcp.clone(),
+            &self.tool_catalog,
+            &self.prompt_context.snapshot(),
+            interactive,
+        ));
+        warnings
+    }
+
+    fn preserve_mounted_context_from(&mut self, previous: &mut Self) {
+        self.context = std::mem::take(&mut previous.context);
+        self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
+    }
+
     /// Keeps the logical session Context stable while replacing an agent generation.
     pub(crate) fn preserve_context_from(&mut self, previous: &mut Self) {
-        self.context = std::mem::take(&mut previous.context);
+        self.stage_prompt_context_from(previous);
 
-        self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
+        self.refresh_staged_prompt_context();
+        self.preserve_mounted_context_from(previous);
     }
 
     /// Retires a replaced agent generation without losing retry ownership.
@@ -798,6 +936,7 @@ impl SessionHost {
             session_config.clone(),
             self.mcp.clone(),
             self.tool_catalog.clone(),
+            self.prompt_context.clone(),
             runtime.config_store(),
             credentials,
         );
@@ -805,13 +944,13 @@ impl SessionHost {
         if let Some(warning) = summary_warning {
             warnings.push(warning);
         }
-        warnings.extend(crate::subagents::runtime::configure(
+        let _ = crate::subagents::runtime::configure(
             configured_subagents,
             connection,
             &builder,
             credentials,
             interactive,
-        ));
+        );
         let agent = builder.build_parent(ParentAgentBuild {
             connection,
             classifier_connection: classifier_connection.as_ref(),
@@ -1167,6 +1306,30 @@ mod shutdown_outcome_tests {
         }
     }
 
+    fn test_connection() -> Connection {
+        let model = "host-replacement-model";
+        let provider = mimir_provider::registry::ProviderSpec {
+            id: "host-replacement-provider".to_string(),
+            name: "Host replacement provider".to_string(),
+            base_url: "http://localhost/v1".to_string(),
+            api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+            credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+            auth: mimir_provider::registry::AuthRequirement::None,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints_configured: false,
+            default_model: model.to_string(),
+            models: vec![mimir_provider::registry::ModelSpec::new(model)],
+        };
+        crate::llm::connection::ConnectionDraft::new(
+            provider,
+            mimir_provider::registry::AuthStore::no_credentials(),
+        )
+        .with_model(model)
+        .expect("test connection should resolve")
+    }
+
     struct TuiConsumer(Arc<std::sync::atomic::AtomicBool>);
 
     #[async_trait]
@@ -1211,6 +1374,22 @@ mod shutdown_outcome_tests {
         }
     }
 
+    struct PromptContextConsumer(Arc<std::sync::Mutex<Option<String>>>);
+
+    #[async_trait]
+    impl Component for PromptContextConsumer {
+        fn spec(&self) -> ComponentSpec {
+            ComponentSpec::new().require(mimir_plugin::PROMPT_CONTEXT_SERVICE)
+        }
+
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            let registry = scope.require(mimir_plugin::PROMPT_CONTEXT_SERVICE).await?;
+            *self.0.lock().expect("prompt context observation poisoned") =
+                Some(registry.snapshot().cache_identity().to_string());
+            Ok(())
+        }
+    }
+
     async fn open_test_host(
         runtime: &RuntimeHost,
         root: &std::path::Path,
@@ -1232,6 +1411,29 @@ mod shutdown_outcome_tests {
             })
             .await
             .expect("test session host should open")
+            .0
+    }
+
+    async fn open_connected_test_host(
+        runtime: &RuntimeHost,
+        root: &std::path::Path,
+        id: &str,
+    ) -> SessionHost {
+        runtime
+            .open_session(SessionHostOpen {
+                session_config: SessionConfig::with_id(root, id),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                completion_callback: None,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            })
+            .await
+            .expect("connected test session host should open")
             .0
     }
 
@@ -1399,6 +1601,7 @@ mod shutdown_outcome_tests {
             runtime
                 .replace_session(&mut current, next, false)
                 .await
+                .expect("logical session replacement should succeed")
                 .completed()
         );
         let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1426,7 +1629,10 @@ mod shutdown_outcome_tests {
         current.force_shutdown_outcomes([incomplete.clone(), incomplete]);
         let next = open_test_host(&runtime, tempdir.path(), "active", SessionFrontend::Acp).await;
 
-        let replacement = runtime.replace_session(&mut current, next, false).await;
+        let replacement = runtime
+            .replace_session(&mut current, next, false)
+            .await
+            .expect("logical session replacement should succeed");
         assert!(!replacement.completed());
         assert_eq!(runtime.retired_session_count().await, 1);
 
@@ -1468,7 +1674,10 @@ mod shutdown_outcome_tests {
         )
         .await;
 
-        let replacement = runtime.replace_session(&mut current, next, false).await;
+        let replacement = runtime
+            .replace_session(&mut current, next, false)
+            .await
+            .expect("logical session replacement should succeed");
 
         assert!(!replacement.completed());
         assert_eq!(runtime.retired_session_count().await, 1);
@@ -1530,6 +1739,7 @@ mod shutdown_outcome_tests {
                 runtime
                     .replace_session(&mut current, next, true)
                     .await
+                    .expect("context-preserving replacement should succeed")
                     .completed()
             );
             let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1544,6 +1754,277 @@ mod shutdown_outcome_tests {
             );
             assert!(runtime.close_session(&mut current).await.completed());
         }
+    }
+
+    #[tokio::test]
+    async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let agent_dir = tempdir.path().join(".mimir/agents");
+        std::fs::create_dir_all(&agent_dir).expect("agent directory should be created");
+        std::fs::write(
+            agent_dir.join("live-refresh.md"),
+            "---\ndescription: Uses a live skill\nskills: [live-refresh-skill]\n---\nUse the selected skill.\n",
+        )
+        .expect("agent definition should be written");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "generation-commit").await;
+        assert!(
+            current
+                .subagents
+                .catalog_warnings()
+                .iter()
+                .any(|warning| warning.contains("unknown skills"))
+        );
+
+        let connection = current
+            .connected_provider
+            .clone()
+            .expect("connected test host should retain its connection");
+        let (credentials, _) = runtime.config_store().load_auth();
+        let (agent, _) = current
+            .build_agent_generation(
+                &runtime,
+                &connection,
+                &credentials,
+                SessionMode::Build,
+                false,
+            )
+            .expect("generation should build before the native refresh commits");
+        let skill_dir = tempdir.path().join(".mimir/skills/live-refresh-skill");
+        std::fs::create_dir_all(&skill_dir).expect("skill directory should be created");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: live-refresh-skill\ndescription: Live refresh skill\n---\nnew skill body\n",
+        )
+        .expect("skill should be written");
+
+        let session_config = current.session_config.clone();
+        let subagents = current.subagents.clone();
+        let warnings = current.commit_agent_generation_context(
+            &runtime,
+            &session_config,
+            Some(&connection),
+            false,
+            &subagents,
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("unknown skills"))
+        );
+        assert!(
+            current
+                .prompt_context_snapshot()
+                .find_skill_named("live-refresh-skill")
+                .is_some()
+        );
+        assert!(
+            current
+                .subagents
+                .types()
+                .iter()
+                .any(|row| row.name == "live-refresh")
+        );
+        assert!(
+            agent
+                .prompt_context_snapshot()
+                .find_skill_named("live-refresh-skill")
+                .is_some()
+        );
+
+        let (_replacement, _) = current
+            .build_agent_generation(
+                &runtime,
+                &connection,
+                &credentials,
+                SessionMode::Build,
+                false,
+            )
+            .expect("replacement should build while the skill is installed");
+        std::fs::remove_dir_all(&skill_dir).expect("skill should be removed");
+        let session_config = current.session_config.clone();
+        let subagents = current.subagents.clone();
+        let warnings = current.commit_agent_generation_context(
+            &runtime,
+            &session_config,
+            Some(&connection),
+            false,
+            &subagents,
+        );
+        assert!(
+            current
+                .prompt_context_snapshot()
+                .find_skill_named("live-refresh-skill")
+                .is_none()
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("unknown skills"))
+        );
+        assert!(
+            current
+                .subagents
+                .types()
+                .iter()
+                .all(|row| row.name != "live-refresh")
+        );
+        assert!(runtime.close_session(&mut current).await.completed());
+    }
+
+    #[tokio::test]
+    async fn failed_context_preserving_replacement_leaves_native_generations_retryable() {
+        use mimir_tools::prompt_context::PromptStability;
+
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        std::fs::write(tempdir.path().join("AGENTS.md"), "guideline generation one")
+            .expect("initial guideline should be written");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
+        let before = current.prompt_context_snapshot();
+        let before_identity = before.cache_identity();
+        let before_guideline = before
+            .sections(PromptStability::Stable)
+            .find(|section| section.owner().id() == "mimir.instructions")
+            .expect("initial native guideline should be present");
+        let before_generation = before_guideline.generation();
+        assert!(
+            before_guideline
+                .content()
+                .contains("guideline generation one")
+        );
+
+        let mut rejected =
+            open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
+        std::fs::write(tempdir.path().join("AGENTS.md"), "guideline generation two")
+            .expect("replacement guideline should be written");
+        rejected.session.detach_agent();
+        let error = runtime
+            .replace_session(&mut current, rejected, true)
+            .await
+            .expect_err("inconsistent staged ownership should reject replacement");
+        assert!(
+            error
+                .to_string()
+                .contains("requires agent and connection ownership to agree")
+        );
+
+        let after_rejection = current.prompt_context_snapshot();
+        assert_eq!(after_rejection.cache_identity(), before_identity);
+        let after_rejection_guideline = after_rejection
+            .sections(PromptStability::Stable)
+            .find(|section| section.owner().id() == "mimir.instructions")
+            .expect("rejected replacement must retain the current guideline");
+        assert_eq!(after_rejection_guideline.generation(), before_generation);
+        assert!(
+            after_rejection_guideline
+                .content()
+                .contains("guideline generation one")
+        );
+
+        let retry = open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
+        assert!(
+            runtime
+                .replace_session(&mut current, retry, true)
+                .await
+                .expect("retry should succeed")
+                .completed()
+        );
+        let refreshed = current.prompt_context_snapshot();
+        let refreshed_guideline = refreshed
+            .sections(PromptStability::Stable)
+            .find(|section| section.owner().id() == "mimir.instructions")
+            .expect("successful retry should retain native guidelines");
+        assert_ne!(refreshed_guideline.generation(), before_generation);
+        assert!(
+            refreshed_guideline
+                .content()
+                .contains("guideline generation two")
+        );
+        assert!(runtime.close_session(&mut current).await.completed());
+    }
+
+    #[tokio::test]
+    async fn context_preserving_replacement_keeps_one_prompt_registry() {
+        use mimir_tools::prompt_context::{
+            PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
+        };
+
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "registry-preserved").await;
+        let contribution = current
+            .prompt_context
+            .add_section(
+                PromptOwner::native("mimir.test.host-replacement"),
+                PromptSectionSpec {
+                    local_name: "preserved".to_string(),
+                    content: "preserved registry marker".to_string(),
+                    stability: PromptStability::Stable,
+                    layer: PromptLayer::Project,
+                    order: 99,
+                },
+            )
+            .expect("test prompt contribution should register");
+        let expected_identity = current
+            .prompt_context_snapshot()
+            .cache_identity()
+            .to_string();
+        let next = open_connected_test_host(&runtime, tempdir.path(), "registry-preserved").await;
+        assert!(
+            next.prompt_context_snapshot()
+                .sections(PromptStability::Stable)
+                .all(|section| section.content() != "preserved registry marker")
+        );
+
+        assert!(
+            runtime
+                .replace_session(&mut current, next, true)
+                .await
+                .expect("context-preserving replacement should succeed")
+                .completed()
+        );
+        let host_snapshot = current.prompt_context_snapshot();
+        let preserved = host_snapshot
+            .sections(PromptStability::Stable)
+            .find(|section| section.content() == "preserved registry marker")
+            .expect("host should retain the preserved registry contribution");
+        assert_eq!(preserved.generation(), contribution.generation());
+        assert_eq!(host_snapshot.cache_identity(), expected_identity);
+
+        let agent_snapshot = current
+            .session
+            .agent()
+            .expect("replacement agent should remain attached")
+            .prompt_context_snapshot();
+        assert_eq!(agent_snapshot.cache_identity(), expected_identity);
+        assert_eq!(
+            agent_snapshot
+                .sections(PromptStability::Stable)
+                .find(|section| section.content() == "preserved registry marker")
+                .map(|section| section.generation()),
+            Some(contribution.generation())
+        );
+
+        let context_identity = Arc::new(std::sync::Mutex::new(None));
+        current
+            .context()
+            .mount(Arc::new(PromptContextConsumer(Arc::clone(
+                &context_identity,
+            ))))
+            .await
+            .expect("preserved Context should expose prompt context service");
+        assert_eq!(
+            context_identity
+                .lock()
+                .expect("prompt context observation poisoned")
+                .as_deref(),
+            Some(expected_identity.as_str())
+        );
+        assert!(runtime.close_session(&mut current).await.completed());
     }
 
     #[tokio::test]

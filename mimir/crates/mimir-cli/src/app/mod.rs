@@ -19,7 +19,7 @@ use crate::app::events::{AppEvent, Event, EventHandler, RebuiltAgent};
 use crate::app::plan_watcher::PlanArtifactWatcher;
 use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
-use crate::mcp::McpRuntime;
+#[cfg(test)]
 use crate::session::SessionConfig;
 use crate::state::{AppState, Overlay};
 #[cfg(test)]
@@ -102,12 +102,18 @@ impl StartupSplashInfo {
     }
 }
 
-fn startup_splash_info(session_config: &SessionConfig, mcp: &McpRuntime) -> StartupSplashInfo {
+fn startup_splash_info(host: &crate::runtime::SessionHost) -> StartupSplashInfo {
+    let mut skill_names = crate::skills::skill_metas(&host.prompt_context_snapshot())
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect::<Vec<_>>();
+    skill_names.sort_unstable();
+    skill_names.dedup();
     StartupSplashInfo::new(
-        session_config.cwd.clone(),
-        startup_context_labels(&session_config.cwd),
-        crate::skills::skill_names_for_session(session_config),
-        mcp.configured_names().into_iter().collect(),
+        host.session_config.cwd.clone(),
+        startup_context_labels(&host.session_config.cwd),
+        skill_names,
+        host.mcp.configured_names().into_iter().collect(),
     )
 }
 
@@ -407,7 +413,7 @@ impl App {
     ) -> Self {
         let (provider_credentials, auth_warnings) = runtime.config_store().load_auth();
         warnings.extend(auth_warnings);
-        let startup_splash = startup_splash_info(&host.session_config, &host.mcp);
+        let startup_splash = startup_splash_info(&host);
         let mut app = Self {
             state: AppState::for_session(&host.session_config.id),
             host,

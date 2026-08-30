@@ -398,7 +398,7 @@ impl App {
             self.mention_file_search = None;
             return;
         };
-        let skills = crate::skills::skill_catalog_for_session(&self.host.session_config).metas();
+        let skills = crate::skills::skill_metas(&self.host.prompt_context_snapshot());
         let plan_mode = self.state.is_plan_mode();
         let subagents = self
             .host

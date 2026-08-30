@@ -62,6 +62,21 @@ interface private-storage {
     delete: func(scope: storage-scope, key: string, expected-revision: u64) -> result<_, storage-error>;
 }
 
+/// Host-owned registry for attributed prompt sections and lazy skills.
+interface prompt-context {
+    enum section-stability {
+        stable,
+        request-local,
+    }
+
+    add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    replace-section: func(expected-generation: u64, name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    add-skill: func(name: string, description: string, body: string, order: s32) -> result<u64, string>;
+    replace-skill: func(expected-generation: u64, name: string, description: string, body: string, order: s32) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+}
+
+
 /// The one current Mimir plugin world. Imports are linked only when declared
 /// in the manifest; the carrier itself adds no ambient WASI authority.
 world plugin {
@@ -69,6 +84,8 @@ world plugin {
     import operation-context;
     import diagnostics;
     import private-storage;
+
+    import prompt-context;
 
     export activate: func();
 }

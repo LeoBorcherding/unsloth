@@ -143,6 +143,8 @@ pub async fn run_agent_streaming(
         tool_cancel,
         requested_mode,
         input,
+
+        prompt_context,
         status_boundary,
         lifecycle,
     } = prepared;
@@ -158,6 +160,7 @@ pub async fn run_agent_streaming(
         tool_cancel,
         requested_mode,
         &input,
+        prompt_context,
         status_boundary,
         &execution,
     )
@@ -176,6 +179,8 @@ struct PreparedStreamingRun<'a> {
     tool_cancel: CancellationToken,
     requested_mode: SessionMode,
     input: RunInput,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     status_boundary: bool,
     lifecycle: RunLifecycleScope,
 }
@@ -205,7 +210,7 @@ async fn prepare_streaming_run<'a>(
         .iter()
         .map(|completion| completion.usage.clone())
         .collect::<Vec<_>>();
-    let (input, status_boundary, starting_auxiliary_usage) = load_context_for_run(
+    let (input, status_boundary, starting_auxiliary_usage, prompt_context) = load_context_for_run(
         agent,
         event_tx,
         input,
@@ -225,6 +230,8 @@ async fn prepare_streaming_run<'a>(
         tool_cancel,
         requested_mode,
         input,
+
+        prompt_context,
         status_boundary,
         lifecycle,
     })
@@ -246,6 +253,8 @@ async fn run_streaming_turns(
     tool_cancel: CancellationToken,
     requested_mode: SessionMode,
     input: &RunInput,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     status_boundary: bool,
     execution: &ExecutionController,
 ) -> Result<AgentOutput> {
@@ -279,7 +288,14 @@ async fn run_streaming_turns(
     if status_boundary {
         agent.runtime.tool_runtime.clear_status_update();
     }
-    let state = StreamingRunState::new(agent, input, tool_cancel, selection, steering_gate);
+    let state = StreamingRunState::new(
+        agent,
+        input,
+        tool_cancel,
+        selection,
+        steering_gate,
+        prompt_context,
+    );
     run_turn_loop(
         agent,
         event_tx,
@@ -878,6 +894,8 @@ impl StreamingRunState {
         selection: SelectedMode,
 
         steering_gate: crate::events::SteeringGate,
+
+        prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
@@ -888,6 +906,8 @@ impl StreamingRunState {
         }
 
         let mut tool_state = ToolExecutionState::new(agent, tool_cancel);
+
+        tool_state.pin_first_request_prompt_context(prompt_context);
         let history = router_history_messages(agent, input);
         tool_state
             .tool_ctx
@@ -1437,13 +1457,23 @@ async fn load_context_for_run(
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
-) -> Result<(RunInput, bool, mimir_types::Usage)> {
+) -> Result<(
+    RunInput,
+    bool,
+    mimir_types::Usage,
+    mimir_tools::prompt_context::PromptContextSnapshot,
+)> {
     history::load_session_history(agent, event_tx).await?;
     let status_boundary = terminal_status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
     let starting_auxiliary_usage = agent.auxiliary_usage();
     let input = effective_input_for_run(agent, input);
-    let mut user_message = reference_context::user_message_for_input(agent, &input)?;
+    let prompt_context = agent.prompt_context.snapshot();
+    let mut user_message = reference_context::user_message_for_input_with_prompt_context(
+        agent,
+        &input,
+        &prompt_context,
+    )?;
     if status_boundary {
         mimir_tools::status_update::mark_status_boundary(&mut user_message);
     }
@@ -1462,7 +1492,12 @@ async fn load_context_for_run(
     history::append_messages_and_pending_file_contexts(agent, vec![user_message]).await?;
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
-    Ok((input, status_boundary, starting_auxiliary_usage))
+    Ok((
+        input,
+        status_boundary,
+        starting_auxiliary_usage,
+        prompt_context,
+    ))
 }
 
 async fn prepare_next_turn(

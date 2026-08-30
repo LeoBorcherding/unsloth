@@ -12,7 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mimir_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
+use mimir_agent::{Agent, RunReference, RunReferenceKind, RunSkill};
 use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use mimir_tools::{
     Extensions, FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext,
@@ -36,6 +36,48 @@ use mimir_provider::registry::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
+fn guideline_prompt_context(content: &str) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    registry
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: content.to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
+    registry
+}
+
+fn skill_prompt_context(
+    name: &str,
+    description: &str,
+    path: &std::path::Path,
+    body: &str,
+) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    let body = body.to_string();
+    registry
+        .add_skill(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::SkillDescriptor {
+                local_name: name.to_string(),
+                description: description.to_string(),
+                source_path: Some(path.display().to_string()),
+                bundled: false,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+            Arc::new(move |_| Ok(body.clone())),
+        )
+        .unwrap();
+    registry
+}
 
 #[test]
 fn context_percent_uses_the_complete_request_frame() {
@@ -1205,8 +1247,12 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     session.dir = temp.path().join("sessions");
     let connection = test_connection();
     let provider = ReleasingCaptureProvider::default().with_report();
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1295,8 +1341,12 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
     session.dir = temp.path().join("sessions");
     let connection = test_connection();
     let provider = ReleasingCaptureProvider::default();
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1398,9 +1448,12 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
 
     let mut invalid_session = session;
     invalid_session.id = "../invalid-parent".to_string();
-    let failing_builder =
-        MimirAgentBuilder::new(invalid_session.clone(), crate::mcp::McpRuntime::empty())
-            .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
+    let failing_builder = MimirAgentBuilder::new(
+        invalid_session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
     let failing_runs = SubagentRuns::new("failed-widget", 1, |_| {});
     crate::subagents::runtime::configure(
         &failing_runs,
@@ -2606,11 +2659,12 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
                 .provider(provider)
                 .model("test-model")
                 .working_dir(working_dir)
-                .available_skills(vec![SkillSummary {
-                    name: "probe".to_string(),
-                    description: "Probe".to_string(),
-                    path: Some(allowed_skill.display().to_string()),
-                }])
+                .prompt_context_registry(skill_prompt_context(
+                    "probe",
+                    "Probe",
+                    &allowed_skill,
+                    "Follow the probe procedure.",
+                ))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -2688,7 +2742,7 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
             Agent::builder()
                 .provider(provider)
                 .model("test-model")
-                .system_prompt("project guideline marker")
+                .prompt_context_registry(guideline_prompt_context("project guideline marker"))
                 .role_prompt("explore role marker")
                 .build()
                 .map(Arc::new)
@@ -2897,11 +2951,12 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
                 .provider(provider)
                 .model("test-model")
                 .working_dir(working_dir)
-                .available_skills(vec![SkillSummary {
-                    name: "probe-skill".to_string(),
-                    description: "Test preload".to_string(),
-                    path: Some(skill_path.display().to_string()),
-                }])
+                .prompt_context_registry(skill_prompt_context(
+                    "probe-skill",
+                    "Test preload",
+                    &skill_path,
+                    "Use the exact probe procedure.",
+                ))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

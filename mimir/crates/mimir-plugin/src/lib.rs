@@ -17,7 +17,7 @@ pub use carrier::{
 pub use foundation::{
     CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, DiagnosticSeverity, FoundationDiagnostic,
     FoundationHost, OPERATION_CONTEXT_CAPABILITY, OperationSnapshot, PRIVATE_STORAGE_CAPABILITY,
-    StorageEntry, StorageError, StorageScope,
+    PROMPT_CONTEXT_CAPABILITY, PROMPT_CONTEXT_SERVICE, StorageEntry, StorageError, StorageScope,
 };
 
 use std::{
