@@ -29,9 +29,10 @@ pub(super) struct ToolBatchMetadata {
     pub(super) invocation_deadline: Option<mimir_tools::InvocationDeadline>,
 }
 
-pub(super) async fn run_tools_parallel(
+pub(super) async fn run_tools_parallel_pinned(
     agent: &Agent,
     tool_ctx: &ToolContext,
+    snapshot: &mimir_tools::ToolCatalogSnapshot,
     tool_use_blocks: &[ToolUseBlock],
     metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
@@ -47,11 +48,14 @@ pub(super) async fn run_tools_parallel(
 
             tool_ctx.invocation_deadline = metadata.invocation_deadline;
             tool_ctx.session_mode = metadata.mode_selection.session_mode();
+
+            let tool = snapshot.get(tool_name).cloned();
             let request = ToolRunRequest {
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
-                presentation: tool_presentation(agent, tool_name, tool_input),
+                presentation: tool_presentation(snapshot, tool_name, tool_input),
+                tool,
                 tool_ctx,
 
                 turn: metadata.turn,
@@ -103,11 +107,23 @@ pub(super) async fn run_tools_parallel(
         .map(|result| result.expect("every tool future produced one result"))
         .collect()
 }
+#[cfg(test)]
+pub(super) async fn run_tools_parallel(
+    agent: &Agent,
+    tool_ctx: &ToolContext,
+    tool_use_blocks: &[ToolUseBlock],
+    metadata: ToolBatchMetadata,
+) -> Vec<ToolExecutionResult> {
+    let snapshot = agent.tools.snapshot();
+    run_tools_parallel_pinned(agent, tool_ctx, &snapshot, tool_use_blocks, metadata).await
+}
 
 pub(super) struct ToolRunRequest {
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
+
+    tool: Option<mimir_tools::PinnedTool>,
     presentation: ToolPresentation,
     pub(super) tool_ctx: ToolContext,
     pub(super) turn: u32,
@@ -119,8 +135,8 @@ pub(super) struct ToolRunRequest {
 async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutionResult {
     let start = Instant::now();
     let mut executed_input = request.tool_input.clone();
-    let Some(tool) = lookup_tool(agent, &request.tool_name) else {
-        let reason = format!("Unknown tool: {}", request.tool_name);
+    let Some(pinned) = request.tool.clone() else {
+        let reason = format!("Unknown or suppressed tool: {}", request.tool_name);
         return finish_tool_execution(
             request,
             executed_input,
@@ -128,6 +144,7 @@ async fn run_single_tool(agent: &Agent, request: ToolRunRequest) -> ToolExecutio
             start,
         );
     };
+    let tool = pinned.tool();
 
     if let Some(reason) = tool_policy::availability_denial(
         request.mode_selection,
@@ -206,22 +223,14 @@ fn invocation_preflight_error(
         .then(|| ToolResult::error("Tool execution cancelled"))
 }
 
-fn lookup_tool<'a>(agent: &'a Agent, tool_name: &str) -> Option<&'a dyn mimir_tools::Tool> {
-    agent
-        .tools
-        .iter()
-        .find(|tool| tool.name() == tool_name)
-        .map(std::convert::AsRef::as_ref)
-}
-
 pub(super) fn tool_presentation(
-    agent: &Agent,
+    snapshot: &mimir_tools::ToolCatalogSnapshot,
     tool_name: &str,
     input: &serde_json::Value,
 ) -> ToolPresentation {
-    lookup_tool(agent, tool_name).map_or_else(
+    snapshot.get(tool_name).map_or_else(
         || ToolPresentation::new(ToolDisplayKind::Generic),
-        |tool| tool.presentation(input),
+        |tool| tool.tool().presentation(input),
     )
 }
 

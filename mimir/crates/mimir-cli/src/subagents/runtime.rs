@@ -1,8 +1,7 @@
 //! Connects the catalog and model resolver to Mimir's agent builder.
 
-use mimir_agent::{
-    SessionMode,
-    turn_mode::{BuildSubmode, ModeCandidates, TurnMode},
+use mimir_agent::turn_mode::{
+    BuildSubmode, ModeCandidates, ModeSelectionOrigin, TurnMode, default_selection_for_session_mode,
 };
 use mimir_provider::registry::ProviderCredential;
 use mimir_tools::PermissionLevel;
@@ -11,10 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{
-    agent::{
-        self,
-        tools::{mimir_toolset, model_visible_tool_names},
-    },
+    agent::{self, tools::tool_view_for_agent},
     llm::connection::{Connection, connection_for_saved_model, selectable_model_rows},
     session::SessionConfig,
 };
@@ -40,6 +36,7 @@ pub(crate) fn configure(
         builder.session(),
         credentials,
         builder.mcp_runtime(),
+        builder.tool_catalog(),
         interactive,
     );
     let child_builder = builder.clone();
@@ -62,6 +59,7 @@ pub(crate) fn refresh_catalog(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
     mcp: crate::mcp::McpRuntime,
+    tool_catalog: &mimir_tools::ToolCatalog,
     interactive: bool,
 ) -> Vec<String> {
     configure_catalog(
@@ -70,6 +68,7 @@ pub(crate) fn refresh_catalog(
         session,
         credentials,
         mcp,
+        tool_catalog,
         interactive,
     )
 }
@@ -80,18 +79,25 @@ fn configure_catalog(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
     mcp: crate::mcp::McpRuntime,
+    tool_catalog: &mimir_tools::ToolCatalog,
     interactive: bool,
 ) -> Vec<String> {
     let configured_mcp_servers = mcp.configured_names().into_iter().collect::<Vec<_>>();
-    let toolset = mimir_toolset(
-        session,
+    let tool_view = tool_view_for_agent(
+        tool_catalog,
         interactive,
         parent_connection.model_supports_image_input(),
-        Some(runs.clone()),
+        true,
         None,
-        Some(crate::mcp::McpTool::new(mcp)),
+        false,
+        true,
     );
-    let child_tools = model_visible_tool_names(SessionMode::Build, &toolset.tools);
+    let selection = default_selection_for_session_mode(mimir_agent::SessionMode::Build)
+        .resolve(ModeSelectionOrigin::Default)
+        .expect("default build mode should resolve");
+    let tool_snapshot =
+        tool_view.snapshot_where(|tool| crate::agent::tools::mimir_tool_visible(selection, tool));
+    let child_tools = tool_snapshot.names();
     let skills = crate::skills::skill_summaries_for_session(session);
     let skill_names = skills
         .iter()
@@ -103,10 +109,14 @@ fn configure_catalog(
         selectable_model_rows(session, credentials),
         &session.hidden_models,
     );
-    let permission_levels = toolset
-        .tools
+    let permission_levels = tool_snapshot
         .iter()
-        .map(|tool| (tool.name().to_string(), tool.permission_level()))
+        .map(|tool| {
+            (
+                tool.name().to_string(),
+                tool.descriptor().permission_level(),
+            )
+        })
         .collect::<HashMap<_, _>>();
     let catalog_warnings = catalog
         .warnings()

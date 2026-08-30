@@ -58,8 +58,8 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
     let guideline_context = crate::agent::guideline_context(&session_config.cwd);
     let tool_contracts = tools
         .iter()
-        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-        .map(|tool| tool.contract())
+        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+        .map(|tool| tool.descriptor().contract().clone())
         .collect::<Vec<_>>();
     let subordinate_guidelines = if guideline_context.trim().is_empty() {
         Vec::new()
@@ -143,20 +143,24 @@ fn print_contract_json(contract: &mimir_agent::contract::AgentContract) -> Resul
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-) -> Vec<Box<dyn mimir_tools::Tool>> {
-    crate::agent::tools::mimir_toolset(
-        session,
+) -> mimir_tools::ToolCatalogSnapshot {
+    let runs = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    let tools =
+        crate::agent::tools::session_tool_catalog(session, runs, crate::mcp::McpRuntime::empty());
+    crate::agent::tools::tool_view_for_agent(
+        &tools.catalog,
         interactive,
         false,
-        Some(crate::subagents::runs::SubagentRuns::new(
-            session.id.clone(),
-            session.subagents.max_concurrent,
-            |_| {},
-        )),
+        true,
         None,
-        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
+        false,
+        true,
     )
-    .tools
+    .snapshot()
 }
 
 #[cfg(test)]
@@ -620,7 +624,7 @@ mod tests {
         let selection = contract_dump_selection(&args, &session).unwrap();
         let visible_names = contract_dump_tools(&session, false)
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
@@ -686,8 +690,8 @@ mod tests {
             let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-                .map(|tool| tool.contract())
+                .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+                .map(|tool| tool.descriptor().contract().clone())
                 .collect::<Vec<_>>();
 
             let visible_names = tool_contracts
@@ -739,8 +743,8 @@ mod tests {
         let selection = contract_dump_selection(&args, &session).unwrap();
         let tool_contracts = tools
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-            .map(|tool| tool.contract())
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+            .map(|tool| tool.descriptor().contract().clone())
             .collect::<Vec<_>>();
         let contract = mimir_agent::contract::render_agent_contract(
             &mimir_agent::contract::AgentContractOptions {

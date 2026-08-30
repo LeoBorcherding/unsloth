@@ -2,7 +2,7 @@ use crate::Agent;
 
 use super::{
     tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::{ToolBatchMetadata, run_tools_parallel},
+    tool_invocation::{ToolBatchMetadata, run_tools_parallel, run_tools_parallel_pinned},
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
         annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
@@ -44,6 +44,17 @@ mod tests {
 
     struct CancellationObservingTool {
         observed: Arc<AtomicBool>,
+    }
+
+    struct BlockingGenerationTool {
+        value: &'static str,
+        started: Arc<tokio::sync::Semaphore>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    struct AvailabilityTool {
+        available: Arc<AtomicBool>,
+        executions: Arc<AtomicUsize>,
     }
 
     #[derive(Clone)]
@@ -224,6 +235,59 @@ mod tests {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("missing"),
             )
+        }
+    }
+
+    #[async_trait]
+    impl Tool for BlockingGenerationTool {
+        fn name(&self) -> &'static str {
+            "GenerationTool"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            self.started.add_permits(1);
+            self.release.notified().await;
+            ToolResult::success(self.value)
+        }
+    }
+
+    #[async_trait]
+    impl Tool for AvailabilityTool {
+        fn name(&self) -> &'static str {
+            "AvailabilityTool"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+
+        fn is_available(&self) -> bool {
+            self.available.load(Ordering::SeqCst)
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            self.executions.fetch_add(1, Ordering::SeqCst);
+            ToolResult::success("executed")
         }
     }
 
@@ -485,6 +549,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parallel_batch_keeps_one_generation_during_replacement_and_suppression() {
+        let catalog = mimir_tools::ToolCatalog::new();
+        let started = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let original = catalog
+            .add(
+                mimir_tools::ToolOwner::new("original"),
+                Arc::new(BlockingGenerationTool {
+                    value: "original generation",
+                    started: Arc::clone(&started),
+                    release: Arc::clone(&release),
+                }),
+            )
+            .expect("original generation should install");
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool_catalog(catalog.view())
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let snapshot = catalog.view().snapshot();
+        let calls = vec![
+            (
+                "call-a".to_string(),
+                "GenerationTool".to_string(),
+                json!({}),
+            ),
+            (
+                "call-b".to_string(),
+                "GenerationTool".to_string(),
+                json!({}),
+            ),
+        ];
+        let run = run_tools_parallel_pinned(
+            &agent,
+            &state.tool_ctx,
+            &snapshot,
+            &calls,
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        );
+        tokio::pin!(run);
+
+        let permits = tokio::select! {
+            permits = started.acquire_many(2) => permits.expect("both calls should start"),
+            _ = &mut run => panic!("parallel calls should wait for release"),
+        };
+        permits.forget();
+        catalog
+            .replace(
+                mimir_tools::ToolOwner::new("replacement"),
+                original.generation(),
+                Arc::new(BlockingGenerationTool {
+                    value: "replacement generation",
+                    started: Arc::new(tokio::sync::Semaphore::new(0)),
+                    release: Arc::new(tokio::sync::Notify::new()),
+                }),
+            )
+            .expect("live generation should replace");
+        catalog.suppress(mimir_tools::ToolOwner::new("policy"), "GenerationTool");
+        assert!(catalog.view().snapshot().get("GenerationTool").is_none());
+
+        release.notify_waiters();
+        let results = run.await;
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|result| {
+            !result.result.is_error && result.result.content == "original generation"
+        }));
+    }
+
+    #[tokio::test]
     async fn parallel_tools_receive_their_own_call_id() {
         let agent = Agent::builder()
             .provider(NoopProvider)
@@ -661,6 +795,33 @@ mod tests {
 
         fn name(&self) -> &'static str {
             "counting-hook"
+        }
+    }
+
+    #[derive(Clone)]
+    struct BlockingPreToolHook {
+        entered: Arc<tokio::sync::Semaphore>,
+        release: Arc<tokio::sync::Semaphore>,
+    }
+
+    #[async_trait]
+    impl Hook for BlockingPreToolHook {
+        fn events(&self) -> &[HookEvent] {
+            PRE_TOOL_EVENTS
+        }
+
+        async fn on_event(&self, _ctx: &HookContext) -> HookOutcome {
+            self.entered.add_permits(1);
+            self.release
+                .acquire()
+                .await
+                .expect("test hook release should remain open")
+                .forget();
+            HookOutcome::no_op()
+        }
+
+        fn name(&self) -> &'static str {
+            "blocking-pre-tool-hook"
         }
     }
 
@@ -1323,7 +1484,7 @@ mod tests {
             assert!(completed.result.is_error);
             assert_eq!(
                 completed.result.content,
-                format!("Unknown tool: {}", completed.tool_name)
+                format!("Unknown or suppressed tool: {}", completed.tool_name)
             );
             assert!(matches!(
                 completed.result.retry_policy,
@@ -1493,6 +1654,49 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert!(!results[0].result.is_error);
         assert_eq!(results[0].result.content, "allowed");
+    }
+
+    #[tokio::test]
+    async fn user_tool_rechecks_live_availability_after_pre_tool_hooks() {
+        let available = Arc::new(AtomicBool::new(true));
+        let executions = Arc::new(AtomicUsize::new(0));
+        let hook_entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let hook_release = Arc::new(tokio::sync::Semaphore::new(0));
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(NoopProvider)
+                .tool(AvailabilityTool {
+                    available: Arc::clone(&available),
+                    executions: Arc::clone(&executions),
+                })
+                .hook(BlockingPreToolHook {
+                    entered: Arc::clone(&hook_entered),
+                    release: Arc::clone(&hook_release),
+                })
+                .session_id("availability-hook-session")
+                .build()
+                .expect("agent should build"),
+        );
+        let running_agent = Arc::clone(&agent);
+        let invocation = tokio::spawn(async move {
+            running_agent
+                .execute_tool_once("AvailabilityTool", json!({}))
+                .await
+                .expect("explicit tool execution should produce a result")
+        });
+
+        hook_entered
+            .acquire()
+            .await
+            .expect("test hook should enter")
+            .forget();
+        available.store(false, Ordering::SeqCst);
+        hook_release.add_permits(1);
+
+        let result = invocation.await.expect("tool task should complete");
+        assert!(result.is_error);
+        assert!(result.result.contains("unavailable"));
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

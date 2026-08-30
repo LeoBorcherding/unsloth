@@ -237,7 +237,7 @@ impl SessionRegistry {
 
                 resolve_default: true,
                 completion_callback: None,
-                mcp_servers: mcp_servers.clone(),
+                mcp_servers,
                 require_trace: false,
 
                 tool_extensions: terminal.as_ref().map_or_else(
@@ -295,7 +295,6 @@ impl SessionRegistry {
         match SessionActor::new(
             self.runtime.clone(),
             host,
-            mcp_servers,
             prompt_cancel,
             terminal,
             restored_projection.as_ref(),

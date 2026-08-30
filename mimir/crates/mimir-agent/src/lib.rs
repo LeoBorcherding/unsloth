@@ -55,7 +55,6 @@ use mimir_memory::{
     UsageJournal, UsageRecord, UsageSource,
 };
 use mimir_provider::Provider;
-use mimir_tools::Tool;
 use mimir_tools::status_update::StatusItem;
 use mimir_types::{
     BuildSubmode, Message, MimirError, ModeSelectionOrigin, SelectedMode, TurnMode, Usage,
@@ -277,7 +276,7 @@ pub struct Agent {
     provider: Arc<dyn Provider>,
     execution_provider_id: String,
     router: Option<turn_mode::router::ModeRouter>,
-    tools: Vec<Box<dyn Tool>>,
+    tools: mimir_tools::ToolCatalogView,
     model: ModelSettings,
     prompts: PromptSettings,
     runtime: RuntimeSettings,
@@ -340,6 +339,8 @@ struct RuntimeSettings {
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
+
+    subagent_report_role: Option<mimir_types::SubagentRole>,
 
     terminal_tool_names: std::collections::BTreeSet<String>,
 }

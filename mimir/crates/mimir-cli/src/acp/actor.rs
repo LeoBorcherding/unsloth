@@ -17,10 +17,7 @@ use mimir_agent::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    mcp::SessionMcpServer,
-    runtime::{RuntimeHost, SessionFrontend, SessionHost, SessionHostFollowUp, SessionHostOpen},
-};
+use crate::runtime::{RuntimeHost, SessionHost, SessionHostFollowUp};
 
 use super::{
     config::ConfigState,
@@ -91,7 +88,6 @@ pub(super) struct SessionActor {
     activity: StdMutex<EventTranslator>,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
-    session_mcp: Vec<SessionMcpServer>,
     terminal: Option<AcpTerminalRuntime>,
     goal: StdMutex<crate::goal::GoalRuntime>,
 }
@@ -100,7 +96,6 @@ impl SessionActor {
     pub(super) fn new(
         runtime: RuntimeHost,
         host: SessionHost,
-        mcp_servers: Vec<SessionMcpServer>,
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
 
         terminal: Option<AcpTerminalRuntime>,
@@ -137,7 +132,6 @@ impl SessionActor {
 
             activity: StdMutex::new(activity),
             subagents: StdMutex::new(subagents),
-            session_mcp: mcp_servers,
 
             goal: StdMutex::new(goal),
 
@@ -210,66 +204,39 @@ impl SessionActor {
 
         let effective = selected.effective();
         let mut locked = self.host.lock().await;
-        let old = locked
-            .as_ref()
+        let current = locked
+            .as_mut()
             .ok_or_else(|| invalid_request("session is closed"))?;
-        let session_id = old.config().id.clone();
-        let mut next_config = old.config().clone();
+        let session_id = current.config().id.clone();
+        let mut next_config = current.config().clone();
         next_config.default_provider = Some(effective.provider.clone());
         next_config.default_model = Some(effective.model.clone());
         next_config.thinking_effort = effective.reasoning;
-        let (mut rebuilt, warnings) = self
-            .runtime
-            .rebuild_session(
-                SessionHostOpen {
-                    session_config: next_config,
-                    mode: effective.mode,
-
-                    frontend: SessionFrontend::Acp,
-                    interactive: false,
-                    connection: None,
-
-                    resolve_default: true,
-                    completion_callback: None,
-                    mcp_servers: self.session_mcp.clone(),
-                    require_trace: false,
-
-                    tool_extensions: self.terminal.as_ref().map_or_else(
-                        mimir_tools::Extensions::default,
-                        AcpTerminalRuntime::extensions,
-                    ),
-                },
-                old,
-            )
+        let (next_config, connection, agent, staged_subagents, warnings) = current
+            .prepare_agent_generation(&self.runtime, next_config, effective.mode, false)
             .await
             .map_err(|error| {
                 invalid_request(format!("selected ACP config is unavailable: {error}"))
             })?;
-        if rebuilt.connection().provider_id() != effective.provider
-            || rebuilt.connection().model() != effective.model
-        {
-            let _ = self.runtime.close_session(&mut rebuilt).await;
+        if connection.provider_id() != effective.provider || connection.model() != effective.model {
             return Err(invalid_request(
                 "selected ACP provider/model did not resolve exactly",
             ));
         }
-        if let Err(error) = rebuilt
-            .restore(mimir_memory::SessionLeafTarget::Default)
+
+        current
+            .restore_agent_generation(&agent, mimir_memory::SessionLeafTarget::Default)
             .await
-        {
-            let _ = self.runtime.close_session(&mut rebuilt).await;
-            return Err(internal(format!(
-                "failed to restore rebuilt ACP session: {error}"
-            )));
-        }
-        if let Err(error) = self.ensure_rebuild_allowed(prompt_cancel) {
-            let _ = self.runtime.close_session(&mut rebuilt).await;
-            return Err(error);
-        }
+            .map_err(|error| {
+                internal(format!(
+                    "failed to restore rebuilt ACP agent generation: {error}"
+                ))
+            })?;
+        self.ensure_rebuild_allowed(prompt_cancel)?;
 
         if persist {
             let entries = effective.persistence_entries();
-            if let Err(error) = rebuilt
+            current
                 .memory()
                 .append_entries(
                     &session_id,
@@ -277,31 +244,34 @@ impl SessionActor {
                     &entries,
                 )
                 .await
-            {
-                let _ = self.runtime.close_session(&mut rebuilt).await;
-                return Err(internal(format!("failed to persist ACP config: {error}")));
-            }
+                .map_err(|error| internal(format!("failed to persist ACP config: {error}")))?;
         }
         for warning in warnings {
             eprintln!("ACP config rebuild warning: {warning}");
         }
 
-        let subagents = rebuilt.subagents().clone();
-        let context_window = rebuilt.connection().context_window();
-        let current = locked
-            .as_mut()
-            .ok_or_else(|| invalid_request("session is closed"))?;
-        let shutdown = self.runtime.replace_session(current, rebuilt, true).await;
+        let retired_agent = current.session.agent();
+
+        let context_window = connection.context_window();
+        current.subagents().install_runtime_from(&staged_subagents);
+
+        current.session_config = next_config;
+        current.mode = effective.mode;
+        current.connected_model_supports_thinking = connection.model_supports_thinking();
+        current.connected_provider = Some(connection);
+        current.session.attach_agent(Arc::new(agent));
+        current.session.set_mode(effective.mode);
+
+        if let Some(retired_agent) = retired_agent
+            && !current.retire_agent_generation(retired_agent).await
+        {
+            eprintln!("ACP config rebuild warning: prior agent generation is still retiring");
+        }
         *self.config.lock().expect("ACP config mutex poisoned") = selected.clone();
-        *self.subagents.lock().expect("ACP subagent mutex poisoned") = subagents;
         self.activity
             .lock()
             .expect("ACP activity mutex poisoned")
             .set_context_size(context_window);
-        drop(locked);
-        if !shutdown.completed() {
-            return Err(internal("replaced ACP session host did not settle"));
-        }
         Ok(())
     }
 

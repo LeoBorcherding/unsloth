@@ -272,6 +272,8 @@ struct LifecycleRecordingHook {
 }
 
 struct UnavailableReadTool;
+
+struct CatalogValueTool(&'static str);
 struct FastTool;
 struct SlowTool {
     started: Arc<tokio::sync::Notify>,
@@ -331,6 +333,33 @@ struct StaticToolCallProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     tool_name: Arc<str>,
     arguments: serde_json::Value,
+}
+
+
+#[derive(Clone)]
+struct CatalogStreamingProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl CatalogStreamingProvider {
+    fn new() -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            started: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
 }
 
 impl CapturingProvider {
@@ -518,6 +547,30 @@ impl mimir_tools::Tool for FastTool {
         _ctx: &mimir_tools::ToolContext,
     ) -> mimir_tools::ToolResult {
         mimir_tools::ToolResult::success("fast tool complete")
+    }
+}
+
+
+#[async_trait]
+impl mimir_tools::Tool for CatalogValueTool {
+    fn name(&self) -> &'static str {
+        "CatalogTool"
+    }
+
+    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+        mimir_tools::ToolDisplayKind::Generic
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _ctx: &mimir_tools::ToolContext,
+    ) -> mimir_tools::ToolResult {
+        mimir_tools::ToolResult::success(self.0)
     }
 }
 
@@ -1231,6 +1284,46 @@ impl Provider for StaticToolCallProvider {
 
 
 #[async_trait]
+impl Provider for CatalogStreamingProvider {
+    fn name(&self) -> &'static str {
+        "catalog-streaming"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(gated_streaming_tool_call_response(
+                "CatalogTool",
+                serde_json::json!({}),
+                Arc::clone(&self.started),
+                Arc::clone(&self.release),
+            ))
+        } else {
+            Ok(streaming_text_content_response(
+                "catalog generation complete",
+                StopReason::EndTurn,
+            ))
+        }
+    }
+}
+
+
+#[async_trait]
 impl Provider for RetryableStreamErrorProvider {
     fn name(&self) -> &'static str {
         "retryable-stream-error"
@@ -1626,6 +1719,55 @@ fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -
             })
             .await;
         let _ = tx.send(StreamEvent::MessageStop).await;
+    });
+    CompletionStream::new(rx)
+}
+
+
+fn gated_streaming_tool_call_response(
+    tool_name: &str,
+    arguments: serde_json::Value,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    let tool_name = tool_name.to_string();
+    tokio::spawn(async move {
+        tx.send(StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "capture".to_string(),
+        })
+        .await
+        .expect("catalog stream should remain open");
+        started.notify_one();
+        release.notified().await;
+        for event in [
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("catalog-tool-call".to_string()),
+                name: Some(tool_name),
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: arguments.to_string(),
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Default::default()
+                }),
+            },
+            StreamEvent::MessageStop,
+        ] {
+            tx.send(event)
+                .await
+                .expect("catalog stream should remain open");
+        }
     });
     CompletionStream::new(rx)
 }

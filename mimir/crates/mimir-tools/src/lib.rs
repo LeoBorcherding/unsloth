@@ -16,6 +16,8 @@
 pub mod anchor_edit;
 mod anchored_document;
 pub mod ask_user;
+
+pub mod catalog;
 mod context;
 mod contract;
 pub mod file_context;
@@ -50,6 +52,13 @@ pub mod tool_primitives;
 pub mod view_image;
 pub mod web_fetch;
 pub mod web_search;
+
+#[doc(inline)]
+pub use catalog::{
+    PinnedTool, ToolCatalog, ToolCatalogError, ToolCatalogSnapshot, ToolCatalogView,
+    ToolContribution, ToolDescriptor, ToolFilter, ToolFilterContribution, ToolGeneration,
+    ToolOwner, ToolSuppression,
+};
 
 #[doc(inline)]
 pub use context::{

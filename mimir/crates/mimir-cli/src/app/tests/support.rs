@@ -414,18 +414,18 @@ pub(super) fn attach_recording_agent_with_memory(
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
     memory: mimir_memory::JsonlSessionStore,
 ) {
-    let tools = crate::agent::tools::mimir_toolset(
-        &app.host.session_config,
+    let tool_view = crate::agent::tools::tool_view_for_agent(
+        &app.host.tool_catalog,
         false,
         false,
+        false,
         None,
-        None,
-        None,
-    )
-    .tools;
+        false,
+        false,
+    );
     let agent = mimir_agent::Agent::builder()
         .provider(RecordingProvider { request })
-        .tools(tools)
+        .tool_catalog(tool_view)
         .shared_memory(Arc::new(memory))
         .session_id(app.host.session_config.id.clone())
         .working_dir(app.host.session_config.cwd.clone())
@@ -451,9 +451,16 @@ pub(super) fn attach_pending_agent_with_memory(
 }
 
 pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsize>) {
+    let catalog = mimir_tools::ToolCatalog::new();
+    catalog
+        .add(
+            mimir_tools::ToolOwner::new("mimir.cli.test"),
+            Arc::new(mimir_tools::ask_user::AskUserQuestionTool),
+        )
+        .expect("ask_user should register");
     let agent = mimir_agent::Agent::builder()
         .provider(AskUserProvider { calls })
-        .tool(mimir_tools::ask_user::AskUserQuestionTool)
+        .tool_catalog(catalog.view())
         .session_id(app.host.session_config.id.clone())
         .working_dir(app.host.session_config.cwd.clone())
         .build()

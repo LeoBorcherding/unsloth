@@ -13,6 +13,84 @@ fn connected_provider_initializes_context_window_before_first_turn() {
 }
 
 #[tokio::test]
+async fn web_search_setting_replaces_the_live_generation_without_retargeting_pins() {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct EnvRestore {
+        name: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+    impl EnvRestore {
+        fn set(name: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: this test holds ENV_LOCK until every mutation is restored.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            // SAFETY: this test holds ENV_LOCK until every mutation is restored.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    let _lock = ENV_LOCK.lock().expect("web-search env lock");
+    let _exa = EnvRestore::set("EXA_API_KEY", "exa-test-key");
+    let _brave = EnvRestore::set("MIMIR_SEARCH_API_KEY", "brave-test-key");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let mut session_config = SessionConfig::with_id(tempdir.path(), "web-search-generation");
+    session_config.web_search_provider = mimir_tools::web_search::WebSearchProvider::Exa;
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+
+    let old_snapshot = app.host.tool_catalog.view().snapshot();
+    let old = old_snapshot
+        .get(mimir_tools::tool_names::WEB_SEARCH)
+        .expect("configured Exa generation should be advertised");
+    let old_generation = old.generation();
+
+    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave);
+
+    let fresh_snapshot = app.host.tool_catalog.view().snapshot();
+    let fresh = fresh_snapshot
+        .get(mimir_tools::tool_names::WEB_SEARCH)
+        .expect("configured Brave generation should be advertised");
+    assert_ne!(fresh.generation(), old_generation);
+    assert_eq!(
+        app.host.session_config.web_search_provider,
+        mimir_tools::web_search::WebSearchProvider::Brave
+    );
+
+    // Make each pinned implementation report its own provider without network I/O.
+    // SAFETY: this test holds ENV_LOCK until every mutation is restored.
+    unsafe {
+        std::env::remove_var("EXA_API_KEY");
+        std::env::remove_var("MIMIR_SEARCH_API_KEY");
+    }
+    let context = mimir_tools::ToolContext {
+        working_dir: tempdir.path().to_path_buf(),
+        session_id: "web-search-generation".to_string(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
+        tool_call_id: None,
+        invocation_deadline: None,
+        session_mode: mimir_agent::SessionMode::Build,
+        tool_runtime: mimir_tools::ToolRuntimeState::new(),
+        extensions: mimir_tools::Extensions::default(),
+    };
+    let input = json!({"query": "catalog generation"});
+    let old_result = old.tool().execute(input.clone(), &context).await;
+    let fresh_result = fresh.tool().execute(input, &context).await;
+    assert!(old_result.is_error);
+    assert!(old_result.content.contains("provider \"exa\""));
+    assert!(fresh_result.is_error);
+    assert!(fresh_result.content.contains("provider \"brave\""));
+}
+
+#[tokio::test]
 async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let mut session_config = SessionConfig::with_id(tempdir.path(), "session-a");

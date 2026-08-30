@@ -14,7 +14,7 @@ use super::{
     guidance::GuidanceQueue,
     tool_events::{emit_tool_starts, tool_use_blocks},
     tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::{ToolBatchMetadata, run_tools_parallel},
+    tool_invocation::{ToolBatchMetadata, run_tools_parallel_pinned},
     tool_policy::ToolInvocationOrigin,
     tool_results::record_tool_results,
     tool_state::ToolExecutionState,
@@ -48,16 +48,17 @@ pub(super) async fn execute_tool_calls(
         }));
     state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
     let tool_use_blocks = tool_use_blocks(response_message);
-    emit_tool_starts(agent, event_tx, &tool_use_blocks).await?;
+    emit_tool_starts(agent, event_tx, &state.tool_snapshot, &tool_use_blocks).await?;
 
     let msg_count = agent.conversation.messages.lock().len();
     let invocation_deadline = run_context
         .execution
         .grant()
         .map(|grant| mimir_tools::InvocationDeadline::new(grant.deadline));
-    let results = run_tools_parallel(
+    let results = run_tools_parallel_pinned(
         agent,
         &state.tool_ctx,
+        &state.tool_snapshot,
         &tool_use_blocks,
         ToolBatchMetadata {
             turn: run_context.turn,
@@ -113,9 +114,10 @@ pub(super) async fn execute_tool_once(
         tool_input,
     )];
     let message_count = agent.conversation.messages.lock().len();
-    let mut results = run_tools_parallel(
+    let mut results = run_tools_parallel_pinned(
         agent,
         &state.tool_ctx,
+        &state.tool_snapshot,
         &blocks,
         ToolBatchMetadata {
             turn: 0,

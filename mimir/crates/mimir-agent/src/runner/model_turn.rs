@@ -94,6 +94,8 @@ async fn activate_request_frame(
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
+
+    tool_state.tool_snapshot = request_bundle.tool_snapshot.clone();
     emit_context_snapshot(
         agent,
         event_tx,
@@ -781,6 +783,8 @@ async fn collect_model_attempt(
         request::StreamRequestContext {
             grant: execution.grant(),
             event_tx,
+
+            tool_snapshot: &state.request_bundle.tool_snapshot,
             control_rx,
             turn,
             run_cancel,

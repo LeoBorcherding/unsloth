@@ -10,6 +10,8 @@ use super::context::ContextLedger;
 pub(super) struct ToolExecutionState {
     pub(super) tool_ctx: ToolContext,
     pub(super) context_ledger: ContextLedger,
+
+    pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
     pub(super) tool_error_counts: HashMap<String, u32>,
     pub(super) plan_submitted: bool,
     pub(super) terminal_tool_seen: bool,
@@ -32,6 +34,10 @@ impl ToolExecutionState {
                 ));
                 if let Some(sink) = &agent.runtime.subagent_report_sink {
                     extensions.insert(sink.clone());
+
+                    if let Some(role) = agent.runtime.subagent_report_role {
+                        extensions.insert(mimir_tools::subagent_report::SubagentReportRole(role));
+                    }
                 }
                 ToolContext {
                     working_dir,
@@ -50,6 +56,8 @@ impl ToolExecutionState {
                 }
             },
             context_ledger,
+
+            tool_snapshot: agent.tools.snapshot(),
             tool_error_counts: HashMap::new(),
             plan_submitted,
             terminal_tool_seen: false,

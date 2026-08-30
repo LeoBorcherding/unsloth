@@ -2498,13 +2498,18 @@ async fn typed_report_history_reaches_the_next_provider_request() {
         async move {
             let role = request.launch.role.expect("built-in role");
             let sink = request.launch.report_sink.clone().expect("report sink");
+            let catalog = mimir_tools::ToolCatalog::new();
+            catalog
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.cli.test"),
+                    Arc::new(mimir_tools::subagent_report::ReportSubagentResultTool::new()),
+                )
+                .expect("report tool should register");
             Agent::builder()
                 .provider(provider)
                 .model("test-model")
-                .tool(mimir_tools::subagent_report::ReportSubagentResultTool::new(
-                    role,
-                ))
-                .subagent_report_sink(sink)
+                .tool_catalog(catalog.view())
+                .subagent_report(role, sink)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -3051,9 +3056,16 @@ async fn steering_remains_available_at_the_soft_boundary() {
         let provider = provider.clone();
         let tool = tool.clone();
         async move {
+            let catalog = mimir_tools::ToolCatalog::new();
+            catalog
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.cli.test"),
+                    Arc::new(tool),
+                )
+                .expect("boundary tool should register");
             Agent::builder()
                 .provider(provider)
-                .tool(tool)
+                .tool_catalog(catalog.view())
                 .model("test-model")
                 .build()
                 .map(Arc::new)

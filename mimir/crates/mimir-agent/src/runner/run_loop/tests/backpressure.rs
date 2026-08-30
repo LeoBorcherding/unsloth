@@ -104,6 +104,8 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 7,
             run_cancel: &run_cancel,
@@ -175,6 +177,8 @@ async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 7,
             run_cancel: &run_cancel,
@@ -339,6 +343,8 @@ async fn unbounded_event_delivery_stall_is_terminal() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
@@ -399,6 +405,8 @@ async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
         request::StreamRequestContext {
             grant: Some(grant),
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
@@ -495,6 +503,8 @@ async fn stream_collection_forwards_block_events_in_order() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 9,
             run_cancel: &run_cancel,

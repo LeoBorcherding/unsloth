@@ -65,16 +65,7 @@ impl RuntimeHost {
         &self,
         request: SessionHostOpen,
     ) -> Result<(SessionHost, Vec<String>)> {
-        SessionHost::open(self, request, None).await
-    }
-
-    /// Rebuilds one agent generation without rescanning its session-fixed plugin plan.
-    pub(crate) async fn rebuild_session(
-        &self,
-        request: SessionHostOpen,
-        current: &SessionHost,
-    ) -> Result<(SessionHost, Vec<String>)> {
-        SessionHost::open(self, request, Some(current.plugin_selection.clone())).await
+        SessionHost::open(self, request).await
     }
 
     /// Installs a composed host as the next logical session and retains the
@@ -94,11 +85,11 @@ impl RuntimeHost {
         }
         let mut previous = std::mem::replace(current, next);
         let mut outcome = Self::close_host(&mut previous).await;
-        let previous_settled = outcome.host_completed();
+        let previous_settled = outcome.completed();
         if !previous_settled {
             self.retired_sessions.lock().await.push(previous);
         }
-        outcome.retired_settled = previously_retired_settled && previous_settled;
+        outcome.retired_settled &= previously_retired_settled && previous_settled;
         outcome
     }
 
@@ -106,13 +97,13 @@ impl RuntimeHost {
     pub(crate) async fn close_session(&self, host: &mut SessionHost) -> SessionHostShutdownOutcome {
         let _lifecycle = self.lifecycle.lock().await;
         let mut outcome = Self::close_host(host).await;
-        outcome.retired_settled = self.retry_retired_sessions().await;
+        outcome.retired_settled &= self.retry_retired_sessions().await;
         outcome
     }
 
     async fn close_host(host: &mut SessionHost) -> SessionHostShutdownOutcome {
         let mut outcome = host.shutdown().await;
-        if !outcome.host_completed() {
+        if !outcome.completed() {
             outcome = host.shutdown().await;
         }
         outcome
@@ -122,7 +113,7 @@ impl RuntimeHost {
         let mut sessions = self.retired_sessions.lock().await;
         let mut retired = std::mem::take(&mut *sessions);
         for mut host in retired.drain(..) {
-            if !Self::close_host(&mut host).await.host_completed() {
+            if !Self::close_host(&mut host).await.completed() {
                 sessions.push(host);
             }
         }
@@ -305,10 +296,15 @@ pub(crate) struct SessionHost {
     event_persistence: SessionEventPersistence,
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
+
+    pub(crate) tool_catalog: mimir_tools::ToolCatalog,
+
+    retired_agent_generations: Vec<Arc<mimir_agent::Agent>>,
+
+    web_search_tool: mimir_tools::ToolContribution,
     context: Context,
 
     plugin_mounts: Vec<MountedPlugin>,
-    plugin_selection: PluginSelectionPlan,
 
     tool_extensions: mimir_tools::Extensions,
     completion_rx: mpsc::UnboundedReceiver<SubagentCompletion>,
@@ -316,6 +312,9 @@ pub(crate) struct SessionHost {
 
     #[cfg(test)]
     forced_shutdown_outcomes: VecDeque<SessionHostShutdownOutcome>,
+
+    #[cfg(test)]
+    forced_retired_agent_outcomes: VecDeque<mimir_agent::HostCleanupStatus>,
 }
 
 impl std::fmt::Debug for SessionHost {
@@ -334,22 +333,17 @@ impl SessionHost {
     pub(crate) async fn open(
         runtime: &RuntimeHost,
         mut request: SessionHostOpen,
-        plugin_selection: Option<PluginSelectionPlan>,
     ) -> Result<(Self, Vec<String>)> {
         let config_store = runtime.config_store();
         let (credentials, mut warnings) = config_store.load_auth();
 
-        let open_plugins = plugin_selection.is_none();
-        let plugin_selection = plugin_selection.unwrap_or_else(|| {
-            let selection = select_plugins(
-                config_store,
-                &request.session_config.cwd,
-                request.session_config.project_trusted,
-                request.frontend,
-            );
-            warnings.extend(selection.diagnostics().iter().cloned());
-            selection
-        });
+        let plugin_selection = select_plugins(
+            config_store,
+            &request.session_config.cwd,
+            request.session_config.project_trusted,
+            request.frontend,
+        );
+        warnings.extend(plugin_selection.diagnostics().iter().cloned());
         let connection = if let Some(connection) = request.connection.take() {
             Some(connection)
         } else if request.resolve_default {
@@ -442,23 +436,25 @@ impl SessionHost {
             return Err(error.into());
         }
 
-        let plugin_mounts = if open_plugins {
-            mount_selected_plugins(
-                runtime,
-                &context,
-                foundation.as_ref(),
-                &plugin_selection,
-                request.frontend,
-                &mut warnings,
-            )
-            .await
-        } else {
-            Vec::new()
-        };
+        let plugin_mounts = mount_selected_plugins(
+            runtime,
+            &context,
+            foundation.as_ref(),
+            &plugin_selection,
+            request.frontend,
+            &mut warnings,
+        )
+        .await;
         let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
             request.session_config.dir.clone(),
             &request.session_config.cwd,
         ));
+
+        let session_tools = crate::agent::tools::session_tool_catalog(
+            &request.session_config,
+            subagents.clone(),
+            mcp.clone(),
+        );
 
         let mut session = MimirSession::new();
         if let Some(connection) = connection.as_ref() {
@@ -476,6 +472,7 @@ impl SessionHost {
             let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
                 request.session_config.clone(),
                 mcp.clone(),
+                session_tools.catalog.clone(),
                 config_store,
                 &credentials,
             );
@@ -532,10 +529,14 @@ impl SessionHost {
                 event_persistence: SessionEventPersistence::default(),
                 subagents,
                 mcp,
+
+                tool_catalog: session_tools.catalog,
+
+                retired_agent_generations: Vec::new(),
+                web_search_tool: session_tools.web_search,
                 context,
 
                 plugin_mounts,
-                plugin_selection,
 
                 tool_extensions: request.tool_extensions,
                 completion_rx,
@@ -543,6 +544,9 @@ impl SessionHost {
 
                 #[cfg(test)]
                 forced_shutdown_outcomes: VecDeque::new(),
+
+                #[cfg(test)]
+                forced_retired_agent_outcomes: VecDeque::new(),
             },
             warnings,
         ))
@@ -562,6 +566,13 @@ impl SessionHost {
                 completion_callback(completion);
             },
         );
+        let mcp = McpRuntime::empty();
+        let session_tools = crate::agent::tools::session_tool_catalog(
+            &session_config,
+            subagents.clone(),
+            mcp.clone(),
+        );
+
         Self {
             mode: SessionMode::Build,
             memory: Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
@@ -576,17 +587,22 @@ impl SessionHost {
             session: MimirSession::new(),
             event_persistence: SessionEventPersistence::default(),
             subagents,
-            mcp: McpRuntime::empty(),
+            mcp,
+            tool_catalog: session_tools.catalog,
+
+            retired_agent_generations: Vec::new(),
+            web_search_tool: session_tools.web_search,
             context: Context::new(),
 
             plugin_mounts: Vec::new(),
-            plugin_selection: PluginSelectionPlan::default(),
 
             tool_extensions: mimir_tools::Extensions::default(),
             completion_rx,
             shutdown: false,
 
             forced_shutdown_outcomes: VecDeque::new(),
+
+            forced_retired_agent_outcomes: VecDeque::new(),
         }
     }
 
@@ -608,15 +624,50 @@ impl SessionHost {
         &self.context
     }
 
-    pub(crate) fn plugin_selection(&self) -> &PluginSelectionPlan {
-        &self.plugin_selection
-    }
-
     /// Keeps the logical session Context stable while replacing an agent generation.
     pub(crate) fn preserve_context_from(&mut self, previous: &mut Self) {
         self.context = std::mem::take(&mut previous.context);
 
         self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
+    }
+
+    /// Retires a replaced agent generation without losing retry ownership.
+    pub(crate) async fn retire_agent_generation(&mut self, agent: Arc<mimir_agent::Agent>) -> bool {
+        self.retired_agent_generations.push(agent);
+        self.retry_retired_agent_generations(std::time::Duration::from_secs(5))
+            .await
+    }
+
+    async fn retry_retired_agent_generations(&mut self, timeout: std::time::Duration) -> bool {
+        let retired = std::mem::take(&mut self.retired_agent_generations);
+        #[cfg(test)]
+        if !self.forced_retired_agent_outcomes.is_empty() {
+            for agent in retired {
+                let outcome = self
+                    .forced_retired_agent_outcomes
+                    .pop_front()
+                    .unwrap_or(mimir_agent::HostCleanupStatus::Completed);
+                if outcome != mimir_agent::HostCleanupStatus::Completed {
+                    self.retired_agent_generations.push(agent);
+                }
+            }
+            return self.retired_agent_generations.is_empty();
+        }
+
+        let outcomes =
+            futures::future::join_all(retired.iter().map(|agent| agent.shutdown_for_host(timeout)))
+                .await;
+        for (agent, outcome) in retired.into_iter().zip(outcomes) {
+            if outcome.cleanup != mimir_agent::HostCleanupStatus::Completed {
+                self.retired_agent_generations.push(agent);
+            }
+        }
+        self.retired_agent_generations.is_empty()
+    }
+
+    #[cfg(test)]
+    fn retired_agent_generation_count(&self) -> usize {
+        self.retired_agent_generations.len()
     }
 
     pub(crate) fn memory(&self) -> &mimir_memory::JsonlSessionStore {
@@ -625,6 +676,80 @@ impl SessionHost {
 
     pub(crate) fn subagents(&self) -> &SubagentRuns {
         &self.subagents
+    }
+
+    pub(crate) fn set_web_search_provider(
+        &mut self,
+        provider: mimir_tools::web_search::WebSearchProvider,
+    ) -> Result<(), mimir_tools::ToolCatalogError> {
+        if self.session_config.web_search_provider == provider {
+            return Ok(());
+        }
+        let retired = self.web_search_tool.clone();
+        let replacement = self.tool_catalog.replace(
+            retired.owner().clone(),
+            retired.generation(),
+            Arc::new(mimir_tools::web_search::WebSearchTool::with_provider(
+                provider,
+            )),
+        )?;
+        self.web_search_tool = replacement;
+        self.session_config.web_search_provider = provider;
+
+        let catalog = self.tool_catalog.clone();
+        tokio::spawn(async move {
+            if let Err(error) = catalog
+                .withdraw(retired.owner(), retired.generation())
+                .await
+            {
+                tracing::warn!(%error, "retiring replaced web-search tool generation failed");
+            }
+        });
+        Ok(())
+    }
+
+    /// Resolves and composes one replacement agent generation without replacing
+    /// this logical session's Context, resources, or Tool Catalog.
+    pub(crate) async fn prepare_agent_generation(
+        &mut self,
+        runtime: &RuntimeHost,
+        mut session_config: SessionConfig,
+        mode: SessionMode,
+        interactive: bool,
+    ) -> Result<(
+        SessionConfig,
+        Connection,
+        mimir_agent::Agent,
+        SubagentRuns,
+        Vec<String>,
+    )> {
+        let (credentials, mut warnings) = runtime.config_store().load_auth();
+        let (connection, connection_warnings) =
+            resolve_default_connection(runtime.config_store(), &mut session_config, &credentials)
+                .await?;
+        warnings.extend(connection_warnings);
+        let staged_subagents = SubagentRuns::new(
+            session_config.id.clone(),
+            session_config.subagents.max_concurrent,
+            |_| {},
+        );
+        let (agent, agent_warnings) = self.build_agent_generation_for_config(
+            runtime,
+            &session_config,
+            &connection,
+            &credentials,
+            mode,
+            interactive,
+            &staged_subagents,
+        )?;
+        warnings.extend(agent_warnings);
+        Ok((
+            session_config,
+            connection,
+            agent,
+            staged_subagents,
+            warnings,
+        ))
     }
 
     /// Composes one replacement parent-agent generation against this session's resources.
@@ -636,22 +761,43 @@ impl SessionHost {
         mode: SessionMode,
         interactive: bool,
     ) -> Result<(mimir_agent::Agent, Vec<String>)> {
-        let mut warnings = Vec::new();
-        let classifier_connection = match connection::classifier_connection(
+        let session_config = self.session_config.clone();
+        let subagents = self.subagents.clone();
+        self.build_agent_generation_for_config(
+            runtime,
+            &session_config,
             connection,
-            &self.session_config,
             credentials,
-        ) {
-            Ok(connection) => connection,
-            Err(error) => {
-                warnings.push(format!("classifier disabled: {error}"));
-                None
-            }
-        };
+            mode,
+            interactive,
+            &subagents,
+        )
+    }
+
+    fn build_agent_generation_for_config(
+        &mut self,
+        runtime: &RuntimeHost,
+        session_config: &SessionConfig,
+        connection: &Connection,
+        credentials: &HashMap<String, ProviderCredential>,
+        mode: SessionMode,
+        interactive: bool,
+        configured_subagents: &SubagentRuns,
+    ) -> Result<(mimir_agent::Agent, Vec<String>)> {
+        let mut warnings = Vec::new();
+        let classifier_connection =
+            match connection::classifier_connection(connection, session_config, credentials) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    warnings.push(format!("classifier disabled: {error}"));
+                    None
+                }
+            };
         let trace_recorder = self.trace_recorder_for_current_session()?;
         let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
-            self.session_config.clone(),
+            session_config.clone(),
             self.mcp.clone(),
+            self.tool_catalog.clone(),
             runtime.config_store(),
             credentials,
         );
@@ -660,7 +806,7 @@ impl SessionHost {
             warnings.push(warning);
         }
         warnings.extend(crate::subagents::runtime::configure(
-            &self.subagents,
+            configured_subagents,
             connection,
             &builder,
             credentials,
@@ -738,21 +884,30 @@ impl SessionHost {
             .await
     }
 
-    /// Restores the active Mimir runtime state from durable branch projection.
-    pub(crate) async fn restore(
+    /// Restores an agent generation from this host's durable branch projection.
+    pub(crate) async fn restore_agent_generation(
         &self,
+        agent: &mimir_agent::Agent,
         target: mimir_memory::SessionLeafTarget,
     ) -> Result<mimir_memory::SessionProjectionSnapshot> {
         let projection = self
             .memory
             .project_session(&self.session_config.id, target)
             .await?;
+        agent.restore_session_projection(&projection);
+        Ok((*projection).clone())
+    }
+
+    /// Restores the active Mimir runtime state from durable branch projection.
+    pub(crate) async fn restore(
+        &self,
+        target: mimir_memory::SessionLeafTarget,
+    ) -> Result<mimir_memory::SessionProjectionSnapshot> {
         let agent = self
             .session
             .agent()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        agent.restore_session_projection(&projection);
-        Ok((*projection).clone())
+        self.restore_agent_generation(&agent, target).await
     }
 
     /// Persists ready Plan-mode completion notices and stops remaining children.
@@ -800,6 +955,10 @@ impl SessionHost {
         } else {
             mimir_agent::HostCleanupStatus::Completed
         };
+
+        let retired_settled = self
+            .retry_retired_agent_generations(std::time::Duration::from_secs(5))
+            .await;
         let subagent_ids = self.stop_active_subagents();
         let wait_for_subagents = async {
             for id in subagent_ids {
@@ -820,7 +979,7 @@ impl SessionHost {
             subagents_settled,
             mcp_settled,
 
-            retired_settled: true,
+            retired_settled,
         };
         self.shutdown = outcome.completed();
         outcome
@@ -831,6 +990,14 @@ impl SessionHost {
         outcomes: impl IntoIterator<Item = SessionHostShutdownOutcome>,
     ) {
         self.forced_shutdown_outcomes.extend(outcomes);
+    }
+
+    #[cfg(test)]
+    fn force_retired_agent_outcomes(
+        &mut self,
+        outcomes: impl IntoIterator<Item = mimir_agent::HostCleanupStatus>,
+    ) {
+        self.forced_retired_agent_outcomes.extend(outcomes);
     }
 
     fn ready_plan_completions(&mut self) -> Vec<mimir_agent::PromptCommandSubagentCompletion> {
@@ -973,6 +1140,32 @@ mod shutdown_outcome_tests {
     use super::*;
 
     const SIBLING_SERVICE: ServiceKey<u8> = ServiceKey::new("test.sibling");
+
+    struct NoopProvider;
+
+    #[async_trait]
+    impl mimir_provider::Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            4096
+        }
+
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities::default()
+        }
+
+        async fn complete(
+            &self,
+            _: mimir_provider::CompletionRequest,
+        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+            Err(mimir_types::MimirError::Provider(
+                "noop provider should not run".to_string(),
+            ))
+        }
+    }
 
     struct TuiConsumer(Arc<std::sync::atomic::AtomicBool>);
 
@@ -1242,7 +1435,78 @@ mod shutdown_outcome_tests {
     }
 
     #[tokio::test]
-    async fn every_frontend_replaces_agent_generation_without_replacing_context() {
+    async fn runtime_retains_host_until_its_retired_agent_generation_settles() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current = open_test_host(
+            &runtime,
+            tempdir.path(),
+            "retiring-agent",
+            SessionFrontend::Acp,
+        )
+        .await;
+        let old_agent = Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(NoopProvider)
+                .session_id("retiring-agent")
+                .build()
+                .expect("agent should build"),
+        );
+        let old_agent_weak = Arc::downgrade(&old_agent);
+        current.force_retired_agent_outcomes([
+            mimir_agent::HostCleanupStatus::TimedOut,
+            mimir_agent::HostCleanupStatus::TimedOut,
+            mimir_agent::HostCleanupStatus::TimedOut,
+            mimir_agent::HostCleanupStatus::Completed,
+        ]);
+        assert!(!current.retire_agent_generation(old_agent).await);
+        let next = open_test_host(
+            &runtime,
+            tempdir.path(),
+            "active-agent",
+            SessionFrontend::Acp,
+        )
+        .await;
+
+        let replacement = runtime.replace_session(&mut current, next, false).await;
+
+        assert!(!replacement.completed());
+        assert_eq!(runtime.retired_session_count().await, 1);
+        assert!(old_agent_weak.upgrade().is_some());
+        assert!(runtime.close_session(&mut current).await.completed());
+        assert_eq!(runtime.retired_session_count().await, 0);
+        assert!(old_agent_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn staged_subagent_runtime_is_inert_until_cutover() {
+        let live = SubagentRuns::new("live", 1, |_| {});
+        let staged = SubagentRuns::new("staged", 1, |_| {});
+        let row = |name: &str| crate::subagents::runs::SubagentType {
+            name: name.to_string(),
+            description: name.to_string(),
+            plan_eligible: true,
+            built_in: true,
+            source: None,
+            effective_tools: Vec::new(),
+            warning: None,
+        };
+        live.set_types(vec![row("original")]);
+        live.set_catalog_warnings(vec!["original warning".to_string()]);
+        staged.set_types(vec![row("candidate")]);
+        staged.set_catalog_warnings(vec!["candidate warning".to_string()]);
+
+        assert_eq!(live.types()[0].name, "original");
+        assert_eq!(live.catalog_warnings(), ["original warning"]);
+
+        live.install_runtime_from(&staged);
+
+        assert_eq!(live.types()[0].name, "candidate");
+        assert_eq!(live.catalog_warnings(), ["candidate warning"]);
+    }
+
+    #[tokio::test]
+    async fn every_frontend_host_replacement_preserves_context() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
         for (index, frontend) in [
@@ -1260,33 +1524,7 @@ mod shutdown_outcome_tests {
                 .mount(Arc::new(SiblingProvider))
                 .await
                 .expect("generation context should accept marker service");
-            std::fs::create_dir_all(
-                tempdir
-                    .path()
-                    .join("plugins")
-                    .join(format!("com.example.later-{index}")),
-            )
-            .expect("later plugin directory should be created");
-            let (next, warnings) = runtime
-                .rebuild_session(
-                    SessionHostOpen {
-                        session_config: SessionConfig::with_id(tempdir.path(), &id),
-                        mode: SessionMode::Build,
-                        frontend,
-                        interactive: frontend == SessionFrontend::Tui,
-                        connection: None,
-                        resolve_default: false,
-                        completion_callback: None,
-                        mcp_servers: Vec::new(),
-                        require_trace: false,
-                        tool_extensions: mimir_tools::Extensions::default(),
-                    },
-                    &current,
-                )
-                .await
-                .expect("agent generation should rebuild");
-            assert!(warnings.is_empty());
-            assert_eq!(next.plugin_selection(), current.plugin_selection());
+            let next = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
 
             assert!(
                 runtime
@@ -1306,6 +1544,86 @@ mod shutdown_outcome_tests {
             );
             assert!(runtime.close_session(&mut current).await.completed());
         }
+    }
+
+    #[tokio::test]
+    async fn replacement_agent_restores_persisted_projection_before_cutover() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut host = open_test_host(
+            &runtime,
+            tempdir.path(),
+            "replacement-projection",
+            SessionFrontend::Acp,
+        )
+        .await;
+        let persisted = mimir_types::Message::assistant_with_metadata(
+            mimir_types::MessageContent::Text("persisted state".to_string()),
+            mimir_types::MessageMetadata {
+                usage: Some(mimir_types::Usage {
+                    input_tokens: 37,
+                    output_tokens: 5,
+                    ..mimir_types::Usage::default()
+                }),
+                ..mimir_types::MessageMetadata::default()
+            },
+        );
+        host.memory()
+            .checkpoint("replacement-projection", &[persisted], &[])
+            .await
+            .expect("projection should persist");
+        let agent = mimir_agent::Agent::builder()
+            .provider(NoopProvider)
+            .session_id("replacement-projection")
+            .build()
+            .expect("agent should build");
+
+        let projection = host
+            .restore_agent_generation(&agent, mimir_memory::SessionLeafTarget::Default)
+            .await
+            .expect("replacement projection should restore");
+
+        assert_eq!(agent.messages(), projection.model_messages);
+        assert_eq!(agent.usage(), projection.usage);
+        assert_eq!(agent.usage().input_tokens, 37);
+        assert!(host.shutdown().await.completed());
+    }
+
+    #[tokio::test]
+    async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut host = open_test_host(
+            &runtime,
+            tempdir.path(),
+            "retired-agent",
+            SessionFrontend::Acp,
+        )
+        .await;
+        let old_agent = Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(NoopProvider)
+                .session_id("retired-agent")
+                .build()
+                .expect("agent should build"),
+        );
+        let old_agent_weak = Arc::downgrade(&old_agent);
+        host.force_retired_agent_outcomes([
+            mimir_agent::HostCleanupStatus::TimedOut,
+            mimir_agent::HostCleanupStatus::Completed,
+        ]);
+
+        assert!(!host.retire_agent_generation(old_agent).await);
+        assert_eq!(host.retired_agent_generation_count(), 1);
+        assert!(old_agent_weak.upgrade().is_some());
+
+        assert!(
+            host.retry_retired_agent_generations(std::time::Duration::ZERO)
+                .await
+        );
+        assert_eq!(host.retired_agent_generation_count(), 0);
+        assert!(old_agent_weak.upgrade().is_none());
+        assert!(host.shutdown().await.completed());
     }
 
     #[test]

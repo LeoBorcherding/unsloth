@@ -73,6 +73,8 @@ fn started_tool_input(
 pub(super) async fn emit_tool_starts(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
+
+    snapshot: &mimir_tools::ToolCatalogSnapshot,
     tool_use_blocks: &[ToolUseBlock],
 ) -> Result<()> {
     for (tool_id, tool_name, tool_input) in tool_use_blocks {
@@ -81,7 +83,7 @@ pub(super) async fn emit_tool_starts(
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: event_input.clone(),
-            presentation: tool_presentation(agent, tool_name, &event_input),
+            presentation: tool_presentation(snapshot, tool_name, &event_input),
         });
         emit_required_agent_event(agent, event_tx, event).await?;
     }

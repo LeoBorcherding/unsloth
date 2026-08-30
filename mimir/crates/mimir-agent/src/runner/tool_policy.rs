@@ -60,6 +60,9 @@ pub(super) fn model_execution_denial(
     ctx: &ToolContext,
     tool_input: &serde_json::Value,
 ) -> Option<String> {
+    if !tool.is_available() {
+        return Some(format!("Tool '{}' is unavailable", tool.name()));
+    }
     if origin != ToolInvocationOrigin::Model {
         return None;
     }

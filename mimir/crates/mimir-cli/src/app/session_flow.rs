@@ -209,6 +209,7 @@ impl App {
             &self.host.session_config,
             &self.provider_credentials,
             self.host.mcp.clone(),
+            &self.host.tool_catalog,
             true,
         );
         self.refresh_agents_overlay();
@@ -238,7 +239,11 @@ impl App {
     }
 
     pub(super) fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
-        self.host.session_config.web_search_provider = provider;
+        if let Err(error) = self.host.set_web_search_provider(provider) {
+            self.state
+                .set_status(format!("Settings · web search error: {error}"));
+            return;
+        }
         let save_result = self
             .config_store
             .config_store()

@@ -999,19 +999,23 @@ fn input_targets_build(agent: &Agent, input: &RunInput) -> bool {
 }
 
 fn status_tool_available(agent: &Agent, selection: SelectedMode) -> bool {
-    agent.tools.iter().any(|tool| {
-        tool.name() == mimir_tools::tool_names::UPDATE_STATUS
-            && crate::turn_mode::tool_policy::model_visible_tool(
-                &selection,
-                tool.as_ref(),
-                false,
-                agent
-                    .runtime
-                    .tool_extensions
-                    .get::<mimir_types::GoalContext>()
-                    .is_some(),
-            )
-    })
+    agent
+        .tools
+        .snapshot_where(|tool| {
+            tool.name() == mimir_tools::tool_names::UPDATE_STATUS
+                && crate::turn_mode::tool_policy::model_visible_tool(
+                    &selection,
+                    tool,
+                    false,
+                    agent
+                        .runtime
+                        .tool_extensions
+                        .get::<mimir_types::GoalContext>()
+                        .is_some(),
+                )
+        })
+        .get(mimir_tools::tool_names::UPDATE_STATUS)
+        .is_some()
 }
 
 fn is_substantive_tool_name(name: &str) -> bool {

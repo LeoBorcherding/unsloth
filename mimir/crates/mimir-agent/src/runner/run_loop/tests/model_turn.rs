@@ -332,6 +332,8 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         message_count: request.messages.len(),
         model: "model".to_string(),
         request,
+
+        tool_snapshot: mimir_tools::ToolCatalogSnapshot::default(),
     };
     let analysis = crate::runner::context_events::request_context_analysis(&bundle.request);
     let accounted = request_input_tokens(&bundle, &analysis);
@@ -748,6 +750,8 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
         request::StreamRequestContext {
             grant: Some(grant),
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
@@ -806,6 +810,68 @@ async fn admitted_tool_use_executes_and_continues() {
         TurnAction::ContinueImmediately
     );
     assert_eq!(state.tool_calls.len(), 1);
+}
+
+
+#[tokio::test]
+async fn streaming_request_executes_its_pinned_generation_after_replacement_and_suppression() {
+    let provider = CatalogStreamingProvider::new();
+    let catalog = mimir_tools::ToolCatalog::new();
+    let original_owner = mimir_tools::ToolOwner::new("original");
+    let original = catalog
+        .add(
+            original_owner,
+            Arc::new(CatalogValueTool("original generation")),
+        )
+        .expect("original catalog contribution should install");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool_catalog(catalog.view())
+            .build()
+            .expect("agent should build"),
+    );
+
+    let running_agent = Arc::clone(&agent);
+    let run = tokio::spawn(async move {
+        collect_stream_events(running_agent, "use the catalog tool").await
+    });
+    tokio::time::timeout(Duration::from_secs(1), provider.started.notified())
+        .await
+        .expect("provider stream should start");
+
+    catalog
+        .replace(
+            mimir_tools::ToolOwner::new("replacement"),
+            original.generation(),
+            Arc::new(CatalogValueTool("replacement generation")),
+        )
+        .expect("live generation should replace");
+    catalog.suppress(
+        mimir_tools::ToolOwner::new("policy"),
+        "CatalogTool",
+    );
+    assert!(catalog.view().snapshot().get("CatalogTool").is_none());
+
+    provider.release.notify_one();
+    let events = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("run should complete")
+        .expect("run task should join");
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Tool(ToolEvent::Finished(tool))
+                if tool.name == "CatalogTool"
+                    && !tool.is_error
+                    && tool.result == "original generation"
+        )
+    }));
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].tools.iter().any(|tool| tool.name == "CatalogTool"));
+    assert!(!requests[1].tools.iter().any(|tool| tool.name == "CatalogTool"));
 }
 
 

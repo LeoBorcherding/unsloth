@@ -857,6 +857,8 @@ async fn closed_control_channel_cancels_stream_collection() {
             request::StreamRequestContext {
                 grant: None,
                 event_tx: &event_tx,
+
+                tool_snapshot: &agent.tools.snapshot(),
                 control_rx: &mut control_rx,
                 turn: 1,
                 run_cancel: &run_cancel,
@@ -902,6 +904,8 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
@@ -949,6 +953,8 @@ async fn hard_cancel_returns_settled_partial_thinking_response() {
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,

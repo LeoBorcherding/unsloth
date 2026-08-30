@@ -698,6 +698,55 @@ impl SubagentRuns {
             .clone()
     }
 
+    /// Commits staged launch bindings without replacing run history.
+    pub(crate) fn install_runtime_from(&self, staged: &Self) {
+        let builder = staged
+            .inner
+            .builder
+            .read()
+            .expect("staged subagent builder lock poisoned")
+            .clone();
+        let resolver = staged
+            .inner
+            .resolver
+            .read()
+            .expect("staged subagent resolver lock poisoned")
+            .clone();
+        let types = staged
+            .inner
+            .types
+            .read()
+            .expect("staged subagent types lock poisoned")
+            .clone();
+        let catalog_warnings = staged
+            .inner
+            .catalog_warnings
+            .read()
+            .expect("staged subagent catalog warnings lock poisoned")
+            .clone();
+
+        *self
+            .inner
+            .builder
+            .write()
+            .expect("subagent builder lock poisoned") = builder;
+        *self
+            .inner
+            .resolver
+            .write()
+            .expect("subagent resolver lock poisoned") = resolver;
+        *self
+            .inner
+            .types
+            .write()
+            .expect("subagent types lock poisoned") = types;
+        *self
+            .inner
+            .catalog_warnings
+            .write()
+            .expect("subagent catalog warnings lock poisoned") = catalog_warnings;
+    }
+
     pub(crate) fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), String> {
         if max_concurrent == 0 {
             return Err("Subagent concurrency must be greater than zero".to_string());

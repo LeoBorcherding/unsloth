@@ -4,6 +4,7 @@ use std::sync::Arc;
 use mimir_hooks::Hook;
 use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::Provider;
+#[cfg(test)]
 use mimir_tools::Tool;
 
 use crate::{
@@ -21,7 +22,7 @@ pub struct AgentBuilder {
     summary_options: mimir_provider::ProviderOptions,
     execution_provider_id: Option<String>,
     router: Option<ModeRouter>,
-    tools: Vec<Box<dyn Tool>>,
+    tools: mimir_tools::ToolCatalogView,
     model: ModelSettings,
     prompts: PromptSettings,
     runtime: BuilderRuntimeSettings,
@@ -36,6 +37,8 @@ struct BuilderRuntimeSettings {
     build_brainstorm_enabled: bool,
     available_skills: Vec<SkillSummary>,
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
+
+    subagent_report_role: Option<mimir_types::SubagentRole>,
 
     tool_extensions: mimir_tools::Extensions,
 
@@ -70,7 +73,7 @@ impl Default for AgentBuilder {
             summary_options: mimir_provider::ProviderOptions::default(),
             execution_provider_id: None,
             router: None,
-            tools: Vec::new(),
+            tools: mimir_tools::ToolCatalog::new().view(),
             model: ModelSettings {
                 model: None,
                 max_tokens: 16384,
@@ -87,6 +90,8 @@ impl Default for AgentBuilder {
                 build_brainstorm_enabled: false,
                 available_skills: Vec::new(),
                 subagent_report_sink: None,
+
+                subagent_report_role: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
 
@@ -158,15 +163,38 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the session's sole live Tool Catalog view.
     #[must_use]
-    pub fn tool(mut self, t: impl Tool + 'static) -> Self {
-        self.tools.push(Box::new(t));
+    pub fn tool_catalog(mut self, tools: mimir_tools::ToolCatalogView) -> Self {
+        self.tools = tools;
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn tools(mut self, ts: Vec<Box<dyn Tool>>) -> Self {
-        self.tools.extend(ts);
+    pub(crate) fn tool(self, tool: impl Tool + 'static) -> Self {
+        self.tools
+            .catalog()
+            .add(
+                mimir_tools::ToolOwner::new("mimir.agent.test"),
+                Arc::new(tool),
+            )
+            .expect("test tool name must be unique");
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn tools(self, tools: Vec<Box<dyn Tool>>) -> Self {
+        for tool in tools {
+            self.tools
+                .catalog()
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.agent.test"),
+                    Arc::from(tool),
+                )
+                .expect("test tool name must be unique");
+        }
         self
     }
 
@@ -346,16 +374,18 @@ impl AgentBuilder {
         self
     }
 
-    /// Configures the terminal typed-report sink used only by built-in child agents.
+    /// Configures terminal typed-report authorization for a built-in child agent.
     #[must_use]
-    pub fn subagent_report_sink(
+    pub fn subagent_report(
         mut self,
+        role: mimir_types::SubagentRole,
         sink: mimir_tools::subagent_report::SubagentReportSink,
     ) -> Self {
         self.runtime
             .terminal_tool_names
             .insert(mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string());
         self.runtime.subagent_report_sink = Some(sink);
+        self.runtime.subagent_report_role = Some(role);
         self
     }
 
@@ -461,6 +491,8 @@ impl AgentBuilder {
                 available_skills: self.runtime.available_skills,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 subagent_report_sink: self.runtime.subagent_report_sink,
+
+                subagent_report_role: self.runtime.subagent_report_role,
 
                 terminal_tool_names: self.runtime.terminal_tool_names,
             },

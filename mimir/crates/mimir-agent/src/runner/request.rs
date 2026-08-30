@@ -50,10 +50,14 @@ pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
     pub(super) model: String,
     pub(super) message_count: usize,
+
+    pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
 }
 
 pub(super) struct StreamRequestContext<'a> {
     pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
+
+    pub(super) tool_snapshot: &'a mimir_tools::ToolCatalogSnapshot,
     pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
     pub(super) grant: Option<crate::execution::RunnerGrant>,
     pub(super) turn: u32,
@@ -113,20 +117,18 @@ pub(super) fn build_completion_request_with_guidance(
         .and_then(|goal| goal.controller.snapshot())
         .map(|record| record.phase);
     let active_goal = goal_phase == Some(mimir_types::GoalPhase::Active);
-    let visible_tools = if goal_phase.is_some() && !active_goal {
-        Vec::new()
+    let tool_snapshot = if goal_phase.is_some() && !active_goal {
+        mimir_tools::ToolCatalogSnapshot::default()
     } else {
-        agent
-            .tools
-            .iter()
-            .filter(|tool| {
-                model_visible_tool(selection, tool.as_ref(), has_existing_plan, active_goal)
-            })
-            .collect::<Vec<_>>()
+        agent.tools.snapshot_where(|tool| {
+            model_visible_tool(selection, tool, has_existing_plan, active_goal)
+        })
     };
-    let tool_contracts = visible_tools
+    let tool_contracts = tool_snapshot
         .iter()
-        .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
+        .map(|tool| {
+            PlanWorker::tool_contract(tool.descriptor().contract().clone(), has_existing_plan)
+        })
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
         &contract_options_for_turn(agent, &messages, request_guidance, selection, execution),
@@ -176,6 +178,8 @@ pub(super) fn build_completion_request_with_guidance(
         },
         model,
         message_count,
+
+        tool_snapshot,
     }
 }
 
@@ -431,6 +435,8 @@ async fn collect_stream_response_inner(
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
     let StreamRequestContext {
         event_tx,
+
+        tool_snapshot,
         control_rx,
         grant,
         turn,
@@ -504,6 +510,8 @@ async fn collect_stream_response_inner(
                             match process_stream_event_bounded(
                                 agent,
                                 event_tx,
+
+                                tool_snapshot,
                                 &event,
                                 response_start,
                                 grant,
@@ -587,6 +595,8 @@ async fn collect_stream_response_inner(
                 match process_stream_event_bounded(
                     agent,
                     event_tx,
+
+                    tool_snapshot,
                     &event,
                     response_start,
                     grant,
@@ -663,6 +673,8 @@ fn observe_attempt_event(
 async fn process_stream_event_bounded(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
+
+    tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
     response_start: Option<(u32, &str)>,
     grant: Option<crate::execution::RunnerGrant>,
@@ -715,7 +727,7 @@ async fn process_stream_event_bounded(
                 )
                 .await?;
             }
-            process_stream_event(agent, event_tx, event).await
+            process_stream_event(agent, event_tx, tool_snapshot, event).await
         } => {
             result.map_err(|error| ModelAttemptError::Failed {
                 error,
@@ -765,6 +777,8 @@ fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {
 async fn process_stream_event(
     agent: &Agent,
     event_tx: &mpsc::Sender<SessionEvent>,
+
+    tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
 ) -> Result<()> {
     match event {
@@ -781,10 +795,12 @@ async fn process_stream_event(
             name,
             provider_data,
         } => {
-            let presentation = name
-                .as_deref()
-                .filter(|_| block_type == "tool_use")
-                .map(|tool_name| tool_presentation(agent, tool_name, &serde_json::Value::Null));
+            let presentation =
+                name.as_deref()
+                    .filter(|_| block_type == "tool_use")
+                    .map(|tool_name| {
+                        tool_presentation(tool_snapshot, tool_name, &serde_json::Value::Null)
+                    });
             emit_session_stream_event(
                 agent,
                 event_tx,
