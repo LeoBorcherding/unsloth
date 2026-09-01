@@ -369,6 +369,18 @@ pub(super) fn complete_agent_turn(app: &mut App) {
     )))));
 }
 
+pub(super) async fn handle_observed_agent_event(app: &mut App, event: SessionEvent) {
+    let agent = app
+        .host
+        .session
+        .agent()
+        .expect("observed test event requires an attached agent");
+    agent.event_emitter().emit(event.clone());
+    agent.observation_broker().drain().await;
+    app.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), Some(event))
+        .await;
+}
+
 pub(super) async fn handle_next_app_event(app: &mut App) {
     let event = app.events.next().await.unwrap();
     app.handle_event(event).await.unwrap();
@@ -395,6 +407,11 @@ pub(super) fn attach_noop_agent_with_memory(
         .provider(NoopProvider)
         .shared_memory(Arc::new(memory))
         .session_id(app.host.session_config.id.clone())
+        .observation_broker(
+            app.host.observation_broker(),
+            app.host.session_config.id.clone(),
+            None,
+        )
         .working_dir(app.host.session_config.cwd.clone())
         .build()
         .expect("noop agent should build");
@@ -428,6 +445,11 @@ pub(super) fn attach_recording_agent_with_memory(
         .tool_catalog(tool_view)
         .shared_memory(Arc::new(memory))
         .session_id(app.host.session_config.id.clone())
+        .observation_broker(
+            app.host.observation_broker(),
+            app.host.session_config.id.clone(),
+            None,
+        )
         .working_dir(app.host.session_config.cwd.clone())
         .build()
         .expect("recording agent should build");
@@ -443,6 +465,11 @@ pub(super) fn attach_pending_agent_with_memory(
         .provider(PendingProvider)
         .shared_memory(Arc::new(memory))
         .session_id(app.host.session_config.id.clone())
+        .observation_broker(
+            app.host.observation_broker(),
+            app.host.session_config.id.clone(),
+            None,
+        )
         .working_dir(app.host.session_config.cwd.clone())
         .build()
         .expect("pending agent should build");
@@ -462,6 +489,11 @@ pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic:
         .provider(AskUserProvider { calls })
         .tool_catalog(catalog.view())
         .session_id(app.host.session_config.id.clone())
+        .observation_broker(
+            app.host.observation_broker(),
+            app.host.session_config.id.clone(),
+            None,
+        )
         .working_dir(app.host.session_config.cwd.clone())
         .build()
         .expect("ask_user agent should build");

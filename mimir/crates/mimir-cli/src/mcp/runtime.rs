@@ -865,14 +865,12 @@ impl ClientEvents {
         let target = lock(&self.progress).get(&params.progress_token).cloned();
         if let Some(target) = target {
             let text = progress_text(params);
-            let _ = target
-                .events
-                .try_send(mimir_agent::events::SessionEvent::Tool(
-                    mimir_agent::events::ToolEvent::Progress {
-                        id: target.tool_call_id,
-                        text,
-                    },
-                ));
+            target.events.emit(mimir_agent::events::SessionEvent::Tool(
+                mimir_agent::events::ToolEvent::Progress {
+                    id: target.tool_call_id,
+                    text,
+                },
+            ));
         }
     }
 }
@@ -961,15 +959,13 @@ type ProgressTargets = Arc<Mutex<HashMap<ProgressToken, RequestProgress>>>;
 #[derive(Clone)]
 struct RequestProgress {
     tool_call_id: String,
-    events: Arc<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>,
+    events: Arc<mimir_agent::SessionEventEmitter>,
 }
 
 fn request_progress(ctx: &mimir_tools::ToolContext) -> Option<RequestProgress> {
     Some(RequestProgress {
         tool_call_id: ctx.tool_call_id.clone()?,
-        events: ctx
-            .extensions
-            .get::<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>()?,
+        events: ctx.extensions.get::<mimir_agent::SessionEventEmitter>()?,
     })
 }
 
@@ -1215,6 +1211,31 @@ mod tests {
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
+
+    #[derive(Clone)]
+    struct NoopProvider;
+
+    #[async_trait::async_trait]
+    impl mimir_provider::Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            1_024
+        }
+
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities::default()
+        }
+
+        async fn complete(
+            &self,
+            _: mimir_provider::CompletionRequest,
+        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+            unreachable!("progress test does not call the provider")
+        }
+    }
 
     #[tokio::test]
     async fn retirement_during_hung_initialize_cannot_install_a_late_client() {
@@ -1537,14 +1558,30 @@ mod tests {
     async fn correlated_progress_reaches_the_running_tool() {
         let targets = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::new(Mutex::new(None)), Arc::clone(&targets));
+        let agent = mimir_agent::Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        let _observer = agent.observation_broker().observe(
+            mimir_agent::ObservationOwner::native("mcp-progress-test"),
+            move |observation| {
+                let event_tx = event_tx.clone();
+                async move {
+                    event_tx
+                        .send(observation.event)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+            },
+        );
         let token = ProgressToken(rmcp::model::NumberOrString::Number(7));
         let registration = ProgressRegistration::new(
             targets,
             token.clone(),
             RequestProgress {
                 tool_call_id: "tool-7".to_string(),
-                events: Arc::new(event_tx),
+                events: Arc::new(agent.event_emitter()),
             },
         );
         let mut progress = ProgressNotificationParam::new(token, 2.0);
@@ -1552,6 +1589,8 @@ mod tests {
         progress.message = Some("Building assets".to_string());
 
         events.publish_progress(&progress);
+
+        agent.observation_broker().drain().await;
 
         let event = event_rx.recv().await.expect("progress event");
         assert!(matches!(

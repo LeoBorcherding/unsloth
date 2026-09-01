@@ -6,7 +6,7 @@ async fn active_checkpoint_distinguishes_graceful_and_hard_cancellation() {
         .model("model")
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(1);
+    let event_tx = agent.event_emitter();
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
     graceful_cancel.cancel();
@@ -594,7 +594,7 @@ async fn cancelled_marker_after_assistant_appends_distinct_turn() {
             },
         ));
     }
-    let (event_tx, _event_rx) = mpsc::channel(8);
+    let event_tx = agent.event_emitter();
 
     record_cancelled_turn_if_needed(&agent, &event_tx, 2)
         .await
@@ -632,7 +632,7 @@ async fn cancelled_stream_response_after_assistant_appends_distinct_turn() {
             },
         ));
     }
-    let (event_tx, _event_rx) = mpsc::channel(8);
+    let event_tx = agent.event_emitter();
     let response = request::cancelled_response("test-model");
 
     record_model_turn(&agent, &event_tx, 2, &response, SessionMode::Build)
@@ -841,7 +841,7 @@ async fn closed_control_channel_cancels_stream_collection() {
         .provider(provider)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
+    let event_tx = agent.event_emitter();
     let (_stream_tx, stream_rx) = mpsc::channel(1);
     let (control_tx, mut control_rx) = mpsc::channel(1);
     drop(control_tx);
@@ -889,7 +889,7 @@ async fn hard_cancel_takes_priority_over_graceful_during_stream_collection() {
         .provider(provider)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
+    let event_tx = agent.event_emitter();
     let (_stream_tx, stream_rx) = mpsc::channel(1);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -933,7 +933,7 @@ async fn hard_cancel_returns_settled_partial_thinking_response() {
         .provider(provider)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
+    let event_tx = agent.event_emitter();
     let (_stream_tx, stream_rx) = mpsc::channel(1);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();

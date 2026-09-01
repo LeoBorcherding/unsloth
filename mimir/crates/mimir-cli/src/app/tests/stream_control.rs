@@ -263,13 +263,33 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
 
 #[tokio::test]
 async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.host.memory.as_ref().clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.host.session_config.id.clone();
 
     app.submit_prompt(prompt_submission("rerun the checks"));
     wait_for_active_session_entry(&app).await;
+
+    let lifecycle_deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let projection = memory
+            .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)
+            .await
+            .expect("active run projection should load");
+        if projection
+            .run_lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| lifecycle.status == mimir_memory::RunLifecycleStatus::Started)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < lifecycle_deadline,
+            "run lifecycle should start before appending tool-loop output"
+        );
+        tokio::task::yield_now().await;
+    }
     let persisted = memory
         .append_entries(
             &session_id,

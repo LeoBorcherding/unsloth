@@ -399,7 +399,7 @@ async fn request_output_budget_is_clamped_to_remaining_context() {
         .with_messages(vec![mimir_types::Message::user("x".repeat(600_000))])
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -437,14 +437,20 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let captured = provider.clone();
     let handler_retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&handler_retries);
+    let broker = crate::SessionObservationBroker::new();
+    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
+        let recorded_retries = Arc::clone(&recorded_retries);
+        async move {
+            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                recorded_retries.lock().unwrap().push(retry);
+            }
+            Ok(())
+        }
+    });
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
-                    recorded_retries.lock().unwrap().push(retry.clone());
-                }
-            })
+            .observation_broker(broker, "retry-agent", None)
             .build()
             .expect("agent should build"),
     );
@@ -496,16 +502,22 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
     let captured = provider.clone();
     let retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&retries);
+    let broker = crate::SessionObservationBroker::new();
+    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
+        let recorded_retries = Arc::clone(&recorded_retries);
+        async move {
+            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                recorded_retries.lock().unwrap().push(retry);
+            }
+            Ok(())
+        }
+    });
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
             .memory(memory.clone())
             .session_id("retry-budget-exhausted")
-            .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
-                    recorded_retries.lock().unwrap().push(retry.clone());
-                }
-            })
+            .observation_broker(broker, "retry-agent", None)
             .build()
             .expect("agent should build"),
     );
@@ -726,7 +738,7 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(16);
+    let event_tx = agent.event_emitter();
     let (stream_tx, stream_rx) = mpsc::channel(16);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -811,7 +823,7 @@ async fn admitted_tool_use_executes_and_continues() {
         usage: Usage::default(),
         stop_reason: StopReason::ToolUse,
     };
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let execution = ExecutionController::new(None);
     let mut state = StreamingRunState::new(
         &agent,

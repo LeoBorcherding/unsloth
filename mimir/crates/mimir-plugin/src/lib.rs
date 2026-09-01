@@ -11,7 +11,9 @@ mod foundation;
 mod carrier_tests;
 
 pub use carrier::{
-    CarrierDiagnostic, CarrierStage, GuestComponent, InstanceFactory, MountedPlugin, PluginRuntime,
+    CarrierDiagnostic, CarrierStage, GuestComponent, GuestObservation, GuestObservationSource,
+    GuestObserver, InstanceFactory, MountedPlugin, PluginRuntime, SESSION_OBSERVATION_SERVICE,
+    SessionObservationRegistration, SessionObservationService, session_observation,
 };
 
 pub use foundation::{
@@ -32,6 +34,8 @@ use serde::Deserialize;
 pub const MANIFEST_FILE_NAME: &str = "mimir-plugin.toml";
 pub const SUPPORTED_MANIFEST_VERSION: u32 = 1;
 pub const SUPPORTED_CONTRACT: &str = "mimir:plugin@0.1.0";
+
+pub const SESSION_OBSERVATION_CAPABILITY: &str = "session-observation";
 
 /// Host capabilities named by the first exact plugin contract.
 pub const SUPPORTED_CAPABILITIES: &[&str] = &[

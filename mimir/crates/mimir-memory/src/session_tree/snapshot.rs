@@ -30,7 +30,7 @@ pub struct SessionTreeSnapshot {
 }
 
 /// Active branch projection for one live session generation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionProjectionSnapshot {
     pub session_id: String,
     pub generation: u64,
@@ -57,7 +57,7 @@ pub struct SessionProjectionSnapshot {
 }
 
 /// Checkpoint data for the newest completed run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CompletedRun {
     /// Last message covered by the checkpoint facts.
     pub source_boundary: String,
@@ -66,7 +66,7 @@ pub struct CompletedRun {
 }
 
 /// Display item for rebuilding the active visible transcript.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum SessionDisplayItem {
     Message(Message),
     SubagentCompletions(Vec<PromptCommandSubagentCompletion>),
@@ -76,7 +76,7 @@ pub enum SessionDisplayItem {
 }
 
 /// Summary-free metadata for a visible compaction checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionCompactionDisplay {
     pub trigger: SessionCompactionTrigger,
     pub checkpoint_id: String,
@@ -93,7 +93,7 @@ pub struct SessionSelection {
 }
 
 /// Counts derived from a projected transcript.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SessionTranscriptCounts {
     pub assistant_turns: usize,
     pub tool_results: usize,

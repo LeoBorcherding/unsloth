@@ -5,14 +5,14 @@ use mimir_types::Message;
 use super::schema::{SessionCompaction, SessionEntry};
 
 /// A projected model message and the entry that produced it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectedMessage {
     pub entry_id: String,
     pub message: Message,
 }
 
 /// A projected transcript entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
     BranchSummary(ProjectedMessage),
@@ -40,7 +40,7 @@ impl ProjectedSessionEntry {
 }
 
 /// One model observation emitted by an applied compaction.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ProjectedCompaction {
     pub entry_id: String,
     pub message: Message,

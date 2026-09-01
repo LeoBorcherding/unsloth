@@ -23,10 +23,7 @@ use crate::{
 use super::guidance::GuidanceQueue;
 use super::{
     cancel,
-    context_events::{
-        EVENT_DELIVERY_TIMEOUT, emit_agent_event, emit_required_agent_event,
-        record_auxiliary_usage_event,
-    },
+    context_events::{emit_agent_event, emit_required_agent_event, record_auxiliary_usage_event},
     execution_state,
     tool_invocation::tool_presentation,
 };
@@ -57,7 +54,7 @@ pub(super) struct CompletionRequestBundle {
 }
 
 pub(super) struct StreamRequestContext<'a> {
-    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
+    pub(super) event_tx: &'a crate::SessionEventEmitter,
 
     pub(super) tool_snapshot: &'a mimir_tools::ToolCatalogSnapshot,
     pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
@@ -81,7 +78,7 @@ pub(super) enum ModelAttemptError {
         boundary: crate::execution::ExecutionBoundary,
         response: Option<CompletionResponse>,
     },
-    EventDelivery(MimirError),
+    Fatal(MimirError),
     Failed {
         error: MimirError,
         semantic_output: bool,
@@ -434,8 +431,8 @@ pub(super) async fn collect_stream_response(
             .await
     {
         return Err(match result {
-            Ok(_) => ModelAttemptError::EventDelivery(journal),
-            Err(original) => ModelAttemptError::EventDelivery(MimirError::Other(anyhow::anyhow!(
+            Ok(_) => ModelAttemptError::Fatal(journal),
+            Err(original) => ModelAttemptError::Fatal(MimirError::Other(anyhow::anyhow!(
                 "{original:?}; additionally failed to persist the usage fact: {journal}"
             ))),
         });
@@ -696,13 +693,9 @@ fn observe_attempt_event(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bounded event delivery needs explicit stream, deadline, and cancellation state"
-)]
 async fn process_stream_event_bounded(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
 
     tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
@@ -732,12 +725,6 @@ async fn process_stream_event_bounded(
 
                 response: None,
             })
-        }
-        () = tokio::time::sleep(EVENT_DELIVERY_TIMEOUT) => {
-            Err(ModelAttemptError::EventDelivery(MimirError::Other(anyhow::anyhow!(
-                    "Agent event delivery made no progress for {} seconds",
-                    EVENT_DELIVERY_TIMEOUT.as_secs()
-            ))))
         }
         boundary = wait_for_grant(grant) => {
             Err(ModelAttemptError::Boundary {
@@ -806,16 +793,14 @@ fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {
 
 async fn process_stream_event(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
 
     tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
 ) -> Result<()> {
     match event {
         ProviderStreamEvent::CacheDecision(decision) => {
-            let event = SessionEvent::Cache(decision.clone());
-            let _ = event_tx.send(event.clone()).await;
-            agent.emit(&event);
+            event_tx.emit(SessionEvent::Cache(decision.clone()));
             Ok(())
         }
         ProviderStreamEvent::ContentBlockStart {
@@ -911,13 +896,11 @@ async fn process_stream_event(
 }
 
 async fn emit_session_stream_event(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    _agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     stream_event: crate::events::StreamEvent,
 ) {
-    let event = SessionEvent::Stream(stream_event);
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    event_tx.emit(SessionEvent::Stream(stream_event));
 }
 
 fn contract_options_for_turn(
@@ -1101,7 +1084,7 @@ pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
 )]
 pub(super) async fn wait_before_assistant_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,

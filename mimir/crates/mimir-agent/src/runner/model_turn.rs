@@ -78,7 +78,7 @@ fn fit_request_output_budget(
 )]
 async fn activate_request_frame(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
     request_bundle: &request::CompletionRequestBundle,
@@ -150,7 +150,7 @@ fn context_overflow_without_checkpoint(error: &MimirError) -> MimirError {
 
 pub(super) async fn process_active_checkpoint(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
@@ -187,7 +187,7 @@ pub(super) async fn process_active_checkpoint(
 )]
 async fn checkpoint_and_rebuild_after_overflow(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
@@ -322,7 +322,7 @@ fn initial_cancellation(
 
 async fn fit_assembled_request(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
@@ -390,7 +390,7 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
 )]
 fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     selection: &SelectedMode,
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
@@ -445,7 +445,7 @@ fn apply_assembled_checkpoint_outcome(
 )]
 async fn prepare_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
@@ -557,7 +557,7 @@ enum AttemptRecovery {
 )]
 pub(super) async fn stream_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     turn: u32,
@@ -617,7 +617,7 @@ pub(super) async fn stream_model_turn(
 )]
 async fn advance_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -674,7 +674,7 @@ async fn advance_model_turn(
 )]
 async fn run_model_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -776,7 +776,7 @@ async fn normalize_open_error(
                 }))
             }
         },
-        request::ModelAttemptError::EventDelivery(error) => return Err(error),
+        request::ModelAttemptError::Fatal(error) => return Err(error),
         request::ModelAttemptError::Failed { error, .. } => ModelAttemptOutcome::Failed {
             error,
             semantic_output: false,
@@ -791,7 +791,7 @@ async fn normalize_open_error(
 )]
 async fn collect_model_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -865,7 +865,7 @@ async fn normalize_collection_error(
                 }),
             )),
         },
-        request::ModelAttemptError::EventDelivery(error) => Err(error),
+        request::ModelAttemptError::Fatal(error) => Err(error),
         request::ModelAttemptError::Failed {
             error,
             semantic_output,
@@ -882,7 +882,7 @@ async fn normalize_collection_error(
 )]
 async fn recover_failed_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -956,7 +956,7 @@ async fn recover_failed_attempt(
 )]
 async fn recover_context_overflow(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
@@ -996,7 +996,7 @@ async fn recover_context_overflow(
 
 async fn handle_retry_refusal(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     state: &ModelTurnState,
     error: MimirError,
     reason: String,
@@ -1013,7 +1013,7 @@ async fn handle_retry_refusal(
 )]
 async fn perform_provider_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -1062,7 +1062,7 @@ async fn perform_provider_retry(
 
 async fn rebuild_retry_request(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
     selection: &SelectedMode,

@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use mimir_types::PlanProposal;
-
 use crate::state::{InputMode, PlanAction, PlanReadyPreview};
 
 use super::{App, PLAN_FORMAT_STATUS};
@@ -190,7 +188,6 @@ impl App {
         &mut self,
         tool_id: &str,
         session_id: &str,
-        plan: &PlanProposal,
         notice_kind: mimir_memory::PlanNoticeKind,
     ) {
         if !self.state.is_plan_mode() {
@@ -204,62 +201,28 @@ impl App {
             return;
         }
 
-        self.save_submitted_plan(tool_id, plan, notice_kind).await;
-    }
+        let document = self.host.observed_plan_document(tool_id).await;
 
-    async fn save_submitted_plan(
-        &mut self,
-        tool_id: &str,
-        plan: &PlanProposal,
-        notice_kind: mimir_memory::PlanNoticeKind,
-    ) {
-        let current_document = self.state.plan.document().cloned();
-        let saved = if let Some(document) = current_document.as_ref().filter(|document| {
-            document.session_id == self.host.session_config.id && document.path.exists()
-        }) {
-            self.host.plan_store.save_submitted_document(document, plan)
-        } else {
-            self.host
-                .plan_store
-                .save_submitted(&self.host.session_config.id, plan)
+        let Some(document) = document else {
+            self.state
+                .push_system("Observed plan artifact is unavailable".to_string());
+            self.state.set_status("Plan observation unavailable");
+            return;
         };
 
-        match saved {
-            Ok(document) => {
-                let preview = PlanReadyPreview::from_document(&document, notice_kind);
-                self.state.plan.set_document(document);
-                if let Some(document) = self.state.plan.document().cloned() {
-                    let lifecycle = document.lifecycle(
-                        mimir_memory::PlanLifecycleStatus::ReviewPending,
-                        notice_kind,
-                        Some(tool_id.to_string()),
-                    );
-                    if self.host.session.has_agent()
-                        && let Err(error) = self
-                            .host
-                            .session
-                            .append_plan_lifecycle(lifecycle.clone())
-                            .await
-                    {
-                        self.state
-                            .push_system(format!("Error saving plan lifecycle: {error}"));
-                        self.state.set_status("Plan lifecycle save failed");
-                        return;
-                    }
-                    self.state.plan.set_finalizing_lifecycle(lifecycle);
-                    self.sync_runtime_plan_artifact();
-                }
-                self.state.transcript.show_plan_ready(tool_id, preview);
-                self.sync_plan_artifact_watch();
-                self.refresh_status_from_session();
-                self.state.set_status("Plan finalization is finishing");
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error saving plan: {error}"));
-                self.state.set_status("Plan save failed");
-            }
-        }
+        let preview = PlanReadyPreview::from_document(&document, notice_kind);
+        let lifecycle = document.lifecycle(
+            mimir_memory::PlanLifecycleStatus::ReviewPending,
+            notice_kind,
+            Some(tool_id.to_string()),
+        );
+        self.state.plan.set_document(document);
+        self.state.plan.set_finalizing_lifecycle(lifecycle);
+        self.sync_runtime_plan_artifact();
+        self.state.transcript.show_plan_ready(tool_id, preview);
+        self.sync_plan_artifact_watch();
+        self.refresh_status_from_session();
+        self.state.set_status("Plan finalization is finishing");
     }
 
     pub(super) fn restore_plan_for_session(

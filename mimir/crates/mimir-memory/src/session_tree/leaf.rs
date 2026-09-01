@@ -5,7 +5,7 @@ use super::transcript::SessionTranscript;
 use serde::{Deserialize, Serialize};
 
 /// Target used when resolving a session branch.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub enum SessionLeafTarget {
     /// Use the transcript's latest branch entry.
     #[default]

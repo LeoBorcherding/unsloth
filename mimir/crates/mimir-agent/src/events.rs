@@ -14,7 +14,7 @@ use crate::{
 
 // ─── Session events ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum SessionEvent {
     Stream(StreamEvent),
     Tool(ToolEvent),
@@ -66,7 +66,7 @@ impl SessionEvent {
     clippy::large_enum_variant,
     reason = "stream events carry rich tool-start metadata without boxing on every consumer path"
 )]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum StreamEvent {
     ContentBlockStart {
         index: usize,
@@ -111,7 +111,7 @@ impl StreamEvent {
     clippy::large_enum_variant,
     reason = "tool completion events intentionally carry their authoritative projection inline"
 )]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum ToolEvent {
     Started {
         name: String,
@@ -157,7 +157,7 @@ impl ToolEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum PlanEvent {
     Submitted {
         id: String,
@@ -181,7 +181,7 @@ impl PlanEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum TurnEvent {
     ModeSelected {
         selected: SelectedMode,
@@ -234,7 +234,7 @@ impl TurnEvent {
 }
 
 /// Lifecycle phase for a task-boundary history checkpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum HistoryCheckpointPhase {
     Running,
     Applied,
@@ -243,7 +243,7 @@ pub enum HistoryCheckpointPhase {
 }
 
 /// Visible lifecycle event for structural history compression.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct HistoryCheckpointEvent {
     pub trigger: mimir_memory::SessionCompactionTrigger,
     pub phase: HistoryCheckpointPhase,
@@ -255,7 +255,7 @@ pub struct HistoryCheckpointEvent {
 }
 
 /// Request-token measurement for a completed active checkpoint rebuild.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct HistoryCheckpointMeasurement {
     pub trigger: mimir_memory::SessionCompactionTrigger,
     pub cause: String,
@@ -264,7 +264,7 @@ pub struct HistoryCheckpointMeasurement {
     pub execution: crate::ExecutionSnapshot,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum ContextEvent {
     Snapshot(ContextSnapshot),
     Checkpoint(HistoryCheckpointEvent),
@@ -295,7 +295,7 @@ impl ContextEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum TreeEvent {
     NavigationFinished(TreeNavigationOutcome),
 }
@@ -309,7 +309,7 @@ impl TreeEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum TreeNavigationOutcome {
     Succeeded {
         projection: Arc<SessionProjectionSnapshot>,
@@ -319,7 +319,7 @@ pub enum TreeNavigationOutcome {
     Failed(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum LifecycleEvent {
     Loaded {
         session_id: String,
@@ -340,7 +340,7 @@ impl LifecycleEvent {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum UsageEvent {
     Cumulative { request: Usage, cumulative: Usage },
 }
@@ -354,12 +354,12 @@ impl UsageEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ModelAttemptReset {
     pub turn: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ModelRetryScheduled {
     pub attempt: u32,
     pub max_attempts: u32,
@@ -368,7 +368,7 @@ pub struct ModelRetryScheduled {
     pub reason: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub enum RunEvent {
     Status(String),
     ModelAttemptReset(ModelAttemptReset),
@@ -394,7 +394,7 @@ impl RunEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ToolResultCompaction {
     pub stage: ToolResultCompactionStage,
     pub kind: crate::OutputReductionKind,
@@ -479,7 +479,7 @@ impl ToolResultCompaction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ToolResultCompactionStage {
     OutputCap,
 }
@@ -497,7 +497,7 @@ fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ContextSnapshot {
     pub turn: u32,
     pub message_count: usize,
@@ -513,14 +513,14 @@ pub struct ContextSnapshot {
     pub tool_results_by_tool: Vec<ToolResultStats>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ToolResultStats {
     pub tool_name: String,
     pub count: usize,
     pub chars: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub enum WarningState {
     Normal,
     Warning,
@@ -555,19 +555,22 @@ impl SteeringGate {
 
 /// Returned by `agent.run_stream()`. Provides async event iteration and control.
 pub struct AgentStream {
-    rx: mpsc::Receiver<SessionEvent>,
+    rx: mpsc::UnboundedReceiver<SessionEvent>,
     control_tx: mpsc::Sender<AgentControl>,
     steering_tx: Option<mpsc::UnboundedSender<String>>,
 
     steering_gate: SteeringGate,
     graceful_cancel: CancellationToken,
+    _observation: Option<crate::ObservationRegistration>,
 }
 
 impl AgentStream {
     pub(crate) fn new(
-        rx: mpsc::Receiver<SessionEvent>,
+        rx: mpsc::UnboundedReceiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
         steering_tx: Option<mpsc::UnboundedSender<String>>,
+
+        observation: Option<crate::ObservationRegistration>,
 
         steering_gate: SteeringGate,
         graceful_cancel: CancellationToken,
@@ -576,6 +579,8 @@ impl AgentStream {
             rx,
             control_tx,
             steering_tx,
+
+            _observation: observation,
 
             steering_gate,
             graceful_cancel,
@@ -640,20 +645,21 @@ mod tests {
 
     #[test]
     fn nonblocking_receive_preserves_order_and_reports_empty() {
-        let (event_tx, event_rx) = mpsc::channel(4);
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (control_tx, _control_rx) = mpsc::channel(1);
         let mut stream = AgentStream::new(
             event_rx,
             control_tx,
             None,
+            None,
             SteeringGate::default(),
             CancellationToken::new(),
         );
         event_tx
-            .try_send(SessionEvent::Run(RunEvent::Status("first".to_string())))
+            .send(SessionEvent::Run(RunEvent::Status("first".to_string())))
             .unwrap();
         event_tx
-            .try_send(SessionEvent::Run(RunEvent::Status("second".to_string())))
+            .send(SessionEvent::Run(RunEvent::Status("second".to_string())))
             .unwrap();
 
         assert!(matches!(

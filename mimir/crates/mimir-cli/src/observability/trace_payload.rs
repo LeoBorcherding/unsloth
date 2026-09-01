@@ -14,7 +14,7 @@ const TOOL_INPUT_FIELD_PREVIEW_BYTES: usize = 512;
 const TOOL_DETAILS_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_DETAILS_ANCHOR_LIMIT: usize = 8;
 
-pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
+pub(crate) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
         SessionEvent::Stream(event) => stream_event_payload(event),
         SessionEvent::Tool(event) => tool_event_payload(event),

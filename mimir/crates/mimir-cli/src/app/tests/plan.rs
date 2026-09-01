@@ -181,7 +181,8 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
+    attach_noop_agent(&mut app);
     app.state
         .set_status_items(vec![in_progress_status("Draft plan")]);
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
@@ -206,11 +207,15 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
         ),
     ))));
 
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Structured plan"),
-    })));
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Structured plan"),
+        }),
+    )
+    .await;
 
     let document = app
         .state
@@ -305,18 +310,23 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
+    attach_noop_agent(&mut app);
 
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
         text: "draft plan text".to_string(),
     });
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Structured plan"),
-    })));
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Structured plan"),
+        }),
+    )
+    .await;
     complete_agent_turn(&mut app);
 
     let parts = app
@@ -434,15 +444,15 @@ async fn plan_submitted_event_registers_runtime_plan_artifact() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
 
-    app.handle_agent_event_for_stream(
-        Some(ActiveStreamKind::AgentTurn),
-        Some(SessionEvent::Plan(PlanEvent::Submitted {
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-1".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Structured plan"),
-        })),
+        }),
     )
     .await;
 
@@ -454,26 +464,35 @@ async fn plan_submitted_event_registers_runtime_plan_artifact() {
     assert_registered_plan_artifact(&app, document, "Structured plan");
 }
 
-#[test]
-fn plan_updated_replaces_content_without_moving_current_artifact() {
+#[tokio::test]
+async fn plan_updated_replaces_content_without_moving_current_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
+    attach_noop_agent(&mut app);
 
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Original plan"),
-    })));
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Original plan"),
+        }),
+    )
+    .await;
     complete_agent_turn(&mut app);
     app.state.plan.mark_submit_pending();
     app.state.begin_stream();
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Updated {
-        id: "plan-2".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Replacement plan"),
-    })));
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Updated {
+            id: "plan-2".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Replacement plan"),
+        }),
+    )
+    .await;
     assert!(app.state.view.is_streaming);
     assert!(!app.state.plan.review_is_pending());
     complete_agent_turn(&mut app);
@@ -1122,14 +1141,14 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let recorded = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&recorded));
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.handle_agent_event_for_stream(
-        Some(ActiveStreamKind::AgentTurn),
-        Some(SessionEvent::Plan(PlanEvent::Submitted {
+    app.set_input_mode(crate::state::InputMode::Plan);
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-1".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Ship feature"),
-        })),
+        }),
     )
     .await;
     complete_agent_turn(&mut app);
@@ -1291,12 +1310,17 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Ship feature"),
-    })));
+    app.set_input_mode(crate::state::InputMode::Plan);
+    attach_noop_agent(&mut app);
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        }),
+    )
+    .await;
     complete_agent_turn(&mut app);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
@@ -1434,15 +1458,15 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
             SessionConfig::with_id(temp.path(), session_id),
         );
         attach_noop_agent_with_memory(&mut app, memory.clone());
-        app.state.set_input_mode(crate::state::InputMode::Plan);
+        app.set_input_mode(crate::state::InputMode::Plan);
         app.state.begin_stream();
-        app.handle_agent_event_for_stream(
-            Some(ActiveStreamKind::AgentTurn),
-            Some(SessionEvent::Plan(PlanEvent::Submitted {
+        handle_observed_agent_event(
+            &mut app,
+            SessionEvent::Plan(PlanEvent::Submitted {
                 id: "plan-1".to_string(),
                 session_id: session_id.to_string(),
                 plan: submitted_plan("Completion barrier"),
-            })),
+            }),
         )
         .await;
 
@@ -1563,18 +1587,33 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
         .plan_store
         .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
         .expect("saved plan should write");
+    app.host
+        .memory
+        .append_entries(
+            "session-a",
+            mimir_memory::SessionAppendParent::Active,
+            &[mimir_memory::SessionAppendItem::PlanLifecycle(
+                original.lifecycle(
+                    mimir_memory::PlanLifecycleStatus::SavedStopped,
+                    mimir_memory::PlanNoticeKind::Submitted,
+                    None,
+                ),
+            )],
+        )
+        .await
+        .expect("saved plan lifecycle should persist");
     app.state.plan.start_session("session-a");
     assert!(app.state.plan.set_document(original.clone()));
     app.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.begin_planning();
 
-    app.handle_agent_event_for_stream(
-        Some(ActiveStreamKind::AgentTurn),
-        Some(SessionEvent::Plan(PlanEvent::Submitted {
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-2".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Renamed plan"),
-        })),
+        }),
     )
     .await;
 
@@ -1593,12 +1632,17 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.state.set_input_mode(crate::state::InputMode::Plan);
-    app.handle_agent_event(Some(SessionEvent::Plan(PlanEvent::Submitted {
-        id: "plan-1".to_string(),
-        session_id: "session-a".to_string(),
-        plan: submitted_plan("Ship feature"),
-    })));
+    app.set_input_mode(crate::state::InputMode::Plan);
+    attach_noop_agent(&mut app);
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
+            id: "plan-1".to_string(),
+            session_id: "session-a".to_string(),
+            plan: submitted_plan("Ship feature"),
+        }),
+    )
+    .await;
     complete_agent_turn(&mut app);
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
@@ -1697,20 +1741,20 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 #[tokio::test]
 async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let session_config = SessionConfig::with_id(temp.path(), "session-a");
     let captured = Arc::new(std::sync::Mutex::new(None));
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
+    let memory = app.host.memory.as_ref().clone();
     attach_recording_agent_with_memory(&mut app, Arc::clone(&captured), memory.clone());
-    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan);
     app.state.begin_stream();
-    app.handle_agent_event_for_stream(
-        Some(ActiveStreamKind::AgentTurn),
-        Some(SessionEvent::Plan(PlanEvent::Submitted {
+    handle_observed_agent_event(
+        &mut app,
+        SessionEvent::Plan(PlanEvent::Submitted {
             id: "plan-1".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Ship feature"),
-        })),
+        }),
     )
     .await;
     complete_agent_turn(&mut app);

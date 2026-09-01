@@ -1,10 +1,8 @@
-use mimir_types::{ContentBlock, Message, Result};
-use tokio::sync::mpsc;
-
 use crate::{
     Agent,
     events::{SessionEvent, ToolEvent},
 };
+use mimir_types::{ContentBlock, Message, Result};
 
 use super::{
     context_events::emit_required_agent_event,
@@ -32,7 +30,7 @@ pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
         .collect()
 }
 
-fn started_tool_input(
+pub(super) fn started_tool_input(
     agent: &Agent,
     tool_name: &str,
     tool_input: &serde_json::Value,
@@ -72,7 +70,7 @@ fn started_tool_input(
 
 pub(super) async fn emit_tool_starts(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
 
     snapshot: &mimir_tools::ToolCatalogSnapshot,
     tool_use_blocks: &[ToolUseBlock],

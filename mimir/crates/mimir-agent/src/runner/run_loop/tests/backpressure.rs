@@ -81,7 +81,8 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, mut event_rx) = mpsc::channel(4);
+    let event_tx = agent.event_emitter();
+    let (events, _registration) = capture_observations(&agent, "provider-pings");
     let (stream_tx, stream_rx) = mpsc::channel(4);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -117,6 +118,8 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
     )
     .await;
 
+    agent.observation_broker().drain().await;
+
     ping_task.abort();
     let Err(request::ModelAttemptError::Failed {
         error,
@@ -132,7 +135,7 @@ async fn provider_pings_do_not_extend_model_progress_timeout() {
             .contains("response stream made no progress")
     );
     assert!(
-        event_rx.try_recv().is_err(),
+        events.lock().unwrap().is_empty(),
         "pings must not announce a model response"
     );
 }
@@ -143,7 +146,7 @@ async fn non_output_provider_frames_do_not_extend_model_progress_timeout() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(4);
+    let event_tx = agent.event_emitter();
     let (stream_tx, stream_rx) = mpsc::channel(4);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -225,8 +228,8 @@ async fn non_streaming_run_drains_large_event_burst() {
     assert_eq!(output.text().len(), 600);
 }
 
-#[tokio::test(start_paused = true)]
-async fn streaming_backpressure_still_delivers_terminal_error() {
+#[tokio::test]
+async fn streaming_backpressure_preserves_all_deltas_and_completion() {
     let agent = Arc::new(
         Agent::builder()
             .provider(BurstStreamProvider)
@@ -234,50 +237,50 @@ async fn streaming_backpressure_still_delivers_terminal_error() {
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("stream without a reader"));
+
     for _ in 0..1_000 {
         tokio::task::yield_now().await;
     }
 
-    tokio::time::advance(context_events::EVENT_DELIVERY_TIMEOUT).await;
-    for _ in 0..1_000 {
-        tokio::task::yield_now().await;
-    }
-
-    let mut terminal_error = None;
-    for _ in 0..520 {
-        let event = next_stream_event(&mut stream, "backpressure terminal event").await;
-        if let SessionEvent::Run(RunEvent::Error(error)) = event {
-            terminal_error = Some(error);
-            break;
+    let mut text = String::new();
+    let output = loop {
+        match next_stream_event(&mut stream, "no-drop terminal event").await {
+            SessionEvent::Stream(crate::events::StreamEvent::TextDelta {
+                text: delta, ..
+            }) => text.push_str(&delta),
+            SessionEvent::Run(RunEvent::Complete(output)) => break output,
+            SessionEvent::Run(RunEvent::Error(error)) => {
+                panic!("observation backpressure must not fail the run: {error}")
+            }
+            _ => {}
         }
-    }
-    assert!(
-        terminal_error
-            .as_deref()
-            .is_some_and(|error| error.contains("event delivery made no progress")),
-        "backpressure must end with the reserved terminal event"
-    );
+    };
+
+    assert_eq!(text.len(), 600);
+    assert_eq!(output.text().len(), 600);
 }
 
-#[tokio::test(start_paused = true)]
-async fn required_event_backpressure_fails_before_reserved_terminal_delivery() {
+#[tokio::test]
+async fn required_events_use_the_no_drop_broker() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, mut event_rx) = mpsc::channel(2);
-    let terminal = event_tx
-        .clone()
-        .reserve_owned()
-        .await
-        .expect("terminal capacity should be reserved");
-    event_tx
-        .send(SessionEvent::Run(RunEvent::Status("queued".to_string())))
-        .await
-        .expect("remaining event capacity should fill");
-    let started = tokio::time::Instant::now();
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&observed);
+    let _registration = agent.observation_broker().observe(
+        crate::ObservationOwner::native("required-event-test"),
+        move |observation| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(observation.event.kind());
+                Ok(())
+            }
+        },
+    );
+    let event_tx = agent.event_emitter();
 
-    let error = context_events::emit_required_agent_event(
+    context_events::emit_required_agent_event(
         &agent,
         &event_tx,
         SessionEvent::Plan(PlanEvent::Submitted {
@@ -287,99 +290,93 @@ async fn required_event_backpressure_fails_before_reserved_terminal_delivery() {
         }),
     )
     .await
-    .expect_err("required event delivery must not be silently dropped");
-    assert!(
-        error
-            .to_string()
-            .contains("event delivery made no progress")
-    );
-    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
+    .expect("broker acceptance is infallible");
+    agent.observation_broker().drain().await;
 
-    terminal.send(SessionEvent::Run(RunEvent::Error(error.to_string())));
-    assert!(matches!(
-        event_rx.recv().await,
-        Some(SessionEvent::Run(RunEvent::Status(status))) if status == "queued"
-    ));
-    assert!(matches!(
-        event_rx.recv().await,
-        Some(SessionEvent::Run(RunEvent::Error(error)))
-            if error.contains("event delivery made no progress")
-    ));
+    assert_eq!(&*observed.lock().unwrap(), &["plan_submitted"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn unbounded_event_delivery_stall_is_terminal() {
+#[tokio::test]
+async fn stream_processing_publishes_without_a_frontend_adapter() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(1);
-    event_tx
-        .send(SessionEvent::Stream(
-            crate::events::StreamEvent::ContentBlockStop { index: 99 },
-        ))
-        .await
-        .expect("event channel should accept its first event");
-    let (stream_tx, stream_rx) = mpsc::channel(1);
-    stream_tx
-        .send(StreamEvent::ContentBlockStart {
+    let kinds = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&kinds);
+    let _registration = agent.observation_broker().observe(
+        crate::ObservationOwner::native("stream-capacity-test"),
+        move |observation| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(observation.event.kind());
+                Ok(())
+            }
+        },
+    );
+    let event_tx = agent.event_emitter();
+    let (stream_tx, stream_rx) = mpsc::channel(8);
+    for event in [
+        StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "test-model".to_string(),
+        },
+        StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "text".to_string(),
             id: None,
             name: None,
             provider_data: serde_json::Value::Null,
-        })
-        .await
-        .expect("provider event should send");
+        },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: "complete".to_string(),
+        },
+        StreamEvent::ContentBlockStop { index: 0 },
+        StreamEvent::MessageDelta {
+            stop_reason: Some(StopReason::EndTurn),
+            usage: None,
+        },
+        StreamEvent::MessageStop,
+    ] {
+        stream_tx.send(event).await.expect("provider event should send");
+    }
+    drop(stream_tx);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
-    let started = tokio::time::Instant::now();
 
-    let result = request::collect_stream_response(
+    let response = request::collect_stream_response(
         &agent,
         CompletionStream::new(stream_rx),
         StreamAccumulator::new(),
         request::StreamRequestContext {
             grant: None,
             event_tx: &event_tx,
-
             tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
             graceful_cancel: &graceful_cancel,
             model: "test-model",
-
             usage_source: mimir_memory::UsageSource::Main,
         },
     )
-    .await;
+    .await
+    .expect("frontend capacity is not an execution boundary");
+    agent.observation_broker().drain().await;
 
-    let Err(request::ModelAttemptError::EventDelivery(error)) = result else {
-        panic!("blocked event delivery should stop after the progress timeout");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("event delivery made no progress")
-    );
-    assert_eq!(started.elapsed(), context_events::EVENT_DELIVERY_TIMEOUT);
+    assert_eq!(response.message.display_text(), "complete");
+    assert!(kinds.lock().unwrap().contains(&"text_delta"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn stream_forwarding_stops_at_deadline_when_event_channel_is_full() {
+async fn stream_forwarding_stops_at_deadline() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(1);
-    event_tx
-        .send(SessionEvent::Stream(
-            crate::events::StreamEvent::ContentBlockStop { index: 99 },
-        ))
-        .await
-        .expect("event channel should accept its first event");
+    let event_tx = agent.event_emitter();
     let (stream_tx, stream_rx) = mpsc::channel(2);
     stream_tx
         .send(StreamEvent::ContentBlockStart {
@@ -435,7 +432,19 @@ async fn stream_collection_forwards_block_events_in_order() {
         .provider(provider)
         .build()
         .expect("agent should build");
-    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let event_tx = agent.event_emitter();
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&observed);
+    let _observation = agent.observation_broker().observe(
+        crate::ObservationOwner::native("stream-block-order"),
+        move |observation| {
+            let sink = std::sync::Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(observation.event);
+                Ok(())
+            }
+        },
+    );
     let (stream_tx, stream_rx) = mpsc::channel(16);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -517,14 +526,16 @@ async fn stream_collection_forwards_block_events_in_order() {
     .await
     .expect("stream should collect");
 
+    agent.observation_broker().drain().await;
+
     let mut response_starts = Vec::new();
     let mut forwarded = Vec::new();
-    while let Ok(event) = event_rx.try_recv() {
+    for event in observed.lock().unwrap().iter() {
         match event {
             SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, model }) => {
-                response_starts.push((turn, model));
+                response_starts.push((*turn, model.clone()));
             }
-            SessionEvent::Stream(event) => forwarded.push(event),
+            SessionEvent::Stream(event) => forwarded.push(event.clone()),
             _ => {}
         }
     }

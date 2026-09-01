@@ -270,6 +270,8 @@ impl SessionActor {
         current.session.attach_agent(Arc::new(agent));
         current.session.set_mode(effective.mode);
 
+        current.refresh_persistence_context();
+
         if let Some(retired_agent) = retired_agent
             && !current.retire_agent_generation(retired_agent).await
         {
@@ -573,9 +575,13 @@ impl SessionActor {
                         Err(internal("Mimir event stream ended without completion"))
                     };
                 };
-                host.record_event(&event).await.map_err(|error| {
-                    internal(format!("failed to persist session event: {error}"))
-                })?;
+                if let SessionEvent::Plan(
+                    mimir_agent::events::PlanEvent::Submitted { id, .. }
+                    | mimir_agent::events::PlanEvent::Updated { id, .. },
+                ) = &event
+                {
+                    host.observed_plan_document(id).await;
+                }
                 match &event {
                     SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => {
                         attempt_text.push_str(text);

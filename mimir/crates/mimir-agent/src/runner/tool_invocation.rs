@@ -82,22 +82,17 @@ pub(super) async fn run_tools_parallel_pinned(
             }
         })
         .collect::<FuturesUnordered<_>>();
-    let completion_events = tool_ctx
-        .extensions
-        .get::<tokio::sync::mpsc::Sender<crate::events::SessionEvent>>();
+    let completion_events = tool_ctx.extensions.get::<crate::SessionEventEmitter>();
     let mut ordered = (0..tool_use_blocks.len()).map(|_| None).collect::<Vec<_>>();
 
     while let Some((index, result)) = pending.next().await {
-        if let Some(event_tx) = &completion_events {
-            super::context_events::emit_agent_event(
-                agent,
-                event_tx,
-                crate::events::SessionEvent::Tool(crate::events::ToolEvent::CompletionStatus {
+        if let Some(events) = &completion_events {
+            events.emit(crate::events::SessionEvent::Tool(
+                crate::events::ToolEvent::CompletionStatus {
                     id: result.tool_id.clone(),
                     is_error: result.result.is_error,
-                }),
-            )
-            .await;
+                },
+            ));
         }
         ordered[index] = Some(result);
     }

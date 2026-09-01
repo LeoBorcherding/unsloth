@@ -660,7 +660,6 @@ mod tests {
                 "command": "sleep 1",
                 "yield_time_ms": 250
             }),
-            None,
         )
         .await
         .expect("retained shell should launch");

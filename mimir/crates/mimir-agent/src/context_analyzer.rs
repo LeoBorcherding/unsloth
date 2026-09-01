@@ -56,7 +56,7 @@ pub struct ContextAnalysis {
     pub compressibility: f64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PromptTokenUsage {
     pub used_prompt_tokens: u64,
     pub confirmed_prompt_tokens: u64,

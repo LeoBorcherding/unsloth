@@ -9,7 +9,7 @@ use mimir_tools::Tool;
 
 use crate::{
     Agent, AgentIntegrations, ConversationState, Message, MimirError, ModelSettings,
-    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, Usage,
+    PromptSettings, RuntimeSettings, Usage, observations::ObservationPublisher,
     turn_mode::router::ModeRouter,
 };
 
@@ -29,6 +29,12 @@ pub struct AgentBuilder {
     runtime: BuilderRuntimeSettings,
     integrations: BuilderIntegrations,
     conversation: BuilderConversationState,
+
+    observation_broker: Option<crate::SessionObservationBroker>,
+    observation_agent_id: Option<String>,
+    observation_parent_agent_id: Option<String>,
+
+    observation_registrations: Vec<crate::ObservationRegistration>,
 }
 
 struct BuilderRuntimeSettings {
@@ -48,7 +54,6 @@ struct BuilderRuntimeSettings {
 struct BuilderIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
     hooks: Vec<Arc<dyn Hook>>,
-    event_handler: Option<SessionEventHandler>,
 
     usage_journal: Option<Arc<UsageJournal>>,
 }
@@ -106,10 +111,14 @@ impl Default for AgentBuilder {
             integrations: BuilderIntegrations {
                 memory: None,
                 hooks: Vec::new(),
-                event_handler: None,
 
                 usage_journal: None,
             },
+            observation_broker: None,
+            observation_agent_id: None,
+            observation_parent_agent_id: None,
+
+            observation_registrations: Vec::new(),
             conversation: BuilderConversationState::default(),
         }
     }
@@ -340,9 +349,27 @@ impl AgentBuilder {
         self
     }
 
+    /// Publishes this agent through an existing logical-session broker.
     #[must_use]
-    pub fn on_event(mut self, f: impl Fn(&SessionEvent) + Send + Sync + 'static) -> Self {
-        self.integrations.event_handler = Some(Box::new(f));
+    pub fn observation_broker(
+        mut self,
+        broker: crate::SessionObservationBroker,
+        agent_id: impl Into<String>,
+        parent_agent_id: Option<String>,
+    ) -> Self {
+        self.observation_broker = Some(broker);
+        self.observation_agent_id = Some(agent_id.into());
+        self.observation_parent_agent_id = parent_agent_id;
+        self
+    }
+
+    /// Retains an owner-scoped broker registration for this agent generation.
+    #[must_use]
+    pub fn observation_registration(
+        mut self,
+        registration: crate::ObservationRegistration,
+    ) -> Self {
+        self.observation_registrations.push(registration);
         self
     }
 
@@ -456,6 +483,18 @@ impl AgentBuilder {
             .map(|path| crate::runner::tool_output::open_artifact_filesystem(path, &session_id))
             .transpose()?;
 
+        let observation_agent_id = self
+            .observation_agent_id
+            .unwrap_or_else(|| session_id.clone());
+        let observations = ObservationPublisher::new(
+            self.observation_broker.unwrap_or_default(),
+            root_session_id.clone(),
+            observation_agent_id,
+            self.observation_parent_agent_id,
+        );
+
+        let observation_registrations = self.observation_registrations;
+
         Ok(Agent {
             provider,
             execution_provider_id,
@@ -500,8 +539,11 @@ impl AgentBuilder {
                 hooks: self.integrations.hooks,
 
                 usage_journal: self.integrations.usage_journal,
-                event_handler: self.integrations.event_handler,
             },
+
+            observations,
+
+            observation_registrations,
             conversation: ConversationState {
                 session_id: Some(session_id),
 

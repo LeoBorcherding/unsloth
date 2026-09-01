@@ -1,7 +1,9 @@
 use std::{
     collections::HashMap,
     fmt, fs,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,13 +14,14 @@ use std::{
 use async_trait::async_trait;
 use mimir_runtime::{
     ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, Effect, MountHandle,
+    ServiceKey,
 };
 use sha2::{Digest, Sha256};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline, component};
 
 use crate::{
     CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, OPERATION_CONTEXT_CAPABILITY,
-    PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package,
+    PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package, SESSION_OBSERVATION_CAPABILITY,
     foundation::{
         CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
         OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PROMPT_CONTEXT_SERVICE,
@@ -32,6 +35,13 @@ mod bindings {
         world: "plugin",
     });
 }
+
+/// Owned types from the exact current Session Observation WIT contract.
+pub mod session_observation {
+    pub use super::bindings::mimir::plugin::session_observation::*;
+}
+
+pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
 const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -117,6 +127,8 @@ impl std::error::Error for CarrierDiagnostic {}
 struct RuntimeCounters {
     compilations: AtomicUsize,
     live_instances: AtomicUsize,
+
+    delivered_observations: AtomicUsize,
 }
 
 /// Process-owned Wasmtime state and behaviorless compiled-artifact cache.
@@ -242,6 +254,10 @@ impl PluginRuntime {
     pub fn live_instance_count(&self) -> usize {
         self.counters.live_instances.load(Ordering::SeqCst)
     }
+
+    pub fn delivered_observation_count(&self) -> usize {
+        self.counters.delivered_observations.load(Ordering::SeqCst)
+    }
 }
 
 /// A shareable, behaviorless factory for one validated compiled artifact.
@@ -296,13 +312,25 @@ impl InstanceFactory {
         } else {
             Some(self.create_instance(configuration.clone(), interrupted.clone(), None)?)
         };
+        let instance = Arc::new(Mutex::new(instance));
+        let observer = self
+            .package
+            .capabilities
+            .iter()
+            .any(|capability| capability == SESSION_OBSERVATION_CAPABILITY)
+            .then(|| GuestObserver {
+                instance: Arc::clone(&instance),
+
+                counters: Arc::clone(&self.counters),
+            });
         Ok(GuestComponent {
             plugin_id: self.package.id.clone(),
             capabilities: self.package.capabilities.clone(),
             factory: self.clone(),
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
-            instance: Arc::new(Mutex::new(instance)),
+            instance,
+            observer,
             interrupt: GuestInterrupt {
                 engine: self.engine.clone(),
                 interrupted,
@@ -319,6 +347,7 @@ impl InstanceFactory {
                     | DIAGNOSTICS_CAPABILITY
                     | PRIVATE_STORAGE_CAPABILITY
                     | PROMPT_CONTEXT_CAPABILITY
+                    | SESSION_OBSERVATION_CAPABILITY
             )
         })
     }
@@ -373,6 +402,16 @@ impl InstanceFactory {
             .and_then(|()| {
                 if declared(PROMPT_CONTEXT_CAPABILITY) {
                     bindings::mimir::plugin::prompt_context::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(SESSION_OBSERVATION_CAPABILITY) {
+                    bindings::mimir::plugin::session_observation::add_to_linker::<
                         _,
                         component::HasSelf<GuestStore>,
                     >(&mut linker, |store| store)
@@ -448,6 +487,81 @@ impl InstanceFactory {
     }
 }
 
+/// Context service that binds one guest callback to the session's authoritative broker.
+pub const SESSION_OBSERVATION_SERVICE: ServiceKey<SessionObservationService> =
+    ServiceKey::new("mimir.agent.session-observation");
+
+type ObservationRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+type ObservationRegistrar = Arc<
+    dyn Fn(String, String, GuestObserver) -> Result<SessionObservationRegistration, String>
+        + Send
+        + Sync,
+>;
+
+/// Carrier-neutral registration adapter provided by the owning session host.
+#[derive(Clone)]
+pub struct SessionObservationService {
+    register: ObservationRegistrar,
+}
+
+impl std::fmt::Debug for SessionObservationService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionObservationService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionObservationService {
+    #[must_use]
+    pub fn new<F>(register: F) -> Self
+    where
+        F: Fn(String, String, GuestObserver) -> Result<SessionObservationRegistration, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            register: Arc::new(register),
+        }
+    }
+
+    fn register(
+        &self,
+        plugin_id: String,
+        activation: String,
+        observer: GuestObserver,
+    ) -> Result<SessionObservationRegistration, String> {
+        (self.register)(plugin_id, activation, observer)
+    }
+}
+
+/// Exact inverse retained by the plugin activation ledger for one listener generation.
+pub struct SessionObservationRegistration {
+    retire: Option<Box<dyn FnOnce() -> ObservationRetirement + Send + 'static>>,
+}
+
+impl SessionObservationRegistration {
+    #[must_use]
+    pub fn new<F, Fut>(retire: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    async fn retire(mut self) -> Result<(), String> {
+        let retire = self
+            .retire
+            .take()
+            .expect("observation registration retires exactly once");
+        retire().await
+    }
+}
+
 struct GuestStore {
     limits: StoreLimits,
     plugin_id: String,
@@ -459,6 +573,8 @@ struct GuestStore {
 struct GuestActivation {
     prompt_owner: mimir_tools::prompt_context::PromptOwner,
     context: OperationContext,
+
+    current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
     storage: Option<PrivateStorageService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
@@ -517,6 +633,16 @@ impl bindings::mimir::plugin::operation_context::Host for GuestStore {
 
     fn is_cancelled(&mut self) -> bool {
         self.activation().context.is_cancelled()
+    }
+}
+
+impl bindings::mimir::plugin::session_observation::Host for GuestStore {
+    fn current(&mut self) -> Option<bindings::mimir::plugin::session_observation::Observation> {
+        self.activation()
+            .current_observation
+            .lock()
+            .expect("guest observation state")
+            .clone()
     }
 }
 
@@ -1017,6 +1143,8 @@ pub struct GuestComponent {
 
     instance: Arc<Mutex<Option<GuestInstance>>>,
 
+    observer: Option<GuestObserver>,
+
     interrupt: GuestInterrupt,
 }
 
@@ -1049,6 +1177,63 @@ impl fmt::Debug for GuestComponent {
 impl GuestComponent {
     pub fn plugin_id(&self) -> &str {
         &self.plugin_id
+    }
+}
+
+/// Cloneable callback handle for one mounted guest observer.
+#[derive(Clone)]
+pub struct GuestObserver {
+    instance: Arc<Mutex<Option<GuestInstance>>>,
+
+    counters: Arc<RuntimeCounters>,
+}
+
+impl GuestObserver {
+    pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {
+        let instance = Arc::clone(&self.instance);
+        let counters = Arc::clone(&self.counters);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let activation = instance
+                .lock()
+                .map_err(|_| "guest instance is unavailable".to_string())?
+                .as_ref()
+                .and_then(|instance| instance.store.data().activation.clone())
+                .ok_or_else(|| "guest observer is not active".to_string())?;
+            *activation
+                .current_observation
+                .lock()
+                .map_err(|_| "guest observation state is unavailable".to_string())? =
+                Some(observation);
+            let outcome = {
+                let mut instance = instance
+                    .lock()
+                    .map_err(|_| "guest instance is unavailable".to_string())?;
+                let instance = instance
+                    .as_mut()
+                    .ok_or_else(|| "guest instance has retired".to_string())?;
+                instance
+                    .store
+                    .set_fuel(instance.activation_fuel)
+                    .map_err(|error| error.to_string())?;
+                instance
+                    .bindings
+                    .call_observe(&mut instance.store)
+                    .map_err(|error| format!("guest observation trapped: {error:#}"))
+            };
+            *activation
+                .current_observation
+                .lock()
+                .map_err(|_| "guest observation state is unavailable".to_string())? = None;
+            outcome
+        })
+        .await
+        .map_err(|error| format!("guest observation task failed: {error}"))?;
+        if outcome.is_ok() {
+            counters
+                .delivered_observations
+                .fetch_add(1, Ordering::SeqCst);
+        }
+        outcome
     }
 }
 
@@ -1145,6 +1330,7 @@ impl Component for GuestComponent {
                     | DIAGNOSTICS_CAPABILITY
                     | PRIVATE_STORAGE_CAPABILITY
                     | PROMPT_CONTEXT_CAPABILITY
+                    | SESSION_OBSERVATION_CAPABILITY
             )
         });
 
@@ -1212,10 +1398,22 @@ impl Component for GuestComponent {
         } else {
             None
         };
+
+        let observation_service = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == SESSION_OBSERVATION_CAPABILITY)
+        {
+            Some((*scope.require(SESSION_OBSERVATION_SERVICE).await?).clone())
+        } else {
+            None
+        };
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let activation = operation_context.map(|context| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context,
+
+            current_observation: Arc::new(Mutex::new(None)),
             diagnostics,
             storage,
 
@@ -1301,12 +1499,36 @@ impl Component for GuestComponent {
                 }
             }
         };
-        match outcome {
+        let activation_outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => Err(Box::new(std::io::Error::other(format!(
                 "guest activation task failed: {error}"
             ))) as BoxError),
+        };
+        activation_outcome?;
+
+        if let Some(service) = observation_service {
+            let plugin_id = self.plugin_id.clone();
+            let activation = format!("{}:{}", scope.owner(), scope.generation());
+            let observer = self
+                .observer
+                .clone()
+                .expect("observation capability has a guest observer");
+            scope
+                .install(Effect::new(move |_| async move {
+                    let registration = service
+                        .register(plugin_id, activation, observer)
+                        .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)?;
+                    Ok(AppliedEffect::new((), move || async move {
+                        registration
+                            .retire()
+                            .await
+                            .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)
+                    }))
+                }))
+                .await?;
         }
+        Ok(())
     }
 }
 

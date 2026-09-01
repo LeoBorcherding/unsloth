@@ -38,36 +38,32 @@ use super::{
 
 /// Run the agent without streaming (blocking until complete).
 pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
-    let (event_tx, mut event_rx) = mpsc::channel(512);
+    let event_tx = agent.event_emitter().new_activity();
     let (_control_tx, control_rx) = mpsc::channel(64);
     let (_steering_tx, steering_rx) = mpsc::unbounded_channel();
 
     let steering_gate = crate::events::SteeringGate::default();
     let graceful_cancel = CancellationToken::new();
-    // Callbacks still receive events; this channel is only the unused streaming transport.
-    let event_drain = tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
-
     let result = run_agent_streaming(
         agent,
         input,
-        event_tx,
+        event_tx.clone(),
         control_rx,
         steering_rx,
         steering_gate,
         graceful_cancel,
     )
     .await;
-    let _ = event_drain.await;
 
     match result {
         Ok(output) => {
-            agent.emit(&SessionEvent::Run(RunEvent::Complete(Box::new(
+            event_tx.emit(SessionEvent::Run(RunEvent::Complete(Box::new(
                 output.clone(),
             ))));
             Ok(output)
         }
         Err(error) => {
-            agent.emit(&SessionEvent::Run(RunEvent::Error(error.to_string())));
+            event_tx.emit(SessionEvent::Run(RunEvent::Error(error.to_string())));
             Err(error)
         }
     }
@@ -103,7 +99,7 @@ impl Drop for GoalExtensionScope {
 pub async fn run_agent_streaming(
     agent: &Agent,
     input: RunInput,
-    event_tx: mpsc::Sender<SessionEvent>,
+    event_tx: crate::SessionEventEmitter,
     mut control_rx: mpsc::Receiver<AgentControl>,
     mut steering_rx: mpsc::UnboundedReceiver<String>,
 
@@ -187,7 +183,7 @@ struct PreparedStreamingRun<'a> {
 
 async fn prepare_streaming_run<'a>(
     agent: &'a Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: RunInput,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
@@ -243,7 +239,7 @@ async fn prepare_streaming_run<'a>(
 )]
 async fn run_streaming_turns(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
 
@@ -315,7 +311,7 @@ async fn run_streaming_turns(
 )]
 async fn run_turn_loop(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
     run_cancel: &CancellationToken,
@@ -467,7 +463,7 @@ async fn run_turn_loop(
 
 async fn settle_pending_goal_check(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -656,7 +652,7 @@ fn goal_check_is_current(
 
 async fn preempt_goal_check_with_steering(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
     goal: &mimir_types::GoalContext,
     checked: &mimir_types::GoalRecord,
@@ -690,7 +686,7 @@ async fn preempt_goal_check_with_steering(
 
 async fn pause_goal_check_after_error(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     goal: &mimir_types::GoalContext,
     checked: &mimir_types::GoalRecord,
     error: MimirError,
@@ -773,7 +769,7 @@ async fn pause_running_goal(
 
 async fn finish_streaming_run(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     lifecycle: RunLifecycleScope,
     execution: &ExecutionController,
     result: Result<AgentOutput>,
@@ -814,7 +810,7 @@ async fn finish_streaming_run(
 
 async fn emit_execution_error(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     execution: &ExecutionController,
     error: &MimirError,
 ) {
@@ -829,7 +825,7 @@ async fn emit_execution_error(
 
 async fn apply_pending_steering(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
 ) -> Result<bool> {
     apply_pending_steering_from(agent, event_tx, steering_rx, None).await
@@ -837,7 +833,7 @@ async fn apply_pending_steering(
 
 async fn apply_pending_steering_from(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<String>,
     initial: Option<String>,
 ) -> Result<bool> {
@@ -1056,7 +1052,7 @@ enum TurnAction {
 
 async fn select_mode_for_run(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
     requested_mode: SessionMode,
     execution: &ExecutionController,
@@ -1120,7 +1116,7 @@ async fn select_mode_for_run(
 
 async fn route_build_request(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
     execution: &ExecutionController,
     run_cancel: &CancellationToken,
@@ -1178,7 +1174,7 @@ async fn route_build_request(
 )]
 async fn classify_mode(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     router: &crate::turn_mode::router::ModeRouter,
     input: &RunInput,
     messages: &[mimir_types::Message],
@@ -1240,7 +1236,7 @@ async fn classify_mode(
 
 async fn record_preempted_classifier_usage(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     router: &crate::turn_mode::router::ModeRouter,
     usage: Option<&mimir_types::Usage>,
 ) -> Result<()> {
@@ -1303,7 +1299,7 @@ fn request_local_mode_selection(
 )]
 async fn resolve_mode_candidates(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
     candidates: ModeCandidates,
     origin: ModeSelectionOrigin,
@@ -1406,7 +1402,7 @@ fn continuation_visible_text(agent: &Agent) -> String {
 
 async fn activate_selected_mode(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     selected: SelectedMode,
 ) -> Result<()> {
     let previous_mode = agent.selected_mode().map(|selection| selection.mode());
@@ -1418,7 +1414,7 @@ async fn activate_selected_mode(
 
 async fn emit_mode_selected_event(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     selected: SelectedMode,
     previous_mode: Option<crate::turn_mode::TurnMode>,
 ) {
@@ -1452,7 +1448,7 @@ async fn persist_selected_mode(agent: &Agent, selected: SelectedMode) -> Result<
 
 async fn load_context_for_run(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: RunInput,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -1502,7 +1498,7 @@ async fn load_context_for_run(
 
 async fn prepare_next_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -1586,7 +1582,7 @@ async fn prepare_next_turn(
 )]
 async fn handle_stop_reason(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,
@@ -1639,7 +1635,7 @@ async fn handle_stop_reason(
 )]
 async fn handle_tool_use_stop(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     state: &mut StreamingRunState,
     turn: u32,
     response: &CompletionResponse,

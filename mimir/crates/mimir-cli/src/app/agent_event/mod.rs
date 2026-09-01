@@ -84,7 +84,6 @@ impl App {
                 self.handle_plan_proposal(
                     plan.id,
                     plan.session_id,
-                    plan.plan,
                     mimir_memory::PlanNoticeKind::Submitted,
                 )
                 .await;
@@ -93,7 +92,6 @@ impl App {
                 self.handle_plan_proposal(
                     plan.id,
                     plan.session_id,
-                    plan.plan,
                     mimir_memory::PlanNoticeKind::Updated,
                 )
                 .await;

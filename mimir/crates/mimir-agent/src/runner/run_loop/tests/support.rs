@@ -41,6 +41,29 @@ fn active_code_selection() -> crate::turn_mode::SelectedMode {
     )
 }
 
+
+pub(super) fn capture_observations(
+    agent: &Agent,
+    owner: &str,
+) -> (
+    Arc<Mutex<Vec<SessionEvent>>>,
+    crate::ObservationRegistration,
+) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let registration = agent.observation_broker().observe(
+        crate::ObservationOwner::native(owner),
+        move |observation| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(observation.event);
+                Ok(())
+            }
+        },
+    );
+    (events, registration)
+}
+
 fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
     crate::PromptCommandSubagentCompletion::new(
         "agent-42",
@@ -1965,7 +1988,7 @@ async fn run_stream_context_overflow(
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();

@@ -7,6 +7,7 @@ use std::{
 };
 
 use color_eyre::eyre::{Context, Result};
+#[cfg(test)]
 use mimir_agent::events::SessionEvent;
 use serde_json::{Value, json};
 
@@ -14,8 +15,7 @@ use crate::session::SessionConfig;
 
 mod trace_payload;
 
-use trace_payload::event_payload;
-pub(crate) use trace_payload::{redact_text, redact_value};
+pub(crate) use trace_payload::{event_payload, redact_text, redact_value};
 
 const TRACE_ENV: &str = "MIMIR_AGENT_TRACE";
 const TRACE_SCHEMA: &str = "mimir.agent_trace.v1";
@@ -96,9 +96,31 @@ impl AgentTraceRecorder {
         &self.session_id
     }
 
-    pub fn record(&self, event: &SessionEvent) {
+    pub fn record_observation(
+        &self,
+        observation: &mimir_agent::SessionObservation,
+    ) -> io::Result<()> {
+        let (event_name, event) = event_payload(&observation.event);
+        let payload = json!({
+            "observation_sequence": observation.sequence,
+            "source": {
+                "session_id": &observation.source.session_id,
+                "run_id": &observation.source.run_id,
+                "agent_id": &observation.source.agent_id,
+                "parent_agent_id": &observation.source.parent_agent_id,
+                "turn": observation.source.turn,
+                "model_attempt": observation.source.model_attempt,
+                "tool_call_id": &observation.source.tool_call_id,
+            },
+            "event": event,
+        });
+        self.record_internal(event_name, &payload)
+    }
+
+    #[cfg(test)]
+    fn record(&self, event: &SessionEvent) {
         let (event_name, payload) = event_payload(event);
-        self.record_internal(event_name, &payload);
+        let _ = self.record_internal(event_name, &payload);
     }
 
     pub fn record_agent_rebuilt(&self, active_tools: &[String], available_tools: &[String]) {
@@ -106,17 +128,18 @@ impl AgentTraceRecorder {
             "active_tools": active_tools,
             "available_tools": available_tools,
         });
-        self.record_internal("agent_rebuilt", &payload);
+        let _ = self.record_internal("agent_rebuilt", &payload);
     }
 
-    pub fn record_run_finished(&self, payload: &Value) {
-        self.record_internal("run_finished", payload);
+    pub fn record_run_finished(&self, payload: &Value) -> io::Result<()> {
+        self.record_internal("run_finished", payload)
     }
 
-    fn record_internal(&self, event_name: &str, payload: &Value) {
-        if let Ok(mut writer) = self.inner.lock() {
-            let _ = writer.write_record(event_name, payload);
-        }
+    fn record_internal(&self, event_name: &str, payload: &Value) -> io::Result<()> {
+        self.inner
+            .lock()
+            .map_err(|_| io::Error::other("agent trace writer lock poisoned"))?
+            .write_record(event_name, payload)
     }
 }
 
@@ -201,6 +224,29 @@ mod tests {
 
         let records = trace_records(&session);
         assert_trace_records(&records);
+    }
+
+    #[test]
+    fn run_finished_write_failure_is_reported() {
+        let temp = tempfile::tempdir().expect("tempdir should be created");
+        let mut session = SessionConfig::with_id(temp.path(), "session-a");
+        session.dir = temp.path().join("sessions");
+        session.trace.enabled = true;
+        let recorder = AgentTraceRecorder::start(&session)
+            .expect("trace should start")
+            .expect("trace should be enabled");
+
+        let read_only_path = temp.path().join("read-only-trace");
+        fs::write(&read_only_path, b"existing").expect("read-only fixture should be written");
+        recorder.inner.lock().unwrap().file =
+            File::open(read_only_path).expect("read-only fixture should open");
+
+        assert!(
+            recorder
+                .record_run_finished(&json!({"outcome": "success"}))
+                .is_err(),
+            "terminal trace write failures must reach the headless caller"
+        );
     }
 
     fn record_trace_fixture(recorder: &AgentTraceRecorder) {

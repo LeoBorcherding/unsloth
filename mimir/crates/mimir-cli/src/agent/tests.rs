@@ -12,7 +12,7 @@ use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapa
 use mimir_tools::{PermissionLevel, ToolUseScope};
 use mimir_types::{StopReason, StreamEvent, Usage};
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::config::ConfigStore;
 
@@ -193,7 +193,7 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
 }
 
 #[tokio::test]
-async fn built_mimir_agent_records_tools() {
+async fn rebuilt_agent_trace_follows_queued_session_observations() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.dir = temp.path().join("sessions");
@@ -220,7 +220,40 @@ async fn built_mimir_agent_records_tools() {
         crate::mcp::McpRuntime::empty(),
         mimir_tools::prompt_context::PromptContextRegistry::new(),
     );
-    let _agent = builder
+    let broker = builder.observation_broker.clone();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let trace_registration = broker.observe(mimir_agent::ObservationOwner::native("trace"), {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let trace = trace_recorder.clone();
+        move |observation| {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let trace = trace.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                trace
+                    .record_observation(&observation)
+                    .map_err(|error| error.to_string())
+            }
+        }
+    });
+    let previous_agent = mimir_agent::Agent::builder()
+        .provider(SummaryCaptureProvider::default())
+        .session_id("session-a")
+        .observation_broker(broker.clone(), "previous", None::<String>)
+        .build()
+        .expect("previous agent should build");
+    previous_agent
+        .event_emitter()
+        .emit(mimir_agent::events::SessionEvent::Run(
+            mimir_agent::events::RunEvent::Status("queued-before-rebuild".to_string()),
+        ));
+    entered.notified().await;
+
+    let _replacement = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
@@ -235,14 +268,33 @@ async fn built_mimir_agent_records_tools() {
         })
         .expect("agent should build");
 
-    let trace =
+    let blocked_trace =
         std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");
-    let rebuilt = trace
+    assert!(
+        blocked_trace
+            .lines()
+            .all(|line| !line.contains("agent_rebuilt")),
+        "rebuild metadata must not overtake a queued observation"
+    );
+
+    release.notify_one();
+    broker.drain().await;
+    trace_registration.retire().await;
+
+    let records = std::fs::read_to_string(session.trace_path())
+        .expect("trace file should be readable")
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid trace record"))
-        .find(|record| record["event"] == "agent_rebuilt")
-        .expect("agent_rebuilt trace should be recorded");
-    assert!(rebuilt["payload"]["active_tools"].is_array());
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["event"], "trace_start");
+    assert_eq!(records[1]["event"], "status");
+    assert_eq!(
+        records[1]["payload"]["event"]["preview"],
+        "queued-before-rebuild"
+    );
+    assert_eq!(records[2]["event"], "agent_rebuilt");
+    assert!(records[2]["payload"]["active_tools"].is_array());
 }
 
 fn summary_integration_fixture(

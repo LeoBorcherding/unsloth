@@ -101,10 +101,6 @@ async fn run_prepared_headless(
 ) -> Result<()> {
     let session_config = host.config().clone();
     let connection = host.connection().clone();
-    let trace_recorder = host
-        .trace_recorder()
-        .cloned()
-        .ok_or_else(|| eyre!("agent trace did not start"))?;
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
     let (input, use_outer_window) = match crate::commands::parse_session_command(&prompt) {
@@ -223,7 +219,9 @@ async fn run_prepared_headless(
             "command": "/goal resume"
         });
     }
-    trace_recorder.record_run_finished(&summary);
+    host.record_run_finished(&summary)
+        .await
+        .wrap_err("failed to write run_finished trace record")?;
     output.write_finish(&summary, &state)?;
     if interaction_required {
         if args.output == OutputFormat::Text {
@@ -337,7 +335,13 @@ async fn drain_session_events(
     mode: SessionMode,
 ) -> Result<()> {
     while let Some(event) = host.next_event().await {
-        let plan_document = host.record_event(&event).await?;
+        let plan_document = match &event {
+            SessionEvent::Plan(
+                mimir_agent::events::PlanEvent::Submitted { id, .. }
+                | mimir_agent::events::PlanEvent::Updated { id, .. },
+            ) => host.observed_plan_document(id).await,
+            _ => None,
+        };
         state.observe_event(&event, mode, plan_document);
         output.write_event(&event, state)?;
     }

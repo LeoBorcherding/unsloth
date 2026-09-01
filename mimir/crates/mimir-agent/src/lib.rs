@@ -9,7 +9,9 @@ pub mod contract;
 mod conversation;
 pub mod effort;
 pub mod events;
+
 pub mod execution;
+pub mod observations;
 
 pub mod goal;
 
@@ -36,6 +38,11 @@ pub use mimir_types::{
     SubagentRunStatus, TaskIntent,
 };
 pub use output::{AgentOutput, FinishedTool};
+
+pub use observations::{
+    ObservationDiagnostic, ObservationOwner, ObservationRegistration, SessionEventEmitter,
+    SessionObservation, SessionObservationBroker, SessionObservationSource,
+};
 
 pub use run_input::{
     DelegationContextSnapshot, LineRange, ParseLineRangeError, RunImage, RunInput, RunReference,
@@ -204,8 +211,6 @@ pub use events::{
     TurnEvent, UsageEvent, WarningState,
 };
 
-pub type SessionEventHandler = Box<dyn Fn(&SessionEvent) + Send + Sync>;
-
 /// Semantic target for tree navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeNavigationTarget {
@@ -283,6 +288,11 @@ pub struct Agent {
     prompts: PromptSettings,
     runtime: RuntimeSettings,
     integrations: AgentIntegrations,
+
+    observations: observations::ObservationPublisher,
+
+    #[allow(dead_code, reason = "registration lifetime is the agent generation")]
+    observation_registrations: Vec<ObservationRegistration>,
     conversation: ConversationState,
 }
 
@@ -341,7 +351,6 @@ struct RuntimeSettings {
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
 
     subagent_report_role: Option<mimir_types::SubagentRole>,
-
     terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
@@ -350,7 +359,6 @@ struct AgentIntegrations {
     hooks: Vec<Arc<dyn Hook>>,
 
     usage_journal: Option<Arc<UsageJournal>>,
-    event_handler: Option<SessionEventHandler>,
 }
 
 struct ConversationState {
@@ -361,6 +369,20 @@ struct ConversationState {
     messages: Arc<parking_lot::Mutex<Vec<Message>>>,
     cumulative_usage: Arc<parking_lot::Mutex<Usage>>,
     auxiliary_usage: Arc<parking_lot::Mutex<Usage>>,
+}
+
+struct StreamObservationRegistration {
+    registration: ObservationRegistration,
+    terminal: tokio::sync::oneshot::Receiver<()>,
+    close_guard: StreamCloseGuard,
+}
+
+struct StreamCloseGuard(Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<SessionEvent>>>>);
+
+impl Drop for StreamCloseGuard {
+    fn drop(&mut self) {
+        self.0.lock().expect("frontend stream sender lock").take();
+    }
 }
 
 impl Agent {
@@ -525,7 +547,13 @@ impl Agent {
     /// Takes `Arc<Self>` so the agent can safely outlive the caller in the spawned task.
     #[must_use]
     pub fn run_stream(self: &Arc<Self>, input: RunInput) -> AgentStream {
-        let (event_tx, event_rx) = mpsc::channel(512);
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let event_emitter = self.event_emitter().new_activity();
+        let StreamObservationRegistration {
+            registration: observation,
+            terminal,
+            close_guard,
+        } = self.observe_stream(&event_emitter.activity_id(), event_tx);
         let (control_tx, control_rx) = mpsc::channel(64);
         let (steering_tx, steering_rx) = mpsc::unbounded_channel();
 
@@ -537,12 +565,10 @@ impl Agent {
         let runner_cancel = graceful_cancel.clone();
 
         let task = tokio::spawn(async move {
-            // Keep terminal state deliverable even when stream deltas fill the queue.
-            let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::run_agent_streaming(
                 &agent,
                 input,
-                event_tx.clone(),
+                event_emitter.clone(),
                 control_rx,
                 steering_rx,
                 runner_steering_gate,
@@ -553,9 +579,10 @@ impl Agent {
                 Ok(output) => SessionEvent::Run(events::RunEvent::Complete(Box::new(output))),
                 Err(error) => SessionEvent::Run(events::RunEvent::Error(error.to_string())),
             };
-            if let Some(terminal) = terminal {
-                terminal.send(event);
-            }
+            event_emitter.emit(event);
+
+            let _ = terminal.await;
+            drop(close_guard);
         });
         let mut tasks = self.runtime.active_run_tasks.lock();
         tasks.retain(|task| !task.is_finished());
@@ -565,6 +592,7 @@ impl Agent {
             event_rx,
             control_tx,
             Some(steering_tx),
+            Some(observation),
             steering_gate,
             graceful_cancel,
         )
@@ -586,7 +614,13 @@ impl Agent {
     /// Navigate the active session tree.
     #[must_use]
     pub fn navigate_tree_stream(self: &Arc<Self>, request: TreeNavigationRequest) -> AgentStream {
-        let (event_tx, event_rx) = mpsc::channel(512);
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let event_emitter = self.event_emitter().new_activity();
+        let StreamObservationRegistration {
+            registration: observation,
+            terminal,
+            close_guard,
+        } = self.observe_stream(&event_emitter.activity_id(), event_tx);
         let (control_tx, control_rx) = mpsc::channel(64);
         let graceful_cancel = CancellationToken::new();
 
@@ -594,10 +628,9 @@ impl Agent {
         let runner_cancel = graceful_cancel.clone();
 
         let task = tokio::spawn(async move {
-            let terminal = event_tx.clone().reserve_owned().await.ok();
             let result = runner::navigate_tree_streaming(
                 &agent,
-                event_tx.clone(),
+                event_emitter.clone(),
                 control_rx,
                 runner_cancel,
                 request,
@@ -609,9 +642,10 @@ impl Agent {
                     events::TreeNavigationOutcome::Failed(error.to_string()),
                 )),
             };
-            if let Some(terminal) = terminal {
-                terminal.send(event);
-            }
+            event_emitter.emit(event);
+
+            let _ = terminal.await;
+            drop(close_guard);
         });
         let mut tasks = self.runtime.active_run_tasks.lock();
         tasks.retain(|task| !task.is_finished());
@@ -621,6 +655,7 @@ impl Agent {
             event_rx,
             control_tx,
             None,
+            Some(observation),
             events::SteeringGate::default(),
             graceful_cancel,
         )
@@ -823,17 +858,7 @@ impl Agent {
         tool_name: impl Into<String>,
         input: serde_json::Value,
     ) -> impl Future<Output = mimir_types::Result<FinishedTool>> + '_ {
-        runner::execute_tool_once(self, tool_name.into(), input, None)
-    }
-
-    /// Execute one explicit tool while forwarding live shell output.
-    pub fn execute_tool_once_streaming(
-        &self,
-        tool_name: impl Into<String>,
-        input: serde_json::Value,
-        output_emitter: mimir_tools::ShellOutputEmitter,
-    ) -> impl Future<Output = mimir_types::Result<FinishedTool>> + '_ {
-        runner::execute_tool_once(self, tool_name.into(), input, Some(output_emitter))
+        runner::execute_tool_once(self, tool_name.into(), input)
     }
 
     /// Get total token usage for this session, including auxiliary model calls.
@@ -970,11 +995,73 @@ impl Agent {
         runner::tool_output::delete_session(self).await
     }
 
-    /// Emit an event to the product callback.
-    pub(crate) fn emit(&self, event: &SessionEvent) {
-        if let Some(handler) = &self.integrations.event_handler {
-            handler(event);
+    fn observe_stream(
+        &self,
+        activity_id: &str,
+        sender: mpsc::UnboundedSender<SessionEvent>,
+    ) -> StreamObservationRegistration {
+        let agent_id = self.observations.agent_id().to_string();
+        let activity_id = activity_id.to_string();
+        let owner = ObservationOwner::native(format!("frontend-stream:{activity_id}"));
+        let matching_agent = agent_id.clone();
+        let sender = Arc::new(std::sync::Mutex::new(Some(sender)));
+        let callback_sender = Arc::clone(&sender);
+        let (terminal_sender, terminal) = tokio::sync::oneshot::channel();
+        let terminal_sender = Arc::new(std::sync::Mutex::new(Some(terminal_sender)));
+        let callback_terminal = Arc::clone(&terminal_sender);
+        let registration = self.observations.broker().observe_matching(
+            owner,
+            move |source, _| source.agent_id == matching_agent && source.run_id == activity_id,
+            move |observation| {
+                let sender = Arc::clone(&callback_sender);
+                let terminal_sender = Arc::clone(&callback_terminal);
+                async move {
+                    let terminal = matches!(
+                        observation.event,
+                        SessionEvent::Run(
+                            events::RunEvent::Complete(_) | events::RunEvent::Error(_)
+                        ) | SessionEvent::Tree(events::TreeEvent::NavigationFinished(_))
+                    );
+                    let result = sender
+                        .lock()
+                        .expect("frontend stream sender lock")
+                        .as_ref()
+                        .ok_or_else(|| "frontend stream already closed".to_string())?
+                        .send(observation.event)
+                        .map_err(|_| {
+                            "frontend stream closed during observation delivery".to_string()
+                        });
+                    if terminal {
+                        sender.lock().expect("frontend stream sender lock").take();
+                        if let Some(done) = terminal_sender
+                            .lock()
+                            .expect("frontend stream terminal lock")
+                            .take()
+                        {
+                            let _ = done.send(());
+                        }
+                    }
+                    result
+                }
+            },
+        );
+        StreamObservationRegistration {
+            registration,
+            terminal,
+            close_guard: StreamCloseGuard(sender),
         }
+    }
+
+    /// Returns an agent-scoped ingress for tool and frontend adapter events.
+    #[must_use]
+    pub fn event_emitter(&self) -> SessionEventEmitter {
+        SessionEventEmitter::new(self.observations.clone())
+    }
+
+    /// Returns the immutable observation source shared by this agent generation.
+    #[must_use]
+    pub fn observation_broker(&self) -> &SessionObservationBroker {
+        self.observations.broker()
     }
 }
 

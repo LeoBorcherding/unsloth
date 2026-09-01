@@ -499,7 +499,27 @@ mod tests {
             .expect("agent should build");
         let state = tool_state(&agent);
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
-        state.tool_ctx.extensions.insert(event_tx);
+        let _observation = agent.observation_broker().observe_matching(
+            crate::ObservationOwner::native("tool-completion-test"),
+            |_, event| {
+                matches!(
+                    event,
+                    crate::events::SessionEvent::Tool(
+                        crate::events::ToolEvent::CompletionStatus { .. }
+                    )
+                )
+            },
+            move |observation| {
+                let event_tx = event_tx.clone();
+                async move {
+                    event_tx
+                        .send(observation.event)
+                        .await
+                        .map_err(|_| "test observation receiver closed".to_string())
+                }
+            },
+        );
+        state.tool_ctx.extensions.insert(agent.event_emitter());
         let duplicate_input = json!({ "paths": ["src/missing.rs"] });
         let calls = vec![
             (
@@ -716,6 +736,90 @@ mod tests {
         assert!(record.is_error);
         assert!(record.result.to_ascii_lowercase().contains("cancel"));
         assert_ne!(record.result, "must not run");
+    }
+
+    #[tokio::test]
+    async fn explicit_tools_publish_one_lifecycle_on_fresh_activity_lineage() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .build()
+            .expect("agent should build");
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let _observer = agent.observation_broker().observe(
+            crate::ObservationOwner::native("explicit-tool-lifecycle"),
+            move |observation| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    captured.lock().unwrap().push(observation);
+                    Ok(())
+                }
+            },
+        );
+
+        let model_events = agent.event_emitter();
+        model_events.emit(crate::events::SessionEvent::Turn(
+            crate::events::TurnEvent::Started { turn: 9 },
+        ));
+        model_events.emit(crate::events::SessionEvent::Run(
+            crate::events::RunEvent::ModelRetryScheduled(crate::events::ModelRetryScheduled {
+                attempt: 2,
+                max_attempts: 3,
+                delay: std::time::Duration::ZERO,
+                retry_after: None,
+                reason: "transport".to_string(),
+            }),
+        ));
+        for value in ["first", "second"] {
+            agent
+                .execute_tool_once("TestRead", json!({ "value": value }))
+                .await
+                .expect("explicit tool should execute");
+        }
+        agent.observation_broker().drain().await;
+
+        let observed = observed.lock().unwrap();
+        let model_run_id = observed[1].source.run_id.clone();
+        assert_eq!(observed[1].source.turn, Some(9));
+        assert_eq!(observed[1].source.model_attempt, Some(2));
+        let tools = observed
+            .iter()
+            .filter_map(|observation| match &observation.event {
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::Started {
+                    id, ..
+                }) => Some((observation, id, "started")),
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::CompletionStatus {
+                    id,
+                    ..
+                }) => Some((observation, id, "completion")),
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::Finished(tool)) => {
+                    Some((observation, &tool.id, "finished"))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), 6, "{tools:?}");
+        let mut by_tool = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for (observation, id, phase) in tools {
+            assert_eq!(observation.source.turn, None);
+            assert_eq!(observation.source.model_attempt, None);
+            assert_ne!(observation.source.run_id, model_run_id);
+            assert_eq!(
+                observation.source.tool_call_id.as_deref(),
+                Some(id.as_str())
+            );
+            by_tool
+                .entry((id.clone(), observation.source.run_id.clone()))
+                .or_default()
+                .push(phase);
+        }
+        assert_eq!(by_tool.len(), 2);
+        assert!(
+            by_tool
+                .values()
+                .all(|phases| phases == &["started", "completion", "finished"])
+        );
     }
 
     #[tokio::test]

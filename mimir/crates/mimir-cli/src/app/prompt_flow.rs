@@ -1006,8 +1006,11 @@ impl App {
         self.refresh_plan_status();
     }
 
-    pub(super) fn sync_agent_mode(&self) {
-        self.host.session.set_mode(self.session_mode());
+    pub(super) fn sync_agent_mode(&mut self) {
+        let mode = self.session_mode();
+        self.host.mode = mode;
+        self.host.session.set_mode(mode);
+        self.host.refresh_persistence_context();
     }
 
     pub(super) fn session_mode(&self) -> mimir_agent::SessionMode {

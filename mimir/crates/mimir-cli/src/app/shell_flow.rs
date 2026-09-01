@@ -50,32 +50,90 @@ impl App {
         self.state.begin_stream();
         self.state.set_status("Running Shell");
         let sender = self.events.sender();
-        tokio::spawn(async move {
-            let output_buffer = std::sync::Arc::new(std::sync::Mutex::new(
-                super::events::ShellOutputBuffer::default(),
-            ));
-            let emitter_buffer = std::sync::Arc::clone(&output_buffer);
-            let output_sender = sender.clone();
-            let emitter = mimir_tools::ShellOutputEmitter::new(move |delta| {
-                if emitter_buffer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(&delta.bytes)
-                {
-                    let _ = output_sender.send(Event::App(AppEvent::ShellCommandOutput {
-                        request_id,
-                        buffer: std::sync::Arc::clone(&emitter_buffer),
-                    }));
+        let output_buffer = std::sync::Arc::new(std::sync::Mutex::new(
+            super::events::ShellOutputBuffer::default(),
+        ));
+        let observer_buffer = std::sync::Arc::clone(&output_buffer);
+        let observer_sender = sender.clone();
+        let observed_finished = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let observer_finished = std::sync::Arc::clone(&observed_finished);
+
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+        let observer_finished_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(finished_tx)));
+        let registration = agent.observation_broker().observe_matching(
+            mimir_agent::ObservationOwner::native(format!("direct-shell-{request_id}")),
+            |_, event| match event {
+                mimir_agent::events::SessionEvent::Tool(
+                    mimir_agent::events::ToolEvent::OutputDelta(delta),
+                ) => delta.tool_call_id.starts_with("user-"),
+                mimir_agent::events::SessionEvent::Tool(
+                    mimir_agent::events::ToolEvent::Finished(tool),
+                ) => tool.id.starts_with("user-"),
+                _ => false,
+            },
+            move |observation| {
+                let buffer = std::sync::Arc::clone(&observer_buffer);
+                let sender = observer_sender.clone();
+                let finished = std::sync::Arc::clone(&observer_finished);
+
+                let finished_tx = std::sync::Arc::clone(&observer_finished_tx);
+                async move {
+                    match observation.event {
+                        mimir_agent::events::SessionEvent::Tool(
+                            mimir_agent::events::ToolEvent::OutputDelta(delta),
+                        ) => {
+                            if buffer
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push(&delta.bytes)
+                            {
+                                let _ = sender.send(Event::App(AppEvent::ShellCommandOutput {
+                                    request_id,
+                                    buffer,
+                                }));
+                            }
+                        }
+                        mimir_agent::events::SessionEvent::Tool(
+                            mimir_agent::events::ToolEvent::Finished(tool),
+                        ) => {
+                            *finished
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tool);
+
+                            if let Some(done) = finished_tx
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take()
+                            {
+                                let _ = done.send(());
+                            }
+                        }
+                        _ => unreachable!("direct shell observer filter restricts events"),
+                    }
+                    Ok(())
                 }
-            });
-            let result = agent
-                .execute_tool_once_streaming(
+            },
+        );
+        tokio::spawn(async move {
+            let execution = agent
+                .execute_tool_once(
                     mimir_tools::tool_names::SHELL,
                     json!({ "command": command }),
-                    emitter,
                 )
                 .await
                 .map_err(|error| error.to_string());
+            if execution.is_ok() {
+                let _ = finished_rx.await;
+            }
+            registration.retire().await;
+            let result = match execution {
+                Ok(_) => observed_finished
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .ok_or_else(|| "direct shell completion observation missing".to_string()),
+                Err(error) => Err(error),
+            };
             let release_message = result
                 .as_ref()
                 .ok()

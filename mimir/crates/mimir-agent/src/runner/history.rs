@@ -1,5 +1,3 @@
-use tokio::sync::mpsc;
-
 use crate::{
     Agent,
     events::{LifecycleEvent, SessionEvent},
@@ -14,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) async fn load_session_history(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
 ) -> Result<()> {
     let Some((session_id, count)) = load_persisted_session_history(agent).await? else {
         return Ok(());
@@ -23,8 +21,7 @@ pub(super) async fn load_session_history(
         session_id,
         message_count: count,
     });
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
     Ok(())
 }
 
@@ -92,7 +89,7 @@ fn restore_read_file_hashes(agent: &Agent, messages: &[Message]) {
     }
 }
 
-pub(super) fn emit_session_saved(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>) {
+pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEmitter) {
     let Some(session_id) = &agent.conversation.session_id else {
         return;
     };
@@ -100,8 +97,7 @@ pub(super) fn emit_session_saved(agent: &Agent, event_tx: &mpsc::Sender<SessionE
     let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
         session_id: session_id.clone(),
     });
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
 }
 
 pub(super) async fn append_messages_with_outcome(

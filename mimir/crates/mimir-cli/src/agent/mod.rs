@@ -43,6 +43,8 @@ pub(crate) struct MimirAgentBuilder {
 
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 
+    observation_broker: mimir_agent::SessionObservationBroker,
+
     tool_extensions: mimir_tools::Extensions,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
@@ -84,6 +86,8 @@ impl MimirAgentBuilder {
             tool_catalog,
 
             prompt_context,
+
+            observation_broker: mimir_agent::SessionObservationBroker::new(),
             tool_extensions: mimir_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
@@ -156,6 +160,14 @@ impl MimirAgentBuilder {
         self.prompt_context.snapshot()
     }
 
+    pub(crate) fn with_observation_broker(
+        mut self,
+        broker: mimir_agent::SessionObservationBroker,
+    ) -> Self {
+        self.observation_broker = broker;
+        self
+    }
+
     pub(crate) fn build_parent(
         &self,
         request: ParentAgentBuild<'_>,
@@ -178,6 +190,9 @@ impl MimirAgentBuilder {
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
             session_id: self.session.id.clone(),
+
+            observation_agent_id: self.session.id.clone(),
+            observation_parent_agent_id: None,
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
@@ -219,7 +234,9 @@ impl MimirAgentBuilder {
             report_sink: launch.report_sink.clone(),
             thinking_effort,
             artifact_dir,
-            session_id: run_id,
+            session_id: run_id.clone(),
+            observation_agent_id: run_id,
+            observation_parent_agent_id: Some(self.session.id.clone()),
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
@@ -271,6 +288,9 @@ struct AgentBuild<'a> {
     artifact_dir: std::path::PathBuf,
 
     session_id: String,
+
+    observation_agent_id: String,
+    observation_parent_agent_id: Option<String>,
     cache_scope_id: String,
 }
 
@@ -310,6 +330,9 @@ impl MimirAgentBuilder {
             artifact_dir,
 
             session_id,
+
+            observation_agent_id,
+            observation_parent_agent_id,
             cache_scope_id,
         } = request;
         let session = &self.session;
@@ -401,7 +424,12 @@ impl MimirAgentBuilder {
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)
-            .session_id(session_id);
+            .session_id(session_id)
+            .observation_broker(
+                self.observation_broker.clone(),
+                observation_agent_id.clone(),
+                observation_parent_agent_id,
+            );
 
         let tool_extensions = self.agent_tool_extensions();
         if let Some(access) = mcp_access {
@@ -437,6 +465,7 @@ impl MimirAgentBuilder {
             builder,
             session,
             trace_recorder,
+            &self.observation_broker,
             &installed_tool_names,
             &available_tools,
         );
@@ -506,6 +535,8 @@ fn with_hooks_and_trace(
     mut builder: mimir_agent::AgentBuilder,
     session: &SessionConfig,
     trace_recorder: Option<AgentTraceRecorder>,
+
+    observation_broker: &mimir_agent::SessionObservationBroker,
     installed_tools: &[String],
     available_tools: &[String],
 ) -> mimir_agent::AgentBuilder {
@@ -517,11 +548,12 @@ fn with_hooks_and_trace(
     for hook in configured_hooks {
         builder = builder.hook(hook);
     }
-    if let Some(trace) = &trace_recorder {
-        trace.record_agent_rebuilt(installed_tools, available_tools);
-    }
     if let Some(trace) = trace_recorder {
-        builder = builder.on_event(move |event| trace.record(event));
+        let installed_tools = installed_tools.to_vec();
+        let available_tools = available_tools.to_vec();
+        observation_broker.enqueue_after_drain(move || {
+            trace.record_agent_rebuilt(&installed_tools, &available_tools);
+        });
     }
     builder
 }

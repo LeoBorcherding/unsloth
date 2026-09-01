@@ -1,14 +1,11 @@
+use crate::{
+    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause, RunInput,
+};
 use mimir_memory::{
     PromptCommandStatus, RunLifecycleStatus, SessionAppendItem, SessionAppendOutcome,
     SessionAppendParent, SessionPromptCommand, SessionRunLifecycle,
 };
 use mimir_types::{MimirError, Result, Role, StopReason, TaskIntent};
-use tokio::sync::mpsc;
-
-use crate::{
-    Agent, AgentOutput, ExecutionController, ExecutionSummary, ExecutionTerminalCause, RunInput,
-    events::SessionEvent,
-};
 
 use super::{
     context_events::{emit_turn_start, record_cancelled_model_turn},
@@ -245,7 +242,7 @@ pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
 
 pub(super) async fn record_cancelled_turn_if_needed(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
 ) -> Result<()> {
     if latest_user_has_no_cancelled_assistant_after(agent) {
@@ -278,7 +275,7 @@ fn latest_user_has_no_cancelled_assistant_after(agent: &Agent) -> bool {
 
 pub(super) async fn complete_cancelled_before_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     input: &RunInput,
     execution: &ExecutionController,
 ) -> Result<AgentOutput> {

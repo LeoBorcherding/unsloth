@@ -1,9 +1,24 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
-use mimir_runtime::{Context, DiagnosticStage as ContextDiagnosticStage};
+use async_trait::async_trait;
+use mimir_runtime::{
+    ActivationScope, Component, ComponentResult, ComponentSpec, Context,
+    DiagnosticStage as ContextDiagnosticStage,
+};
 use semver::Version;
 
-use crate::{CarrierStage, Frontend, Package, PluginRuntime, SUPPORTED_CONTRACT};
+use crate::{
+    CarrierStage, Frontend, GuestObservation, GuestObservationSource, Package, PluginRuntime,
+    SESSION_OBSERVATION_CAPABILITY, SESSION_OBSERVATION_SERVICE, SUPPORTED_CONTRACT,
+    SessionObservationRegistration, SessionObservationService,
+};
 
 const VALID_COMPONENT: &str = r#"
 (component
@@ -151,6 +166,22 @@ const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
 
 const PROMPT_CONTEXT_COMPONENT: &str = include_str!("prompt_context_guest.wat");
 
+struct ObservationAttachment(SessionObservationService);
+
+#[async_trait]
+impl Component for ObservationAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(SESSION_OBSERVATION_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(SESSION_OBSERVATION_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
 fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
@@ -169,6 +200,19 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
 }
 
 fn component(source: &str) -> Vec<u8> {
+    let end = source
+        .rfind(')')
+        .expect("component fixture should have a closing delimiter");
+    let mut source = source.to_string();
+    source.insert_str(
+        end,
+        r#"
+  (core module $observation-module (func (export "observe")))
+  (core instance $observation-instance (instantiate $observation-module))
+  (func $observe (canon lift (core func $observation-instance "observe")))
+  (export "observe" (func $observe))
+"#,
+    );
     wat::parse_str(source).unwrap()
 }
 
@@ -736,6 +780,119 @@ async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
         .expect("mount task must not panic")
         .expect("mount insertion must remain valid");
 
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn session_observation_service_drains_accepted_real_guest_before_retirement() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let mut guest_package = package(
+        temp.path(),
+        "com.example.observer",
+        &component(VALID_COMPONENT),
+    );
+    guest_package.capabilities = vec![SESSION_OBSERVATION_CAPABILITY.to_string()];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(None));
+    let captured_registration = Arc::clone(&captured);
+    let retirements = Arc::new(AtomicUsize::new(0));
+    let retirement_count = Arc::clone(&retirements);
+    let retirement_started = Arc::new(tokio::sync::Notify::new());
+    let retirement_notice = Arc::clone(&retirement_started);
+    let callback_finished = Arc::new(tokio::sync::Notify::new());
+    let retirement_callback_finished = Arc::clone(&callback_finished);
+    let service = SessionObservationService::new(move |plugin_id, activation, observer| {
+        *captured_registration.lock().unwrap() = Some((plugin_id, activation, observer));
+        let retirement_count = Arc::clone(&retirement_count);
+        let retirement_notice = Arc::clone(&retirement_notice);
+        let callback_finished = Arc::clone(&retirement_callback_finished);
+        Ok(SessionObservationRegistration::new(move || async move {
+            retirement_notice.notify_one();
+            callback_finished.notified().await;
+            retirement_count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }))
+    });
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ObservationAttachment(service)))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+
+    let (plugin_id, activation, observer) = captured
+        .lock()
+        .unwrap()
+        .take()
+        .expect("guest activation should register its observer");
+    assert_eq!(plugin_id, guest_package.id);
+    assert!(activation.ends_with(":1"));
+
+    let release_callback = Arc::new(tokio::sync::Notify::new());
+    let callback_release = Arc::clone(&release_callback);
+    let delivered = tokio::spawn(async move {
+        callback_release.notified().await;
+        let result = observer
+            .observe(GuestObservation {
+                sequence: 17,
+                source: GuestObservationSource {
+                    session_id: "session-1".to_string(),
+                    run_id: "run-2".to_string(),
+                    agent_id: "agent-3".to_string(),
+                    parent_agent_id: None,
+                    turn: Some(4),
+                    model_attempt: Some(2),
+                    tool_call_id: Some("tool-5".to_string()),
+                },
+                event: crate::session_observation::Event::TextDelta(
+                    crate::session_observation::IndexedValue {
+                        index: 0,
+                        value: "hello".to_string(),
+                    },
+                ),
+            })
+            .await;
+        callback_finished.notify_one();
+        result
+    });
+
+    let retiring_context = context.clone();
+    let shutdown = tokio::spawn(async move { retiring_context.shutdown().await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        retirement_started.notified(),
+    )
+    .await
+    .expect("observation registration retirement should begin");
+    release_callback.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(2), delivered)
+        .await
+        .expect("accepted guest observation should settle")
+        .expect("guest observation task should not panic")
+        .expect("accepted guest observation should be delivered after retirement begins");
+    tokio::time::timeout(std::time::Duration::from_secs(2), shutdown)
+        .await
+        .expect("context shutdown should reach quiescence")
+        .expect("context shutdown task should not panic");
+    assert_eq!(retirements.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 

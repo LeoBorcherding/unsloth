@@ -14,7 +14,7 @@ use mimir_runtime::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Frontend;
+use crate::{Frontend, SESSION_OBSERVATION_CAPABILITY, carrier::SESSION_OBSERVATION_SERVICE};
 
 pub const CONFIGURATION_CAPABILITY: &str = "configuration";
 pub const OPERATION_CONTEXT_CAPABILITY: &str = "operation-context";
@@ -719,6 +719,7 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
                 | DIAGNOSTICS_CAPABILITY
                 | PRIVATE_STORAGE_CAPABILITY
                 | PROMPT_CONTEXT_CAPABILITY
+                | SESSION_OBSERVATION_CAPABILITY
         )
     }) {
         spec = spec.require(OPERATION_CONTEXT_SERVICE);
@@ -736,6 +737,10 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
     if capabilities.contains(PROMPT_CONTEXT_CAPABILITY) {
         spec = spec.require(PROMPT_CONTEXT_SERVICE);
     }
+    if capabilities.contains(SESSION_OBSERVATION_CAPABILITY) {
+        spec = spec.require(SESSION_OBSERVATION_SERVICE);
+    }
+
     spec
 }
 
