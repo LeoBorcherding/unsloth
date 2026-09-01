@@ -272,6 +272,7 @@ mod tests {
         ));
         recorder.record(&SessionEvent::Turn(
             mimir_agent::events::TurnEvent::ModelRequestStarted {
+                model: "test-model".to_string(),
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,

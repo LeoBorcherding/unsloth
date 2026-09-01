@@ -81,12 +81,14 @@ impl App {
         self.clear_stream_control();
         let input =
             input.with_active_subagents(self.host.subagents.active_background_presentations());
-        if echo_user {
-            let prompt = TextPart::new(
+        let pending_echo = echo_user.then(|| {
+            TextPart::new(
                 input.visible_text(),
                 input.selected_mention_ranges().cloned(),
-            );
-            self.state.push_user(prompt);
+            )
+        });
+        if let Some(prompt) = pending_echo.as_ref() {
+            self.state.push_user(prompt.clone());
         }
         if !self.host.session.has_agent() {
             self.state
@@ -100,6 +102,8 @@ impl App {
             self.state.fail_stream(error.to_string());
             return false;
         }
+
+        self.pending_turn_input_echo = pending_echo;
 
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         if self.state.is_plan_mode() {

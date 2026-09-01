@@ -140,6 +140,11 @@ pub(in crate::headless) fn event_record(
             "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
             "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
         }),
+
+        EventOutcome::InputAccepted { visible_text } => json!({
+            "event": "turn_input_accepted",
+            "text": visible_text,
+        }),
         EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",
             "turn": turn,

@@ -484,6 +484,7 @@ fn model_activity_runs() -> SubagentRuns {
 
 fn model_request_started() -> SessionEvent {
     SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted {
+        model: "test-model".to_string(),
         turn: 2,
         message_count: 4,
         token_estimate: 100,

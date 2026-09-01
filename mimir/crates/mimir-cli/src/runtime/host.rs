@@ -85,6 +85,11 @@ impl RuntimeHost {
             let replacement_context = std::mem::take(&mut next.context);
             let replacement_prompt_context = next.prompt_context.clone();
             let replacement_native_prompt_context = next.native_prompt_context.clone();
+
+            let mut replacement_agent_interception = Some(std::mem::replace(
+                &mut next.agent_interception,
+                current.agent_interception.clone(),
+            ));
             next.stage_prompt_context_from(current);
             let replacement_agent = match (next.connected_provider.clone(), next.session.agent()) {
                 (Some(connection), Some(retired_agent)) => {
@@ -103,6 +108,10 @@ impl RuntimeHost {
                     ) {
                         Ok((agent, warnings)) => Some((agent, retired_agent, warnings)),
                         Err(error) => {
+                            next.agent_interception = replacement_agent_interception
+                                .take()
+                                .expect("staged interception service should be retained");
+
                             next.prompt_context = replacement_prompt_context;
                             next.native_prompt_context = replacement_native_prompt_context;
                             next.context = replacement_context;
@@ -113,6 +122,10 @@ impl RuntimeHost {
                 }
                 (None, None) => None,
                 _ => {
+                    next.agent_interception = replacement_agent_interception
+                        .take()
+                        .expect("staged interception service should be retained");
+
                     next.prompt_context = replacement_prompt_context;
                     next.native_prompt_context = replacement_native_prompt_context;
                     next.context = replacement_context;
@@ -220,6 +233,22 @@ impl Component for SessionObservationAttachment {
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
             .provide(mimir_plugin::SESSION_OBSERVATION_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+struct AgentInterceptionAttachment(mimir_plugin::AgentInterceptionService);
+
+#[async_trait]
+impl Component for AgentInterceptionAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE, self.0.clone())
             .await?;
         Ok(())
     }
@@ -458,6 +487,12 @@ fn guest_observation_event(
                 selected: guest_selected_mode(*selected),
                 previous: previous_mode.map(|mode| mode.as_str().to_string()),
             }),
+
+            TurnEvent::InputAccepted { visible_text } => {
+                guest::Event::InputAccepted(guest::InputAccepted {
+                    text: visible_text.clone(),
+                })
+            }
             TurnEvent::Started { turn } => {
                 guest::Event::TurnStarted(guest::TurnStarted { turn: *turn })
             }
@@ -488,6 +523,7 @@ fn guest_observation_event(
                 tool_schema_hash,
                 prompt_cache_key_hash,
                 provider_session_id_hash,
+                ..
             } => guest::Event::ModelRequestStarted(guest::ModelRequestStarted {
                 turn: *turn,
                 message_count: usize_to_u64(*message_count),
@@ -1601,6 +1637,10 @@ pub(crate) struct SessionHost {
     persistence_context: Arc<RwLock<SessionPersistenceContext>>,
     observation_broker: mimir_agent::SessionObservationBroker,
     observation_registrations: Vec<mimir_agent::ObservationRegistration>,
+
+    agent_interception: mimir_agent::AgentInterception,
+    command_interception_registrations:
+        std::sync::Mutex<Vec<mimir_agent::InterceptionRegistration>>,
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
 
@@ -1736,6 +1776,25 @@ impl SessionHost {
 
         let observation_broker = mimir_agent::SessionObservationBroker::new();
 
+        let agent_interception = mimir_agent::AgentInterception::default();
+
+        let guest_interception_service =
+            crate::agent::guest_interception::service(agent_interception.clone());
+        let (configured_commands, command_warnings) = config_store.load_configured_hooks(
+            &request.session_config.cwd,
+            request.session_config.project_trusted,
+        );
+        warnings.extend(command_warnings);
+        let command_registrations = crate::agent::command_interception::register(
+            configured_commands,
+            &agent_interception,
+            &observation_broker,
+            &request.session_config.id,
+            &request.session_config.cwd,
+        );
+        let command_interception_registrations = command_registrations.interceptions;
+        let mut observation_registrations = command_registrations.observations;
+
         let guest_broker = observation_broker.clone();
         let observation_service =
             mimir_plugin::SessionObservationService::new(move |plugin_id, activation, observer| {
@@ -1755,6 +1814,17 @@ impl SessionHost {
             });
         if let Err(error) = context
             .mount(Arc::new(SessionObservationAttachment(observation_service)))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        if let Err(error) = context
+            .mount(Arc::new(AgentInterceptionAttachment(
+                guest_interception_service,
+            )))
             .await
         {
             context.shutdown().await;
@@ -1809,11 +1879,11 @@ impl SessionHost {
             plan_store: plan_store.clone(),
             memory: Arc::clone(&memory),
         }));
-        let mut observation_registrations = vec![register_persistence_observer(
+        observation_registrations.push(register_persistence_observer(
             &observation_broker,
             Arc::clone(&event_persistence),
             Arc::clone(&persistence_context),
-        )];
+        ));
         if let Some(trace) = trace_recorder.clone() {
             observation_registrations.push(register_trace_observer(&observation_broker, trace));
         }
@@ -1847,6 +1917,7 @@ impl SessionHost {
             );
             let builder = builder
                 .with_observation_broker(observation_broker.clone())
+                .with_agent_interception(agent_interception.clone())
                 .with_tool_extensions(request.tool_extensions.clone());
             if let Some(warning) = summary_warning {
                 warnings.push(warning);
@@ -1903,6 +1974,11 @@ impl SessionHost {
                 persistence_context,
                 observation_broker,
                 observation_registrations,
+
+                agent_interception,
+                command_interception_registrations: std::sync::Mutex::new(
+                    command_interception_registrations,
+                ),
                 subagents,
                 mcp,
 
@@ -1993,6 +2069,9 @@ impl SessionHost {
             persistence_context,
             observation_broker,
             observation_registrations,
+
+            agent_interception: mimir_agent::AgentInterception::default(),
+            command_interception_registrations: std::sync::Mutex::new(Vec::new()),
             subagents,
             mcp,
             tool_catalog: session_tools.catalog,
@@ -2116,6 +2195,12 @@ impl SessionHost {
         self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
 
         self.observation_registrations = std::mem::take(&mut previous.observation_registrations);
+
+        self.agent_interception = previous.agent_interception.clone();
+        self.command_interception_registrations = std::mem::replace(
+            &mut previous.command_interception_registrations,
+            std::sync::Mutex::new(Vec::new()),
+        );
     }
 
     /// Keeps the logical session Context stable while replacing an agent generation.
@@ -2299,6 +2384,7 @@ impl SessionHost {
         );
         let builder = builder
             .with_observation_broker(self.observation_broker.clone())
+            .with_agent_interception(self.agent_interception.clone())
             .with_tool_extensions(self.tool_extensions.clone());
         if let Some(warning) = summary_warning {
             warnings.push(warning);
@@ -2479,6 +2565,14 @@ impl SessionHost {
             .await
             .is_ok()
         {
+            let command_registrations = std::mem::take(
+                self.command_interception_registrations
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for registration in command_registrations {
+                registration.retire().await;
+            }
             for registration in std::mem::take(&mut self.observation_registrations) {
                 registration.retire().await;
             }
@@ -2968,10 +3062,32 @@ mod shutdown_outcome_tests {
         std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
     }
 
+    const AGENT_INTERCEPTOR_STUB: &str =
+        include_str!("../../../mimir-plugin/src/agent_interceptor_dummy.wat");
+    const AGENT_INTERCEPTOR_STUB_EXPORT: &str = r#"
+        (instance $agent-interceptor-stub-instance (instantiate $issue28-dummy))
+        (alias export $agent-interceptor-stub-instance "mimir:plugin/agent-interceptor@0.1.0"
+            (instance $agent-interceptor-stub-export))
+        (export "mimir:plugin/agent-interceptor@0.1.0"
+            (instance $agent-interceptor-stub-export))
+    "#;
+
+    fn plugin_component(source: &str) -> Vec<u8> {
+        let end = source
+            .rfind(')')
+            .expect("component fixture should have a closing delimiter");
+        let mut source = source.to_string();
+        source.insert_str(
+            end,
+            &format!("{AGENT_INTERCEPTOR_STUB}{AGENT_INTERCEPTOR_STUB_EXPORT}"),
+        );
+        wat::parse_str(source).expect("component fixture should parse")
+    }
+
     #[tokio::test]
     async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
         let tempdir = tempfile::tempdir().unwrap();
-        let valid = wat::parse_str(
+        let valid = plugin_component(
             r#"(component
                 (core module $m
                     (func (export "activate"))
@@ -2981,8 +3097,7 @@ mod shutdown_outcome_tests {
                 (func $observe (canon lift (core func $i "observe")))
                 (export "activate" (func $activate))
                 (export "observe" (func $observe)))"#,
-        )
-        .unwrap();
+        );
         install_guest(tempdir.path(), "com.example.valid", &valid);
         install_guest(tempdir.path(), "com.example.broken", b"not a component");
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
@@ -3013,7 +3128,7 @@ mod shutdown_outcome_tests {
                 })
                 .await
                 .unwrap();
-            assert_eq!(host.plugin_mounts.len(), 1);
+            assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
             assert_eq!(host.plugin_mounts[0].plugin_id(), "com.example.valid");
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert!(warnings[0].contains("plugin=com.example.broken"));
@@ -3045,8 +3160,7 @@ mod shutdown_outcome_tests {
     #[tokio::test]
     async fn every_frontend_delivers_parent_and_child_observations_to_installed_guest() {
         let tempdir = tempfile::tempdir().unwrap();
-        let observer =
-            wat::parse_str(include_str!("testdata/session_observation_guest.wat")).unwrap();
+        let observer = plugin_component(include_str!("testdata/session_observation_guest.wat"));
         install_observation_guest(tempdir.path(), "com.example.observer", &observer);
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
@@ -3135,8 +3249,7 @@ mod shutdown_outcome_tests {
     #[tokio::test]
     async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
         let tempdir = tempfile::tempdir().unwrap();
-        let observer =
-            wat::parse_str(include_str!("testdata/session_observation_guest.wat")).unwrap();
+        let observer = plugin_component(include_str!("testdata/session_observation_guest.wat"));
         install_observation_guest(tempdir.path(), "com.example.observer", &observer);
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
         let mut host = open_test_host(
@@ -3440,6 +3553,52 @@ mod shutdown_outcome_tests {
             );
             assert!(runtime.close_session(&mut current).await.completed());
         }
+    }
+
+    #[tokio::test]
+    async fn context_preserving_replacement_rebuilds_agent_on_preserved_interception_service() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "interception-preserved").await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let callback_calls = Arc::clone(&calls);
+        let registration = current.agent_interception.intercept_tool_pre_execution(
+            mimir_agent::InterceptionOwner::native("host-replacement-test"),
+            mimir_agent::InterceptionPlacement::Normal,
+            move |input| {
+                let calls = Arc::clone(&callback_calls);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(mimir_agent::ToolPreExecutionOutcome::Deny(
+                        input,
+                        "preserved interception marker".to_string(),
+                    ))
+                }
+            },
+        );
+        let next =
+            open_connected_test_host(&runtime, tempdir.path(), "interception-preserved").await;
+
+        assert!(
+            runtime
+                .replace_session(&mut current, next, true)
+                .await
+                .expect("context-preserving replacement should succeed")
+                .completed()
+        );
+        let result = current
+            .session
+            .agent()
+            .expect("replacement agent should remain attached")
+            .execute_tool_once(mimir_tools::tool_names::READ_FILE, serde_json::json!({}))
+            .await
+            .expect("intercepted explicit tool should return a record");
+
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(result.result.contains("preserved interception marker"));
+        registration.retire().await;
+        assert!(runtime.close_session(&mut current).await.completed());
     }
 
     #[tokio::test]

@@ -187,6 +187,10 @@ pub enum TurnEvent {
         selected: SelectedMode,
         previous_mode: Option<crate::turn_mode::TurnMode>,
     },
+
+    InputAccepted {
+        visible_text: String,
+    },
     Started {
         turn: u32,
     },
@@ -196,6 +200,7 @@ pub enum TurnEvent {
         usage: Usage,
     },
     ModelRequestStarted {
+        model: String,
         turn: u32,
         message_count: usize,
         token_estimate: u64,
@@ -225,6 +230,8 @@ impl TurnEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::ModeSelected { .. } => "mode_selected",
+
+            Self::InputAccepted { .. } => "turn_input_accepted",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",

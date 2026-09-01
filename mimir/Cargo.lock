@@ -2352,7 +2352,6 @@ dependencies = [
  "fs2",
  "futures",
  "image",
- "mimir-hooks",
  "mimir-memory",
  "mimir-provider",
  "mimir-tools",

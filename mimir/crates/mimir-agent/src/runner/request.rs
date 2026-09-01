@@ -292,11 +292,64 @@ pub(super) async fn open_stream(
     };
 
     complete_result
-        .map(|stream| (stream, StreamAccumulator::new()))
+        .map(|stream| {
+            (
+                intercept_model_stream(agent.interception.clone(), stream),
+                StreamAccumulator::new(),
+            )
+        })
         .map_err(|error| ModelAttemptError::Failed {
             error,
             semantic_output: false,
         })
+}
+
+fn intercept_model_stream(
+    interception: crate::AgentInterception,
+    source: CompletionStream,
+) -> CompletionStream {
+    let (sender, receiver) = mpsc::channel(64);
+    let cancel = CancellationToken::new();
+    let dispatch_cancel = cancel.clone();
+    tokio::spawn(async move {
+        let opened = interception.model_response_stream(source, dispatch_cancel.clone());
+        let mut effective = tokio::select! {
+            biased;
+            () = sender.closed() => {
+                dispatch_cancel.cancel();
+                return;
+            }
+            outcome = opened => match outcome {
+                Ok(stream) => stream,
+                Err(failure) => {
+                    let _ = sender
+                        .send(ProviderStreamEvent::Error {
+                            failure: ProviderFailure::fatal(failure.to_string(), None),
+                        })
+                        .await;
+                    return;
+                }
+            },
+        };
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = sender.closed() => {
+                    dispatch_cancel.cancel();
+                    return;
+                }
+                event = effective.recv() => event,
+            };
+            let Some(event) = event else {
+                return;
+            };
+            if sender.send(event).await.is_err() {
+                dispatch_cancel.cancel();
+                return;
+            }
+        }
+    });
+    CompletionStream::new(receiver)
 }
 
 pub(super) async fn admit_provider_call<T, F>(

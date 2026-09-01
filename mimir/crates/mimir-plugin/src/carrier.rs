@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -43,7 +43,20 @@ pub mod session_observation {
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
 
+/// Owned values from the exact Agent Interception WIT contract.
+pub mod agent_interception {
+    pub use super::bindings::exports::mimir::plugin::agent_interceptor::*;
+}
+
+use bindings::mimir::plugin::{
+    agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
+};
+
+pub const AGENT_INTERCEPTION_CAPABILITY: &str = "agent-interception";
+
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
+
+const MIN_INSTANTIATION_FUEL: u64 = 1_000_000;
 const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
@@ -273,6 +286,8 @@ pub struct InstanceFactory {
     activation_timeout: Option<Duration>,
 }
 
+type GuestPre = bindings::PluginPre<GuestStore>;
+
 impl fmt::Debug for InstanceFactory {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -313,6 +328,9 @@ impl InstanceFactory {
             Some(self.create_instance(configuration.clone(), interrupted.clone(), None)?)
         };
         let instance = Arc::new(Mutex::new(instance));
+
+        #[cfg(test)]
+        let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
             .package
             .capabilities
@@ -330,6 +348,9 @@ impl InstanceFactory {
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
             instance,
+
+            #[cfg(test)]
+            admitted_interceptions,
             observer,
             interrupt: GuestInterrupt {
                 engine: self.engine.clone(),
@@ -348,11 +369,12 @@ impl InstanceFactory {
                     | PRIVATE_STORAGE_CAPABILITY
                     | PROMPT_CONTEXT_CAPABILITY
                     | SESSION_OBSERVATION_CAPABILITY
+                    | AGENT_INTERCEPTION_CAPABILITY
             )
         })
     }
 
-    fn preinstantiate(&self) -> Result<bindings::PluginPre<GuestStore>, CarrierDiagnostic> {
+    fn preinstantiate(&self) -> Result<GuestPre, CarrierDiagnostic> {
         let mut linker = component::Linker::<GuestStore>::new(&self.engine);
         let declared = |capability: &str| {
             self.package
@@ -418,6 +440,16 @@ impl InstanceFactory {
                 } else {
                     Ok(())
                 }
+            })
+            .and_then(|()| {
+                if declared(AGENT_INTERCEPTION_CAPABILITY) {
+                    bindings::mimir::plugin::agent_interception::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
             });
         linked.map_err(|error| {
             CarrierDiagnostic::new(
@@ -433,7 +465,8 @@ impl InstanceFactory {
                 format!("component imports do not match the exact Mimir world: {error}"),
             )
         })?;
-        bindings::PluginPre::new(pre).map_err(|error| {
+        let bindings = bindings::PluginPre::new(pre);
+        bindings.map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
@@ -463,13 +496,15 @@ impl InstanceFactory {
                 UpdateDeadline::Continue(1)
             })
         });
-        store.set_fuel(self.activation_fuel).map_err(|error| {
-            CarrierDiagnostic::new(
-                &self.package,
-                CarrierStage::Instantiation,
-                format!("cannot assign guest instantiation fuel: {error}"),
-            )
-        })?;
+        store
+            .set_fuel(self.activation_fuel.max(MIN_INSTANTIATION_FUEL))
+            .map_err(|error| {
+                CarrierDiagnostic::new(
+                    &self.package,
+                    CarrierStage::Instantiation,
+                    format!("cannot assign guest instantiation fuel: {error}"),
+                )
+            })?;
         let bindings = pre.instantiate(&mut store).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
@@ -483,6 +518,30 @@ impl InstanceFactory {
             bindings,
             counters: self.counters.clone(),
             activation_fuel: self.activation_fuel,
+        })
+    }
+
+    fn create_interceptor(
+        &self,
+        configuration: Arc<str>,
+        activation: GuestActivation,
+        #[cfg(test)] admitted_calls: Arc<AtomicUsize>,
+    ) -> Result<GuestInterceptor, CarrierDiagnostic> {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let instance = self.create_instance(
+            configuration.to_string(),
+            Arc::clone(&interrupted),
+            Some(activation),
+        )?;
+        Ok(GuestInterceptor {
+            instance: Arc::new(Mutex::new(Some(instance))),
+            admission: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            admitted_calls,
+            interrupt: GuestInterrupt {
+                engine: self.engine.clone(),
+                interrupted,
+            },
         })
     }
 }
@@ -562,6 +621,394 @@ impl SessionObservationRegistration {
     }
 }
 
+/// Synchronous downstream pull available only during one guest model-stream callback.
+pub type GuestModelStreamNext =
+    Arc<dyn Fn() -> Result<agent_interception::ModelStreamPoll, String> + Send + Sync>;
+
+/// Synchronous downstream authority available only during a guest tool-execution callback.
+pub type GuestToolExecutionNext = Arc<
+    dyn Fn(agent_interception::ToolExecution) -> Result<agent_interception::ToolResult, String>
+        + Send
+        + Sync,
+>;
+
+/// Cloneable callback handle for one mounted guest interceptor.
+#[derive(Clone)]
+pub struct GuestInterceptor {
+    instance: Arc<Mutex<Option<GuestInstance>>>,
+
+    admission: Arc<tokio::sync::Mutex<()>>,
+
+    #[cfg(test)]
+    admitted_calls: Arc<AtomicUsize>,
+    interrupt: GuestInterrupt,
+}
+
+struct GuestCallCompletion {
+    done: Mutex<bool>,
+    settled: Condvar,
+}
+
+impl GuestCallCompletion {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(false),
+            settled: Condvar::new(),
+        }
+    }
+
+    fn complete(&self) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = true;
+            self.settled.notify_all();
+        }
+    }
+
+    fn wait(&self) {
+        let Ok(mut done) = self.done.lock() else {
+            return;
+        };
+        while !*done {
+            let Ok(next) = self.settled.wait(done) else {
+                return;
+            };
+            done = next;
+        }
+    }
+}
+
+struct GuestCallWorkerGuard(Arc<GuestCallCompletion>);
+
+impl Drop for GuestCallWorkerGuard {
+    fn drop(&mut self) {
+        self.0.complete();
+    }
+}
+
+struct GuestCallGuard {
+    interrupt: GuestInterrupt,
+    completion: Arc<GuestCallCompletion>,
+    armed: bool,
+}
+
+impl GuestCallGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for GuestCallGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.interrupt.interrupt();
+            self.completion.wait();
+        }
+    }
+}
+
+impl GuestInterceptor {
+    #[cfg(test)]
+    pub(crate) fn admitted_call_count(&self) -> usize {
+        self.admitted_calls.load(Ordering::SeqCst)
+    }
+
+    async fn retire(&self) -> Result<(), String> {
+        let _admission = self.admission.lock().await;
+        self.instance
+            .lock()
+            .map_err(|_| "guest instance is unavailable".to_string())?
+            .take();
+        Ok(())
+    }
+
+    fn invoke<T>(
+        &self,
+        point: &'static str,
+        model_next: Option<GuestModelStreamNext>,
+        tool_next: Option<GuestToolExecutionNext>,
+        call: impl FnOnce(
+            &bindings::exports::mimir::plugin::agent_interceptor::Guest,
+            &mut Store<GuestStore>,
+        ) -> wasmtime::Result<Result<T, String>>,
+    ) -> Result<T, String> {
+        let mut instance = self
+            .instance
+            .lock()
+            .map_err(|_| "guest instance is unavailable".to_string())?;
+        let instance = instance
+            .as_mut()
+            .ok_or_else(|| "guest instance has retired".to_string())?;
+        instance
+            .store
+            .set_fuel(instance.activation_fuel)
+            .map_err(|error| format!("cannot assign guest interception fuel: {error}"))?;
+        let activation = instance
+            .store
+            .data()
+            .activation
+            .as_ref()
+            .ok_or_else(|| "guest interceptor is not active".to_string())?;
+        let model_slot = activation.current_model_response_stream_next.clone();
+        let tool_slot = activation.current_tool_execution_next.clone();
+        *model_slot
+            .lock()
+            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())? =
+            model_next;
+        *tool_slot
+            .lock()
+            .map_err(|_| "guest tool downstream authority is unavailable".to_string())? = tool_next;
+        let guest = instance.bindings.mimir_plugin_agent_interceptor();
+        let outcome = call(guest, &mut instance.store)
+            .map_err(|error| format!("guest {point} trapped: {error:#}"))
+            .and_then(|outcome| outcome.map_err(|error| format!("guest {point} failed: {error}")));
+        let clear_model = model_slot
+            .lock()
+            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())
+            .map(|mut slot| *slot = None);
+        let clear_tool = tool_slot
+            .lock()
+            .map_err(|_| "guest tool downstream authority is unavailable".to_string())
+            .map(|mut slot| *slot = None);
+        match outcome {
+            Ok(value) => {
+                clear_model?;
+                clear_tool?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = clear_model;
+                let _ = clear_tool;
+                Err(error)
+            }
+        }
+    }
+
+    async fn invoke_async<T, F>(
+        &self,
+        point: &'static str,
+        model_next: Option<GuestModelStreamNext>,
+        tool_next: Option<GuestToolExecutionNext>,
+        call: F,
+    ) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &bindings::exports::mimir::plugin::agent_interceptor::Guest,
+                &mut Store<GuestStore>,
+            ) -> wasmtime::Result<Result<T, String>>
+            + Send
+            + 'static,
+    {
+        let admission = Arc::clone(&self.admission).lock_owned().await;
+
+        self.interrupt.prepare();
+        let completion = Arc::new(GuestCallCompletion::new());
+        let worker_completion = Arc::clone(&completion);
+        let interceptor = self.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let _admission = admission;
+
+            #[cfg(test)]
+            interceptor.admitted_calls.fetch_add(1, Ordering::SeqCst);
+            let _worker = GuestCallWorkerGuard(worker_completion);
+            interceptor.invoke(point, model_next, tool_next, call)
+        });
+        let mut guard = GuestCallGuard {
+            interrupt: self.interrupt.clone(),
+            completion,
+            armed: true,
+        };
+        let outcome = task
+            .await
+            .map_err(|error| format!("guest {point} task failed: {error}"))?;
+        guard.disarm();
+        outcome
+    }
+
+    pub async fn intercept_turn_input(
+        &self,
+        handler_id: String,
+        input: agent_interception::TurnInput,
+    ) -> Result<agent_interception::TurnInputOutcome, String> {
+        self.invoke_async("turn-input", None, None, move |guest, store| {
+            guest.call_intercept_turn_input(store, &handler_id, &input)
+        })
+        .await
+    }
+
+    pub async fn intercept_model_request(
+        &self,
+        handler_id: String,
+        input: agent_interception::ModelRequest,
+    ) -> Result<agent_interception::ModelRequestOutcome, String> {
+        self.invoke_async("model-request", None, None, move |guest, store| {
+            guest.call_intercept_model_request(store, &handler_id, &input)
+        })
+        .await
+    }
+
+    pub async fn intercept_model_response_stream(
+        &self,
+        handler_id: String,
+        next: GuestModelStreamNext,
+    ) -> Result<agent_interception::ModelStreamPoll, String> {
+        self.invoke_async(
+            "model-response-stream",
+            Some(next),
+            None,
+            move |guest, store| guest.call_intercept_model_response_stream(store, &handler_id),
+        )
+        .await
+    }
+
+    pub async fn intercept_tool_pre_execution(
+        &self,
+        handler_id: String,
+        input: agent_interception::ToolPreExecution,
+    ) -> Result<agent_interception::ToolPreExecutionOutcome, String> {
+        self.invoke_async("tool-pre-execution", None, None, move |guest, store| {
+            guest.call_intercept_tool_pre_execution(store, &handler_id, &input)
+        })
+        .await
+    }
+
+    pub async fn intercept_tool_execution(
+        &self,
+        handler_id: String,
+        input: agent_interception::ToolExecution,
+        next: GuestToolExecutionNext,
+    ) -> Result<agent_interception::ToolResult, String> {
+        self.invoke_async("tool-execution", None, Some(next), move |guest, store| {
+            guest.call_intercept_tool_execution(store, &handler_id, &input)
+        })
+        .await
+    }
+
+    pub async fn intercept_tool_post_execution(
+        &self,
+        handler_id: String,
+        input: agent_interception::ToolPostExecution,
+    ) -> Result<agent_interception::ToolPostExecution, String> {
+        self.invoke_async("tool-post-execution", None, None, move |guest, store| {
+            guest.call_intercept_tool_post_execution(store, &handler_id, &input)
+        })
+        .await
+    }
+
+    pub async fn intercept_turn_stopping(
+        &self,
+        handler_id: String,
+        input: agent_interception::TurnStopping,
+    ) -> Result<agent_interception::TurnStoppingOutcome, String> {
+        self.invoke_async("turn-stopping", None, None, move |guest, store| {
+            guest.call_intercept_turn_stopping(store, &handler_id, &input)
+        })
+        .await
+    }
+}
+
+type InterceptionRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+type InterceptionRegistrar = Arc<
+    dyn Fn(
+            String,
+            String,
+
+            String,
+            agent_interception::Point,
+            agent_interception::Placement,
+            GuestInterceptor,
+        ) -> Result<AgentInterceptionRegistration, String>
+        + Send
+        + Sync,
+>;
+
+/// Carrier-neutral adapter from guest registration to the session interception kernel.
+#[derive(Clone)]
+pub struct AgentInterceptionService {
+    register: InterceptionRegistrar,
+}
+
+impl std::fmt::Debug for AgentInterceptionService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AgentInterceptionService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentInterceptionService {
+    #[must_use]
+    pub fn new<F>(register: F) -> Self
+    where
+        F: Fn(
+                String,
+                String,
+
+                String,
+                agent_interception::Point,
+                agent_interception::Placement,
+                GuestInterceptor,
+            ) -> Result<AgentInterceptionRegistration, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            register: Arc::new(register),
+        }
+    }
+
+    fn register(
+        &self,
+        plugin_id: String,
+        activation: String,
+
+        handler_id: String,
+        point: agent_interception::Point,
+        placement: agent_interception::Placement,
+        interceptor: GuestInterceptor,
+    ) -> Result<AgentInterceptionRegistration, String> {
+        (self.register)(
+            plugin_id,
+            activation,
+            handler_id,
+            point,
+            placement,
+            interceptor,
+        )
+    }
+}
+
+/// Exact inverse retained by the guest activation ledger for one contribution.
+pub struct AgentInterceptionRegistration {
+    retire: Option<Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>>,
+}
+
+impl AgentInterceptionRegistration {
+    #[must_use]
+    pub fn new<F, Fut>(retire: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    async fn retire(mut self) -> Result<(), String> {
+        let retire = self
+            .retire
+            .take()
+            .expect("interception registration retires exactly once");
+        retire().await
+    }
+}
+
+/// Session service required by packages declaring Agent Interception.
+pub const AGENT_INTERCEPTION_SERVICE: ServiceKey<AgentInterceptionService> =
+    ServiceKey::new("mimir.agent.interception");
+
 struct GuestStore {
     limits: StoreLimits,
     plugin_id: String,
@@ -573,12 +1020,573 @@ struct GuestStore {
 struct GuestActivation {
     prompt_owner: mimir_tools::prompt_context::PromptOwner,
     context: OperationContext,
+    activation_id: String,
 
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
     storage: Option<PrivateStorageService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
+
+    interception: Option<AgentInterceptionService>,
+    interceptor_factory: InstanceFactory,
+    interceptor_configuration: Arc<str>,
+    #[cfg(test)]
+    admitted_interceptions: Arc<AtomicUsize>,
+    interception_registrations: Arc<Mutex<Vec<AgentInterceptionRegistration>>>,
+    registered_interception_handlers: Arc<Mutex<Vec<String>>>,
+    current_model_response_stream_next: Arc<Mutex<Option<GuestModelStreamNext>>>,
+    current_tool_execution_next: Arc<Mutex<Option<GuestToolExecutionNext>>>,
+}
+
+impl GuestActivation {
+    fn interceptor_scope(&self) -> Self {
+        Self {
+            prompt_owner: self.prompt_owner.clone(),
+            context: self.context.clone(),
+            activation_id: self.activation_id.clone(),
+            current_observation: Arc::new(Mutex::new(None)),
+            diagnostics: self.diagnostics.clone(),
+            storage: self.storage.clone(),
+            prompt_context: self.prompt_context.clone(),
+            prompt_contributions: Arc::clone(&self.prompt_contributions),
+            interception: None,
+            interceptor_factory: self.interceptor_factory.clone(),
+            interceptor_configuration: Arc::clone(&self.interceptor_configuration),
+            #[cfg(test)]
+            admitted_interceptions: Arc::clone(&self.admitted_interceptions),
+            interception_registrations: Arc::new(Mutex::new(Vec::new())),
+            registered_interception_handlers: Arc::new(Mutex::new(Vec::new())),
+            current_model_response_stream_next: Arc::new(Mutex::new(None)),
+            current_tool_execution_next: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+fn guest_point(value: host_agent_interception::Point) -> agent_interception::Point {
+    match value {
+        host_agent_interception::Point::TurnInput => agent_interception::Point::TurnInput,
+        host_agent_interception::Point::ModelRequest => agent_interception::Point::ModelRequest,
+        host_agent_interception::Point::ModelResponseStream => {
+            agent_interception::Point::ModelResponseStream
+        }
+        host_agent_interception::Point::ToolPreExecution => {
+            agent_interception::Point::ToolPreExecution
+        }
+        host_agent_interception::Point::ToolExecution => agent_interception::Point::ToolExecution,
+        host_agent_interception::Point::ToolPostExecution => {
+            agent_interception::Point::ToolPostExecution
+        }
+        host_agent_interception::Point::TurnStopping => agent_interception::Point::TurnStopping,
+    }
+}
+
+fn guest_placement(value: host_agent_interception::Placement) -> agent_interception::Placement {
+    match value {
+        host_agent_interception::Placement::Normal => agent_interception::Placement::Normal,
+        host_agent_interception::Placement::Prepend => agent_interception::Placement::Prepend,
+    }
+}
+
+fn guest_json(value: host_agent_interception::JsonValue) -> agent_interception::JsonValue {
+    agent_interception::JsonValue {
+        root: value.root,
+        nodes: value
+            .nodes
+            .into_iter()
+            .map(|node| match node {
+                host_agent_interception::JsonNode::Null => agent_interception::JsonNode::Null,
+                host_agent_interception::JsonNode::Boolean(value) => {
+                    agent_interception::JsonNode::Boolean(value)
+                }
+                host_agent_interception::JsonNode::Signed(value) => {
+                    agent_interception::JsonNode::Signed(value)
+                }
+                host_agent_interception::JsonNode::Unsigned(value) => {
+                    agent_interception::JsonNode::Unsigned(value)
+                }
+                host_agent_interception::JsonNode::Float(value) => {
+                    agent_interception::JsonNode::Float(value)
+                }
+                host_agent_interception::JsonNode::StringValue(value) => {
+                    agent_interception::JsonNode::StringValue(value)
+                }
+                host_agent_interception::JsonNode::Array(value) => {
+                    agent_interception::JsonNode::Array(value)
+                }
+                host_agent_interception::JsonNode::Object(fields) => {
+                    agent_interception::JsonNode::Object(
+                        fields
+                            .into_iter()
+                            .map(|field| agent_interception::JsonField {
+                                key: field.key,
+                                value: field.value,
+                            })
+                            .collect(),
+                    )
+                }
+            })
+            .collect(),
+    }
+}
+
+fn host_json(value: agent_interception::JsonValue) -> host_agent_interception::JsonValue {
+    host_agent_interception::JsonValue {
+        root: value.root,
+        nodes: value
+            .nodes
+            .into_iter()
+            .map(|node| match node {
+                agent_interception::JsonNode::Null => host_agent_interception::JsonNode::Null,
+                agent_interception::JsonNode::Boolean(value) => {
+                    host_agent_interception::JsonNode::Boolean(value)
+                }
+                agent_interception::JsonNode::Signed(value) => {
+                    host_agent_interception::JsonNode::Signed(value)
+                }
+                agent_interception::JsonNode::Unsigned(value) => {
+                    host_agent_interception::JsonNode::Unsigned(value)
+                }
+                agent_interception::JsonNode::Float(value) => {
+                    host_agent_interception::JsonNode::Float(value)
+                }
+                agent_interception::JsonNode::StringValue(value) => {
+                    host_agent_interception::JsonNode::StringValue(value)
+                }
+                agent_interception::JsonNode::Array(value) => {
+                    host_agent_interception::JsonNode::Array(value)
+                }
+                agent_interception::JsonNode::Object(fields) => {
+                    host_agent_interception::JsonNode::Object(
+                        fields
+                            .into_iter()
+                            .map(|field| host_agent_interception::JsonField {
+                                key: field.key,
+                                value: field.value,
+                            })
+                            .collect(),
+                    )
+                }
+            })
+            .collect(),
+    }
+}
+
+fn guest_tool_execution(
+    input: host_agent_interception::ToolExecution,
+) -> agent_interception::ToolExecution {
+    agent_interception::ToolExecution {
+        tool_call_id: input.tool_call_id,
+        tool_name: input.tool_name,
+        input: guest_json(input.input),
+    }
+}
+
+fn host_interceptor_json(
+    value: agent_interception::JsonValue,
+) -> host_agent_interceptor::JsonValue {
+    host_agent_interceptor::JsonValue {
+        root: value.root,
+        nodes: value
+            .nodes
+            .into_iter()
+            .map(|node| match node {
+                agent_interception::JsonNode::Null => host_agent_interceptor::JsonNode::Null,
+                agent_interception::JsonNode::Boolean(value) => {
+                    host_agent_interceptor::JsonNode::Boolean(value)
+                }
+                agent_interception::JsonNode::Signed(value) => {
+                    host_agent_interceptor::JsonNode::Signed(value)
+                }
+                agent_interception::JsonNode::Unsigned(value) => {
+                    host_agent_interceptor::JsonNode::Unsigned(value)
+                }
+                agent_interception::JsonNode::Float(value) => {
+                    host_agent_interceptor::JsonNode::Float(value)
+                }
+                agent_interception::JsonNode::StringValue(value) => {
+                    host_agent_interceptor::JsonNode::StringValue(value)
+                }
+                agent_interception::JsonNode::Array(value) => {
+                    host_agent_interceptor::JsonNode::Array(value)
+                }
+                agent_interception::JsonNode::Object(fields) => {
+                    host_agent_interceptor::JsonNode::Object(
+                        fields
+                            .into_iter()
+                            .map(|field| host_agent_interceptor::JsonField {
+                                key: field.key,
+                                value: field.value,
+                            })
+                            .collect(),
+                    )
+                }
+            })
+            .collect(),
+    }
+}
+
+fn host_interceptor_metadata(
+    metadata: agent_interception::ProviderMetadata,
+) -> host_agent_interceptor::ProviderMetadata {
+    host_agent_interceptor::ProviderMetadata {
+        openai_responses: metadata.openai_responses.map(|metadata| {
+            host_agent_interceptor::OpenaiResponsesMetadata {
+                item_id: metadata.item_id,
+                phase: metadata.phase.map(|phase| match phase {
+                    agent_interception::OpenaiResponsesPhase::Commentary => {
+                        host_agent_interceptor::OpenaiResponsesPhase::Commentary
+                    }
+                    agent_interception::OpenaiResponsesPhase::FinalAnswer => {
+                        host_agent_interceptor::OpenaiResponsesPhase::FinalAnswer
+                    }
+                }),
+            }
+        }),
+    }
+}
+
+fn host_interceptor_content_block(
+    block: agent_interception::ContentBlock,
+) -> host_agent_interceptor::ContentBlock {
+    match block {
+        agent_interception::ContentBlock::Text(block) => {
+            host_agent_interceptor::ContentBlock::Text(host_agent_interceptor::TextBlock {
+                text: block.text,
+                provider_metadata: host_interceptor_metadata(block.provider_metadata),
+            })
+        }
+        agent_interception::ContentBlock::DisplayText(text) => {
+            host_agent_interceptor::ContentBlock::DisplayText(text)
+        }
+        agent_interception::ContentBlock::ModelContext(text) => {
+            host_agent_interceptor::ContentBlock::ModelContext(text)
+        }
+        agent_interception::ContentBlock::Image(source) => {
+            host_agent_interceptor::ContentBlock::Image(host_agent_interceptor::ImageSource {
+                source_type: source.source_type,
+                media_type: source.media_type,
+                data: source.data,
+                url: source.url,
+                detail: source.detail.map(|detail| match detail {
+                    agent_interception::ImageDetail::Auto => {
+                        host_agent_interceptor::ImageDetail::Auto
+                    }
+                    agent_interception::ImageDetail::Low => {
+                        host_agent_interceptor::ImageDetail::Low
+                    }
+                    agent_interception::ImageDetail::High => {
+                        host_agent_interceptor::ImageDetail::High
+                    }
+                }),
+            })
+        }
+        agent_interception::ContentBlock::ToolCall(block) => {
+            host_agent_interceptor::ContentBlock::ToolCall(host_agent_interceptor::ToolCallBlock {
+                id: block.id,
+                name: block.name,
+                arguments: host_interceptor_json(block.arguments),
+                provider_data: host_interceptor_json(block.provider_data),
+                provider_metadata: host_interceptor_metadata(block.provider_metadata),
+            })
+        }
+        agent_interception::ContentBlock::Thinking(block) => {
+            host_agent_interceptor::ContentBlock::Thinking(host_agent_interceptor::ThinkingBlock {
+                thinking: block.thinking,
+                signature: block.signature,
+                kind: match block.kind {
+                    agent_interception::ThinkingKind::Hidden => {
+                        host_agent_interceptor::ThinkingKind::Hidden
+                    }
+                    agent_interception::ThinkingKind::Summary => {
+                        host_agent_interceptor::ThinkingKind::Summary
+                    }
+                },
+                duration_ms: block.duration_ms,
+                provider_metadata: host_interceptor_metadata(block.provider_metadata),
+            })
+        }
+        agent_interception::ContentBlock::RedactedThinking(data) => {
+            host_agent_interceptor::ContentBlock::RedactedThinking(data)
+        }
+    }
+}
+
+fn host_model_stream_poll(
+    poll: agent_interception::ModelStreamPoll,
+) -> host_agent_interception::ModelStreamPoll {
+    match poll {
+        agent_interception::ModelStreamPoll::Events(events) => {
+            host_agent_interception::ModelStreamPoll::Events(
+                events.into_iter().map(host_model_stream_event).collect(),
+            )
+        }
+        agent_interception::ModelStreamPoll::End => host_agent_interception::ModelStreamPoll::End,
+    }
+}
+
+fn host_model_stream_event(
+    event: agent_interception::ModelStreamEvent,
+) -> host_agent_interceptor::ModelStreamEvent {
+    match event {
+        agent_interception::ModelStreamEvent::CacheDecision(value) => {
+            host_agent_interceptor::ModelStreamEvent::CacheDecision(
+                host_agent_interceptor::CacheDecision {
+                    transport: match value.transport {
+                        agent_interception::CacheTransport::Websocket => {
+                            host_agent_interceptor::CacheTransport::Websocket
+                        }
+                        agent_interception::CacheTransport::Sse => {
+                            host_agent_interceptor::CacheTransport::Sse
+                        }
+                    },
+                    websocket_reused: value.websocket_reused,
+                    continuation: match value.continuation {
+                        agent_interception::CacheContinuation::Full => {
+                            host_agent_interceptor::CacheContinuation::Full
+                        }
+                        agent_interception::CacheContinuation::Delta => {
+                            host_agent_interceptor::CacheContinuation::Delta
+                        }
+                    },
+                    reset_reason: value.reset_reason.map(|reason| match reason {
+                        agent_interception::CacheResetReason::RequestChangedOrHistoryNotAppendOnly => host_agent_interceptor::CacheResetReason::RequestChangedOrHistoryNotAppendOnly,
+                        agent_interception::CacheResetReason::PreviousResponseNotFound => host_agent_interceptor::CacheResetReason::PreviousResponseNotFound,
+                        agent_interception::CacheResetReason::WebsocketFallback => host_agent_interceptor::CacheResetReason::WebsocketFallback,
+                        agent_interception::CacheResetReason::WebsocketRetry => host_agent_interceptor::CacheResetReason::WebsocketRetry,
+                    }),
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::MessageStart(value) => {
+            host_agent_interceptor::ModelStreamEvent::MessageStart(
+                host_agent_interceptor::MessageStart { id: value.id, model: value.model },
+            )
+        }
+        agent_interception::ModelStreamEvent::ContentBlockStart(value) => {
+            host_agent_interceptor::ModelStreamEvent::ContentBlockStart(
+                host_agent_interceptor::ContentBlockStart {
+                    index: value.index,
+                    block_type: value.block_type,
+                    id: value.id,
+                    name: value.name,
+                    provider_data: host_interceptor_json(value.provider_data),
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::TextDelta(value) => {
+            host_agent_interceptor::ModelStreamEvent::TextDelta(
+                host_agent_interceptor::TextDelta { index: value.index, text: value.text },
+            )
+        }
+        agent_interception::ModelStreamEvent::InputJsonDelta(value) => {
+            host_agent_interceptor::ModelStreamEvent::InputJsonDelta(
+                host_agent_interceptor::InputJsonDelta {
+                    index: value.index,
+                    partial_json: value.partial_json,
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::ThinkingDelta(value) => {
+            host_agent_interceptor::ModelStreamEvent::ThinkingDelta(
+                host_agent_interceptor::ThinkingDelta {
+                    index: value.index,
+                    thinking: value.thinking,
+                    kind: match value.kind {
+                        agent_interception::ThinkingKind::Hidden => host_agent_interceptor::ThinkingKind::Hidden,
+                        agent_interception::ThinkingKind::Summary => host_agent_interceptor::ThinkingKind::Summary,
+                    },
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::ThinkingSignatureDelta(value) => {
+            host_agent_interceptor::ModelStreamEvent::ThinkingSignatureDelta(
+                host_agent_interceptor::ThinkingSignatureDelta {
+                    index: value.index,
+                    signature: value.signature,
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::ContentBlockStop(value) => {
+            host_agent_interceptor::ModelStreamEvent::ContentBlockStop(
+                host_agent_interceptor::ContentBlockStop { index: value.index },
+            )
+        }
+        agent_interception::ModelStreamEvent::MessageDelta(value) => {
+            host_agent_interceptor::ModelStreamEvent::MessageDelta(
+                host_agent_interceptor::MessageDelta {
+                    stop_reason: value.stop_reason.map(|reason| match reason {
+                        agent_interception::StopReason::EndTurn => host_agent_interceptor::StopReason::EndTurn,
+                        agent_interception::StopReason::MaxTokens => host_agent_interceptor::StopReason::MaxTokens,
+                        agent_interception::StopReason::ToolUse => host_agent_interceptor::StopReason::ToolUse,
+                        agent_interception::StopReason::StopSequence => host_agent_interceptor::StopReason::StopSequence,
+                        agent_interception::StopReason::ContentFilter => host_agent_interceptor::StopReason::ContentFilter,
+                        agent_interception::StopReason::Cancelled => host_agent_interceptor::StopReason::Cancelled,
+                        agent_interception::StopReason::Deadline => host_agent_interceptor::StopReason::Deadline,
+                        agent_interception::StopReason::Error => host_agent_interceptor::StopReason::Error,
+                    }),
+                    usage: value.usage.map(|usage| host_agent_interceptor::Usage {
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        reasoning_tokens: usage.reasoning_tokens,
+                        cache_read_tokens: usage.cache_read_tokens,
+                        cache_write_tokens: usage.cache_write_tokens,
+                        total_tokens: usage.total_tokens,
+                        provider_usage: host_interceptor_json(usage.provider_usage),
+                    }),
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::MessageStop => {
+            host_agent_interceptor::ModelStreamEvent::MessageStop
+        }
+        agent_interception::ModelStreamEvent::Error(value) => {
+            host_agent_interceptor::ModelStreamEvent::Error(
+                host_agent_interceptor::ProviderFailure {
+                    kind: match value.kind {
+                        agent_interception::ProviderFailureKind::Retryable => host_agent_interceptor::ProviderFailureKind::Retryable,
+                        agent_interception::ProviderFailureKind::ContextOverflow => host_agent_interceptor::ProviderFailureKind::ContextOverflow,
+                        agent_interception::ProviderFailureKind::Fatal => host_agent_interceptor::ProviderFailureKind::Fatal,
+                    },
+                    message: value.message,
+                    retry_after_ms: value.retry_after_ms,
+                },
+            )
+        }
+        agent_interception::ModelStreamEvent::Ping => {
+            host_agent_interceptor::ModelStreamEvent::Ping
+        }
+    }
+}
+
+fn host_tool_result(result: agent_interception::ToolResult) -> host_agent_interception::ToolResult {
+    host_agent_interception::ToolResult {
+        content: result.content,
+
+        model_content: result.model_content.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(host_interceptor_content_block)
+                .collect()
+        }),
+        is_error: result.is_error,
+        metadata: result.metadata.map(host_json),
+
+        output_profile: host_json(result.output_profile),
+        presentation: result.presentation.map(host_json),
+        retry_policy: match result.retry_policy {
+            agent_interception::ToolRetryPolicy::Retryable => {
+                host_agent_interception::ToolRetryPolicy::Retryable
+            }
+            agent_interception::ToolRetryPolicy::ContractRejected => {
+                host_agent_interception::ToolRetryPolicy::ContractRejected
+            }
+            agent_interception::ToolRetryPolicy::PolicyDenied => {
+                host_agent_interception::ToolRetryPolicy::PolicyDenied
+            }
+        },
+        model_guidance: result.model_guidance,
+    }
+}
+
+impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
+    fn register(
+        &mut self,
+        handler_id: String,
+        point: host_agent_interception::Point,
+        placement: host_agent_interception::Placement,
+    ) -> Result<(), String> {
+        let activation = self.activation();
+        let handler_id = handler_id.trim().to_string();
+        if handler_id.is_empty() {
+            return Err("guest interception handler ID cannot be empty".to_string());
+        }
+        {
+            let handlers = activation
+                .registered_interception_handlers
+                .lock()
+                .map_err(|_| "guest interception handler registry is unavailable".to_string())?;
+            if handlers.contains(&handler_id) {
+                return Err(format!(
+                    "guest interceptor handler {handler_id:?} is already registered for this activation"
+                ));
+            }
+        }
+        let service = activation
+            .interception
+            .as_ref()
+            .ok_or_else(|| "agent-interception capability is unavailable".to_string())?;
+        let interceptor = activation
+            .interceptor_factory
+            .create_interceptor(
+                Arc::clone(&activation.interceptor_configuration),
+                activation.interceptor_scope(),
+                #[cfg(test)]
+                Arc::clone(&activation.admitted_interceptions),
+            )
+            .map_err(|error| {
+                format!("cannot instantiate guest interceptor {handler_id:?}: {error}")
+            })?;
+        let retirement = interceptor.clone();
+        let registration = service.register(
+            self.plugin_id.clone(),
+            activation.activation_id.clone(),
+            handler_id.clone(),
+            guest_point(point),
+            guest_placement(placement),
+            interceptor,
+        )?;
+        let registration = AgentInterceptionRegistration::new(move || async move {
+            let host_result = registration.retire().await;
+            let guest_result = retirement.retire().await;
+            host_result.and(guest_result)
+        });
+        activation
+            .registered_interception_handlers
+            .lock()
+            .map_err(|_| "guest interception handler registry is unavailable".to_string())?
+            .push(handler_id);
+
+        activation
+            .interception_registrations
+            .lock()
+            .map_err(|_| "guest interception registrations are unavailable".to_string())?
+            .push(registration);
+        Ok(())
+    }
+
+    fn run_next_model_response_stream(
+        &mut self,
+    ) -> Result<host_agent_interception::ModelStreamPoll, String> {
+        let next = self
+            .activation()
+            .current_model_response_stream_next
+            .lock()
+            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())?
+            .take()
+            .ok_or_else(|| {
+                "run-next-model-response-stream is valid exactly once during model-response-stream interception"
+                    .to_string()
+            })?;
+        next().map(host_model_stream_poll)
+    }
+
+    fn run_next_tool_execution(
+        &mut self,
+        input: host_agent_interception::ToolExecution,
+    ) -> Result<host_agent_interception::ToolResult, String> {
+        let next = self
+            .activation()
+            .current_tool_execution_next
+            .lock()
+            .map_err(|_| "guest downstream authority is unavailable".to_string())?
+            .clone()
+            .ok_or_else(|| {
+                "run-next-tool-execution is valid only during tool-execution interception"
+                    .to_string()
+            })?;
+        next(guest_tool_execution(input)).map(host_tool_result)
+    }
 }
 
 impl GuestStore {
@@ -1117,9 +2125,11 @@ fn withdraw_prompt_contributions(
     }
 }
 
+type GuestBindings = bindings::Plugin;
+
 struct GuestInstance {
     store: Store<GuestStore>,
-    bindings: bindings::Plugin,
+    bindings: GuestBindings,
     counters: Arc<RuntimeCounters>,
 
     activation_fuel: u64,
@@ -1142,6 +2152,9 @@ pub struct GuestComponent {
     activation_timeout: Option<Duration>,
 
     instance: Arc<Mutex<Option<GuestInstance>>>,
+
+    #[cfg(test)]
+    admitted_interceptions: Arc<AtomicUsize>,
 
     observer: Option<GuestObserver>,
 
@@ -1331,6 +2344,7 @@ impl Component for GuestComponent {
                     | PRIVATE_STORAGE_CAPABILITY
                     | PROMPT_CONTEXT_CAPABILITY
                     | SESSION_OBSERVATION_CAPABILITY
+                    | AGENT_INTERCEPTION_CAPABILITY
             )
         });
 
@@ -1408,10 +2422,27 @@ impl Component for GuestComponent {
         } else {
             None
         };
+
+        let interception_service = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == AGENT_INTERCEPTION_CAPABILITY)
+        {
+            Some((*scope.require(AGENT_INTERCEPTION_SERVICE).await?).clone())
+        } else {
+            None
+        };
+        let activation_id = format!("{}:{}", scope.owner(), scope.generation());
+        let interception_registrations =
+            Arc::new(Mutex::new(Vec::<AgentInterceptionRegistration>::new()));
+        let registered_interception_handlers = Arc::new(Mutex::new(Vec::new()));
+        let current_model_response_stream_next = Arc::new(Mutex::new(None));
+        let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let activation = operation_context.map(|context| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context,
+            activation_id: activation_id.clone(),
 
             current_observation: Arc::new(Mutex::new(None)),
             diagnostics,
@@ -1419,6 +2450,16 @@ impl Component for GuestComponent {
 
             prompt_context,
             prompt_contributions,
+
+            interception: interception_service,
+            interceptor_factory: self.factory.clone(),
+            interceptor_configuration: Arc::clone(&self.configuration),
+            #[cfg(test)]
+            admitted_interceptions: Arc::clone(&self.admitted_interceptions),
+            interception_registrations: Arc::clone(&interception_registrations),
+            registered_interception_handlers,
+            current_model_response_stream_next,
+            current_tool_execution_next,
         });
 
         let prompt_cleanup = activation.as_ref().and_then(|activation| {
@@ -1429,6 +2470,11 @@ impl Component for GuestComponent {
                 )
             })
         });
+
+        let interception_cleanup = activation
+            .as_ref()
+            .and_then(|activation| activation.interception.as_ref())
+            .map(|_| Arc::clone(&interception_registrations));
 
         let instance = self.instance.clone();
         let factory = self.factory.clone();
@@ -1447,6 +2493,20 @@ impl Component for GuestComponent {
                     move || async move {
                         if let Some((registry, contributions)) = &prompt_cleanup {
                             withdraw_prompt_contributions(registry, contributions)?;
+                        }
+
+                        if let Some(registrations) = &interception_cleanup {
+                            let registrations =
+                                std::mem::take(&mut *registrations.lock().map_err(|_| {
+                                    Box::new(std::io::Error::other(
+                                        "guest interception registrations are unavailable",
+                                    )) as BoxError
+                                })?);
+                            for registration in registrations {
+                                registration.retire().await.map_err(|error| {
+                                    Box::new(std::io::Error::other(error)) as BoxError
+                                })?;
+                            }
                         }
 
                         instance_for_recovery
@@ -1509,7 +2569,7 @@ impl Component for GuestComponent {
 
         if let Some(service) = observation_service {
             let plugin_id = self.plugin_id.clone();
-            let activation = format!("{}:{}", scope.owner(), scope.generation());
+            let activation = activation_id;
             let observer = self
                 .observer
                 .clone()

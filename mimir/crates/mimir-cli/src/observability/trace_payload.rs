@@ -229,6 +229,10 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
                 "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
             }),
         ),
+
+        TurnEvent::InputAccepted { visible_text } => {
+            ("turn_input_accepted", json!({ "text": visible_text }))
+        }
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
         TurnEvent::Completed {
             turn,
@@ -260,6 +264,7 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             tool_schema_hash,
             prompt_cache_key_hash,
             provider_session_id_hash,
+            ..
         } => (
             "model_request_start",
             json!({

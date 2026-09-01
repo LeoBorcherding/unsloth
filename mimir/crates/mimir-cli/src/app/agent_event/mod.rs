@@ -99,6 +99,15 @@ impl App {
             EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
             }
+
+            EventOutcome::InputAccepted { visible_text } => {
+                if let Some(original) = self.pending_turn_input_echo.take()
+                    && original.content() != visible_text
+                {
+                    self.state
+                        .replace_last_user_text(original.content(), visible_text);
+                }
+            }
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
             EventOutcome::HistoryCheckpoint(checkpoint) => {
@@ -126,8 +135,12 @@ impl App {
             }
             EventOutcome::ExecutionFinished(_) => self.handle_execution_finished(stream_kind),
             EventOutcome::ExecutionStarted(snapshot) => self.handle_execution_started(snapshot),
-            EventOutcome::RunError(message) => self.handle_run_error(stream_kind, message),
+            EventOutcome::RunError(message) => {
+                self.pending_turn_input_echo = None;
+                self.handle_run_error(stream_kind, message);
+            }
             EventOutcome::RunComplete(output) => {
+                self.pending_turn_input_echo = None;
                 self.handle_run_complete(stream_kind, output).await;
             }
             EventOutcome::ModelResponseStarted { .. } => {
@@ -196,7 +209,7 @@ mod tests {
             goal_completion: None,
         }
     }
-    use crate::state::{ToolCall, ToolStatus, TurnPart};
+    use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
 
     fn app() -> App {
         App::new_with_events(EventHandler::new_for_test())
@@ -314,6 +327,22 @@ mod tests {
             [TurnPart::Text("hello".into())]
         );
         assert_eq!(app.state.view.status, "Streaming");
+    }
+
+    #[test]
+    fn accepted_turn_input_is_the_authoritative_user_echo() {
+        let mut app = app();
+        app.pending_turn_input_echo = Some(TextPart::new("original", [0..8]));
+
+        app.state.push_user(TextPart::new("original", [0..8]));
+
+        app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::InputAccepted {
+            visible_text: "effective".to_string(),
+        })));
+
+        assert!(app.pending_turn_input_echo.is_none());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        assert_eq!(app.state.transcript.turns[0].text_content(), "effective");
     }
 
     #[test]

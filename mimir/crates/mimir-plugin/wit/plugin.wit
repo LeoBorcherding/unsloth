@@ -223,6 +223,8 @@ interface session-observation {
     }
     record selected-mode { mode: string, origin: string }
     record mode-selected { selected: selected-mode, previous: option<string> }
+
+    record input-accepted { text: string }
     record turn-started { turn: u32 }
     record usage { input-tokens: u64, output-tokens: u64, reasoning-tokens: u64, cache-read-tokens: u64, cache-write-tokens: u64 }
 
@@ -428,6 +430,8 @@ interface session-observation {
         plan-submitted(plan),
         plan-updated(plan),
         mode-selected(mode-selected),
+
+        input-accepted(input-accepted),
         turn-started(turn-started),
         turn-completed(turn-completed),
         model-request-started(model-request-started),
@@ -461,6 +465,363 @@ interface session-observation {
 }
 
 
+/// Typed registration and explicit downstream authority for mutable agent boundaries.
+interface agent-interceptor {
+    enum point {
+        turn-input,
+        model-request,
+        model-response-stream,
+        tool-pre-execution,
+        tool-execution,
+        tool-post-execution,
+        turn-stopping,
+    }
+    enum placement { normal, prepend }
+
+    /// Owned recursive JSON tree used only for genuinely arbitrary JSON values.
+    /// Child indexes refer to entries in `json-value.nodes`; adapters reject cycles,
+    /// duplicate ownership, unreachable nodes, and out-of-range indexes.
+    record json-field { key: string, value: u32 }
+    variant json-node {
+        null,
+        boolean(bool),
+        signed(s64),
+        unsigned(u64),
+        float(f64),
+        string-value(string),
+        array(list<u32>),
+        object(list<json-field>),
+    }
+    record json-value { root: u32, nodes: list<json-node> }
+
+    enum stop-reason {
+        end-turn,
+        max-tokens,
+        tool-use,
+        stop-sequence,
+        content-filter,
+        cancelled,
+        deadline,
+        error,
+    }
+    enum thinking-kind { hidden, summary }
+    enum image-detail { auto, low, high }
+    enum openai-responses-phase { commentary, final-answer }
+    record openai-responses-metadata {
+        item-id: string,
+        phase: option<openai-responses-phase>,
+    }
+    record provider-metadata {
+        openai-responses: option<openai-responses-metadata>,
+    }
+    record text-block { text: string, provider-metadata: provider-metadata }
+    record image-source {
+        source-type: string,
+        media-type: option<string>,
+        data: option<string>,
+        url: option<string>,
+        detail: option<image-detail>,
+    }
+    record tool-call-block {
+        id: string,
+        name: string,
+        arguments: json-value,
+        provider-data: json-value,
+        provider-metadata: provider-metadata,
+    }
+    record thinking-block {
+        thinking: string,
+        signature: string,
+        kind: thinking-kind,
+        duration-ms: u64,
+        provider-metadata: provider-metadata,
+    }
+    variant content-block {
+        text(text-block),
+        display-text(string),
+        model-context(string),
+        image(image-source),
+        tool-call(tool-call-block),
+        thinking(thinking-block),
+        redacted-thinking(string),
+    }
+    variant message-content { text(string), blocks(list<content-block>) }
+    variant tool-result-content { text(string), blocks(list<content-block>) }
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        reasoning-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        total-tokens: u64,
+        provider-usage: json-value,
+    }
+    record request-token-anchor {
+        confirmed-prompt-tokens: u64,
+        local-prompt-tokens: u64,
+        local-messages-tokens: u64,
+    }
+    record user-message { content: message-content, details: json-value }
+    record assistant-message {
+        content: message-content,
+        model: option<string>,
+        usage: option<usage>,
+        request-token-anchor: option<request-token-anchor>,
+        stop-reason: option<stop-reason>,
+        provider-data: json-value,
+    }
+    record system-message { content: message-content }
+    record tool-result-message {
+        tool-call-id: string,
+        tool-name: string,
+        content: tool-result-content,
+        is-error: bool,
+        details: json-value,
+    }
+    variant message {
+        user(user-message),
+        assistant(assistant-message),
+        system(system-message),
+        tool-result(tool-result-message),
+    }
+    record tool-definition {
+        name: string,
+        description: string,
+        input-schema: json-value,
+    }
+
+    enum reasoning-effort { off, minimal, low, medium, high, x-high, max }
+    enum tool-choice { auto, none, required }
+    enum openai-reasoning-summary { auto, concise, detailed, off, on }
+    enum openai-text-verbosity { low, medium, high }
+    enum openai-service-tier { auto, default, flex, priority }
+    enum openai-oauth-transport { auto, web-socket, web-socket-cached, sse }
+    record cache-affinity {
+        prompt-cache-key: option<string>,
+        provider-session-id: option<string>,
+    }
+    record openai-options {
+        reasoning-summary: option<openai-reasoning-summary>,
+        text-verbosity: option<openai-text-verbosity>,
+        service-tier: option<openai-service-tier>,
+        oauth-transport: option<openai-oauth-transport>,
+    }
+    record provider-options {
+        provider-turn-id: option<string>,
+        thinking-budget: option<u32>,
+        reasoning-effort: option<reasoning-effort>,
+        cache-affinity: cache-affinity,
+        prompt-cache-breakpoint: bool,
+        local-cache-prompt: bool,
+        tool-choice: tool-choice,
+        openai: openai-options,
+    }
+
+    record turn-input { visible-text: string }
+    variant turn-input-outcome { continue(turn-input), reject(string) }
+
+    record model-request {
+        model: string,
+        messages: list<message>,
+        stable-instructions: option<string>,
+        request-local-instructions: option<string>,
+        tools: list<tool-definition>,
+        max-tokens: u32,
+        temperature: option<f32>,
+        stop-sequences: list<string>,
+        options: provider-options,
+    }
+    variant model-request-outcome { continue(model-request), reject(string) }
+
+    enum cache-transport { websocket, sse }
+    enum cache-continuation { full, delta }
+    enum cache-reset-reason {
+        request-changed-or-history-not-append-only,
+        previous-response-not-found,
+        websocket-fallback,
+        websocket-retry,
+    }
+    record cache-decision {
+        transport: cache-transport,
+        websocket-reused: bool,
+        continuation: cache-continuation,
+        reset-reason: option<cache-reset-reason>,
+    }
+    record message-start { id: string, model: string }
+    record content-block-start {
+        index: u64,
+        block-type: string,
+        id: option<string>,
+        name: option<string>,
+        provider-data: json-value,
+    }
+    record text-delta { index: u64, text: string }
+    record input-json-delta { index: u64, partial-json: string }
+    record thinking-delta { index: u64, thinking: string, kind: thinking-kind }
+    record thinking-signature-delta { index: u64, signature: string }
+    record content-block-stop { index: u64 }
+    record message-delta { stop-reason: option<stop-reason>, usage: option<usage> }
+    enum provider-failure-kind { retryable, context-overflow, fatal }
+    record provider-failure {
+        kind: provider-failure-kind,
+        message: string,
+        retry-after-ms: option<u64>,
+    }
+    variant model-stream-event {
+        cache-decision(cache-decision),
+        message-start(message-start),
+        content-block-start(content-block-start),
+        text-delta(text-delta),
+        input-json-delta(input-json-delta),
+        thinking-delta(thinking-delta),
+        thinking-signature-delta(thinking-signature-delta),
+        content-block-stop(content-block-stop),
+        message-delta(message-delta),
+        message-stop,
+        error(provider-failure),
+        ping,
+    }
+    /// One pull from a live model response. Around middleware may invoke the
+    /// downstream pull exactly once, transform or replace its events, reject,
+    /// or deliberately produce events without invoking downstream.
+    variant model-stream-poll {
+        events(list<model-stream-event>),
+        end,
+    }
+
+    record tool-pre-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+        context: list<string>,
+        turn: u32,
+        message-count: u64,
+    }
+    record tool-pre-execution-decision {
+        value: tool-pre-execution,
+        reason: string,
+    }
+    variant tool-pre-execution-outcome {
+        continue(tool-pre-execution),
+        ask(tool-pre-execution-decision),
+        deny(tool-pre-execution-decision),
+    }
+
+    record tool-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+    }
+    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
+    record tool-result {
+        content: string,
+
+        model-content: option<list<content-block>>,
+        is-error: bool,
+        metadata: option<json-value>,
+
+        output-profile: json-value,
+        presentation: option<json-value>,
+        retry-policy: tool-retry-policy,
+        model-guidance: option<string>,
+    }
+
+    record tool-post-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+        output: tool-result,
+        context: list<string>,
+        turn: u32,
+        message-count: u64,
+    }
+
+    record finished-tool {
+        tool-name: string,
+        input: json-value,
+        output: string,
+        is-error: bool,
+    }
+    record turn-stopping {
+        turn: u32,
+        message-count: u64,
+        stop-reason: stop-reason,
+        proposed-stop: bool,
+        tool-calls: list<finished-tool>,
+    }
+    variant turn-stopping-outcome { continue, stop, steer(string) }
+
+    intercept-turn-input: func(handler-id: string, input: turn-input) -> result<turn-input-outcome, string>;
+    intercept-model-request: func(handler-id: string, input: model-request) -> result<model-request-outcome, string>;
+    intercept-model-response-stream: func(handler-id: string) -> result<model-stream-poll, string>;
+    intercept-tool-pre-execution: func(handler-id: string, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
+    intercept-tool-execution: func(handler-id: string, input: tool-execution) -> result<tool-result, string>;
+    intercept-tool-post-execution: func(handler-id: string, input: tool-post-execution) -> result<tool-post-execution, string>;
+    intercept-turn-stopping: func(handler-id: string, input: turn-stopping) -> result<turn-stopping-outcome, string>;
+}
+
+/// Typed registration and explicit downstream authority for mutable agent boundaries.
+interface agent-interception {
+
+    use agent-interceptor.{content-block, model-stream-poll};
+    enum point {
+        turn-input,
+        model-request,
+        model-response-stream,
+        tool-pre-execution,
+        tool-execution,
+        tool-post-execution,
+        turn-stopping,
+    }
+    enum placement { normal, prepend }
+
+    record json-field { key: string, value: u32 }
+    variant json-node {
+        null,
+        boolean(bool),
+        signed(s64),
+        unsigned(u64),
+        float(f64),
+        string-value(string),
+        array(list<u32>),
+        object(list<json-field>),
+    }
+    record json-value { root: u32, nodes: list<json-node> }
+
+    record tool-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+    }
+    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
+    record tool-result {
+        content: string,
+
+        model-content: option<list<content-block>>,
+        is-error: bool,
+        metadata: option<json-value>,
+
+        output-profile: json-value,
+        presentation: option<json-value>,
+        retry-policy: tool-retry-policy,
+        model-guidance: option<string>,
+    }
+
+    /// Declares one independently identified callback contribution during
+    /// activation. Handler IDs are unique within one activation and allow any
+    /// number of listeners at the same point.
+    register: func(handler-id: string, point: point, placement: placement) -> result<_, string>;
+
+    /// Pulls the next around listener or provider stream exactly once while the
+    /// guest-produced model response stream remains live.
+    run-next-model-response-stream: func() -> result<model-stream-poll, string>;
+
+    /// Calls the next around listener or canonical tool implementation. This is
+    /// valid exactly once while the guest's tool-execution callback is active.
+    run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
+}
+
+
 /// The one current Mimir plugin world. Imports are linked only when declared
 /// in the manifest; the carrier itself adds no ambient WASI authority.
 world plugin {
@@ -473,7 +834,11 @@ world plugin {
 
     import session-observation;
 
+    import agent-interception;
+
     export activate: func();
 
     export observe: func();
+
+    export agent-interceptor;
 }

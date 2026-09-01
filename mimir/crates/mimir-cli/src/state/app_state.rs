@@ -88,6 +88,20 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    pub(crate) fn replace_last_user_text(
+        &mut self,
+        expected: &str,
+        replacement: impl Into<TextPart>,
+    ) -> bool {
+        let changed = self
+            .transcript
+            .replace_last_user_text(expected, replacement.into());
+        if changed {
+            self.view.dirty = true;
+        }
+        changed
+    }
+
     pub fn push_optimistic_user(
         &mut self,
         command_id: impl Into<String>,

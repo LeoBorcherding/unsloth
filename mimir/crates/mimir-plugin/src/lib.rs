@@ -11,9 +11,12 @@ mod foundation;
 mod carrier_tests;
 
 pub use carrier::{
-    CarrierDiagnostic, CarrierStage, GuestComponent, GuestObservation, GuestObservationSource,
-    GuestObserver, InstanceFactory, MountedPlugin, PluginRuntime, SESSION_OBSERVATION_SERVICE,
-    SessionObservationRegistration, SessionObservationService, session_observation,
+    AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, AgentInterceptionRegistration,
+    AgentInterceptionService, CarrierDiagnostic, CarrierStage, GuestComponent, GuestInterceptor,
+    GuestModelStreamNext, GuestObservation, GuestObservationSource, GuestToolExecutionNext,
+    InstanceFactory, MountedPlugin, PluginRuntime, SESSION_OBSERVATION_SERVICE,
+    SessionObservationRegistration, SessionObservationService, agent_interception,
+    session_observation,
 };
 
 pub use foundation::{

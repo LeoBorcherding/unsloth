@@ -281,6 +281,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
 
     let events = vec![
         SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+            model: "test-model".to_string(),
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,
@@ -520,6 +521,7 @@ fn event_records_include_context_breakdown_fields() {
     let state = RunState::new();
     let request_record = event_record(
         &SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+            model: "test-model".to_string(),
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,

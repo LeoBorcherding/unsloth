@@ -182,6 +182,22 @@ impl Component for ObservationAttachment {
     }
 }
 
+struct InterceptionAttachment(crate::AgentInterceptionService);
+
+#[async_trait]
+impl Component for InterceptionAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::AGENT_INTERCEPTION_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::AGENT_INTERCEPTION_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
 fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
@@ -199,11 +215,32 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     }
 }
 
+const AGENT_INTERCEPTOR_STUB: &str = include_str!("agent_interceptor_dummy.wat");
+
+const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
+
 fn component(source: &str) -> Vec<u8> {
     let end = source
         .rfind(')')
         .expect("component fixture should have a closing delimiter");
     let mut source = source.to_string();
+
+    let interceptor = AGENT_INTERCEPTOR_STUB.replacen(
+        "(component $issue28-dummy",
+        "(component $agent-interceptor-stub",
+        1,
+    );
+    source.insert_str(
+        end,
+        &format!(
+            r#"{interceptor}
+  (instance $agent-interceptor-instance (instantiate $agent-interceptor-stub))
+  (alias export $agent-interceptor-instance "mimir:plugin/agent-interceptor@0.1.0"
+    (instance $agent-interceptor-export))
+  (export "mimir:plugin/agent-interceptor@0.1.0" (instance $agent-interceptor-export))
+"#,
+        ),
+    );
     source.insert_str(
         end,
         r#"
@@ -991,5 +1028,457 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
             .next()
             .is_none()
     );
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn real_guest_registers_and_executes_every_agent_interception_point() {
+    use crate::agent_interception as ai;
+
+    fn null_json() -> ai::JsonValue {
+        ai::JsonValue {
+            root: 0,
+            nodes: vec![ai::JsonNode::Null],
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let mut guest_package = package(
+        temp.path(),
+        "com.example.agent-interceptor",
+        AGENT_INTERCEPTOR_GUEST,
+    );
+    guest_package.capabilities = vec![
+        crate::CONFIGURATION_CAPABILITY.to_string(),
+        crate::OPERATION_CONTEXT_CAPABILITY.to_string(),
+        crate::DIAGNOSTICS_CAPABILITY.to_string(),
+        crate::PRIVATE_STORAGE_CAPABILITY.to_string(),
+        crate::PROMPT_CONTEXT_CAPABILITY.to_string(),
+        crate::SESSION_OBSERVATION_CAPABILITY.to_string(),
+        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
+    ];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let registered = Arc::clone(&captured);
+    let service = crate::AgentInterceptionService::new(
+        move |plugin_id, activation, handler_id, point, placement, interceptor| {
+            registered.lock().unwrap().push((
+                plugin_id,
+                activation,
+                handler_id,
+                point,
+                placement,
+                interceptor,
+            ));
+            Ok(crate::AgentInterceptionRegistration::new(|| async {
+                Ok(())
+            }))
+        },
+    );
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ObservationAttachment(
+            SessionObservationService::new(|_, _, _| {
+                Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+            }),
+        )))
+        .await
+        .unwrap();
+
+    context
+        .mount(Arc::new(InterceptionAttachment(service)))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    let failure = mount.failure().await;
+    assert!(failure.is_none(), "{failure:#?}");
+
+    let registrations = std::mem::take(&mut *captured.lock().unwrap());
+    assert_eq!(registrations.len(), 9);
+    assert_eq!(
+        registrations
+            .iter()
+            .map(|(_, _, handler_id, point, placement, _)| {
+                format!("{handler_id}:{point:?}:{placement:?}")
+            })
+            .collect::<Vec<_>>(),
+        [
+            "turn-input:Point::TurnInput:Placement::Normal",
+            "model-request:Point::ModelRequest:Placement::Normal",
+            "model-response-stream:Point::ModelResponseStream:Placement::Normal",
+            "model-response-stream-inner:Point::ModelResponseStream:Placement::Normal",
+            "tool-pre-execution:Point::ToolPreExecution:Placement::Normal",
+            "tool-execution:Point::ToolExecution:Placement::Normal",
+            "tool-execution-inner:Point::ToolExecution:Placement::Normal",
+            "tool-post-execution:Point::ToolPostExecution:Placement::Normal",
+            "turn-stopping:Point::TurnStopping:Placement::Normal",
+        ]
+    );
+
+    assert_eq!(
+        runtime.live_instance_count(),
+        10,
+        "the activation plus one isolated instance per registered handler must be live",
+    );
+
+    let (model_outer_id, model_outer) = registrations
+        .iter()
+        .find(|(_, _, handler_id, _, _, _)| handler_id == "model-response-stream")
+        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .expect("outer model-stream handler should be registered");
+    let (model_inner_id, model_inner) = registrations
+        .iter()
+        .find(|(_, _, handler_id, _, _, _)| handler_id == "model-response-stream-inner")
+        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .expect("inner model-stream handler should be registered");
+    let model_runtime = tokio::runtime::Handle::current();
+    let model_outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        model_outer.intercept_model_response_stream(
+            model_outer_id,
+            Arc::new(move || {
+                model_runtime.block_on(model_inner.intercept_model_response_stream(
+                    model_inner_id.clone(),
+                    Arc::new(|| {
+                        Ok(ai::ModelStreamPoll::Events(vec![
+                            ai::ModelStreamEvent::MessageStop,
+                        ]))
+                    }),
+                ))
+            }),
+        ),
+    )
+    .await
+    .expect("same-activation model-stream around handlers must not deadlock")
+    .expect("same-activation model-stream chain should succeed");
+    assert!(matches!(
+        model_outcome,
+        ai::ModelStreamPoll::Events(events)
+            if matches!(events.as_slice(), [ai::ModelStreamEvent::MessageStop])
+    ));
+
+    let (tool_outer_id, tool_outer) = registrations
+        .iter()
+        .find(|(_, _, handler_id, _, _, _)| handler_id == "tool-execution")
+        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .expect("outer tool-execution handler should be registered");
+    let (tool_inner_id, tool_inner) = registrations
+        .iter()
+        .find(|(_, _, handler_id, _, _, _)| handler_id == "tool-execution-inner")
+        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .expect("inner tool-execution handler should be registered");
+    let tool_runtime = tokio::runtime::Handle::current();
+    let tool_outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tool_outer.intercept_tool_execution(
+            tool_outer_id,
+            ai::ToolExecution {
+                tool_call_id: "composed-call".to_string(),
+                tool_name: "read_file".to_string(),
+                input: null_json(),
+            },
+            Arc::new(move |input| {
+                tool_runtime.block_on(tool_inner.intercept_tool_execution(
+                    tool_inner_id.clone(),
+                    input,
+                    Arc::new(|_| {
+                        Ok(ai::ToolResult {
+                            content: "canonical".to_string(),
+                            model_content: None,
+                            is_error: false,
+                            metadata: None,
+                            output_profile: null_json(),
+                            presentation: None,
+                            retry_policy: ai::ToolRetryPolicy::Retryable,
+                            model_guidance: None,
+                        })
+                    }),
+                ))
+            }),
+        ),
+    )
+    .await
+    .expect("same-activation tool-execution around handlers must not deadlock")
+    .expect("same-activation tool-execution chain should succeed");
+    assert_eq!(tool_outcome.content, "guest-tool-execution");
+
+    let (spinning_handler_id, spinning_interceptor) = registrations
+        .iter()
+        .find(|(_, _, _, point, _, _)| *point == ai::Point::TurnInput)
+        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .expect("turn-input interceptor should be registered");
+
+    for (plugin_id, activation, handler_id, point, _, interceptor) in registrations {
+        assert_eq!(plugin_id, guest_package.id);
+        assert!(activation.ends_with(":1"));
+        match point {
+            ai::Point::TurnInput => {
+                let outcome = interceptor
+                    .intercept_turn_input(
+                        handler_id,
+                        ai::TurnInput {
+                            visible_text: "hello".to_string(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    ai::TurnInputOutcome::Continue(ai::TurnInput { visible_text })
+                        if visible_text == "hello"
+                ));
+            }
+            ai::Point::ModelRequest => {
+                let outcome = interceptor
+                    .intercept_model_request(
+                        handler_id,
+                        ai::ModelRequest {
+                            model: "test-model".to_string(),
+                            messages: Vec::new(),
+                            stable_instructions: None,
+                            request_local_instructions: None,
+                            tools: Vec::new(),
+                            max_tokens: 64,
+                            temperature: None,
+                            stop_sequences: Vec::new(),
+                            options: ai::ProviderOptions {
+                                provider_turn_id: None,
+                                thinking_budget: None,
+                                reasoning_effort: None,
+                                cache_affinity: ai::CacheAffinity {
+                                    prompt_cache_key: None,
+                                    provider_session_id: None,
+                                },
+                                prompt_cache_breakpoint: false,
+                                local_cache_prompt: false,
+                                tool_choice: ai::ToolChoice::Auto,
+                                openai: ai::OpenaiOptions {
+                                    reasoning_summary: None,
+                                    text_verbosity: None,
+                                    service_tier: None,
+                                    oauth_transport: None,
+                                },
+                            },
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    ai::ModelRequestOutcome::Continue(ai::ModelRequest { model, .. })
+                        if model == "test-model"
+                ));
+            }
+            ai::Point::ModelResponseStream => {
+                let outcome = interceptor
+                    .intercept_model_response_stream(
+                        handler_id,
+                        Arc::new(|| {
+                            Ok(ai::ModelStreamPoll::Events(vec![
+                                ai::ModelStreamEvent::MessageStop,
+                            ]))
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    ai::ModelStreamPoll::Events(events)
+                        if matches!(events.as_slice(), [ai::ModelStreamEvent::MessageStop])
+                ));
+            }
+            ai::Point::ToolPreExecution => {
+                let pre_input = |tool_name: &str| ai::ToolPreExecution {
+                    tool_call_id: "call-1".to_string(),
+                    tool_name: tool_name.to_string(),
+                    input: null_json(),
+                    context: vec!["before".to_string()],
+                    turn: 2,
+                    message_count: 3,
+                };
+                let asked = interceptor
+                    .intercept_tool_pre_execution(handler_id.clone(), pre_input("ask"))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    asked,
+                    ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
+                        value: ai::ToolPreExecution { context, .. },
+                        reason,
+                    }) if context == ["before", "guest-ask-context"] && reason == "guest asks"
+                ));
+                let denied = interceptor
+                    .intercept_tool_pre_execution(handler_id.clone(), pre_input("deny"))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    denied,
+                    ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
+                        value: ai::ToolPreExecution { context, .. },
+                        reason,
+                    }) if context == ["before", "guest-deny-context"] && reason == "guest denies"
+                ));
+                let outcome = interceptor
+                    .intercept_tool_pre_execution(handler_id, pre_input("read_file"))
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    outcome,
+                    ai::ToolPreExecutionOutcome::Continue(ai::ToolPreExecution {
+                        tool_call_id,
+                        ..
+                    }) if tool_call_id == "call-1"
+                ));
+            }
+            ai::Point::ToolExecution => {
+                let outcome = interceptor
+                    .intercept_tool_execution(
+                        handler_id,
+                        ai::ToolExecution {
+                            tool_call_id: "call-1".to_string(),
+                            tool_name: "read_file".to_string(),
+                            input: null_json(),
+                        },
+                        Arc::new(|_| {
+                            Ok(ai::ToolResult {
+                                content: "canonical".to_string(),
+                                model_content: None,
+                                is_error: false,
+                                metadata: None,
+
+                                output_profile: null_json(),
+                                presentation: None,
+                                retry_policy: ai::ToolRetryPolicy::Retryable,
+                                model_guidance: None,
+                            })
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome.content, "guest-tool-execution");
+            }
+            ai::Point::ToolPostExecution => {
+                let outcome = interceptor
+                    .intercept_tool_post_execution(
+                        handler_id,
+                        ai::ToolPostExecution {
+                            tool_call_id: "call-1".to_string(),
+                            tool_name: "read_file".to_string(),
+                            input: null_json(),
+                            output: ai::ToolResult {
+                                content: "done".to_string(),
+                                model_content: None,
+                                is_error: false,
+                                metadata: None,
+
+                                output_profile: null_json(),
+                                presentation: None,
+                                retry_policy: ai::ToolRetryPolicy::Retryable,
+                                model_guidance: None,
+                            },
+                            context: Vec::new(),
+                            turn: 2,
+                            message_count: 3,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(outcome.output.content, "done");
+            }
+            ai::Point::TurnStopping => {
+                let outcome = interceptor
+                    .intercept_turn_stopping(
+                        handler_id,
+                        ai::TurnStopping {
+                            turn: 2,
+                            message_count: 3,
+                            stop_reason: ai::StopReason::EndTurn,
+                            proposed_stop: true,
+                            tool_calls: Vec::new(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(outcome, ai::TurnStoppingOutcome::Continue));
+            }
+        }
+    }
+
+    let admitted_before_overlap = spinning_interceptor.admitted_call_count();
+    let active_interceptor = spinning_interceptor.clone();
+    let active_handler_id = spinning_handler_id.clone();
+    let active = tokio::spawn(async move {
+        active_interceptor
+            .intercept_turn_input(
+                active_handler_id,
+                ai::TurnInput {
+                    visible_text: "spin".to_string(),
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while spinning_interceptor.admitted_call_count() == admitted_before_overlap {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("spinning callback should enter the guest");
+
+    let queued_interceptor = spinning_interceptor.clone();
+    let queued_handler_id = spinning_handler_id.clone();
+    let queued = tokio::spawn(async move {
+        queued_interceptor
+            .intercept_turn_input(
+                queued_handler_id,
+                ai::TurnInput {
+                    visible_text: "hello".to_string(),
+                },
+            )
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        spinning_interceptor.admitted_call_count(),
+        admitted_before_overlap + 1,
+        "an overlapping callback must wait without resetting the active call's interrupt state"
+    );
+
+    queued.abort();
+    tokio::time::timeout(std::time::Duration::from_secs(1), queued)
+        .await
+        .expect("a cancelled queued callback must settle before entering the guest")
+        .expect_err("queued callback should be cancelled");
+    assert_eq!(
+        spinning_interceptor.admitted_call_count(),
+        admitted_before_overlap + 1,
+        "a cancelled queued callback must never enter the guest"
+    );
+
+    active.abort();
+    tokio::time::timeout(std::time::Duration::from_secs(2), active)
+        .await
+        .expect("active spinning callback should be interrupted")
+        .expect_err("active callback should be cancelled");
+    tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
+        .await
+        .expect("retirement should settle after interrupting the accepted guest call");
     assert_eq!(runtime.live_instance_count(), 0);
 }

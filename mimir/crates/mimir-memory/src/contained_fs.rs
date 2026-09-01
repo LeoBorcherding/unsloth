@@ -256,14 +256,15 @@ impl ContainedDir {
         }
         let (parent, leaf) = self.open_parent(relative, false)?;
 
-        let existed = if mutable {
-            match parent.symlink_metadata(&leaf) {
-                Ok(_) => true,
-                Err(error) if error.kind() == ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
+        let existed = match parent.symlink_metadata(&leaf) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(invalid_path(
+                    "filesystem leaf is a symlink or reparse point",
+                ));
             }
-        } else {
-            true
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
         };
         let mut options = OpenOptions::new();
         configure(&mut options);

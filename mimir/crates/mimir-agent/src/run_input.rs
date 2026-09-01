@@ -317,6 +317,13 @@ impl RunInput {
         &self.visible_text
     }
 
+    /// Replaces only the user-visible text while preserving every typed attachment.
+    #[must_use]
+    pub fn with_visible_text(mut self, visible_text: impl Into<String>) -> Self {
+        self.visible_text = visible_text.into();
+        self
+    }
+
     /// Returns the selected prompt references for this run.
     #[must_use]
     pub fn references(&self) -> &[RunReference] {

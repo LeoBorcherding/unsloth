@@ -14,7 +14,12 @@ use mimir_runtime::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Frontend, SESSION_OBSERVATION_CAPABILITY, carrier::SESSION_OBSERVATION_SERVICE};
+use crate::{
+    Frontend, SESSION_OBSERVATION_CAPABILITY,
+    carrier::{
+        AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, SESSION_OBSERVATION_SERVICE,
+    },
+};
 
 pub const CONFIGURATION_CAPABILITY: &str = "configuration";
 pub const OPERATION_CONTEXT_CAPABILITY: &str = "operation-context";
@@ -739,6 +744,9 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
     }
     if capabilities.contains(SESSION_OBSERVATION_CAPABILITY) {
         spec = spec.require(SESSION_OBSERVATION_SERVICE);
+    }
+    if capabilities.contains(AGENT_INTERCEPTION_CAPABILITY) {
+        spec = spec.require(AGENT_INTERCEPTION_SERVICE);
     }
 
     spec

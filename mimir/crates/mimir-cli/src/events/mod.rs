@@ -64,6 +64,10 @@ pub(crate) enum EventOutcome<'a> {
 
         previous_mode: Option<mimir_agent::turn_mode::TurnMode>,
     },
+
+    InputAccepted {
+        visible_text: &'a str,
+    },
     TurnStarted {
         turn: u32,
     },
@@ -222,6 +226,8 @@ impl<'a> EventOutcome<'a> {
                 selected,
                 previous_mode: *previous_mode,
             },
+
+            TurnEvent::InputAccepted { visible_text } => Self::InputAccepted { visible_text },
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -250,6 +256,7 @@ impl<'a> EventOutcome<'a> {
                 tool_schema_hash,
                 prompt_cache_key_hash,
                 provider_session_id_hash,
+                ..
             } => Self::ModelRequestStarted(ModelRequestStarted {
                 turn: *turn,
                 message_count: *message_count,
@@ -355,6 +362,7 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
+            | Self::InputAccepted { .. }
             | Self::HistoryCheckpoint(_)
             | Self::HistoryCheckpointMeasurement(_)
             | Self::ContextProjection { .. }
@@ -547,6 +555,7 @@ impl EventRunState {
             | EventOutcome::ToolResultCompacted(_)
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
+            | EventOutcome::InputAccepted { .. }
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::ContextSnapshot(_)
@@ -738,6 +747,7 @@ impl EventRunStats {
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::ModeSelected { .. }
+            | EventOutcome::InputAccepted { .. }
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::TurnCompleted { .. }
             | EventOutcome::ModelResponseStarted { .. }

@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mimir_hooks::Hook;
 use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::Provider;
 #[cfg(test)]
@@ -29,6 +28,7 @@ pub struct AgentBuilder {
     runtime: BuilderRuntimeSettings,
     integrations: BuilderIntegrations,
     conversation: BuilderConversationState,
+    interception: crate::AgentInterception,
 
     observation_broker: Option<crate::SessionObservationBroker>,
     observation_agent_id: Option<String>,
@@ -53,8 +53,6 @@ struct BuilderRuntimeSettings {
 
 struct BuilderIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
-    hooks: Vec<Arc<dyn Hook>>,
-
     usage_journal: Option<Arc<UsageJournal>>,
 }
 
@@ -110,13 +108,13 @@ impl Default for AgentBuilder {
             },
             integrations: BuilderIntegrations {
                 memory: None,
-                hooks: Vec::new(),
-
                 usage_journal: None,
             },
             observation_broker: None,
             observation_agent_id: None,
             observation_parent_agent_id: None,
+
+            interception: crate::AgentInterception::default(),
 
             observation_registrations: Vec::new(),
             conversation: BuilderConversationState::default(),
@@ -343,9 +341,10 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the logical session's sole Agent Interception service.
     #[must_use]
-    pub fn hook(mut self, h: impl Hook + 'static) -> Self {
-        self.integrations.hooks.push(Arc::new(h));
+    pub fn agent_interception(mut self, interception: crate::AgentInterception) -> Self {
+        self.interception = interception;
         self
     }
 
@@ -500,6 +499,7 @@ impl AgentBuilder {
             execution_provider_id,
             router,
             tools: self.tools,
+            interception: self.interception,
 
             prompt_context: self.prompt_context,
             model: self.model,
@@ -536,8 +536,6 @@ impl AgentBuilder {
             },
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
-                hooks: self.integrations.hooks,
-
                 usage_journal: self.integrations.usage_journal,
             },
 

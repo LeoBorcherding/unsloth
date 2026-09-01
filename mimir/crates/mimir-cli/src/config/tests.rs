@@ -1,7 +1,6 @@
 use super::*;
 
 use super::hooks::project_hooks_path;
-use mimir_hooks::Hook as _;
 
 use mimir_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex, time::Duration};

@@ -10,9 +10,8 @@ use mimir_types::{Message, Result};
 
 use super::{
     guidance::GuidanceQueue,
-    tool_events::{emit_tool_starts, started_tool_input, tool_use_blocks},
-    tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::{ToolBatchMetadata, run_tools_parallel_pinned, tool_presentation},
+    tool_events::tool_use_blocks,
+    tool_invocation::{ToolBatchMetadata, run_tools_parallel_pinned},
     tool_policy::ToolInvocationOrigin,
     tool_results::record_tool_results,
     tool_state::ToolExecutionState,
@@ -45,7 +44,6 @@ pub(super) async fn execute_tool_calls(
         }));
     state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
     let tool_use_blocks = tool_use_blocks(response_message);
-    emit_tool_starts(agent, event_tx, &state.tool_snapshot, &tool_use_blocks).await?;
 
     let msg_count = agent.conversation.messages.lock().len();
     let invocation_deadline = run_context
@@ -68,16 +66,7 @@ pub(super) async fn execute_tool_calls(
     )
     .await;
     run_context.execution.record_tool_calls(results.len());
-    let hook_context = run_post_tool_batch_hooks(
-        agent,
-        &results,
-        run_context.turn,
-        msg_count,
-        invocation_deadline,
-        &state.tool_ctx.cancel_token,
-    )
-    .await;
-    for context in hook_context {
+    for context in super::tool_interception::tool_batch_context(&results) {
         guidance.push_tool_outcome(context);
     }
     agent.flush_goal_changes().await?;
@@ -113,13 +102,6 @@ pub(super) async fn execute_tool_once(
             )));
         }));
     let tool_id = format!("user-{}", uuid::Uuid::new_v4());
-    let event_input = started_tool_input(agent, &tool_name, &tool_input);
-    event_emitter.emit(SessionEvent::Tool(crate::events::ToolEvent::Started {
-        name: tool_name.clone(),
-        id: tool_id.clone(),
-        input: event_input.clone(),
-        presentation: tool_presentation(&state.tool_snapshot, &tool_name, &event_input),
-    }));
     let blocks = vec![(tool_id.clone(), tool_name.clone(), tool_input.clone())];
     let message_count = agent.conversation.messages.lock().len();
     let mut results = run_tools_parallel_pinned(

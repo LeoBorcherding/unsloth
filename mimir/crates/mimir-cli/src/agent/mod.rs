@@ -1,3 +1,7 @@
+pub(crate) mod command_interception;
+
+pub(crate) mod guest_interception;
+
 pub(crate) mod tools;
 
 #[cfg(test)]
@@ -45,6 +49,8 @@ pub(crate) struct MimirAgentBuilder {
 
     observation_broker: mimir_agent::SessionObservationBroker,
 
+    interception: mimir_agent::AgentInterception,
+
     tool_extensions: mimir_tools::Extensions,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
@@ -88,6 +94,7 @@ impl MimirAgentBuilder {
             prompt_context,
 
             observation_broker: mimir_agent::SessionObservationBroker::new(),
+            interception: mimir_agent::AgentInterception::default(),
             tool_extensions: mimir_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
@@ -165,6 +172,14 @@ impl MimirAgentBuilder {
         broker: mimir_agent::SessionObservationBroker,
     ) -> Self {
         self.observation_broker = broker;
+        self
+    }
+
+    pub(crate) fn with_agent_interception(
+        mut self,
+        interception: mimir_agent::AgentInterception,
+    ) -> Self {
+        self.interception = interception;
         self
     }
 
@@ -429,7 +444,8 @@ impl MimirAgentBuilder {
                 self.observation_broker.clone(),
                 observation_agent_id.clone(),
                 observation_parent_agent_id,
-            );
+            )
+            .agent_interception(self.interception.clone());
 
         let tool_extensions = self.agent_tool_extensions();
         if let Some(access) = mcp_access {
@@ -461,9 +477,8 @@ impl MimirAgentBuilder {
         builder =
             with_reasoning_limits(builder, session, connection, capabilities, thinking_effort);
 
-        builder = with_hooks_and_trace(
+        builder = with_trace(
             builder,
-            session,
             trace_recorder,
             &self.observation_broker,
             &installed_tool_names,
@@ -531,23 +546,13 @@ fn reasoning_options_for_connection(
     }
 }
 
-fn with_hooks_and_trace(
-    mut builder: mimir_agent::AgentBuilder,
-    session: &SessionConfig,
+fn with_trace(
+    builder: mimir_agent::AgentBuilder,
     trace_recorder: Option<AgentTraceRecorder>,
-
     observation_broker: &mimir_agent::SessionObservationBroker,
     installed_tools: &[String],
     available_tools: &[String],
 ) -> mimir_agent::AgentBuilder {
-    let (configured_hooks, hook_warnings) =
-        ConfigStore::from_env().load_configured_hooks(&session.cwd, session.project_trusted);
-    for warning in hook_warnings {
-        tracing::warn!(warning, "Hook configuration warning");
-    }
-    for hook in configured_hooks {
-        builder = builder.hook(hook);
-    }
     if let Some(trace) = trace_recorder {
         let installed_tools = installed_tools.to_vec();
         let available_tools = available_tools.to_vec();

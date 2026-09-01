@@ -17,7 +17,7 @@ mod run_loop;
 mod execution_state;
 mod stop;
 mod tool_events;
-mod tool_hooks;
+mod tool_interception;
 mod tool_invocation;
 pub(crate) mod tool_output;
 mod tool_pipeline;

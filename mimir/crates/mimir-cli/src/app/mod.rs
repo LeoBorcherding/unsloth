@@ -200,6 +200,8 @@ pub(crate) struct App {
     last_git_branch_refresh: Option<Instant>,
     mention_file_search: Option<FileReferenceSearchSession>,
     active_agent_turn_interruption: AgentTurnInterruption,
+
+    pending_turn_input_echo: Option<crate::state::TextPart>,
     pending_subagent_completions: Vec<String>,
     pending_retired_follow_up_cancellations:
         HashMap<(String, String), crate::session::QueuedFollowUp>,
@@ -426,6 +428,8 @@ impl App {
             last_git_branch_refresh: None,
             mention_file_search: None,
             active_agent_turn_interruption: AgentTurnInterruption::None,
+
+            pending_turn_input_echo: None,
             pending_subagent_completions: Vec::new(),
             pending_retired_follow_up_cancellations: HashMap::new(),
             subagent_animation_active: false,

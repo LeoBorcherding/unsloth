@@ -11,6 +11,7 @@ pub mod effort;
 pub mod events;
 
 pub mod execution;
+pub mod interception;
 pub mod observations;
 
 pub mod goal;
@@ -39,6 +40,15 @@ pub use mimir_types::{
 };
 pub use output::{AgentOutput, FinishedTool};
 
+pub use interception::{
+    AgentInterception, InterceptionFailure, InterceptionOwner, InterceptionPlacement,
+    InterceptionRegistration, ModelRequestOutcome, ModelResponseStreamInvocation,
+    ModelResponseStreamNext, ModelStreamError, ToolExecution, ToolExecutionError,
+    ToolExecutionNext, ToolPostExecution, ToolPostExecutionFailure, ToolPreExecution,
+    ToolPreExecutionFailure, ToolPreExecutionOutcome, TurnInput, TurnInputOutcome, TurnStopping,
+    TurnStoppingDecision, TurnStoppingOutcome,
+};
+
 pub use observations::{
     ObservationDiagnostic, ObservationOwner, ObservationRegistration, SessionEventEmitter,
     SessionObservation, SessionObservationBroker, SessionObservationSource,
@@ -55,7 +65,6 @@ pub use runner::tool_output::{
     ToolOutputProjection, ToolRetentionFacts,
 };
 
-use mimir_hooks::Hook;
 use mimir_memory::{
     JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
     SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
@@ -288,6 +297,7 @@ pub struct Agent {
     prompts: PromptSettings,
     runtime: RuntimeSettings,
     integrations: AgentIntegrations,
+    interception: AgentInterception,
 
     observations: observations::ObservationPublisher,
 
@@ -356,8 +366,6 @@ struct RuntimeSettings {
 
 struct AgentIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
-    hooks: Vec<Arc<dyn Hook>>,
-
     usage_journal: Option<Arc<UsageJournal>>,
 }
 
@@ -538,7 +546,7 @@ impl Agent {
     /// # Errors
     ///
     /// Returns an error when provider completion, tool execution, session persistence,
-    /// or hook processing fails.
+    /// or interception processing fails.
     pub async fn run(&self, input: RunInput) -> mimir_types::Result<AgentOutput> {
         runner::run_agent(self, input).await
     }

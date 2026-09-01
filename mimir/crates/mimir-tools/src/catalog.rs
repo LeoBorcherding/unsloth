@@ -789,6 +789,51 @@ impl ToolCatalogSnapshot {
             .collect()
     }
 
+    /// Returns the exact pinned generations advertised by an effective model request.
+    ///
+    /// Interception may suppress tools, but it cannot synthesize an executable
+    /// generation or replace the contract that the host advertised for a pinned
+    /// generation. The advertised contracts can intentionally differ from the
+    /// catalog's base contracts when a mode narrows a tool schema.
+    pub fn reconcile_definitions(
+        &self,
+        advertised: &[mimir_types::ToolDefinition],
+        effective: &[mimir_types::ToolDefinition],
+    ) -> Result<Self, String> {
+        let advertised = advertised
+            .iter()
+            .map(|definition| (definition.name.as_str(), definition))
+            .collect::<BTreeMap<_, _>>();
+        let mut tools = BTreeMap::new();
+        for definition in effective {
+            let Some(tool) = self.tools.get(&definition.name) else {
+                return Err(format!(
+                    "intercepted model request advertises unpinned tool {:?}",
+                    definition.name
+                ));
+            };
+            if advertised.get(definition.name.as_str()).copied() != Some(definition) {
+                return Err(format!(
+                    "intercepted model request changes the pinned contract for tool {:?}",
+                    definition.name
+                ));
+            }
+            if tools
+                .insert(definition.name.clone(), tool.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "intercepted model request advertises duplicate tool {:?}",
+                    definition.name
+                ));
+            }
+        }
+        Ok(Self {
+            tools,
+            _policy_leases: self._policy_leases.clone(),
+        })
+    }
+
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.tools.keys().cloned().collect()

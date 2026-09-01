@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use mimir_provider::{CompletionRequest, CompletionResponse};
 use mimir_types::{Message, Result, StopReason, ToolResultContent, Usage};
 
-use super::{history, tool_hooks};
+use super::history;
 use crate::{
     Agent, SessionMode,
     context_analyzer::ContextAnalysis,
@@ -49,6 +49,7 @@ pub(super) async fn emit_model_request_start(
         .saturating_sub(current_validation_count);
 
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+        model: request.model.clone(),
         turn,
         message_count,
         token_estimate: analysis.total_tokens,
@@ -298,6 +299,38 @@ pub(super) async fn record_model_response_as_distinct_turn(
     emit_usage_update(agent, event_tx, &turn_usage).await;
     Ok(cumulative)
 }
+
+pub(super) async fn record_pending_tool_model_turn(
+    agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Result<Usage> {
+    let turn_usage = response.usage.clone();
+    let mut message = response.message.clone();
+    crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
+        &mut message,
+    ));
+    agent.conversation.messages.lock().push(message);
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .merge(&turn_usage);
+
+    let cumulative = agent.conversation.cumulative_usage.lock().clone();
+    emit_usage_update(agent, event_tx, &turn_usage).await;
+    emit_projected_context_snapshot(agent, event_tx, turn).await;
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await?;
+    Ok(cumulative)
+}
 pub(super) async fn record_completed_model_turn(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -323,15 +356,6 @@ pub(super) async fn record_completed_model_turn(
         &response.usage,
     )
     .await?;
-    tool_hooks::run_turn_complete_hooks(
-        agent,
-        turn,
-        model,
-        current_message_count(agent),
-        &response.stop_reason,
-        &response.usage,
-    )
-    .await;
     Ok(cumulative)
 }
 
@@ -352,15 +376,6 @@ pub(super) async fn record_cancelled_model_turn(
         &response.usage,
     )
     .await?;
-    tool_hooks::run_turn_complete_hooks(
-        agent,
-        turn,
-        model,
-        current_message_count(agent),
-        &response.stop_reason,
-        &response.usage,
-    )
-    .await;
     Ok(cumulative)
 }
 

@@ -21,7 +21,7 @@ use super::{
     guidance::{GuidanceQueue, guidance_trace_names},
     request,
     retry::{self, RetryRequest},
-    tool_hooks, tool_output,
+    tool_output,
     tool_state::ToolExecutionState,
 };
 
@@ -81,16 +81,55 @@ async fn activate_request_frame(
     event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
-    request_bundle: &request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
+    execution: &ExecutionController,
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
     guidance_names: Vec<String>,
-) {
+) -> Result<()> {
+    let advertised_tools = request_bundle.request.tools.clone();
+
+    let interception = agent
+        .interception
+        .model_request(request_bundle.request.clone());
+    let grant = execution.grant();
+    request_bundle.request = tokio::select! {
+        biased;
+        result = interception => result
+            .map_err(|failure| MimirError::Other(anyhow::anyhow!(failure)))?,
+        () = tool_state.tool_ctx.cancel_token.cancelled() => return Err(MimirError::Cancelled),
+        () = async {
+            match grant {
+                Some(grant) => tokio::time::sleep_until(grant.deadline).await,
+                None => std::future::pending().await,
+            }
+        } => return Err(MimirError::Cancelled),
+    };
+    request_bundle
+        .model
+        .clone_from(&request_bundle.request.model);
+    request_bundle.message_count = request_bundle.request.messages.len();
+
+    request_bundle.tool_snapshot = request_bundle
+        .tool_snapshot
+        .reconcile_definitions(&advertised_tools, &request_bundle.request.tools)
+        .map_err(MimirError::Provider)?;
+    context_outcome
+        .ledger
+        .replace_from_messages(&request_bundle.request.messages, &agent.runtime.working_dir);
+    *analysis = super::context_events::request_context_analysis(&request_bundle.request);
+
+    let context_window = agent.provider.context_window(&request_bundle.model);
+    if !fit_request_output_budget(request_bundle, analysis.total_tokens, context_window) {
+        return Err(MimirError::Provider(
+            "Intercepted request exceeds the model context window".to_string(),
+        ));
+    }
     let prompt = crate::context_analyzer::reconcile_prompt_tokens(
         &request_bundle.request.messages,
         analysis.total_tokens,
     );
-    let analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
+    *analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
@@ -122,15 +161,7 @@ async fn activate_request_frame(
         &request_bundle.request,
     )
     .await;
-    tool_hooks::run_before_model_request_hooks(
-        agent,
-        turn,
-        &request_bundle.model,
-        request_bundle.message_count,
-        &analysis,
-        guidance_names,
-    )
-    .await;
+    Ok(())
 }
 
 fn authoritative_request_analysis(
@@ -233,7 +264,7 @@ async fn checkpoint_and_rebuild_after_overflow(
     }
     let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
 
-    let (mut request_bundle, analysis, mut context_outcome) =
+    let (mut request_bundle, mut analysis, mut context_outcome) =
         context_frame::build_analyzed_request(
             agent,
             request_guidance,
@@ -272,12 +303,13 @@ async fn checkpoint_and_rebuild_after_overflow(
         event_tx,
         tool_state,
         turn,
-        &request_bundle,
-        &analysis,
+        execution,
+        &mut request_bundle,
+        &mut analysis,
         &mut context_outcome,
         guidance_names.clone(),
     )
-    .await;
+    .await?;
     Ok(Some(request_bundle))
 }
 
@@ -515,12 +547,13 @@ async fn prepare_model_turn(
         event_tx,
         tool_state,
         turn,
-        &request_bundle,
-        &analysis,
+        execution,
+        &mut request_bundle,
+        &mut analysis,
         &mut context_outcome,
         guidance_names.clone(),
     )
-    .await;
+    .await?;
     Ok(ModelTurnPreparation::Ready(Box::new(ModelTurnState {
         request_guidance,
         guidance_names,
@@ -592,7 +625,7 @@ pub(super) async fn stream_model_turn(
                 &state.request_bundle.model,
             )));
         }
-        if let Some(response) = advance_model_turn(
+        if let Some(mut response) = advance_model_turn(
             agent,
             event_tx,
             control_rx,
@@ -606,6 +639,7 @@ pub(super) async fn stream_model_turn(
         )
         .await?
         {
+            set_effective_response_model(&mut response, &state.request_bundle.model);
             return Ok(response);
         }
     }
@@ -820,18 +854,7 @@ async fn collect_model_attempt(
     )
     .await;
     match result {
-        Ok(response) => {
-            tool_hooks::run_after_model_response_hooks(
-                agent,
-                turn,
-                &state.request_bundle.model,
-                state.request_bundle.message_count,
-                &response.stop_reason,
-                &response.usage,
-            )
-            .await;
-            Ok(ModelAttemptOutcome::Complete(response))
-        }
+        Ok(response) => Ok(ModelAttemptOutcome::Complete(response)),
         Err(error) => normalize_collection_error(agent, state, error).await,
     }
 }
@@ -1069,7 +1092,7 @@ async fn rebuild_retry_request(
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    let (mut rebuilt, rebuilt_analysis, mut rebuilt_outcome) =
+    let (mut rebuilt, mut rebuilt_analysis, mut rebuilt_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &state.request_guidance,
@@ -1089,16 +1112,23 @@ async fn rebuild_retry_request(
         event_tx,
         tool_state,
         turn,
-        &rebuilt,
-        &rebuilt_analysis,
+        execution,
+        &mut rebuilt,
+        &mut rebuilt_analysis,
         &mut rebuilt_outcome,
         state.guidance_names.clone(),
     )
-    .await;
+    .await?;
     state.request_bundle = rebuilt;
     state.analysis = rebuilt_analysis;
     state.context_outcome = rebuilt_outcome;
     Ok(())
+}
+
+fn set_effective_response_model(response: &mut CompletionResponse, model: &str) {
+    if let mimir_types::Message::Assistant(message) = &mut response.message {
+        message.model = Some(model.to_string());
+    }
 }
 
 fn attach_request_token_anchor(

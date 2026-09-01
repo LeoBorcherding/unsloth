@@ -18,8 +18,8 @@ use mimir_types::{PromptIntent, TaskIntent};
 use super::{
     cancel::{self, ActiveRunGuard},
     context_events::{
-        current_message_count, emit_agent_event, emit_projected_context_snapshot, emit_status,
-        emit_turn_start, record_auxiliary_usage_event, record_model_turn,
+        emit_agent_event, emit_projected_context_snapshot, emit_status, emit_turn_start,
+        record_auxiliary_usage_event, record_model_turn, record_pending_tool_model_turn,
     },
     guidance::GuidanceQueue,
     history,
@@ -32,7 +32,7 @@ use super::{
         terminal_cause_for_error, terminal_cause_for_stop_reason,
     },
     stop::{StopDecision, StopPolicy},
-    tool_hooks, tool_pipeline,
+    tool_pipeline,
     tool_state::ToolExecutionState,
 };
 
@@ -106,6 +106,39 @@ pub async fn run_agent_streaming(
     steering_gate: crate::events::SteeringGate,
     graceful_cancel: CancellationToken,
 ) -> Result<AgentOutput> {
+    let requested_mode = agent.mode();
+
+    history::load_session_history(agent, &event_tx).await?;
+    let input = effective_input_for_run(agent, input);
+    let turn_input_deadline = input
+        .execution_window()
+        .map(crate::ExecutionWindow::deadline);
+    let intercepted = agent
+        .interception
+        .turn_input(crate::TurnInput::new(input.visible_text()));
+    let effective_turn_input = tokio::select! {
+        biased;
+        result = intercepted => result
+            .map_err(|failure| MimirError::Other(anyhow::anyhow!(failure)))?,
+        () = agent.runtime.cancel_token.cancelled() => return Err(MimirError::Cancelled),
+        () = graceful_cancel.cancelled() => return Err(MimirError::Cancelled),
+        () = async {
+            match turn_input_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        } => return Err(MimirError::Cancelled),
+    };
+    let input = input.with_visible_text(effective_turn_input.visible_text().to_string());
+
+    emit_agent_event(
+        agent,
+        &event_tx,
+        SessionEvent::Turn(crate::TurnEvent::InputAccepted {
+            visible_text: input.visible_text().to_string(),
+        }),
+    )
+    .await;
     let _goal_scope = GoalExtensionScope::new(
         agent.runtime.tool_extensions.clone(),
         input.goal_context().cloned(),
@@ -124,15 +157,23 @@ pub async fn run_agent_streaming(
     )
     .await;
 
-    let prepared =
-        match prepare_streaming_run(agent, &event_tx, input, &graceful_cancel, &execution).await {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let error = pause_goal_after_failure(agent, error).await;
-                emit_execution_error(agent, &event_tx, &execution, &error).await;
-                return Err(error);
-            }
-        };
+    let prepared = match prepare_streaming_run(
+        agent,
+        &event_tx,
+        input,
+        requested_mode,
+        &graceful_cancel,
+        &execution,
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let error = pause_goal_after_failure(agent, error).await;
+            emit_execution_error(agent, &event_tx, &execution, &error).await;
+            return Err(error);
+        }
+    };
     let PreparedStreamingRun {
         _active_run,
         run_cancel,
@@ -185,6 +226,8 @@ async fn prepare_streaming_run<'a>(
     agent: &'a Agent,
     event_tx: &crate::SessionEventEmitter,
     input: RunInput,
+    requested_mode: SessionMode,
+
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
 ) -> Result<PreparedStreamingRun<'a>> {
@@ -200,7 +243,6 @@ async fn prepare_streaming_run<'a>(
         graceful_cancel.clone(),
     );
     let active_run = ActiveRunGuard::new(agent);
-    let requested_mode = agent.mode();
     let subagent_usage = input
         .subagent_completions()
         .iter()
@@ -393,15 +435,20 @@ async fn run_turn_loop(
             Err(error) => return Err(error),
         };
 
-        if let Err(error) = record_model_turn(
-            agent,
-            event_tx,
-            turn,
-            &response,
-            state.selection.session_mode(),
-        )
-        .await
-        {
+        let record_result =
+            if response.stop_reason == StopReason::ToolUse && !state.goal_closing_pending {
+                record_pending_tool_model_turn(agent, event_tx, turn, &response).await
+            } else {
+                record_model_turn(
+                    agent,
+                    event_tx,
+                    turn,
+                    &response,
+                    state.selection.session_mode(),
+                )
+                .await
+            };
+        if let Err(error) = record_result {
             if state.goal_closing_pending {
                 state.goal_closing_pending = false;
                 emit_status(
@@ -1459,11 +1506,9 @@ async fn load_context_for_run(
     mimir_types::Usage,
     mimir_tools::prompt_context::PromptContextSnapshot,
 )> {
-    history::load_session_history(agent, event_tx).await?;
     let status_boundary = terminal_status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
     let starting_auxiliary_usage = agent.auxiliary_usage();
-    let input = effective_input_for_run(agent, input);
     let prompt_context = agent.prompt_context.snapshot();
     let mut user_message = reference_context::user_message_for_input_with_prompt_context(
         agent,
@@ -1564,7 +1609,6 @@ async fn prepare_next_turn(
 
     let turn = state.next_turn();
     emit_turn_start(agent, event_tx, turn).await;
-    tool_hooks::run_turn_start_hooks(agent, turn, current_message_count(agent)).await;
     if status_tool_available(agent, state.selection)
         && state
             .status_reminder
@@ -1576,11 +1620,52 @@ async fn prepare_next_turn(
     Ok(Some(turn))
 }
 
+async fn handle_stop_reason(
+    agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
+    state: &mut StreamingRunState,
+    turn: u32,
+    response: &CompletionResponse,
+    execution: &ExecutionController,
+) -> Result<TurnAction> {
+    let first_new_tool_call = state.tool_calls.len();
+    let proposed =
+        handle_stop_reason_base(agent, event_tx, state, turn, response, execution).await?;
+    let stopping = agent.interception.turn_stopping(crate::TurnStopping {
+        turn,
+        message_count: super::context_events::current_message_count(agent),
+        stop_reason: response.stop_reason.clone(),
+        proposed_stop: proposed == TurnAction::Break,
+        tool_calls: state.tool_calls[first_new_tool_call..].to_vec(),
+    });
+    let grant = execution.grant();
+    let decision = tokio::select! {
+        biased;
+        result = stopping => result
+            .map_err(|failure| MimirError::Other(anyhow::anyhow!(failure)))?,
+        () = state.tool_state.tool_ctx.cancel_token.cancelled() => return Err(MimirError::Cancelled),
+        () = async {
+            match grant {
+                Some(grant) => tokio::time::sleep_until(grant.deadline).await,
+                None => std::future::pending().await,
+            }
+        } => return Err(MimirError::Cancelled),
+    };
+    for steering in decision.steering {
+        state.guidance.push_tool_outcome(steering);
+    }
+    Ok(if decision.stop {
+        TurnAction::Break
+    } else {
+        TurnAction::ContinueImmediately
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the exhaustive stop boundary receives the response and current run context"
 )]
-async fn handle_stop_reason(
+async fn handle_stop_reason_base(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     state: &mut StreamingRunState,

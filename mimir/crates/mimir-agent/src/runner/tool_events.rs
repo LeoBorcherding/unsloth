@@ -1,13 +1,6 @@
-use crate::{
-    Agent,
-    events::{SessionEvent, ToolEvent},
-};
-use mimir_types::{ContentBlock, Message, Result};
+use mimir_types::{ContentBlock, Message};
 
-use super::{
-    context_events::emit_required_agent_event,
-    tool_invocation::{ToolUseBlock, tool_presentation},
-};
+use super::tool_invocation::ToolUseBlock;
 
 pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
     message
@@ -31,7 +24,7 @@ pub(super) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {
 }
 
 pub(super) fn started_tool_input(
-    agent: &Agent,
+    runtime: &mimir_tools::ToolRuntimeState,
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> serde_json::Value {
@@ -51,9 +44,7 @@ pub(super) fn started_tool_input(
     else {
         return tool_input.clone();
     };
-    let command = agent
-        .runtime
-        .tool_runtime
+    let command = runtime
         .retained_terminal_snapshots(100)
         .into_iter()
         .find(|terminal| terminal.session_id == session_id)
@@ -66,24 +57,4 @@ pub(super) fn started_tool_input(
         object.insert("command".to_string(), command.into());
     }
     enriched
-}
-
-pub(super) async fn emit_tool_starts(
-    agent: &Agent,
-    event_tx: &crate::SessionEventEmitter,
-
-    snapshot: &mimir_tools::ToolCatalogSnapshot,
-    tool_use_blocks: &[ToolUseBlock],
-) -> Result<()> {
-    for (tool_id, tool_name, tool_input) in tool_use_blocks {
-        let event_input = started_tool_input(agent, tool_name, tool_input);
-        let event = SessionEvent::Tool(ToolEvent::Started {
-            name: tool_name.clone(),
-            id: tool_id.clone(),
-            input: event_input.clone(),
-            presentation: tool_presentation(snapshot, tool_name, &event_input),
-        });
-        emit_required_agent_event(agent, event_tx, event).await?;
-    }
-    Ok(())
 }

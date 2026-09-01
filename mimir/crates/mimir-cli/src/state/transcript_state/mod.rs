@@ -441,6 +441,21 @@ impl TranscriptState {
         }
     }
 
+    pub(crate) fn replace_last_user_text(&mut self, expected: &str, replacement: TextPart) -> bool {
+        let Some(index) = self.turns.len().checked_sub(1) else {
+            return false;
+        };
+        let turn = &self.turns[index];
+        if turn.role != TurnRole::User || turn.text_content() != expected {
+            return false;
+        }
+
+        self.turns[index].parts = vec![TurnPart::Text(replacement)];
+        self.mark_turn_render_changed(index);
+        self.mark_transcript_changed();
+        true
+    }
+
     pub(crate) fn push_optimistic_user(
         &mut self,
         command_id: impl Into<String>,

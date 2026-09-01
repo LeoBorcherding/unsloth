@@ -31,6 +31,14 @@ pub(super) async fn record_tool_results(
     results: Vec<ToolExecutionResult>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
+    history::revise_latest_tool_call_inputs(
+        agent,
+        results
+            .iter()
+            .map(|result| (result.tool_id.clone(), result.tool_input.clone())),
+    )
+    .await?;
+
     let mut result_blocks = Vec::new();
     let transcript_group_id = transcript_group_id(agent);
     for result in results {

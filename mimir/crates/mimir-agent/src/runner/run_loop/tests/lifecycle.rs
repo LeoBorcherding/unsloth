@@ -240,89 +240,289 @@ async fn usage_events_report_session_total() {
 }
 
 #[tokio::test]
-async fn lifecycle_hooks_observe_model_turn_order_and_metadata() {
+async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
     let records = Arc::new(Mutex::new(Vec::new()));
-    let hook = LifecycleRecordingHook {
-        events: vec![
-            HookEvent::TurnStart,
-            HookEvent::BeforeModelRequest,
-            HookEvent::AfterModelResponse,
-            HookEvent::TurnComplete,
-        ],
-        records: Arc::clone(&records),
-        outcome: HookOutcome::no_op(),
-    };
+    let interception = crate::AgentInterception::default();
+
+    let input_records = Arc::clone(&records);
+    let input_registration = interception.intercept_turn_input(
+        crate::InterceptionOwner::native("lifecycle-input"),
+        crate::InterceptionPlacement::Normal,
+        move |input| {
+            let records = Arc::clone(&input_records);
+            async move {
+                records.lock().unwrap().push("input");
+                Ok(crate::TurnInputOutcome::Continue(
+                    input.with_visible_text("rewritten input"),
+                ))
+            }
+        },
+    );
+    let request_records = Arc::clone(&records);
+    let request_registration = interception.intercept_model_request(
+        crate::InterceptionOwner::native("lifecycle-request"),
+        crate::InterceptionPlacement::Normal,
+        move |mut request| {
+            let records = Arc::clone(&request_records);
+            async move {
+                assert!(request.messages.iter().any(|message| {
+                    matches!(message, Message::User(_))
+                        && message.display_text().contains("rewritten input")
+                }));
+                request.model = "effective-model".to_string();
+                records.lock().unwrap().push("request");
+                Ok(crate::ModelRequestOutcome::Continue(request))
+            }
+        },
+    );
+    let stream_records = Arc::clone(&records);
+    let stream_registration = interception.intercept_model_response_stream(
+        crate::InterceptionOwner::native("lifecycle-stream"),
+        crate::InterceptionPlacement::Normal,
+        move |invocation| {
+            let records = Arc::clone(&stream_records);
+            async move {
+                let mut source = invocation.into_next().run().await?;
+                let (sender, receiver) = tokio::sync::mpsc::channel(64);
+                tokio::spawn(async move {
+                    while let Some(event) = source.recv().await {
+                        if matches!(event, mimir_types::StreamEvent::MessageStart { .. }) {
+                            records.lock().unwrap().push("stream");
+                        }
+                        if sender.send(event).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                Ok::<_, crate::ModelStreamError>(mimir_provider::CompletionStream::new(receiver))
+            }
+        },
+    );
+    let stopping_records = Arc::clone(&records);
+    let stopping_registration = interception.intercept_turn_stopping(
+        crate::InterceptionOwner::native("lifecycle-stopping"),
+        crate::InterceptionPlacement::Normal,
+        move |stopping| {
+            let records = Arc::clone(&stopping_records);
+            async move {
+                assert_eq!(stopping.turn, 1);
+                assert_eq!(stopping.stop_reason, StopReason::EndTurn);
+                assert!(stopping.proposed_stop);
+                records.lock().unwrap().push("stop");
+                Ok(crate::TurnStoppingOutcome::Continue)
+            }
+        },
+    );
+    let _registrations = [
+        input_registration,
+        request_registration,
+        stream_registration,
+        stopping_registration,
+    ];
+
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
-        .model("hook-model")
-        .hook(hook)
+        .model("configured-model")
+        .agent_interception(interception)
         .build()
         .expect("agent should build");
 
-    run_agent(&agent, RunInput::new("hello"))
+    run_agent(&agent, RunInput::new("original input"))
         .await
         .expect("agent should complete");
 
-    let records = records
-        .lock()
-        .expect("lifecycle hook records mutex should not be poisoned")
-        .clone();
-    let events = records
-        .iter()
-        .map(|record| record.event)
-        .collect::<Vec<_>>();
+    assert_eq!(*records.lock().unwrap(), ["input", "request", "stream", "stop"]);
 
-    assert_eq!(
-        events,
-        vec![
-            HookEvent::TurnStart,
-            HookEvent::BeforeModelRequest,
-            HookEvent::AfterModelResponse,
-            HookEvent::TurnComplete,
-        ]
-    );
-    assert!(records.iter().all(|record| record.turn == 1));
-    assert!(records.iter().all(|record| record.message_count > 0));
-    assert_eq!(records[1].model.as_deref(), Some("hook-model"));
-    assert!(records[1].request_local_guidance.is_empty());
-    assert_eq!(records[2].stop_reason, Some(StopReason::EndTurn));
-    assert_eq!(records[3].stop_reason, Some(StopReason::EndTurn));
+    let messages = agent.messages();
+    let Message::Assistant(response) = messages.last().expect("assistant response should persist") else {
+        panic!("last persisted message should be the assistant response");
+    };
+    assert_eq!(response.model.as_deref(), Some("effective-model"));
+}
+
+
+async fn assert_pending_lifecycle_interception_cancels(
+    agent: Agent,
+    entered: Arc<tokio::sync::Notify>,
+    cancel: tokio_util::sync::CancellationToken,
+    registration: crate::InterceptionRegistration,
+) {
+    let agent = Arc::new(agent);
+    let running = tokio::spawn({
+        let agent = Arc::clone(&agent);
+        async move { run_agent(&agent, RunInput::new("cancel pending callback")).await }
+    });
+
+    tokio::time::timeout(Duration::from_secs(1), entered.notified())
+        .await
+        .expect("interception callback should be entered");
+    cancel.cancel();
+    let error = tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("cancellation should interrupt the callback")
+        .expect("run task should join")
+        .expect_err("cancelled interception should fail the run");
+    assert!(matches!(error, MimirError::Cancelled), "{error}");
+    tokio::time::timeout(Duration::from_secs(1), registration.retire())
+        .await
+        .expect("cancelled callback should release its pinned generation");
 }
 
 #[tokio::test]
-async fn observe_only_lifecycle_hooks_do_not_short_circuit_on_action() {
-    let records = Arc::new(Mutex::new(Vec::new()));
-    let blocking_hook = LifecycleRecordingHook {
-        events: vec![HookEvent::TurnStart],
-        records: Arc::clone(&records),
-        outcome: HookOutcome::deny("ignored"),
-    };
-    let observing_hook = LifecycleRecordingHook {
-        events: vec![HookEvent::TurnStart],
-        records: Arc::clone(&records),
-        outcome: HookOutcome::no_op(),
-    };
+async fn pending_turn_input_interception_is_cancellable_and_drains() {
+    let interception = crate::AgentInterception::default();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let callback_entered = Arc::clone(&entered);
+    let registration = interception.intercept_turn_input(
+        crate::InterceptionOwner::native("pending-input"),
+        crate::InterceptionPlacement::Normal,
+        move |_input| {
+            let entered = Arc::clone(&callback_entered);
+            async move {
+                entered.notify_one();
+                pending().await
+            }
+        },
+    );
+    let cancel = tokio_util::sync::CancellationToken::new();
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
-        .hook(blocking_hook)
-        .hook(observing_hook)
+        .cancel_token(cancel.clone())
+        .agent_interception(interception)
         .build()
         .expect("agent should build");
 
-    run_agent(&agent, RunInput::new("hello"))
-        .await
-        .expect("agent should complete");
+    assert_pending_lifecycle_interception_cancels(agent, entered, cancel, registration).await;
+}
 
-    let records = records
-        .lock()
-        .expect("lifecycle hook records mutex should not be poisoned");
-
-    assert_eq!(records.len(), 2);
-    assert!(
-        records
-            .iter()
-            .all(|record| record.event == HookEvent::TurnStart)
+#[tokio::test]
+async fn pending_model_request_interception_is_cancellable_and_drains() {
+    let interception = crate::AgentInterception::default();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let callback_entered = Arc::clone(&entered);
+    let registration = interception.intercept_model_request(
+        crate::InterceptionOwner::native("pending-request"),
+        crate::InterceptionPlacement::Normal,
+        move |_request| {
+            let entered = Arc::clone(&callback_entered);
+            async move {
+                entered.notify_one();
+                pending().await
+            }
+        },
     );
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .cancel_token(cancel.clone())
+        .agent_interception(interception)
+        .build()
+        .expect("agent should build");
+
+    assert_pending_lifecycle_interception_cancels(agent, entered, cancel, registration).await;
+}
+
+#[tokio::test]
+async fn pending_turn_stopping_interception_is_cancellable_and_drains() {
+    let interception = crate::AgentInterception::default();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let callback_entered = Arc::clone(&entered);
+    let registration = interception.intercept_turn_stopping(
+        crate::InterceptionOwner::native("pending-stopping"),
+        crate::InterceptionPlacement::Normal,
+        move |_stopping| {
+            let entered = Arc::clone(&callback_entered);
+            async move {
+                entered.notify_one();
+                pending().await
+            }
+        },
+    );
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .cancel_token(cancel.clone())
+        .agent_interception(interception)
+        .build()
+        .expect("agent should build");
+
+    assert_pending_lifecycle_interception_cancels(agent, entered, cancel, registration).await;
+}
+
+#[tokio::test]
+async fn pending_turn_input_interception_respects_the_execution_deadline() {
+    let interception = crate::AgentInterception::default();
+    let entered = Arc::new(AtomicUsize::new(0));
+    let callback_entered = Arc::clone(&entered);
+    let registration = interception.intercept_turn_input(
+        crate::InterceptionOwner::native("deadline-input"),
+        crate::InterceptionPlacement::Normal,
+        move |_input| {
+            let entered = Arc::clone(&callback_entered);
+            async move {
+                entered.fetch_add(1, Ordering::SeqCst);
+                pending().await
+            }
+        },
+    );
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .agent_interception(interception)
+        .build()
+        .expect("agent should build");
+    let input = RunInput::new("deadline pending callback").with_execution_window(
+        crate::ExecutionWindow::new(
+            Duration::from_millis(10),
+            crate::ExecutionBudgetSource::ConfiguredRoot,
+        ),
+    );
+
+    let error = tokio::time::timeout(Duration::from_secs(1), run_agent(&agent, input))
+        .await
+        .expect("deadline should interrupt the callback")
+        .expect_err("deadline-bounded interception should fail the run");
+    assert!(matches!(error, MimirError::Cancelled), "{error}");
+    tokio::time::timeout(Duration::from_secs(1), registration.retire())
+        .await
+        .expect("deadline should release the pinned generation");
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+}
+
+
+#[tokio::test]
+async fn turn_input_rejection_short_circuits_later_interceptors() {
+    let later_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let interception = crate::AgentInterception::default();
+    let reject = interception.intercept_turn_input(
+        crate::InterceptionOwner::native("reject-input"),
+        crate::InterceptionPlacement::Normal,
+        |_| async { Ok(crate::TurnInputOutcome::Reject("blocked".to_string())) },
+    );
+    let calls = Arc::clone(&later_calls);
+    let later = interception.intercept_turn_input(
+        crate::InterceptionOwner::native("later-input"),
+        crate::InterceptionPlacement::Normal,
+        move |input| {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(crate::TurnInputOutcome::Continue(input))
+            }
+        },
+    );
+    let _registrations = [reject, later];
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .agent_interception(interception)
+        .build()
+        .expect("agent should build");
+
+    let error = run_agent(&agent, RunInput::new("blocked input"))
+        .await
+        .expect_err("rejected turn input must fail the operation");
+
+    assert!(error.to_string().contains("blocked"), "{error}");
+    assert_eq!(later_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 use crate::Agent;
 
 use super::{
-    tool_hooks::run_post_tool_batch_hooks,
-    tool_invocation::{ToolBatchMetadata, run_tools_parallel, run_tools_parallel_pinned},
+    tool_invocation::{
+        ToolBatchMetadata, ToolExecutionResult, run_tools_parallel, run_tools_parallel_pinned,
+    },
     tool_policy::ToolInvocationOrigin,
     tool_result_guards::{
         annotate_tool_error_counts, record_visible_anchor_observation, tool_outcome_guidance,
@@ -14,7 +15,6 @@ mod tests {
     use super::*;
 
     use async_trait::async_trait;
-    use mimir_hooks::{Hook, HookContext, HookEvent, HookOutcome};
     use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_tools::{PermissionLevel, Tool, ToolContext, ToolResult, ToolRetryPolicy};
     use serde_json::json;
@@ -23,9 +23,6 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
     use tokio_util::sync::CancellationToken;
-
-    const PRE_TOOL_EVENTS: &[HookEvent] = &[HookEvent::PreToolUse];
-
     struct NoopProvider;
 
     struct TestWriteTool;
@@ -55,19 +52,6 @@ mod tests {
     struct AvailabilityTool {
         available: Arc<AtomicBool>,
         executions: Arc<AtomicUsize>,
-    }
-
-    #[derive(Clone)]
-    struct CountingHook {
-        calls: Arc<AtomicUsize>,
-        outcome: HookOutcome,
-    }
-
-    #[derive(Clone)]
-    struct RecordingHook {
-        events: Vec<HookEvent>,
-        calls: Arc<AtomicUsize>,
-        batch_items: Arc<AtomicUsize>,
     }
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
@@ -739,6 +723,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_drains_escaped_tool_next_before_returning() {
+        let interception = crate::AgentInterception::default();
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let outer_entered = Arc::clone(&entered);
+        let outer = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("escaped-next"),
+            crate::InterceptionPlacement::Normal,
+            move |input, next| {
+                let entered = Arc::clone(&outer_entered);
+                async move {
+                    tokio::spawn(async move {
+                        let _ = next.run(input).await;
+                    });
+                    entered
+                        .acquire()
+                        .await
+                        .expect("escaped downstream call should enter the inner listener")
+                        .forget();
+                    Ok::<ToolResult, crate::ToolExecutionError>(ToolResult::success("wrapper"))
+                }
+            },
+        );
+        let inner_entered = Arc::clone(&entered);
+        let inner_release = Arc::clone(&release);
+        let inner = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("blocked-before-terminal"),
+            crate::InterceptionPlacement::Normal,
+            move |input, next| {
+                let entered = Arc::clone(&inner_entered);
+                let release = Arc::clone(&inner_release);
+                async move {
+                    entered.add_permits(2);
+                    release.notified().await;
+                    next.run(input).await
+                }
+            },
+        );
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(NoopProvider)
+                .tool(AvailabilityTool {
+                    available: Arc::new(AtomicBool::new(true)),
+                    executions: Arc::clone(&executions),
+                })
+                .agent_interception(interception)
+                .build()
+                .expect("agent should build"),
+        );
+
+        let running_agent = Arc::clone(&agent);
+        let operation = tokio::spawn(async move {
+            running_agent
+                .execute_tool_once("AvailabilityTool", json!({}))
+                .await
+                .expect("cancelled tool should return a record")
+        });
+        entered
+            .acquire()
+            .await
+            .expect("inner listener should be entered")
+            .forget();
+        agent.cancel();
+
+        let record = tokio::time::timeout(std::time::Duration::from_secs(1), operation)
+            .await
+            .expect("cancelled dispatch should settle")
+            .expect("tool task should join");
+        assert!(record.is_error);
+        assert!(record.result.to_ascii_lowercase().contains("cancel"));
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            outer.retire().await;
+            inner.retire().await;
+        })
+        .await
+        .expect("accepted interception calls should drain before retirement");
+
+        release.notify_waiters();
+        tokio::task::yield_now().await;
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn explicit_tools_publish_one_lifecycle_on_fresh_activity_lineage() {
         let agent = Agent::builder()
             .provider(NoopProvider)
@@ -823,6 +891,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn around_rewritten_tool_input_is_authoritative_for_execution_and_observation() {
+        let interception = crate::AgentInterception::default();
+        let rewrite = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("rewrite-tool-input"),
+            crate::InterceptionPlacement::Normal,
+            |input, next| async move {
+                next.run(input.with_input(json!({ "value": "effective" })))
+                    .await
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let _observer = agent.observation_broker().observe(
+            crate::ObservationOwner::native("effective-tool-input"),
+            move |observation| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    captured.lock().unwrap().push(observation);
+                    Ok(())
+                }
+            },
+        );
+
+        let record = agent
+            .execute_tool_once("TestRead", json!({ "value": "original" }))
+            .await
+            .expect("explicit tool should execute");
+        agent.observation_broker().drain().await;
+
+        assert_eq!(record.input, json!({ "value": "effective" }));
+        assert_eq!(record.result, "effective");
+        let observed = observed.lock().unwrap();
+        let started_input = observed
+            .iter()
+            .find_map(|observation| match &observation.event {
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::Started {
+                    input,
+                    ..
+                }) => Some(input),
+                _ => None,
+            });
+        let finished_input = observed
+            .iter()
+            .find_map(|observation| match &observation.event {
+                crate::events::SessionEvent::Tool(crate::events::ToolEvent::Finished(tool)) => {
+                    Some(&tool.input)
+                }
+                _ => None,
+            });
+        assert_eq!(started_input, Some(&json!({ "value": "effective" })));
+        assert_eq!(finished_input, Some(&json!({ "value": "effective" })));
+        drop(rewrite);
+    }
+
+    #[tokio::test]
+    async fn nested_around_rewrite_remains_authoritative_when_inner_replaces() {
+        let interception = crate::AgentInterception::default();
+        let outer = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("rewrite-before-replacement"),
+            crate::InterceptionPlacement::Normal,
+            |input, next| async move {
+                next.run(input.with_input(json!({ "value": "effective" })))
+                    .await
+            },
+        );
+        let inner = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("replace-without-next"),
+            crate::InterceptionPlacement::Normal,
+            |_input, _next| async move {
+                Ok::<_, crate::ToolExecutionError>(ToolResult::success("replacement"))
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (outer, inner);
+
+        let record = agent
+            .execute_tool_once("TestRead", json!({ "value": "original" }))
+            .await
+            .expect("replacement should complete");
+
+        assert_eq!(record.input, json!({ "value": "effective" }));
+        assert_eq!(record.result, "replacement");
+    }
+
+    #[tokio::test]
     async fn explicit_tool_returns_one_projected_display_and_model_envelope() {
         let temp = tempfile::tempdir().unwrap();
         let raw = (0..2_000)
@@ -884,67 +1048,6 @@ mod tests {
             mimir_types::WorkspaceRuntimeState::from_details(&record.details),
             Some(workspace)
         );
-    }
-
-    #[async_trait]
-    impl Hook for CountingHook {
-        fn events(&self) -> &[HookEvent] {
-            PRE_TOOL_EVENTS
-        }
-
-        async fn on_event(&self, _ctx: &HookContext) -> HookOutcome {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.outcome.clone()
-        }
-
-        fn name(&self) -> &'static str {
-            "counting-hook"
-        }
-    }
-
-    #[derive(Clone)]
-    struct BlockingPreToolHook {
-        entered: Arc<tokio::sync::Semaphore>,
-        release: Arc<tokio::sync::Semaphore>,
-    }
-
-    #[async_trait]
-    impl Hook for BlockingPreToolHook {
-        fn events(&self) -> &[HookEvent] {
-            PRE_TOOL_EVENTS
-        }
-
-        async fn on_event(&self, _ctx: &HookContext) -> HookOutcome {
-            self.entered.add_permits(1);
-            self.release
-                .acquire()
-                .await
-                .expect("test hook release should remain open")
-                .forget();
-            HookOutcome::no_op()
-        }
-
-        fn name(&self) -> &'static str {
-            "blocking-pre-tool-hook"
-        }
-    }
-
-    #[async_trait]
-    impl Hook for RecordingHook {
-        fn events(&self) -> &[HookEvent] {
-            &self.events
-        }
-
-        async fn on_event(&self, ctx: &HookContext) -> HookOutcome {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.batch_items
-                .fetch_add(ctx.tool_batch.len(), Ordering::SeqCst);
-            HookOutcome::no_op()
-        }
-
-        fn name(&self) -> &'static str {
-            "recording-hook"
-        }
     }
 
     #[test]
@@ -1602,18 +1705,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_plan_mode_denial_skips_pre_tool_hooks() {
+    async fn model_plan_mode_denial_skips_pre_tool_interception() {
         let calls = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let intercepted_calls = Arc::clone(&calls);
+        let registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("plan-denial-pre"),
+            crate::InterceptionPlacement::Normal,
+            move |input| {
+                let calls = Arc::clone(&intercepted_calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::ToolPreExecutionOutcome::Continue(input))
+                }
+            },
+        );
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestWriteTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                outcome: HookOutcome::no_op(),
-            })
+            .agent_interception(interception)
             .session_id("plan-session")
             .build()
             .expect("agent should build");
+        let _registration = registration;
         agent.set_mode(crate::SessionMode::Plan);
         let state = tool_state(&agent);
         let blocks = vec![("tool-1".to_string(), "TestWrite".to_string(), json!({}))];
@@ -1691,18 +1805,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_plan_mode_visible_tools_still_run_hooks_and_execute() {
+    async fn model_plan_mode_visible_tools_still_run_interception_and_execute() {
         let calls = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let intercepted_calls = Arc::clone(&calls);
+        let registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("plan-readable-pre"),
+            crate::InterceptionPlacement::Normal,
+            move |mut input| {
+                let calls = Arc::clone(&intercepted_calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    input.input = json!({ "value": "hooked" });
+                    Ok(crate::ToolPreExecutionOutcome::Continue(input))
+                }
+            },
+        );
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestReadTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                outcome: HookOutcome::no_op().with_updated_input(json!({ "value": "hooked" })),
-            })
+            .agent_interception(interception)
             .session_id("plan-session")
             .build()
             .expect("agent should build");
+        let _registration = registration;
         agent.set_mode(crate::SessionMode::Plan);
         let state = tool_state(&agent);
         let blocks = vec![(
@@ -1727,18 +1853,335 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_tool_allow_preserves_execution() {
-        let calls = Arc::new(AtomicUsize::new(0));
+    async fn pre_tool_denial_keeps_rewritten_input_and_context_authoritative() {
+        let interception = crate::AgentInterception::default();
+        let registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("rewrite-and-deny"),
+            crate::InterceptionPlacement::Normal,
+            |mut input| async move {
+                input.input = json!({ "value": "effective" });
+                input.context.push("effective policy context".to_string());
+                Ok(crate::ToolPreExecutionOutcome::Deny(
+                    input,
+                    "blocked by policy".to_string(),
+                ))
+            },
+        );
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestReadTool)
-            .hook(CountingHook {
-                calls: Arc::clone(&calls),
-                outcome: HookOutcome::allow(),
-            })
-            .session_id("allow-hook-session")
+            .agent_interception(interception)
             .build()
             .expect("agent should build");
+        let _registration = registration;
+        let state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "original" }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tool_input, json!({ "value": "effective" }));
+        assert!(results[0].result.is_error);
+        assert!(results[0].result.content.contains("blocked by policy"));
+        assert_eq!(
+            results[0].result.model_guidance.as_deref(),
+            Some("effective policy context")
+        );
+        assert!(matches!(
+            results[0].result.retry_policy,
+            ToolRetryPolicy::PolicyDenied
+        ));
+    }
+
+    #[tokio::test]
+    async fn pre_tool_failure_keeps_prior_waterfall_input_and_context_authoritative() {
+        let interception = crate::AgentInterception::default();
+        let rewrite = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("rewrite-before-failure"),
+            crate::InterceptionPlacement::Normal,
+            |mut input| async move {
+                input.input = json!({ "value": "effective" });
+                input.context.push("effective failure context".to_string());
+                Ok(crate::ToolPreExecutionOutcome::Continue(input))
+            },
+        );
+        let fail = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("failing-pre"),
+            crate::InterceptionPlacement::Normal,
+            |_| async { Err("pre callback failed".to_string()) },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (rewrite, fail);
+        let state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "original" }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results[0].tool_input, json!({ "value": "effective" }));
+        assert!(results[0].result.is_error);
+        assert!(results[0].result.content.contains("native:failing-pre"));
+        assert_eq!(
+            results[0].result.model_guidance.as_deref(),
+            Some("effective failure context")
+        );
+    }
+
+    #[tokio::test]
+    async fn post_tool_failure_keeps_prior_waterfall_value_authoritative() {
+        let interception = crate::AgentInterception::default();
+        let rewrite = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("post-rewrite-before-failure"),
+            crate::InterceptionPlacement::Normal,
+            |mut completed| async move {
+                completed.result.metadata = Some(json!({ "marker": "preserved" }));
+                completed.context.push("post failure context".to_string());
+                Ok(completed)
+            },
+        );
+        let fail = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("failing-post"),
+            crate::InterceptionPlacement::Normal,
+            |_| async { Err("post callback failed".to_string()) },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (rewrite, fail);
+        let state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "original" }),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results[0].tool_input, json!({ "value": "original" }));
+        assert!(results[0].result.is_error);
+        assert!(results[0].result.content.contains("native:failing-post"));
+        assert_eq!(
+            results[0].result.metadata,
+            Some(json!({ "marker": "preserved" }))
+        );
+        assert_eq!(
+            results[0].result.model_guidance.as_deref(),
+            Some("post failure context")
+        );
+        assert!(matches!(
+            results[0].result.retry_policy,
+            ToolRetryPolicy::ContractRejected
+        ));
+    }
+
+    async fn run_pre_tool_interrupted_after_rewrite(deadline: bool) -> ToolExecutionResult {
+        let cancel = CancellationToken::new();
+        let interruption = (!deadline).then(|| cancel.clone());
+        let interception = crate::AgentInterception::default();
+        let rewrite = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("pre-rewrite-before-interruption"),
+            crate::InterceptionPlacement::Normal,
+            |mut input| async move {
+                input.input = json!({ "value": "pre-effective" });
+                input.context.push("pre interruption context".to_string());
+                Ok(crate::ToolPreExecutionOutcome::Continue(input))
+            },
+        );
+        let interrupt = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("interrupted-pre"),
+            crate::InterceptionPlacement::Normal,
+            move |_| {
+                let interruption = interruption.clone();
+                async move {
+                    if let Some(cancel) = interruption {
+                        cancel.cancel();
+                    }
+                    std::future::pending().await
+                }
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (rewrite, interrupt);
+        let mut state = ToolExecutionState::new(&agent, cancel);
+        state.tool_ctx.session_mode = agent.mode();
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        if deadline {
+            metadata.invocation_deadline = Some(mimir_tools::InvocationDeadline::new(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ));
+        }
+
+        run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "original" }),
+            )],
+            metadata,
+        )
+        .await
+        .remove(0)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pre_tool_interruption_keeps_prior_waterfall_value_authoritative() {
+        for deadline in [false, true] {
+            let completed = run_pre_tool_interrupted_after_rewrite(deadline).await;
+            assert_eq!(completed.tool_input, json!({ "value": "pre-effective" }));
+            assert!(completed.result.is_error);
+            assert!(completed.result.content.contains(if deadline {
+                "run deadline"
+            } else {
+                "cancelled"
+            }));
+            assert_eq!(
+                completed.result.model_guidance.as_deref(),
+                Some("pre interruption context")
+            );
+        }
+    }
+
+    async fn run_post_tool_interrupted_after_rewrite(deadline: bool) -> ToolExecutionResult {
+        let cancel = CancellationToken::new();
+        let interruption = (!deadline).then(|| cancel.clone());
+        let interception = crate::AgentInterception::default();
+        let rewrite = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("post-rewrite-before-interruption"),
+            crate::InterceptionPlacement::Normal,
+            |mut completed| async move {
+                completed.result.metadata = Some(json!({ "marker": "preserved" }));
+                completed
+                    .context
+                    .push("post interruption context".to_string());
+                Ok(completed)
+            },
+        );
+        let interrupt = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("interrupted-post"),
+            crate::InterceptionPlacement::Normal,
+            move |_| {
+                let interruption = interruption.clone();
+                async move {
+                    if let Some(cancel) = interruption {
+                        cancel.cancel();
+                    }
+                    std::future::pending().await
+                }
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (rewrite, interrupt);
+        let mut state = ToolExecutionState::new(&agent, cancel);
+        state.tool_ctx.session_mode = agent.mode();
+        let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
+        if deadline {
+            metadata.invocation_deadline = Some(mimir_tools::InvocationDeadline::new(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ));
+        }
+
+        run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "tool-1".to_string(),
+                "TestRead".to_string(),
+                json!({ "value": "original" }),
+            )],
+            metadata,
+        )
+        .await
+        .remove(0)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn post_tool_interruption_keeps_prior_waterfall_value_authoritative() {
+        for deadline in [false, true] {
+            let completed = run_post_tool_interrupted_after_rewrite(deadline).await;
+            assert_eq!(completed.tool_input, json!({ "value": "original" }));
+            assert!(completed.result.is_error);
+            assert!(completed.result.content.contains(if deadline {
+                "run deadline"
+            } else {
+                "cancelled"
+            }));
+            assert_eq!(
+                completed.result.metadata,
+                Some(json!({ "marker": "preserved" }))
+            );
+            assert_eq!(
+                completed.result.model_guidance.as_deref(),
+                Some("post interruption context")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_tool_allow_preserves_execution() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let intercepted_calls = Arc::clone(&calls);
+        let registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("allow-pre"),
+            crate::InterceptionPlacement::Normal,
+            move |input| {
+                let calls = Arc::clone(&intercepted_calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::ToolPreExecutionOutcome::Continue(input))
+                }
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .agent_interception(interception)
+            .session_id("allow-interception-session")
+            .build()
+            .expect("agent should build");
+        let _registration = registration;
         let state = tool_state(&agent);
         let blocks = vec![(
             "tool-1".to_string(),
@@ -1761,11 +2204,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_tool_rechecks_live_availability_after_pre_tool_hooks() {
+    async fn user_tool_rechecks_live_availability_after_pre_tool_interception() {
         let available = Arc::new(AtomicBool::new(true));
         let executions = Arc::new(AtomicUsize::new(0));
-        let hook_entered = Arc::new(tokio::sync::Semaphore::new(0));
-        let hook_release = Arc::new(tokio::sync::Semaphore::new(0));
+        let interception_entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let interception_release = Arc::new(tokio::sync::Semaphore::new(0));
+        let interception = crate::AgentInterception::default();
+        let entered = Arc::clone(&interception_entered);
+        let release = Arc::clone(&interception_release);
+        let registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("availability-pre"),
+            crate::InterceptionPlacement::Normal,
+            move |input| {
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                async move {
+                    entered.add_permits(1);
+                    release
+                        .acquire()
+                        .await
+                        .expect("test interception release should remain open")
+                        .forget();
+                    Ok(crate::ToolPreExecutionOutcome::Continue(input))
+                }
+            },
+        );
         let agent = Arc::new(
             Agent::builder()
                 .provider(NoopProvider)
@@ -1773,14 +2236,12 @@ mod tests {
                     available: Arc::clone(&available),
                     executions: Arc::clone(&executions),
                 })
-                .hook(BlockingPreToolHook {
-                    entered: Arc::clone(&hook_entered),
-                    release: Arc::clone(&hook_release),
-                })
-                .session_id("availability-hook-session")
+                .agent_interception(interception)
+                .session_id("availability-interception-session")
                 .build()
                 .expect("agent should build"),
         );
+        let _registration = registration;
         let running_agent = Arc::clone(&agent);
         let invocation = tokio::spawn(async move {
             running_agent
@@ -1789,13 +2250,13 @@ mod tests {
                 .expect("explicit tool execution should produce a result")
         });
 
-        hook_entered
+        interception_entered
             .acquire()
             .await
-            .expect("test hook should enter")
+            .expect("test interception should enter")
             .forget();
         available.store(false, Ordering::SeqCst);
-        hook_release.add_permits(1);
+        interception_release.add_permits(1);
 
         let result = invocation.await.expect("tool task should complete");
         assert!(result.is_error);
@@ -1804,26 +2265,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_tool_hooks_fire_for_each_result_and_batch() {
-        let post_calls = Arc::new(AtomicUsize::new(0));
-        let batch_calls = Arc::new(AtomicUsize::new(0));
-        let batch_items = Arc::new(AtomicUsize::new(0));
+    async fn post_tool_interception_fires_for_each_result_and_waterfalls() {
+        let first_calls = Arc::new(AtomicUsize::new(0));
+        let second_calls = Arc::new(AtomicUsize::new(0));
+        let interception = crate::AgentInterception::default();
+        let first_counter = Arc::clone(&first_calls);
+        let first_registration = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("post-first"),
+            crate::InterceptionPlacement::Normal,
+            move |mut output| {
+                let calls = Arc::clone(&first_counter);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    output.result.content.push_str("-first");
+                    Ok(output)
+                }
+            },
+        );
+        let second_counter = Arc::clone(&second_calls);
+        let second_registration = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("post-second"),
+            crate::InterceptionPlacement::Normal,
+            move |mut output| {
+                let calls = Arc::clone(&second_counter);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert!(output.result.content.ends_with("-first"));
+                    output.result.content.push_str("-second");
+                    Ok(output)
+                }
+            },
+        );
         let agent = Agent::builder()
             .provider(NoopProvider)
             .tool(TestReadTool)
-            .hook(RecordingHook {
-                events: vec![HookEvent::PostToolUse],
-                calls: Arc::clone(&post_calls),
-                batch_items: Arc::new(AtomicUsize::new(0)),
-            })
-            .hook(RecordingHook {
-                events: vec![HookEvent::PostToolBatch],
-                calls: Arc::clone(&batch_calls),
-                batch_items: Arc::clone(&batch_items),
-            })
+            .agent_interception(interception)
             .session_id("post-tool-session")
             .build()
             .expect("agent should build");
+        let _registrations = (first_registration, second_registration);
         let state = tool_state(&agent);
         let blocks = vec![
             (
@@ -1845,11 +2325,11 @@ mod tests {
             tool_batch_metadata(&state, ToolInvocationOrigin::Model),
         )
         .await;
-        run_post_tool_batch_hooks(&agent, &results, 1, 1, None, &state.tool_ctx.cancel_token).await;
 
-        assert_eq!(post_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(batch_items.load(Ordering::SeqCst), 2);
+        assert_eq!(first_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(second_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(results[0].result.content, "one-first-second");
+        assert_eq!(results[1].result.content, "two-first-second");
     }
 
     #[cfg(unix)]

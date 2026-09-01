@@ -1121,6 +1121,7 @@ mod tests {
         assert_ne!(first_run.run_id, rebuilt_run.run_id);
 
         let request = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+            model: "test-model".to_string(),
             turn: 7,
             message_count: 0,
             token_estimate: 0,
