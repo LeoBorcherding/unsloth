@@ -3,10 +3,14 @@ wit_bindgen::generate!({
     world: "plugin",
 });
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use exports::mimir::plugin::{agent_interceptor as interceptor, human_command_handler as command};
 use mimir::plugin::{human_commands, operation_context};
 
 struct HumanCommandGuest;
+
+static COMMAND_TRAPPED: AtomicBool = AtomicBool::new(false);
 
 impl Guest for HumanCommandGuest {
     fn activate() {
@@ -63,6 +67,9 @@ impl Guest for HumanCommandGuest {
 impl command::Guest for HumanCommandGuest {
     fn execute(handler_id: String, tail: String) -> Result<command::Outcome, String> {
         match (handler_id.as_str(), tail.as_str()) {
+            (_, "trap-once") if !COMMAND_TRAPPED.swap(true, Ordering::SeqCst) => {
+                panic!("requested one-shot command trap");
+            }
             (_, "fail") => Err("requested command failure".into()),
             ("display", _) => Ok(command::Outcome::Display(format!("guest:{tail}"))),
             ("prompt", _) => Ok(command::Outcome::Prompt(format!("prompt:{tail}"))),

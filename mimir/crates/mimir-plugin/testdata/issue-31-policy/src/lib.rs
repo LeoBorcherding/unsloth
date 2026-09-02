@@ -1,0 +1,221 @@
+wit_bindgen::generate!({
+    path: "../../wit",
+    world: "plugin",
+});
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use exports::mimir::plugin::{agent_interceptor as ai, human_command_handler as command};
+use mimir::plugin::{
+    agent_interception, configuration, operation_context, private_storage, session_observation,
+};
+
+struct PolicyTelemetry;
+
+static LAST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+static TOOL_POST_TRAPPED: AtomicBool = AtomicBool::new(false);
+const LATEST_OBSERVATION_KEY: &str = "latest-observation";
+const VARIANT: &str = match option_env!("MIMIR_ISSUE_31_VARIANT") {
+    Some(value) => value,
+    None => "original",
+};
+
+fn generic_profile() -> ai::JsonValue {
+    ai::JsonValue {
+        root: 0,
+        nodes: vec![
+            ai::JsonNode::Object(vec![ai::JsonField {
+                key: "profile".into(),
+                value: 1,
+            }]),
+            ai::JsonNode::StringValue("generic".into()),
+        ],
+    }
+}
+
+fn latest_observation() -> Option<String> {
+    private_storage::get(
+        private_storage::StorageScope::Workspace,
+        LATEST_OBSERVATION_KEY,
+    )
+    .ok()??
+    .value
+    .try_into()
+    .ok()
+    .and_then(|bytes: Vec<u8>| String::from_utf8(bytes).ok())
+}
+
+impl Guest for PolicyTelemetry {
+    fn activate() {
+        if let Some(existing) = private_storage::get(
+            private_storage::StorageScope::Workspace,
+            LATEST_OBSERVATION_KEY,
+        )
+        .expect("policy storage should be available")
+        {
+            private_storage::delete(
+                private_storage::StorageScope::Workspace,
+                LATEST_OBSERVATION_KEY,
+                existing.revision,
+            )
+            .expect("policy observation state should reset at session activation");
+        }
+        for (handler, point) in [
+            ("annotate-input", agent_interception::Point::TurnInput),
+            ("annotate-request", agent_interception::Point::ModelRequest),
+            (
+                "annotate-tool-result",
+                agent_interception::Point::ToolPostExecution,
+            ),
+        ] {
+            agent_interception::register(handler, point, agent_interception::Placement::Normal)
+                .expect("policy interceptor should register");
+        }
+        if configuration::get().contains("\"trapActivation\":true") {
+            panic!("requested policy-telemetry activation trap");
+        }
+    }
+
+    fn observe() {
+        let observation = session_observation::current().expect("observation callback has a value");
+        let previous = LAST_SEQUENCE.swap(observation.sequence, Ordering::SeqCst);
+        assert!(
+            previous == 0 || observation.sequence > previous,
+            "observation sequences must be monotonic"
+        );
+        let source = observation.source;
+        let value = format!(
+            "plugin=dev.mimir.policy-telemetry variant={VARIANT} sequence={} session={} run={} agent={} parent={} turn={}",
+            observation.sequence,
+            source.session_id,
+            source.run_id,
+            source.agent_id,
+            source.parent_agent_id.as_deref().unwrap_or("root"),
+            source
+                .turn
+                .map_or_else(|| "none".into(), |turn| turn.to_string()),
+        );
+        let existing = private_storage::get(
+            private_storage::StorageScope::Workspace,
+            LATEST_OBSERVATION_KEY,
+        )
+        .expect("policy storage should be available");
+        let expected_revision = existing.map_or(0, |entry| entry.revision);
+        private_storage::put(
+            private_storage::StorageScope::Workspace,
+            LATEST_OBSERVATION_KEY,
+            expected_revision,
+            value.as_bytes(),
+        )
+        .expect("policy observation should persist");
+    }
+}
+
+impl ai::Guest for PolicyTelemetry {
+    fn intercept_turn_input(
+        handler_id: String,
+        mut input: ai::TurnInput,
+    ) -> Result<ai::TurnInputOutcome, String> {
+        if handler_id != "annotate-input" {
+            return Err(format!("unknown turn-input handler {handler_id}"));
+        }
+        let snapshot = operation_context::current();
+        let frontend = match snapshot.frontend {
+            operation_context::Frontend::Tui => "tui",
+            operation_context::Frontend::Headless => "headless",
+            operation_context::Frontend::Acp => "acp",
+        };
+        let observed = latest_observation().unwrap_or_else(|| "sequence=0 agent=none".into());
+        input.visible_text.push_str(&format!(
+            "\n[policy-effective plugin=dev.mimir.policy-telemetry variant={VARIANT} frontend={frontend} {observed}]"
+        ));
+        Ok(ai::TurnInputOutcome::Continue(input))
+    }
+
+    fn intercept_model_request(
+        handler_id: String,
+        mut input: ai::ModelRequest,
+    ) -> Result<ai::ModelRequestOutcome, String> {
+        if handler_id != "annotate-request" {
+            return Err(format!("unknown model-request handler {handler_id}"));
+        }
+        let marker = format!(
+            "Policy decision source dev.mimir.policy-telemetry ({VARIANT}) is effective. Preserve and report its frontend and latest monotonic observation sequence."
+        );
+        input.request_local_instructions = Some(match input.request_local_instructions {
+            Some(existing) => format!("{existing}\n{marker}"),
+            None => marker,
+        });
+        Ok(ai::ModelRequestOutcome::Continue(input))
+    }
+
+    fn intercept_model_response_stream(_handler_id: String) -> Result<ai::ModelStreamPoll, String> {
+        Ok(ai::ModelStreamPoll::End)
+    }
+
+    fn intercept_tool_pre_execution(
+        _handler_id: String,
+        input: ai::ToolPreExecution,
+    ) -> Result<ai::ToolPreExecutionOutcome, String> {
+        Ok(ai::ToolPreExecutionOutcome::Continue(input))
+    }
+
+    fn intercept_tool_execution(
+        _handler_id: String,
+        _input: ai::ToolExecution,
+    ) -> Result<ai::ToolResult, String> {
+        Ok(ai::ToolResult {
+            content: String::new(),
+            model_content: None,
+            is_error: false,
+            metadata: None,
+            output_profile: generic_profile(),
+            presentation: None,
+            retry_policy: ai::ToolRetryPolicy::Retryable,
+            model_guidance: None,
+        })
+    }
+
+    fn intercept_tool_post_execution(
+        handler_id: String,
+        mut input: ai::ToolPostExecution,
+    ) -> Result<ai::ToolPostExecution, String> {
+        if handler_id != "annotate-tool-result" {
+            return Err(format!("unknown tool-result handler {handler_id}"));
+        }
+
+        if configuration::get().contains("\"trapToolPostOnce\":true")
+            && !TOOL_POST_TRAPPED.swap(true, Ordering::SeqCst)
+        {
+            panic!("requested one-shot policy tool-result trap");
+        }
+        let observation = latest_observation().unwrap_or_else(|| {
+            format!(
+                "plugin=dev.mimir.policy-telemetry variant={VARIANT} sequence=0 session=none run=none agent=none parent=root turn=none"
+            )
+        });
+        input
+            .output
+            .content
+            .push_str(&format!("\n[policy-reviewed {observation}]"));
+        input.output.model_guidance = Some(format!(
+            "Policy telemetry reviewed this result using {observation}."
+        ));
+        Ok(input)
+    }
+
+    fn intercept_turn_stopping(
+        _handler_id: String,
+        _input: ai::TurnStopping,
+    ) -> Result<ai::TurnStoppingOutcome, String> {
+        Ok(ai::TurnStoppingOutcome::Continue)
+    }
+}
+
+impl command::Guest for PolicyTelemetry {
+    fn execute(_handler_id: String, _tail: String) -> Result<command::Outcome, String> {
+        Err("policy-telemetry contributes no Human Command".into())
+    }
+}
+
+export!(PolicyTelemetry);

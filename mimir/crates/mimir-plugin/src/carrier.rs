@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -345,6 +345,8 @@ impl InstanceFactory {
         };
         let instance = Arc::new(Mutex::new(instance));
 
+        let mount_failure = MountFailure::default();
+
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
@@ -354,6 +356,7 @@ impl InstanceFactory {
             .any(|capability| capability == SESSION_OBSERVATION_CAPABILITY)
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
+                mount_failure: mount_failure.clone(),
 
                 counters: Arc::clone(&self.counters),
             });
@@ -364,6 +367,7 @@ impl InstanceFactory {
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
             instance,
+            mount_failure,
 
             #[cfg(test)]
             admitted_interceptions,
@@ -566,6 +570,7 @@ impl InstanceFactory {
         #[cfg(test)] admitted_calls: Arc<AtomicUsize>,
     ) -> Result<GuestInterceptor, CarrierDiagnostic> {
         let gate = activation.gate.clone();
+        let mount_failure = activation.mount_failure.clone();
         let interrupted = Arc::new(AtomicBool::new(false));
         let instance = self.create_instance(
             configuration.to_string(),
@@ -573,6 +578,7 @@ impl InstanceFactory {
             Some(activation),
         )?;
         Ok(GuestInterceptor {
+            mount_failure,
             instance: Arc::new(Mutex::new(Some(instance))),
             admission: Arc::new(tokio::sync::Mutex::new(())),
 
@@ -675,9 +681,50 @@ pub type GuestToolExecutionNext = Arc<
         + Sync,
 >;
 
+#[derive(Clone, Default)]
+struct MountFailure {
+    mount: Arc<Mutex<Weak<MountHandle>>>,
+}
+
+impl MountFailure {
+    fn bind(&self, mount: &Arc<MountHandle>) {
+        *self.mount.lock().expect("mount failure link is available") = Arc::downgrade(mount);
+    }
+
+    fn report(&self, message: String) {
+        let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
+        if let Some(mount) = mount {
+            tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                mount.carrier_failed(message).await;
+            });
+        }
+    }
+}
+
+struct GuestInvocation<T> {
+    outcome: Result<T, String>,
+    trap: Option<String>,
+}
+
+impl<T> GuestInvocation<T> {
+    fn trapped(point: &str, error: wasmtime::Error) -> Self {
+        let message = format!("guest {point} trapped: {error:#}");
+        let trap = error
+            .downcast_ref::<wasmtime::Trap>()
+            .is_some_and(|trap| matches!(trap, wasmtime::Trap::CannotEnterComponent))
+            .then(|| message.clone());
+        Self {
+            outcome: Err(message),
+            trap,
+        }
+    }
+}
+
 /// Cloneable callback handle for one mounted guest interceptor.
 #[derive(Clone)]
 pub struct GuestInterceptor {
+    mount_failure: MountFailure,
     instance: Arc<Mutex<Option<GuestInstance>>>,
 
     admission: Arc<tokio::sync::Mutex<()>>,
@@ -798,7 +845,7 @@ impl GuestInterceptor {
             &bindings::exports::mimir::plugin::agent_interceptor::Guest,
             &mut Store<GuestStore>,
         ) -> wasmtime::Result<Result<T, String>>,
-    ) -> Result<T, String> {
+    ) -> Result<GuestInvocation<T>, String> {
         let mut instance = self
             .instance
             .lock()
@@ -835,9 +882,16 @@ impl GuestInterceptor {
         let _callback = GuestCallbackGuard::new(active_callbacks);
 
         let guest = instance.bindings.mimir_plugin_agent_interceptor();
-        let outcome = call(guest, &mut instance.store)
-            .map_err(|error| format!("guest {point} trapped: {error:#}"))
-            .and_then(|outcome| outcome.map_err(|error| format!("guest {point} failed: {error}")));
+        let (outcome, trap) = match call(guest, &mut instance.store) {
+            Ok(outcome) => (
+                outcome.map_err(|error| format!("guest {point} failed: {error}")),
+                None,
+            ),
+            Err(error) => {
+                let invocation = GuestInvocation::trapped(point, error);
+                (invocation.outcome, invocation.trap)
+            }
+        };
         let clear_model = model_slot
             .lock()
             .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())
@@ -850,7 +904,7 @@ impl GuestInterceptor {
             .lock()
             .map_err(|_| "guest tool invocation context is unavailable".to_string())
             .map(|mut slot| *slot = None);
-        match outcome {
+        let outcome = match outcome {
             Ok(value) => {
                 clear_model?;
                 clear_tool?;
@@ -863,7 +917,8 @@ impl GuestInterceptor {
                 let _ = clear_context;
                 Err(error)
             }
-        }
+        };
+        Ok(GuestInvocation { outcome, trap })
     }
 
     async fn invoke_async<T, F>(
@@ -906,11 +961,14 @@ impl GuestInterceptor {
             completion,
             armed: true,
         };
-        let outcome = task
+        let invocation = task
             .await
-            .map_err(|error| format!("guest {point} task failed: {error}"))?;
+            .map_err(|error| format!("guest {point} task failed: {error}"))??;
         guard.disarm();
-        outcome
+        if let Some(trap) = invocation.trap {
+            self.mount_failure.report(trap);
+        }
+        invocation.outcome
     }
 
     /// Executes a command whose registry acceptance already pins this
@@ -952,27 +1010,34 @@ impl GuestInterceptor {
             let _callback = GuestCallbackGuard::new(
                 instance.store.data().activation().active_callbacks.clone(),
             );
-            let outcome = instance
+            let invocation = match instance
                 .bindings
                 .mimir_plugin_human_command_handler()
                 .call_execute(&mut instance.store, &handler_id, &tail)
-                .map_err(|error| format!("guest human-command trapped: {error:#}"))
-                .and_then(|outcome| {
-                    outcome.map_err(|error| format!("guest human-command failed: {error}"))
-                });
+            {
+                Ok(outcome) => GuestInvocation {
+                    outcome: outcome
+                        .map_err(|error| format!("guest human-command failed: {error}")),
+                    trap: None,
+                },
+                Err(error) => GuestInvocation::trapped("human-command", error),
+            };
             instance.store.data_mut().call_context = None;
-            outcome
+            Ok::<_, String>(invocation)
         });
         let mut guard = GuestCallGuard {
             interrupt: self.interrupt.clone(),
             completion,
             armed: true,
         };
-        let outcome = task
+        let invocation = task
             .await
-            .map_err(|error| format!("guest human-command task failed: {error}"))?;
+            .map_err(|error| format!("guest human-command task failed: {error}"))??;
         guard.disarm();
-        outcome
+        if let Some(trap) = invocation.trap {
+            self.mount_failure.report(trap);
+        }
+        invocation.outcome
     }
 
     pub async fn intercept_turn_input(
@@ -1480,6 +1545,7 @@ struct GuestActivation {
     activation_id: String,
     runtime: tokio::runtime::Handle,
     gate: mimir_runtime::UseGate,
+    mount_failure: MountFailure,
 
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
@@ -1515,6 +1581,7 @@ impl GuestActivation {
             activation_id: self.activation_id.clone(),
             runtime: self.runtime.clone(),
             gate: self.gate.clone(),
+            mount_failure: self.mount_failure.clone(),
             current_observation: Arc::new(Mutex::new(None)),
             diagnostics: self.diagnostics.clone(),
             storage: self.storage.clone(),
@@ -3025,6 +3092,7 @@ pub struct GuestComponent {
     activation_timeout: Option<Duration>,
 
     instance: Arc<Mutex<Option<GuestInstance>>>,
+    mount_failure: MountFailure,
 
     #[cfg(test)]
     admitted_interceptions: Arc<AtomicUsize>,
@@ -3070,6 +3138,7 @@ impl GuestComponent {
 #[derive(Clone)]
 pub struct GuestObserver {
     instance: Arc<Mutex<Option<GuestInstance>>>,
+    mount_failure: MountFailure,
 
     counters: Arc<RuntimeCounters>,
 }
@@ -3103,25 +3172,31 @@ impl GuestObserver {
                     .store
                     .set_fuel(instance.activation_fuel)
                     .map_err(|error| error.to_string())?;
-                instance
-                    .bindings
-                    .call_observe(&mut instance.store)
-                    .map_err(|error| format!("guest observation trapped: {error:#}"))
+                match instance.bindings.call_observe(&mut instance.store) {
+                    Ok(()) => GuestInvocation {
+                        outcome: Ok(()),
+                        trap: None,
+                    },
+                    Err(error) => GuestInvocation::trapped("observation", error),
+                }
             };
             *activation
                 .current_observation
                 .lock()
                 .map_err(|_| "guest observation state is unavailable".to_string())? = None;
-            outcome
+            Ok::<_, String>(outcome)
         })
         .await
-        .map_err(|error| format!("guest observation task failed: {error}"))?;
-        if outcome.is_ok() {
+        .map_err(|error| format!("guest observation task failed: {error}"))??;
+        if let Some(trap) = outcome.trap {
+            self.mount_failure.report(trap);
+        }
+        if outcome.outcome.is_ok() {
             counters
                 .delivered_observations
                 .fetch_add(1, Ordering::SeqCst);
         }
-        outcome
+        outcome.outcome
     }
 }
 
@@ -3343,6 +3418,7 @@ impl Component for GuestComponent {
             activation_id: activation_id.clone(),
             runtime: tokio::runtime::Handle::current(),
             gate: gate.clone(),
+            mount_failure: self.mount_failure.clone(),
 
             current_observation: Arc::new(Mutex::new(None)),
             diagnostics,
@@ -3492,11 +3568,13 @@ impl Component for GuestComponent {
 /// Session-owned handle for one mounted guest.
 pub struct MountedPlugin {
     plugin_id: String,
-    mount: MountHandle,
+    mount: Arc<MountHandle>,
 }
 
 impl MountedPlugin {
-    pub fn new(plugin_id: String, mount: MountHandle) -> Self {
+    pub fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
+        let mount = Arc::new(mount);
+        component.mount_failure.bind(&mount);
         Self { plugin_id, mount }
     }
 

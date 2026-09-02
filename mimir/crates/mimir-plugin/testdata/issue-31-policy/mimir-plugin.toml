@@ -1,0 +1,6 @@
+manifest_version = 1
+id = "dev.mimir.policy-telemetry"
+version = "1.0.0"
+contract = "mimir:plugin@0.1.0"
+artifact = "plugin.wasm"
+capabilities = ["agent-interception", "configuration", "operation-context", "private-storage", "session-observation"]

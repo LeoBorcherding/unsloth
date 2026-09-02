@@ -344,8 +344,9 @@ async fn mount_selected_plugins(
                 continue;
             }
         };
+        let component = Arc::new(component);
         let plugin_id = package.id.clone();
-        let mount = match context.mount(Arc::new(component)).await {
+        let mount = match context.mount(component.clone()).await {
             Ok(mount) => mount,
             Err(error) => {
                 warnings.push(format!(
@@ -380,7 +381,7 @@ async fn mount_selected_plugins(
                 .map(|diagnostic| diagnostic.attributed(frontend)),
         );
 
-        mounted.push(MountedPlugin::new(plugin_id, mount));
+        mounted.push(MountedPlugin::new(plugin_id, mount, &component));
     }
     mounted
 }
@@ -3344,6 +3345,23 @@ mod shutdown_outcome_tests {
         std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
     }
 
+    fn install_issue_31_package(
+        agent_dir: &std::path::Path,
+        id: &str,
+        manifest: &str,
+        artifact: &[u8],
+    ) {
+        let package = agent_dir.join("plugins").join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join(mimir_plugin::MANIFEST_FILE_NAME), manifest).unwrap();
+        std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
+    }
+
+    const ISSUE_31_WORKFLOW: &[u8] =
+        include_bytes!("../../../mimir-plugin/testdata/issue-31-workflow/plugin.wasm");
+    const ISSUE_31_POLICY: &[u8] =
+        include_bytes!("../../../mimir-plugin/testdata/issue-31-policy/plugin.wasm");
+
     const TOOL_CATALOG_GUEST: &[u8] =
         include_bytes!("../../../mimir-plugin/src/tool_catalog_guest.wasm");
 
@@ -3457,6 +3475,249 @@ mod shutdown_outcome_tests {
         assert_eq!(
             runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn focused_post_install_plugins_compose_through_every_frontend() {
+        let tempdir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tempdir.path().join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        std::fs::write(tempdir.path().join("runtime.rs"), "struct RuntimeHost;\n").unwrap();
+        install_issue_31_package(
+            tempdir.path(),
+            "dev.mimir.workspace-scout",
+            include_str!("../../../mimir-plugin/testdata/issue-31-workflow/mimir-plugin.toml"),
+            ISSUE_31_WORKFLOW,
+        );
+        install_issue_31_package(
+            tempdir.path(),
+            "dev.mimir.policy-telemetry",
+            include_str!("../../../mimir-plugin/testdata/issue-31-policy/mimir-plugin.toml"),
+            ISSUE_31_POLICY,
+        );
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+
+        for (index, frontend) in SessionFrontend::ALL.into_iter().enumerate() {
+            use mimir_tools::prompt_context::PromptStability;
+            let (mut host, warnings) = runtime
+                .open_session(SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("issue-31-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: Some(test_connection()),
+                    resolve_default: false,
+                    completion_callback: None,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                })
+                .await
+                .unwrap();
+            assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
+            assert_eq!(
+                host.plugin_mounts
+                    .iter()
+                    .map(MountedPlugin::plugin_id)
+                    .collect::<Vec<_>>(),
+                vec!["dev.mimir.policy-telemetry", "dev.mimir.workspace-scout"]
+            );
+
+            let prompt_snapshot = host.prompt_context_snapshot();
+            let workflow_section = prompt_snapshot
+                .sections(PromptStability::RequestLocal)
+                .find(|section| section.name() == "dev.mimir.workspace-scout:workspace-scout")
+                .expect("workspace-scout request-local prompt should be registered");
+            assert!(
+                workflow_section
+                    .content()
+                    .contains("workflow-context=workspace-scout-original")
+            );
+            assert!(
+                prompt_snapshot
+                    .find_skill_named("dev.mimir.workspace-scout:workspace-scout")
+                    .is_some()
+            );
+            let command = host
+                .command_snapshot()
+                .accept("/dev.mimir.workspace-scout:scout RuntimeHost")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap();
+            let crate::commands::CommandOutcome::Prompt(prompt) = command else {
+                panic!("unexpected command outcome: {command:?}");
+            };
+            assert!(prompt.contains("workspace-scout"), "{prompt}");
+            assert!(
+                prompt.contains(&frontend.as_str().to_ascii_lowercase()),
+                "{frontend:?}: {prompt}"
+            );
+            let result = host
+                .session
+                .agent()
+                .unwrap()
+                .execute_tool_once(
+                    "WorkspaceScout",
+                    serde_json::json!({"query":"RuntimeHost","read_path":"Cargo.toml"}),
+                )
+                .await
+                .unwrap();
+            assert!(!result.is_error, "{frontend:?}: {}", result.result);
+            assert!(result.result.contains("workspace-scout variant=original"));
+            assert!(result.result.contains("policy-reviewed"));
+
+            assert!(
+                result.result.contains(&format!("session=issue-31-{index}")),
+                "{}",
+                result.result
+            );
+
+            assert!(runtime.close_session(&mut host).await.completed());
+            assert_eq!(
+                runtime
+                    .plugin_runtime
+                    .as_ref()
+                    .unwrap()
+                    .live_instance_count(),
+                0
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_trap() {
+        let tempdir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tempdir.path().join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        std::fs::write(tempdir.path().join("runtime.rs"), "struct RuntimeHost;\n").unwrap();
+        install_issue_31_package(
+            tempdir.path(),
+            "dev.mimir.workspace-scout",
+            include_str!("../../../mimir-plugin/testdata/issue-31-workflow/mimir-plugin.toml"),
+            ISSUE_31_WORKFLOW,
+        );
+        install_issue_31_package(
+            tempdir.path(),
+            "dev.mimir.policy-telemetry",
+            include_str!("../../../mimir-plugin/testdata/issue-31-policy/mimir-plugin.toml"),
+            ISSUE_31_POLICY,
+        );
+        std::fs::write(
+            tempdir.path().join("settings.json"),
+            r#"{"plugins":{"dev.mimir.policy-telemetry":{"config":{"trapToolPostOnce":true}}}}"#,
+        )
+        .unwrap();
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let (mut host, warnings) = runtime
+            .open_session(SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "poisoned-policy"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                completion_callback: None,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            })
+            .await
+            .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let _native = host
+            .tool_catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.native"),
+                Arc::new(HostTarget),
+            )
+            .expect("native survivor should join the catalog");
+
+        let agent = host.session.agent().unwrap();
+        let input = serde_json::json!({"query":"RuntimeHost","read_path":"Cargo.toml"});
+        let first = agent
+            .execute_tool_once("HostTarget", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(
+            first.is_error,
+            "the requested guest panic must fail its operation"
+        );
+        assert!(
+            first.result.contains("guest tool-post-execution trapped"),
+            "{}",
+            first.result
+        );
+        assert!(
+            host.plugin_mounts[0].mount().failure().await.is_none(),
+            "the initial operation trap is isolated until carrier loss is proven"
+        );
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("WorkspaceScout")
+                .is_some()
+        );
+
+        let second = agent
+            .execute_tool_once("WorkspaceScout", input.clone())
+            .await
+            .unwrap();
+        assert!(second.is_error);
+        let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Some(failure) = host.plugin_mounts[0].mount().failure().await {
+                    break failure;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("fatal reentry trap should fail the owning mount");
+        assert_eq!(failure[0].stage(), mimir_runtime::DiagnosticStage::Carrier);
+        assert!(
+            failure[0]
+                .message()
+                .contains("cannot enter component instance")
+        );
+        assert!(host.plugin_mounts[1].mount().failure().await.is_none());
+
+        let third = agent
+            .execute_tool_once("WorkspaceScout", input)
+            .await
+            .unwrap();
+        assert!(!third.is_error, "{}", third.result);
+        assert!(third.result.contains("workspace-scout variant=original"));
+        assert!(!third.result.contains("policy-reviewed"));
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("HostTarget")
+                .is_some()
+        );
+
+        assert!(runtime.close_session(&mut host).await.completed());
+        assert_eq!(
+            runtime
+                .plugin_runtime
+                .as_ref()
+                .unwrap()
+                .live_instance_count(),
+            0
         );
     }
 

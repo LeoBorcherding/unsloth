@@ -10,15 +10,18 @@ use std::{
 use async_trait::async_trait;
 use mimir_runtime::{
     ActivationScope, Component, ComponentResult, ComponentSpec, Context,
-    DiagnosticStage as ContextDiagnosticStage,
+    DiagnosticStage as ContextDiagnosticStage, UseGate,
 };
 use semver::Version;
 
 use crate::{
-    CarrierStage, Frontend, GuestObservation, GuestObservationSource, Package, PluginRuntime,
+    CarrierStage, Frontend, GuestInterceptor, GuestObservation, GuestObservationSource,
+    HumanCommandRegistration, HumanCommandsService, MountedPlugin, Package, PluginRuntime,
     SESSION_OBSERVATION_CAPABILITY, SESSION_OBSERVATION_SERVICE, SUPPORTED_CONTRACT,
     SessionObservationRegistration, SessionObservationService,
 };
+
+use crate::carrier::GuestObserver;
 
 const VALID_COMPONENT: &str = r#"
 (component
@@ -182,6 +185,37 @@ impl Component for ObservationAttachment {
     }
 }
 
+struct HumanCommandsAttachment(HumanCommandsService);
+
+#[async_trait]
+impl Component for HumanCommandsAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::HUMAN_COMMANDS_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::HUMAN_COMMANDS_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct CapturedCommand {
+    plugin_id: String,
+    name: String,
+    handler_id: String,
+    guest: Option<GuestInterceptor>,
+    gate: Option<UseGate>,
+}
+
+#[derive(Clone)]
+struct CapturedObserver {
+    plugin_id: String,
+    guest: Option<GuestObserver>,
+}
+
 struct InterceptionAttachment(crate::AgentInterceptionService);
 
 #[async_trait]
@@ -244,7 +278,13 @@ const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.w
 
 const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
 
+const HUMAN_COMMAND_GUEST: &[u8] = include_bytes!("human_command_guest.wasm");
+
 fn component(source: &str) -> Vec<u8> {
+    component_with_observer(source, "")
+}
+
+fn component_with_observer(source: &str, observe_body: &str) -> Vec<u8> {
     let end = source
         .rfind(')')
         .expect("component fixture should have a closing delimiter");
@@ -279,12 +319,14 @@ fn component(source: &str) -> Vec<u8> {
     );
     source.insert_str(
         end,
-        r#"
-  (core module $observation-module (func (export "observe")))
+        &format!(
+            r#"
+  (core module $observation-module (func (export "observe") {observe_body}))
   (core instance $observation-instance (instantiate $observation-module))
   (func $observe (canon lift (core func $observation-instance "observe")))
   (export "observe" (func $observe))
 "#,
+        ),
     );
     wat::parse_str(source).unwrap()
 }
@@ -966,6 +1008,378 @@ async fn session_observation_service_drains_accepted_real_guest_before_retiremen
         .expect("context shutdown should reach quiescence")
         .expect("context shutdown task should not panic");
     assert_eq!(retirements.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+#[tokio::test]
+async fn poisoned_human_command_instance_withdraws_only_its_mount() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let mut failed_package = package(
+        temp.path(),
+        "com.example.failed-command",
+        HUMAN_COMMAND_GUEST,
+    );
+    failed_package.capabilities = vec![
+        crate::HUMAN_COMMANDS_CAPABILITY.to_string(),
+        crate::OPERATION_CONTEXT_CAPABILITY.to_string(),
+    ];
+    let mut sibling_package = package(
+        temp.path(),
+        "com.example.sibling-command",
+        HUMAN_COMMAND_GUEST,
+    );
+    sibling_package.capabilities = failed_package.capabilities.clone();
+    let failed_component = Arc::new(
+        runtime
+            .compile(&failed_package)
+            .unwrap()
+            .instantiate()
+            .unwrap(),
+    );
+    let sibling_component = Arc::new(
+        runtime
+            .compile(&sibling_package)
+            .unwrap()
+            .instantiate()
+            .unwrap(),
+    );
+
+    let commands = Arc::new(Mutex::new(vec![CapturedCommand {
+        plugin_id: "native".to_string(),
+        name: "native-command".to_string(),
+        handler_id: String::new(),
+        guest: None,
+        gate: None,
+    }]));
+    let captured_commands = Arc::clone(&commands);
+    let next_generation = Arc::new(AtomicUsize::new(0));
+    let generations = Arc::clone(&next_generation);
+    let service = HumanCommandsService::new(
+        move |plugin_id, _, handler_id, descriptor, _, guest, gate| {
+            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+            let name = descriptor.name;
+            captured_commands.lock().unwrap().push(CapturedCommand {
+                plugin_id: plugin_id.clone(),
+                name: name.clone(),
+                handler_id,
+                guest: Some(guest),
+                gate: Some(gate),
+            });
+            let retiring_commands = Arc::clone(&captured_commands);
+            Ok(HumanCommandRegistration::new(
+                generation,
+                move || async move {
+                    retiring_commands
+                        .lock()
+                        .unwrap()
+                        .retain(|entry| entry.plugin_id != plugin_id || entry.name != name);
+                    Ok(())
+                },
+            ))
+        },
+    );
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(HumanCommandsAttachment(service)))
+        .await
+        .unwrap();
+    let failed_mount = context.mount(failed_component.clone()).await.unwrap();
+    let failed = MountedPlugin::new(
+        failed_package.id.clone(),
+        failed_mount,
+        failed_component.as_ref(),
+    );
+    let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
+    let sibling = MountedPlugin::new(
+        sibling_package.id.clone(),
+        sibling_mount,
+        sibling_component.as_ref(),
+    );
+    assert_eq!(runtime.live_instance_count(), 10);
+
+    let failed_command = commands
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.plugin_id == failed_package.id && entry.name == "echo")
+        .cloned()
+        .unwrap();
+    let failed_guest = failed_command.guest.unwrap();
+    let failed_gate = failed_command.gate.unwrap();
+    let first = {
+        let _use = failed_gate.acquire().unwrap();
+        failed_guest
+            .execute_accepted_command(
+                failed_command.handler_id.clone(),
+                "trap-once".to_string(),
+                None,
+            )
+            .await
+    };
+    assert!(first.unwrap_err().contains("guest human-command trapped"));
+    assert!(failed.mount().failure().await.is_none());
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry.plugin_id == failed_package.id && entry.name == "echo" })
+    );
+
+    let second = {
+        let _use = failed_gate.acquire().unwrap();
+        failed_guest
+            .execute_accepted_command(failed_command.handler_id, "after-trap".to_string(), None)
+            .await
+    };
+    assert!(
+        second
+            .unwrap_err()
+            .contains("cannot enter component instance")
+    );
+    drop(failed_guest);
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(failure) = failed.mount().failure().await {
+                break failure;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("poisoned command instance should fail its owner mount");
+    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Carrier);
+    assert!(sibling.mount().failure().await.is_none());
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.plugin_id != failed_package.id)
+    );
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.plugin_id == sibling_package.id)
+    );
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.plugin_id == "native")
+    );
+
+    let sibling_command = commands
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.plugin_id == sibling_package.id && entry.name == "echo")
+        .cloned()
+        .unwrap();
+    let sibling_guest = sibling_command.guest.unwrap();
+    let sibling_result = {
+        let _use = sibling_command.gate.unwrap().acquire().unwrap();
+        sibling_guest
+            .execute_accepted_command(sibling_command.handler_id, "survives".to_string(), None)
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        sibling_result,
+        crate::human_command_handler::Outcome::Display(message) if message == "guest:survives"
+    ));
+    drop(sibling_guest);
+
+    context.shutdown().await;
+    assert_eq!(commands.lock().unwrap().len(), 1);
+    assert_eq!(commands.lock().unwrap()[0].plugin_id, "native");
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn poisoned_observer_instance_withdraws_only_its_mount() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let mut failed_package = package(
+        temp.path(),
+        "com.example.failed-observer",
+        &component_with_observer(VALID_COMPONENT, "unreachable"),
+    );
+    failed_package.capabilities = vec![SESSION_OBSERVATION_CAPABILITY.to_string()];
+    let mut sibling_package = package(
+        temp.path(),
+        "com.example.sibling-observer",
+        &component(VALID_COMPONENT),
+    );
+    sibling_package.capabilities = failed_package.capabilities.clone();
+    let failed_component = Arc::new(
+        runtime
+            .compile(&failed_package)
+            .unwrap()
+            .instantiate()
+            .unwrap(),
+    );
+    let sibling_component = Arc::new(
+        runtime
+            .compile(&sibling_package)
+            .unwrap()
+            .instantiate()
+            .unwrap(),
+    );
+
+    let observers = Arc::new(Mutex::new(vec![CapturedObserver {
+        plugin_id: "native".to_string(),
+        guest: None,
+    }]));
+    let captured_observers = Arc::clone(&observers);
+    let service = SessionObservationService::new(move |plugin_id, _, guest| {
+        captured_observers.lock().unwrap().push(CapturedObserver {
+            plugin_id: plugin_id.clone(),
+            guest: Some(guest),
+        });
+        let retiring_observers = Arc::clone(&captured_observers);
+        Ok(SessionObservationRegistration::new(move || async move {
+            retiring_observers
+                .lock()
+                .unwrap()
+                .retain(|entry| entry.plugin_id != plugin_id);
+            Ok(())
+        }))
+    });
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ObservationAttachment(service)))
+        .await
+        .unwrap();
+    let failed_mount = context.mount(failed_component.clone()).await.unwrap();
+    let failed = MountedPlugin::new(
+        failed_package.id.clone(),
+        failed_mount,
+        failed_component.as_ref(),
+    );
+    let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
+    let sibling = MountedPlugin::new(
+        sibling_package.id.clone(),
+        sibling_mount,
+        sibling_component.as_ref(),
+    );
+    assert_eq!(runtime.live_instance_count(), 2);
+
+    let failed_observer = observers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.plugin_id == failed_package.id)
+        .and_then(|entry| entry.guest.clone())
+        .unwrap();
+    let observation = GuestObservation {
+        sequence: 1,
+        source: GuestObservationSource {
+            session_id: "session-1".to_string(),
+            run_id: "run-1".to_string(),
+            agent_id: "agent-1".to_string(),
+            parent_agent_id: None,
+            turn: Some(1),
+            model_attempt: Some(1),
+            tool_call_id: None,
+        },
+        event: crate::session_observation::Event::TextDelta(
+            crate::session_observation::IndexedValue {
+                index: 0,
+                value: "hello".to_string(),
+            },
+        ),
+    };
+    let first = failed_observer.observe(observation.clone()).await;
+    assert!(first.unwrap_err().contains("guest observation trapped"));
+    assert!(failed.mount().failure().await.is_none());
+    assert!(
+        observers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.plugin_id == failed_package.id)
+    );
+
+    let second = failed_observer.observe(observation.clone()).await;
+    assert!(
+        second
+            .unwrap_err()
+            .contains("cannot enter component instance")
+    );
+    drop(failed_observer);
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(failure) = failed.mount().failure().await {
+                break failure;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("poisoned observer instance should fail its owner mount");
+    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Carrier);
+    assert!(sibling.mount().failure().await.is_none());
+    assert!(
+        observers
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.plugin_id != failed_package.id)
+    );
+    assert!(
+        observers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.plugin_id == sibling_package.id)
+    );
+    assert!(
+        observers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.plugin_id == "native")
+    );
+
+    let sibling_observer = observers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|entry| entry.plugin_id == sibling_package.id)
+        .and_then(|entry| entry.guest.clone())
+        .unwrap();
+    sibling_observer.observe(observation).await.unwrap();
+    drop(sibling_observer);
+
+    context.shutdown().await;
+    assert_eq!(observers.lock().unwrap().len(), 1);
+    assert_eq!(observers.lock().unwrap()[0].plugin_id, "native");
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
