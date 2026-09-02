@@ -354,6 +354,20 @@ impl SessionRegistry {
         self.actor(session_id).await?.acquire_prompt()
     }
 
+    pub(super) async fn command_snapshot(
+        &self,
+        session_id: &SessionId,
+    ) -> agent_client_protocol::Result<crate::commands::CommandSnapshot> {
+        self.actor(session_id).await?.command_snapshot().await
+    }
+
+    pub(super) async fn command_updates(
+        &self,
+        session_id: &SessionId,
+    ) -> agent_client_protocol::Result<tokio::sync::watch::Receiver<u64>> {
+        self.actor(session_id).await?.command_updates().await
+    }
+
     pub(super) async fn set_config_option(
         &self,
         request: SetSessionConfigOptionRequest,

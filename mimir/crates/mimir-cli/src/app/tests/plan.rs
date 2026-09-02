@@ -100,11 +100,11 @@ async fn shift_tab_toggles_chat_and_plan_modes() {
     assert!(!app.state.plan.review_is_pending());
 }
 
-#[test]
-fn slash_plan_toggles_plan_mode() {
+#[tokio::test]
+async fn slash_plan_toggles_plan_mode() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/plan"));
+    app.submit_prompt(prompt_submission("/plan")).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
@@ -1178,7 +1178,7 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
         Event::App(AppEvent::SubmitInput(prompt)) => prompt,
         event => panic!("expected submit app event, got {event:?}"),
     };
-    app.submit_prompt(prompt);
+    app.submit_prompt(prompt).await;
     assert!(
         app.host.session.is_streaming(),
         "refinement stream should start; status was {}",
@@ -1284,7 +1284,8 @@ async fn slash_plan_feedback_preserves_review_refinement_state() {
         .expect("review action should exist")
         .select_index(1);
 
-    app.submit_prompt(prompt_submission("/plan tighten the saved plan"));
+    app.submit_prompt(prompt_submission("/plan tighten the saved plan"))
+        .await;
     assert!(
         app.host.session.is_streaming(),
         "slash refinement stream should start"
@@ -1880,11 +1881,12 @@ fn mouse_click_selects_visible_plan_tab() {
     assert_eq!(app.state.plan.selected_tab(), 1);
 }
 
-#[test]
-fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
+#[tokio::test]
+async fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/plan add shell context"));
+    app.submit_prompt(prompt_submission("/plan add shell context"))
+        .await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(app.state.is_plan_mode());
@@ -1902,8 +1904,8 @@ fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
     assert_eq!(app.state.view.status, "No agent attached");
 }
 
-#[test]
-fn slash_init_exits_plan_mode_without_clearing_plan_document() {
+#[tokio::test]
+async fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
@@ -1915,7 +1917,7 @@ fn slash_init_exits_plan_mode_without_clearing_plan_document() {
         "# Requirements\nShip it".to_string(),
     ));
 
-    app.submit_prompt(prompt_submission("/init"));
+    app.submit_prompt(prompt_submission("/init")).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert!(app.state.plan.is_idle());
@@ -1932,12 +1934,13 @@ fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     );
 }
 
-#[test]
-fn plan_prompt_without_agent_does_not_mark_submit_pending() {
+#[tokio::test]
+async fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/plan"));
-    app.submit_prompt(prompt_submission("add typed plan review"));
+    app.submit_prompt(prompt_submission("/plan")).await;
+    app.submit_prompt(prompt_submission("add typed plan review"))
+        .await;
 
     assert!(app.state.is_plan_mode());
     assert!(!app.state.plan.review_is_pending());

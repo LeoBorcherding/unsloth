@@ -84,8 +84,6 @@ pub struct SubmittedPrompt {
 }
 
 impl SubmittedPrompt {
-    #[cfg(test)]
-
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
         Self::with_attachments(text, references, skills, Vec::new(), Vec::new(), None)
     }

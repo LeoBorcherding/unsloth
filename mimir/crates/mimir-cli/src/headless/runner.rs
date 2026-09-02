@@ -64,7 +64,7 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         tokio::select! {
             biased;
             () = tokio::time::sleep_until(window.deadline()) => {
-                write_setup_deadline(args.output, &deadline_session)?;
+                write_pre_run_deadline(args.output, &deadline_session, "setup")?;
                 return Err(eyre!("run deadline expired during headless setup"));
             }
             result = preparation => result?,
@@ -103,8 +103,39 @@ async fn run_prepared_headless(
     let connection = host.connection().clone();
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
-    let (input, use_outer_window) = match crate::commands::parse_session_command(&prompt) {
-        Some(Ok(crate::commands::SessionCommand::Goal(command))) => {
+    let command_outcome = match host.command_snapshot().accept(&prompt) {
+        Some(accepted) => {
+            let accepted = accepted.map_err(|error| eyre!(error))?;
+            let dispatch = accepted
+                .dispatch_with_deadline(execution_window.as_ref().map(ExecutionWindow::deadline));
+            let outcome = if let Some(window) = execution_window.as_ref() {
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(window.deadline()) => {
+                        write_pre_run_deadline(args.output, &session_config, "command dispatch")?;
+                        return Err(eyre!("run deadline expired during headless command dispatch"));
+                    }
+                    outcome = dispatch => outcome.map_err(|error| eyre!(error))?,
+                }
+            } else {
+                dispatch.await.map_err(|error| eyre!(error))?
+            };
+            Some(outcome)
+        }
+        None => None,
+    };
+    let (input, use_outer_window) = match command_outcome {
+        Some(crate::commands::CommandOutcome::Display(message)) => {
+            write_headless_command_display(args.output, &session_config.id, &message)?;
+            return Ok(());
+        }
+        Some(crate::commands::CommandOutcome::Prompt(prompt)) => {
+            let input = host.session().route_goal_prompt(RunInput::new(prompt));
+            (input, true)
+        }
+        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+            crate::commands::SessionCommand::Goal(command),
+        ))) => {
             let start_input = command.start_objective().map(RunInput::new);
             let outer_remaining = execution_window.as_ref().map(ExecutionWindow::remaining);
             match host
@@ -140,8 +171,39 @@ async fn run_prepared_headless(
                 }
             }
         }
-        Some(Err(error)) => return Err(eyre!(error.to_string())),
-        _ => {
+        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+            crate::commands::SessionCommand::Init { focus },
+        ))) => (crate::commands::init_run_input(focus.as_deref()), true),
+        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+            crate::commands::SessionCommand::Plan { task: Some(task) },
+        ))) => (RunInput::new(task), true),
+        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+            crate::commands::SessionCommand::Plan { task: None },
+        ))) => return Err(eyre!("/plan requires a task in headless mode")),
+        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+            crate::commands::SessionCommand::Compress,
+        ))) => {
+            let token = tokio_util::sync::CancellationToken::new();
+            let outcome = host.session().compress_context(&token).await?;
+            let message = match outcome {
+                mimir_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
+                mimir_agent::HistoryCompressionOutcome::NoCompletedHistory => {
+                    "There is no completed history to compress."
+                }
+                mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
+                    "Not enough execution time remains to compress context."
+                }
+                mimir_agent::HistoryCompressionOutcome::SessionChanged => {
+                    "Session changed while compressing context."
+                }
+            };
+            write_headless_command_display(args.output, &session_config.id, message)?;
+            return Ok(());
+        }
+        Some(crate::commands::CommandOutcome::Native(_)) => {
+            return Err(eyre!("frontend-specific command reached headless dispatch"));
+        }
+        None => {
             let input = host.session().route_goal_prompt(RunInput::new(prompt));
             (input, true)
         }
@@ -236,6 +298,33 @@ async fn run_prepared_headless(
         validate_terminal_state(&state)
     }
 }
+fn write_headless_command_display(
+    format: OutputFormat,
+    session_id: &str,
+    message: &str,
+) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    match format {
+        OutputFormat::Text => writeln!(stdout, "{message}")?,
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(
+                &mut stdout,
+                &json!({ "sessionId": session_id, "outcome": "display", "message": message }),
+            )?;
+            writeln!(stdout)?;
+        }
+        OutputFormat::Jsonl => {
+            serde_json::to_writer(
+                &mut stdout,
+                &json!({ "sessionId": session_id, "outcome": "display", "message": message }),
+            )?;
+            writeln!(stdout)?;
+        }
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
 fn write_headless_goal_outcome(
     format: OutputFormat,
     session_id: &str,
@@ -386,8 +475,12 @@ async fn read_prompt(source: &PromptSource) -> Result<String> {
     Ok(prompt)
 }
 
-fn write_setup_deadline(format: OutputFormat, session: &SessionConfig) -> Result<()> {
-    let message = "run deadline expired during headless setup";
+fn write_pre_run_deadline(
+    format: OutputFormat,
+    session: &SessionConfig,
+    stage: &'static str,
+) -> Result<()> {
+    let message = format!("run deadline expired during headless {stage}");
     if format == OutputFormat::Text {
         eprintln!("Error: {message}");
         return Ok(());
@@ -401,7 +494,7 @@ fn write_setup_deadline(format: OutputFormat, session: &SessionConfig) -> Result
         "error": message,
         "execution": {
             "terminal_cause": "deadline",
-            "stage": "setup"
+            "stage": stage
         }
     });
     let mut stdout = io::stdout().lock();

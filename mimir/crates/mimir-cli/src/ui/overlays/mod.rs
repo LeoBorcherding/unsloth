@@ -97,7 +97,9 @@ mod tests {
             cell.set_bg(Color::Rgb(40, 60, 80));
             cell.set_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED));
         }
-        let overlay = Overlay::Commands(Box::new(CommandPalette::dialog()));
+        let overlay = Overlay::Commands(Box::new(CommandPalette::dialog(
+            crate::commands::test_command_snapshot(),
+        )));
 
         render_overlay(&overlay, area, None, true, &mut buffer);
 

@@ -1117,7 +1117,9 @@ mod tests {
             ),
         );
 
-        app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+        app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline(
+            crate::commands::test_command_snapshot(),
+        )));
         assert_eq!(prepared_height(&app, 24), 0);
         assert!(rendered_text(&app, 80, 3).trim().is_empty());
 

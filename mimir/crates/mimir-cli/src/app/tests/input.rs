@@ -100,7 +100,7 @@ async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
 async fn slash_quit_exits_after_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/quit"));
+    app.submit_prompt(prompt_submission("/quit")).await;
     match app.events.next().await.unwrap() {
         Event::App(AppEvent::Quit) => {}
         event => panic!("expected quit app event, got {event:?}"),
@@ -114,7 +114,7 @@ async fn slash_quit_exits_after_shutdown_event() {
 async fn slash_mcp_status_delivers_a_terminal_app_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/mcp"));
+    app.submit_prompt(prompt_submission("/mcp")).await;
     let event = app.events.next().await.unwrap();
     let Event::App(AppEvent::McpCommandFinished {
         request_id,
@@ -207,7 +207,8 @@ async fn inline_quit_command_uses_the_shutdown_event() {
     let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
     running.status = crate::subagents::runs::SubagentStatus::Running;
     app.host.subagents.insert_snapshot_for_test(running);
-    let mut commands = crate::commands::CommandPalette::inline();
+    let mut commands =
+        crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot());
     commands.filter.insert_str("quit");
     app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
 
@@ -295,7 +296,7 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_ask_user_agent(&mut app, calls.clone());
-    app.submit_prompt(prompt_submission("ask me"));
+    app.submit_prompt(prompt_submission("ask me")).await;
 
     for _ in 0..32 {
         if app.state.transcript.active_user_request().is_some() {
@@ -566,11 +567,12 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
     assert!(app.state.input_is_empty());
 }
 
-#[test]
-fn failed_goal_start_does_not_commit_active_state() {
+#[tokio::test]
+async fn failed_goal_start_does_not_commit_active_state() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/goal 30m work without an agent"));
+    app.submit_prompt(prompt_submission("/goal 30m work without an agent"))
+        .await;
 
     assert!(!app.host.session.has_active_goal());
     assert_eq!(app.state.view.status, "No agent attached");
@@ -580,7 +582,8 @@ fn failed_goal_start_does_not_commit_active_state() {
 async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"));
+    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"))
+        .await;
     assert!(app.host.session.has_active_goal());
 
     app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
@@ -727,8 +730,8 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
     assert!(matching.host.session.is_cancelling_stream());
 }
 
-#[test]
-fn blocked_submission_does_not_overwrite_newer_draft() {
+#[tokio::test]
+async fn blocked_submission_does_not_overwrite_newer_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_image(test_image_source("abc123"));
     let submitted = app
@@ -745,14 +748,14 @@ fn blocked_submission_does_not_overwrite_newer_draft() {
         started_at: Instant::now(),
     });
 
-    app.submit_prompt(submitted);
+    app.submit_prompt(submitted).await;
 
     assert_eq!(app.state.prompt.text(), "newer draft");
     assert_eq!(app.state.prompt.image_count(), 0);
 }
 
-#[test]
-fn blocked_submission_restores_image_attachment() {
+#[tokio::test]
+async fn blocked_submission_restores_image_attachment() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_image(test_image_source("abc123"));
     let submitted = app
@@ -768,7 +771,7 @@ fn blocked_submission_restores_image_attachment() {
         started_at: Instant::now(),
     });
 
-    app.submit_prompt(submitted);
+    app.submit_prompt(submitted).await;
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
@@ -809,8 +812,8 @@ fn assert_selected_mention_echo(app: &App, mention: &str, literal: &str) {
     assert!(content.content().contains(literal));
 }
 
-#[test]
-fn argument_commands_preserve_selected_mentions() {
+#[tokio::test]
+async fn argument_commands_preserve_selected_mentions() {
     let mut init = App::new_with_events(EventHandler::new_for_test());
     init.state
         .prompt
@@ -830,7 +833,7 @@ fn argument_commands_preserve_selected_mentions() {
         },
     );
     let prompt = init.state.submit_input().expect("init submission");
-    init.submit_prompt(prompt);
+    init.submit_prompt(prompt).await;
     assert_selected_mention_echo(&init, "@deploy", "@missing");
 
     let mut plan = App::new_with_events(EventHandler::new_for_test());
@@ -847,7 +850,7 @@ fn argument_commands_preserve_selected_mentions() {
         &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
     );
     let prompt = plan.state.submit_input().expect("plan submission");
-    plan.submit_prompt(prompt);
+    plan.submit_prompt(prompt).await;
     assert_selected_mention_echo(&plan, "@explore", "@missing");
 
     let mut goal = App::new_with_events(EventHandler::new_for_test());
@@ -869,15 +872,15 @@ fn argument_commands_preserve_selected_mentions() {
         },
     );
     let prompt = goal.state.submit_input().expect("goal submission");
-    goal.submit_prompt(prompt);
+    goal.submit_prompt(prompt).await;
     assert_selected_mention_echo(&goal, "@deploy", "@missing");
 }
 
-#[test]
-fn slash_init_submits_bundled_prompt_without_agent() {
+#[tokio::test]
+async fn slash_init_submits_bundled_prompt_without_agent() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/init api docs"));
+    app.submit_prompt(prompt_submission("/init api docs")).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert_eq!(app.state.view.status, "No agent attached");
@@ -897,11 +900,11 @@ fn slash_init_submits_bundled_prompt_without_agent() {
     assert!(!text.to_ascii_lowercase().contains("global"));
 }
 
-#[test]
-fn slash_init_exact_matching_rejects_longer_commands() {
+#[tokio::test]
+async fn slash_init_exact_matching_rejects_longer_commands() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/initx"));
+    app.submit_prompt(prompt_submission("/initx")).await;
 
     assert_eq!(
         app.state
@@ -934,7 +937,7 @@ async fn inline_command_menu_filters_live() {
     let filtered = commands.filtered_commands();
     assert_eq!(commands.filter.text(), "/se");
     assert!(filtered.len() >= 2);
-    assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
+    assert_eq!(filtered[0].name, "sessions");
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use crate::app::events::AppEvent;
 use crate::commands::{
-    McpCommand, SessionCommand, TuiCommand, init_run_input, parse_inline_command,
+    AcceptedCommand, CommandOutcome, McpCommand, SessionCommand, TuiCommand, init_run_input,
 };
 use crate::state::{InputMode, SubmittedPrompt, TextPart};
 use std::fmt::Write as _;
@@ -18,7 +18,7 @@ fn integration_status(completion_count: usize) -> &'static str {
 }
 
 impl App {
-    pub(super) fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
+    pub(super) async fn submit_prompt(&mut self, prompt: SubmittedPrompt) {
         if self.pending_compression.is_some() {
             self.state.restore_prompt_submission(&prompt);
             self.state.set_status("Waiting for context compression...");
@@ -34,12 +34,22 @@ impl App {
             return;
         }
 
-        if let Some(command) = parse_inline_command(prompt.text()) {
-            self.handle_inline_command(command, prompt);
+        if let Some(command) = self.host.command_snapshot().accept(prompt.text()) {
+            match command {
+                Ok(command) => self.execute_accepted_command(command, Some(prompt)).await,
+                Err(error) => {
+                    self.state.push_system(error.to_string());
+                    self.state.set_status("Command rejected");
+                }
+            }
             return;
         }
 
-        self.start_agent_prompt(prompt);
+        if self.host.session.is_streaming() {
+            self.enqueue_realtime_follow_up(prompt);
+        } else {
+            self.start_agent_prompt(prompt);
+        }
     }
     pub(super) fn prompt_images_supported(&mut self, prompt: &SubmittedPrompt) -> bool {
         if !prompt.has_images() {
@@ -699,13 +709,41 @@ impl App {
         }
     }
 
-    pub(super) fn handle_inline_command(
+    pub(super) async fn execute_accepted_command(
         &mut self,
-        command: Result<TuiCommand, String>,
-        prompt: SubmittedPrompt,
+        command: AcceptedCommand,
+        prompt: Option<SubmittedPrompt>,
     ) {
-        match command {
-            Ok(command) => self.execute_tui_command(command, Some(prompt)),
+        match command.dispatch().await {
+            Ok(CommandOutcome::Native(command)) => {
+                let allowed_while_streaming = matches!(
+                    command,
+                    TuiCommand::Session(SessionCommand::Goal(_))
+                        | TuiCommand::Session(SessionCommand::Plan { .. })
+                            if self.host.session.has_active_goal()
+                );
+                if self.host.session.is_streaming() && !allowed_while_streaming {
+                    if let Some(prompt) = prompt {
+                        self.enqueue_realtime_follow_up(prompt);
+                    } else {
+                        self.execute_tui_command(command, None);
+                    }
+                } else {
+                    self.execute_tui_command(command, prompt);
+                }
+            }
+            Ok(CommandOutcome::Display(message)) => {
+                self.state.push_system(message);
+                self.state.set_status("Command completed");
+            }
+            Ok(CommandOutcome::Prompt(text)) => {
+                let prompt = SubmittedPrompt::new(text, Vec::new(), Vec::new());
+                if self.host.session.is_streaming() {
+                    self.enqueue_realtime_follow_up(prompt);
+                } else {
+                    self.start_agent_prompt(prompt);
+                }
+            }
             Err(message) => {
                 self.state.push_system(message);
                 self.state.set_status("Command rejected");
@@ -719,6 +757,9 @@ impl App {
         prompt: Option<SubmittedPrompt>,
     ) {
         match command {
+            TuiCommand::Model => self.open_model_settings(),
+            TuiCommand::Settings => self.open_settings(),
+            TuiCommand::Help => self.show_help(),
             TuiCommand::Session(command) => self.execute_session_command(command, prompt),
             TuiCommand::New => self.events.send(AppEvent::NewSession),
             TuiCommand::Sessions => self.open_sessions(),

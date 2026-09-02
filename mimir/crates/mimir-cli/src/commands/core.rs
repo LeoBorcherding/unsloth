@@ -37,59 +37,6 @@ Adapt or omit sections based on what the repository contains:
 - After writing `AGENTS.md`, summarize what was created and mention important unknowns that were intentionally left out.
 "#;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SessionCommandId {
-    Plan,
-
-    Goal,
-    Compress,
-    Init,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionCommandArgument {
-    None,
-    Optional { hint: &'static str },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionCommandSpec {
-    pub id: SessionCommandId,
-    /// Canonical command name without the leading slash.
-    pub name: &'static str,
-    pub description: &'static str,
-    pub argument: SessionCommandArgument,
-}
-
-pub const SESSION_COMMAND_SPECS: &[SessionCommandSpec] = &[
-    SessionCommandSpec {
-        id: SessionCommandId::Plan,
-        name: "plan",
-        description: "Plan a task",
-        argument: SessionCommandArgument::Optional { hint: "task" },
-    },
-    SessionCommandSpec {
-        id: SessionCommandId::Goal,
-        name: "goal",
-        description: "Run an autonomous objective",
-        argument: SessionCommandArgument::Optional {
-            hint: "[duration] objective|resume [duration]|edit objective|pause|clear",
-        },
-    },
-    SessionCommandSpec {
-        id: SessionCommandId::Compress,
-        name: "compress",
-        description: "Compress context",
-        argument: SessionCommandArgument::None,
-    },
-    SessionCommandSpec {
-        id: SessionCommandId::Init,
-        name: "init",
-        description: "Create project AGENTS.md",
-        argument: SessionCommandArgument::Optional { hint: "focus" },
-    },
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GoalCommand {
     Show,
@@ -119,7 +66,6 @@ impl GoalCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionCommand {
     Plan { task: Option<String> },
-
     Goal(GoalCommand),
     Compress,
     Init { focus: Option<String> },
@@ -136,34 +82,7 @@ impl std::fmt::Display for SessionCommandParseError {
     }
 }
 
-/// Parses only canonical shared commands. Unknown slash text is deliberately not a match.
-pub fn parse_session_command(
-    text: &str,
-) -> Option<Result<SessionCommand, SessionCommandParseError>> {
-    let text = text.trim();
-    let (name, tail) = text
-        .strip_prefix('/')?
-        .split_once(char::is_whitespace)
-        .map_or(
-            (text.strip_prefix('/').unwrap_or_default(), ""),
-            |(name, tail)| (name, tail.trim()),
-        );
-    let spec = SESSION_COMMAND_SPECS
-        .iter()
-        .find(|spec| spec.name == name)?;
-    let optional = (!tail.is_empty()).then(|| tail.to_string());
-    Some(match spec.id {
-        SessionCommandId::Plan => Ok(SessionCommand::Plan { task: optional }),
-
-        SessionCommandId::Goal => parse_goal_command(tail).map(SessionCommand::Goal),
-        SessionCommandId::Init => Ok(SessionCommand::Init { focus: optional }),
-        SessionCommandId::Compress if optional.is_none() => Ok(SessionCommand::Compress),
-        SessionCommandId::Compress => Err(SessionCommandParseError {
-            message: "Usage: /compress (this command takes no arguments)",
-        }),
-    })
-}
-fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseError> {
+pub(crate) fn parse_goal_command(tail: &str) -> Result<GoalCommand, SessionCommandParseError> {
     if tail.is_empty() {
         return Ok(GoalCommand::Show);
     }
@@ -268,91 +187,44 @@ pub fn init_run_input(focus: Option<&str>) -> RunInput {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]
-    fn catalog_is_unique_and_canonical_parser_obeys_boundaries() {
-        let mut names = HashSet::new();
-        let mut ids = HashSet::new();
-        for spec in SESSION_COMMAND_SPECS {
-            assert!(names.insert(spec.name));
-            assert!(ids.insert(spec.id));
-            assert!(!spec.name.starts_with('/'));
-        }
-        assert_eq!(
-            parse_session_command(" /plan ship it "),
-            Some(Ok(SessionCommand::Plan {
-                task: Some("ship it".into())
-            }))
-        );
-        assert_eq!(
-            parse_session_command("/init api docs"),
-            Some(Ok(SessionCommand::Init {
-                focus: Some("api docs".into())
-            }))
-        );
-        assert_eq!(
-            parse_session_command("/compress"),
-            Some(Ok(SessionCommand::Compress))
-        );
-        assert!(parse_session_command("/compress extra").unwrap().is_err());
-        assert!(parse_session_command("/planx task").is_none());
-        assert!(parse_session_command("/unknown task").is_none());
-        assert!(parse_session_command("ordinary prompt").is_none());
-    }
-
-    #[test]
     fn goal_parser_covers_compact_lifecycle_and_duration_rejections() {
+        assert_eq!(parse_goal_command(""), Ok(GoalCommand::Show));
         assert_eq!(
-            parse_session_command("/goal"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Show)))
+            parse_goal_command("resume"),
+            Ok(GoalCommand::Resume { duration: None })
         );
         assert_eq!(
-            parse_session_command("/goal resume"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Resume {
-                duration: None
-            })))
-        );
-        assert_eq!(
-            parse_session_command("/goal resume 2h"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Resume {
+            parse_goal_command("resume 2h"),
+            Ok(GoalCommand::Resume {
                 duration: GoalDuration::from_seconds(7_200)
-            })))
+            })
         );
         assert_eq!(
-            parse_session_command("/goal edit also test cancellation"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Edit {
+            parse_goal_command("edit also test cancellation"),
+            Ok(GoalCommand::Edit {
                 objective: "also test cancellation".into()
-            })))
+            })
         );
+        assert_eq!(parse_goal_command("pause"), Ok(GoalCommand::Pause));
+        assert_eq!(parse_goal_command("clear"), Ok(GoalCommand::Clear));
         assert_eq!(
-            parse_session_command("/goal pause"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Pause)))
-        );
-        assert_eq!(
-            parse_session_command("/goal clear"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Clear)))
-        );
-        assert_eq!(
-            parse_session_command("/goal 30m finish parser"),
-            Some(Ok(SessionCommand::Goal(GoalCommand::Start {
+            parse_goal_command("30m finish parser"),
+            Ok(GoalCommand::Start {
                 objective: "finish parser".into(),
                 duration: GoalDuration::from_seconds(1_800)
-            })))
+            })
         );
 
-        for invalid in ["/goal edit", "/goal resume 2m", "/goal 1s task", "/goal 2h"] {
-            assert!(
-                parse_session_command(invalid).unwrap().is_err(),
-                "{invalid}"
-            );
+        for invalid in ["edit", "resume 2m", "1s task", "2h"] {
+            assert!(parse_goal_command(invalid).is_err(), "{invalid}");
         }
     }
 
     #[test]
-    fn init_builder_is_shared_and_preserves_focus() {
+    fn init_builder_preserves_focus() {
         let input = init_run_input(Some("  api docs  "));
         assert!(input.visible_text().contains("## User Focus\napi docs"));
         assert_eq!(input.task_intent(), &mimir_agent::TaskIntent::CodeTask);

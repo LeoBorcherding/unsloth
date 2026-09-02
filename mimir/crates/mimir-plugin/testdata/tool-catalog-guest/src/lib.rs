@@ -5,7 +5,7 @@ wit_bindgen::generate!({
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use exports::mimir::plugin::agent_interceptor as ai;
+use exports::mimir::plugin::{agent_interceptor as ai, human_command_handler as command};
 use mimir::plugin::{agent_interception, agent_interceptor, configuration, tool_catalog};
 
 struct ToolCatalogGuest;
@@ -216,6 +216,13 @@ impl ai::Guest for ToolCatalogGuest {
         _input: ai::TurnStopping,
     ) -> Result<ai::TurnStoppingOutcome, String> {
         Ok(ai::TurnStoppingOutcome::Continue)
+    }
+}
+
+
+impl command::Guest for ToolCatalogGuest {
+    fn execute(_handler_id: String, _tail: String) -> Result<command::Outcome, String> {
+        Ok(command::Outcome::Display(String::new()))
     }
 }
 

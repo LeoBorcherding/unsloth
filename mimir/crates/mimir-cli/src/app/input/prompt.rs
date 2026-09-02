@@ -1,5 +1,4 @@
 use crate::{
-    commands::parse_inline_command,
     file_reference::{FileReferenceSearchSession, MentionSelection, checked_search_root},
     state::{AppState, InputMode, SubmittedPrompt, TextEdit},
     ui::clipboard,
@@ -14,7 +13,7 @@ use super::super::ui_action::PromptInputAction;
 const MAX_PROMPT_IMAGES: usize = 4;
 
 impl App {
-    pub(super) fn handle_prompt_action(&mut self, action: PromptInputAction) {
+    pub(super) async fn handle_prompt_action(&mut self, action: PromptInputAction) {
         if self.handle_mention_action(action) {
             return;
         }
@@ -34,10 +33,10 @@ impl App {
             return;
         }
         let effect = prompt_effect(DispatchState::from_app_state(&self.state), action);
-        self.apply_prompt_effect(effect);
+        self.apply_prompt_effect(effect).await;
     }
 
-    fn submit_current_input(&mut self) {
+    async fn submit_current_input(&mut self) {
         self.disarm_quit();
         if self.state.view.is_streaming && self.state.plan.review_finalization_pending() {
             self.state
@@ -65,31 +64,13 @@ impl App {
             if self.state.is_shell_mode() {
                 self.state.commit_input_submission(&prompt);
                 self.run_user_shell(prompt.text());
-            } else if self.host.session.is_streaming() {
-                let command = parse_inline_command(prompt.text());
-                self.state.commit_input_submission(&prompt);
-                let command = match command {
-                    Some(Err(message)) => Some(Err(message)),
-                    Some(Ok(
-                        command @ crate::commands::TuiCommand::Session(
-                            crate::commands::SessionCommand::Goal(_),
-                        ),
-                    )) => Some(Ok(command)),
-                    Some(Ok(
-                        command @ crate::commands::TuiCommand::Session(
-                            crate::commands::SessionCommand::Plan { .. },
-                        ),
-                    )) if self.host.session.has_active_goal() => Some(Ok(command)),
-                    _ => None,
-                };
-                if let Some(command) = command {
-                    self.handle_inline_command(command, prompt);
-                } else {
-                    self.enqueue_realtime_follow_up(prompt);
-                }
             } else {
                 self.state.commit_input_submission(&prompt);
-                self.events.send(AppEvent::SubmitInput(prompt));
+                if self.host.session.is_streaming() {
+                    self.submit_prompt(prompt).await;
+                } else {
+                    self.events.send(AppEvent::SubmitInput(prompt));
+                }
             }
         } else if self.state.is_shell_mode() {
             self.run_user_shell("");
@@ -116,7 +97,7 @@ impl App {
                 .set_status("Image input is not supported for tool responses");
             return false;
         }
-        if parse_inline_command(prompt.text()).is_some() {
+        if self.host.command_snapshot().accept(prompt.text()).is_some() {
             self.state
                 .set_status("Image input is not supported with slash commands");
             return false;
@@ -130,7 +111,7 @@ impl App {
         self.prompt_images_supported(prompt)
     }
 
-    fn apply_prompt_effect(&mut self, effect: Effect) {
+    async fn apply_prompt_effect(&mut self, effect: Effect) {
         match effect {
             Effect::Ignore => {}
             Effect::DisarmQuit => self.disarm_quit(),
@@ -171,7 +152,7 @@ impl App {
                 self.state.insert_prompt_newline();
                 self.state.mentions.close();
             }
-            Effect::Submit => self.submit_current_input(),
+            Effect::Submit => self.submit_current_input().await,
 
             Effect::PasteClipboard => self.paste_from_clipboard(),
             Effect::HistoryPrevious => {

@@ -97,6 +97,26 @@ pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> Initiali
         .auth_methods(Vec::new())
         .agent_info(Implementation::new("mimir", env!("CARGO_PKG_VERSION")).title("Mimir"))
 }
+async fn advertise_live_commands(
+    state: Arc<ServerState>,
+    connection: ConnectionTo<Client>,
+    session_id: agent_client_protocol::schema::v1::SessionId,
+) -> agent_client_protocol::Result<()> {
+    let mut updates = state.sessions.command_updates(&session_id).await?;
+    let snapshot = state.sessions.command_snapshot(&session_id).await?;
+    commands::advertise(&connection, session_id.clone(), &snapshot)?;
+
+    let update_connection = connection.clone();
+    connection.spawn(async move {
+        while updates.changed().await.is_ok() {
+            let Ok(snapshot) = state.sessions.command_snapshot(&session_id).await else {
+                break;
+            };
+            commands::advertise(&update_connection, session_id.clone(), &snapshot)?;
+        }
+        Ok(())
+    })
+}
 
 pub(crate) async fn run(
     runtime: crate::runtime::RuntimeHost,
@@ -143,7 +163,7 @@ pub(crate) async fn run(
                     .await?;
                 let session_id = response.session_id.clone();
                 responder.respond(response)?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&new_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -167,7 +187,7 @@ pub(crate) async fn run(
                     )
                     .await?;
                 responder.respond(LoadSessionResponse::new().config_options(options))?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&load_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -191,7 +211,7 @@ pub(crate) async fn run(
                     )
                     .await?;
                 responder.respond(ResumeSessionResponse::new().config_options(options))?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&resume_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )

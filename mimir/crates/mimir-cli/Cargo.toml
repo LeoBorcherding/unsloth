@@ -14,6 +14,8 @@ path = "src/main.rs"
 async-trait = { workspace = true }
 futures = { workspace = true }
 
+parking_lot = { workspace = true }
+
 agent-client-protocol = { workspace = true }
 mimir-agent = { workspace = true }
 

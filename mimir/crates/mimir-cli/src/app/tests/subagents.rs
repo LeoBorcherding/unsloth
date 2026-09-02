@@ -610,7 +610,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
 
-    app.submit_prompt(prompt_submission("long task"));
+    app.submit_prompt(prompt_submission("long task")).await;
     assert!(app.host.session.is_streaming());
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,

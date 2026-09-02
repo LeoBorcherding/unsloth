@@ -196,7 +196,7 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("cancel me"));
+    app.submit_prompt(prompt_submission("cancel me")).await;
     wait_for_active_session_entry(&app).await;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -234,7 +234,7 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rewrite this"));
+    app.submit_prompt(prompt_submission("rewrite this")).await;
     wait_for_active_session_entry(&app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
@@ -268,7 +268,8 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rerun the checks"));
+    app.submit_prompt(prompt_submission("rerun the checks"))
+        .await;
     wait_for_active_session_entry(&app).await;
 
     let lifecycle_deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -335,7 +336,7 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
     attach_pending_agent_with_memory(&mut app, memory.clone());
     let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rewrite this"));
+    app.submit_prompt(prompt_submission("rewrite this")).await;
     wait_for_active_session_entry(&app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
@@ -371,7 +372,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep control"));
+    app.submit_prompt(prompt_submission("keep control")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
         .await
@@ -399,7 +400,7 @@ async fn escape_during_overlay_routes_to_stream_control() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep overlay"));
+    app.submit_prompt(prompt_submission("keep overlay")).await;
     wait_for_active_session_entry(&app).await;
     app.open_command_menu();
     assert!(app.state.view.overlay.is_open());
@@ -423,7 +424,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep streaming"));
+    app.submit_prompt(prompt_submission("keep streaming")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
         .await
@@ -478,7 +479,7 @@ async fn cancel_app_event_marks_stream_as_cancelling() {
 async fn first_cancel_hard_aborts_active_agent_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.submit_prompt(prompt_submission("cancel me"));
+    app.submit_prompt(prompt_submission("cancel me")).await;
     assert!(app.host.session.is_streaming());
 
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
@@ -589,7 +590,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("ask a question"));
+    app.submit_prompt(prompt_submission("ask a question")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: "ask_user".to_string(),

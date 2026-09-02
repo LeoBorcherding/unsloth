@@ -97,6 +97,8 @@ impl RuntimeHost {
                 current.agent_interception.clone(),
             ));
             next.stage_prompt_context_from(current);
+
+            next.commands = current.commands.clone();
             next.tool_catalog = current.tool_catalog.clone();
             next.web_search_tool = current.web_search_tool.clone();
 
@@ -267,6 +269,22 @@ impl Component for AgentInterceptionAttachment {
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
             .provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+struct HumanCommandsAttachment(mimir_plugin::HumanCommandsService);
+
+#[async_trait]
+impl Component for HumanCommandsAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::HUMAN_COMMANDS_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::HUMAN_COMMANDS_SERVICE, self.0.clone())
             .await?;
         Ok(())
     }
@@ -1682,6 +1700,8 @@ pub(crate) struct SessionHost {
 
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 
+    commands: crate::commands::HumanCommandRegistry,
+
     native_prompt_context: crate::skills::NativePromptContext,
 
     retired_agent_generations: Vec<Arc<mimir_agent::Agent>>,
@@ -1718,6 +1738,14 @@ impl SessionHost {
         &self,
     ) -> mimir_tools::prompt_context::PromptContextSnapshot {
         self.prompt_context.snapshot()
+    }
+
+    pub(crate) fn command_snapshot(&self) -> crate::commands::CommandSnapshot {
+        self.commands.snapshot()
+    }
+
+    pub(crate) fn command_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.commands.subscribe()
     }
 
     /// Resolves configuration and composes a complete parent-agent session.
@@ -1815,6 +1843,12 @@ impl SessionHost {
 
         let context = Context::new();
 
+        let commands = crate::commands::HumanCommandRegistry::new();
+        crate::commands::register_native_commands(&commands, request.frontend)
+            .map_err(|error| eyre!(error))?;
+
+        let guest_command_service = crate::commands::guest_service(commands.clone());
+
         let observation_broker = mimir_agent::SessionObservationBroker::new();
 
         let agent_interception = mimir_agent::AgentInterception::default();
@@ -1866,6 +1900,15 @@ impl SessionHost {
             .mount(Arc::new(AgentInterceptionAttachment(
                 guest_interception_service,
             )))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        if let Err(error) = context
+            .mount(Arc::new(HumanCommandsAttachment(guest_command_service)))
             .await
         {
             context.shutdown().await;
@@ -2030,6 +2073,8 @@ impl SessionHost {
 
                 prompt_context,
 
+                commands,
+
                 native_prompt_context,
 
                 retired_agent_generations: Vec::new(),
@@ -2097,6 +2142,10 @@ impl SessionHost {
             crate::skills::NativePromptContext::for_session(&session_config);
         let prompt_context = native_prompt_context.registry();
 
+        let commands = crate::commands::HumanCommandRegistry::new();
+        crate::commands::register_native_commands(&commands, SessionFrontend::Tui)
+            .expect("native test commands should register");
+
         Self {
             mode: SessionMode::Build,
 
@@ -2121,6 +2170,8 @@ impl SessionHost {
             tool_catalog: session_tools.catalog,
 
             prompt_context,
+
+            commands,
 
             native_prompt_context,
 
@@ -3279,27 +3330,59 @@ mod shutdown_outcome_tests {
         std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
     }
 
+    fn install_command_guest(agent_dir: &std::path::Path, id: &str, artifact: &[u8]) {
+        let package = agent_dir.join("plugins").join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join(mimir_plugin::MANIFEST_FILE_NAME),
+            format!(
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"human-commands\", \"operation-context\"]\n",
+                mimir_plugin::SUPPORTED_CONTRACT
+            ),
+        )
+        .unwrap();
+        std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
+    }
+
     const TOOL_CATALOG_GUEST: &[u8] =
         include_bytes!("../../../mimir-plugin/src/tool_catalog_guest.wasm");
 
+    const HUMAN_COMMAND_GUEST: &[u8] =
+        include_bytes!("../../../mimir-plugin/src/human_command_guest.wasm");
+
     const AGENT_INTERCEPTOR_STUB: &str =
         include_str!("../../../mimir-plugin/src/agent_interceptor_dummy.wat");
-    const AGENT_INTERCEPTOR_STUB_EXPORT: &str = r#"
-        (instance $agent-interceptor-stub-instance (instantiate $issue28-dummy))
-        (alias export $agent-interceptor-stub-instance "mimir:plugin/agent-interceptor@0.1.0"
-            (instance $agent-interceptor-stub-export))
-        (export "mimir:plugin/agent-interceptor@0.1.0"
-            (instance $agent-interceptor-stub-export))
-    "#;
+    const HUMAN_COMMAND_HANDLER_STUB: &str =
+        include_str!("../../../mimir-plugin/src/human_command_handler_dummy.wat");
 
     fn plugin_component(source: &str) -> Vec<u8> {
         let end = source
             .rfind(')')
             .expect("component fixture should have a closing delimiter");
         let mut source = source.to_string();
+        let command_handler = HUMAN_COMMAND_HANDLER_STUB.replacen(
+            "(component $issue30-handler",
+            "(component $human-command-handler-stub",
+            1,
+        );
         source.insert_str(
             end,
-            &format!("{AGENT_INTERCEPTOR_STUB}{AGENT_INTERCEPTOR_STUB_EXPORT}"),
+            &format!(
+                r#"{AGENT_INTERCEPTOR_STUB}
+{command_handler}
+        (instance $agent-interceptor-stub-instance (instantiate $issue28-dummy))
+        (alias export $agent-interceptor-stub-instance "mimir:plugin/agent-interceptor@0.1.0"
+            (instance $agent-interceptor-stub-export))
+        (export "mimir:plugin/agent-interceptor@0.1.0"
+            (instance $agent-interceptor-stub-export))
+        (instance $human-command-handler-stub-instance
+            (instantiate $human-command-handler-stub))
+        (alias export $human-command-handler-stub-instance "mimir:plugin/human-command-handler@0.1.0"
+            (instance $human-command-handler-stub-export))
+        (export "mimir:plugin/human-command-handler@0.1.0"
+            (instance $human-command-handler-stub-export))
+"#,
+            ),
         );
         wat::parse_str(source).expect("component fixture should parse")
     }
@@ -3375,6 +3458,151 @@ mod shutdown_outcome_tests {
             runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn guest_commands_share_namespaced_routing_and_typed_outcomes_in_every_frontend() {
+        let tempdir = tempfile::tempdir().unwrap();
+        install_command_guest(tempdir.path(), "com.example.commands", HUMAN_COMMAND_GUEST);
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+
+        for (index, frontend) in [
+            SessionFrontend::Tui,
+            SessionFrontend::Headless,
+            SessionFrontend::Acp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut host, warnings) = runtime
+                .open_session(SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("human-command-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: None,
+                    resolve_default: false,
+                    completion_callback: None,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                })
+                .await
+                .expect("frontend session with guest commands should open");
+            assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
+
+            let snapshot = host.command_snapshot();
+            let names = snapshot
+                .descriptors()
+                .map(|descriptor| descriptor.name.as_str())
+                .collect::<Vec<_>>();
+            assert!(names.contains(&"com.example.commands:echo"), "{names:?}");
+            assert!(names.contains(&"com.example.commands:ask"), "{names:?}");
+
+            assert!(names.contains(&"com.example.commands:context"), "{names:?}");
+
+            assert!(
+                names.contains(&"com.example.commands:operation"),
+                "{names:?}"
+            );
+            for (input, expected) in [
+                (
+                    "/com.example.commands:echo hello",
+                    crate::commands::CommandOutcome::Display("guest:hello".into()),
+                ),
+                (
+                    "/com.example.commands:say alias",
+                    crate::commands::CommandOutcome::Display("guest:alias".into()),
+                ),
+                (
+                    "/com.example.commands:ask task",
+                    crate::commands::CommandOutcome::Prompt("prompt:task".into()),
+                ),
+            ] {
+                assert_eq!(
+                    snapshot
+                        .accept(input)
+                        .expect("guest command should be advertised")
+                        .expect("guest command should accept")
+                        .dispatch()
+                        .await
+                        .expect("guest command should execute"),
+                    expected,
+                    "{frontend:?}: {input}"
+                );
+            }
+
+            assert_eq!(
+                snapshot
+                    .accept("/com.example.commands:context")
+                    .unwrap()
+                    .unwrap()
+                    .dispatch()
+                    .await
+                    .unwrap(),
+                crate::commands::CommandOutcome::Display(format!("frontend:{}", frontend.as_str()))
+            );
+
+            let operation = |deadline| {
+                snapshot
+                    .accept("/com.example.commands:operation")
+                    .unwrap()
+                    .unwrap()
+                    .dispatch_with_deadline(deadline)
+            };
+            let first = operation(Some(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ))
+            .await
+            .unwrap();
+            let second = operation(Some(
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ))
+            .await
+            .unwrap();
+            let crate::commands::CommandOutcome::Display(first) = first else {
+                panic!("operation command should display its context");
+            };
+            let crate::commands::CommandOutcome::Display(second) = second else {
+                panic!("operation command should display its context");
+            };
+            assert!(first.contains(":deadline:true:cancelled:false"), "{first}");
+            assert!(
+                second.contains(":deadline:true:cancelled:false"),
+                "{second}"
+            );
+            assert_ne!(
+                first, second,
+                "each command call needs a distinct operation ID"
+            );
+            let failure = snapshot
+                .accept("/com.example.commands:echo fail")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap_err();
+            assert!(failure.contains("requested command failure"), "{failure}");
+            assert!(
+                snapshot
+                    .accept("/com.example.commands:echo retry")
+                    .is_some()
+            );
+
+            assert!(runtime.close_session(&mut host).await.completed());
+
+            assert_eq!(
+                runtime
+                    .plugin_runtime
+                    .as_ref()
+                    .unwrap()
+                    .live_instance_count(),
+                0
+            );
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,958 @@
+//! Session-owned descriptor and generation-pinned Human Command authority.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+};
+
+use parking_lot::Mutex;
+
+use tokio::sync::watch;
+
+use super::TuiCommand;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct CommandOwner {
+    identity: Arc<str>,
+    namespace: Option<Arc<str>>,
+}
+
+impl CommandOwner {
+    pub(crate) fn native(identity: impl Into<Arc<str>>) -> Self {
+        Self {
+            identity: identity.into(),
+            namespace: None,
+        }
+    }
+
+    pub(crate) fn guest(plugin_id: impl Into<Arc<str>>, activation: &str) -> Self {
+        let plugin_id = plugin_id.into();
+        Self {
+            identity: format!("{plugin_id}:{activation}").into(),
+            namespace: Some(plugin_id),
+        }
+    }
+
+    fn effective_name(&self, local_name: &str) -> String {
+        self.namespace.as_ref().map_or_else(
+            || local_name.to_string(),
+            |namespace| format!("{namespace}:{local_name}"),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CommandArgument {
+    None,
+    Optional {
+        hint: String,
+        handoff_to_prompt: bool,
+    },
+}
+
+impl CommandArgument {
+    pub(crate) fn optional(hint: impl Into<String>) -> Self {
+        Self::Optional {
+            hint: hint.into(),
+            handoff_to_prompt: false,
+        }
+    }
+
+    pub(crate) fn prompt(hint: impl Into<String>) -> Self {
+        Self::Optional {
+            hint: hint.into(),
+            handoff_to_prompt: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CommandDescriptor {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) argument: CommandArgument,
+    pub(crate) order: i32,
+}
+
+impl CommandDescriptor {
+    pub(crate) fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        argument: CommandArgument,
+        order: i32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            aliases: Vec::new(),
+            argument,
+            order,
+        }
+    }
+
+    pub(crate) fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases = aliases.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CommandOutcome {
+    Native(TuiCommand),
+    Display(String),
+    Prompt(String),
+}
+
+type CommandFuture = Pin<Box<dyn Future<Output = Result<CommandOutcome, String>> + Send + 'static>>;
+type CommandCallback =
+    Arc<dyn Fn(String, Option<tokio::time::Instant>) -> CommandFuture + Send + Sync + 'static>;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct CommandGeneration(u64);
+
+impl CommandGeneration {
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CommandContribution {
+    generation: CommandGeneration,
+}
+
+impl CommandContribution {
+    pub(crate) const fn generation(&self) -> CommandGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CommandRegistryError {
+    InvalidDescriptor(String),
+    Collision(String),
+    UnknownGeneration(CommandGeneration),
+    WrongOwner(CommandGeneration),
+    Retired(CommandGeneration),
+}
+
+impl fmt::Display for CommandRegistryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDescriptor(message) => {
+                write!(formatter, "invalid command descriptor: {message}")
+            }
+            Self::Collision(name) => write!(formatter, "live command name `{name}` already exists"),
+            Self::UnknownGeneration(generation) => {
+                write!(formatter, "unknown command generation {}", generation.get())
+            }
+            Self::WrongOwner(generation) => write!(
+                formatter,
+                "command generation {} belongs to another owner",
+                generation.get()
+            ),
+            Self::Retired(generation) => {
+                write!(
+                    formatter,
+                    "command generation {} has retired",
+                    generation.get()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for CommandRegistryError {}
+
+#[derive(Clone)]
+
+struct CommandEntry {
+    owner: CommandOwner,
+    generation: CommandGeneration,
+    descriptor: CommandDescriptor,
+    effective_aliases: Vec<String>,
+    callback: CommandCallback,
+    gate: Arc<UseGate>,
+
+    activation_gate: Option<mimir_runtime::UseGate>,
+    predecessor: Option<CommandGeneration>,
+}
+
+impl CommandEntry {
+    fn is_accepting(&self) -> bool {
+        self.gate.is_accepting()
+            && self
+                .activation_gate
+                .as_ref()
+                .is_none_or(mimir_runtime::UseGate::is_accepting)
+    }
+
+    fn acquire(&self) -> Option<(Arc<UseLease>, Option<Arc<mimir_runtime::UseLease>>)> {
+        let lease = self.gate.acquire()?;
+        let activation_lease = match &self.activation_gate {
+            Some(gate) => Some(Arc::new(gate.acquire().ok()?)),
+            None => None,
+        };
+        Some((lease, activation_lease))
+    }
+}
+
+#[derive(Default)]
+struct RegistryState {
+    names: BTreeMap<String, CommandGeneration>,
+    entries: HashMap<CommandGeneration, Arc<CommandEntry>>,
+}
+
+struct RegistryInner {
+    next_generation: AtomicU64,
+    state: Mutex<RegistryState>,
+    changes: watch::Sender<u64>,
+}
+
+#[derive(Clone)]
+pub(crate) struct HumanCommandRegistry {
+    inner: Arc<RegistryInner>,
+}
+
+impl Default for HumanCommandRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for HumanCommandRegistry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.inner.state.lock();
+        formatter
+            .debug_struct("HumanCommandRegistry")
+            .field("commands", &state.entries.len())
+            .finish()
+    }
+}
+
+impl HumanCommandRegistry {
+    pub(crate) fn new() -> Self {
+        let (changes, _) = watch::channel(0);
+        Self {
+            inner: Arc::new(RegistryInner {
+                next_generation: AtomicU64::new(1),
+                state: Mutex::new(RegistryState::default()),
+                changes,
+            }),
+        }
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    fn notify_changed(&self) {
+        self.inner
+            .changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    pub(crate) fn add<F, Fut>(
+        &self,
+        owner: CommandOwner,
+        descriptor: CommandDescriptor,
+        callback: F,
+    ) -> Result<CommandContribution, CommandRegistryError>
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
+    {
+        self.register(owner, descriptor, None, move |tail, _| callback(tail), None)
+    }
+
+    pub(crate) fn register_guest<F, Fut>(
+        &self,
+        owner: CommandOwner,
+        descriptor: CommandDescriptor,
+        expected: Option<CommandGeneration>,
+        callback: F,
+        activation_gate: mimir_runtime::UseGate,
+    ) -> Result<CommandContribution, CommandRegistryError>
+    where
+        F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
+    {
+        self.register(owner, descriptor, expected, callback, Some(activation_gate))
+    }
+
+    fn register<F, Fut>(
+        &self,
+        owner: CommandOwner,
+        mut descriptor: CommandDescriptor,
+        expected: Option<CommandGeneration>,
+        callback: F,
+        activation_gate: Option<mimir_runtime::UseGate>,
+    ) -> Result<CommandContribution, CommandRegistryError>
+    where
+        F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
+    {
+        validate_descriptor(&descriptor)?;
+        descriptor.name = owner.effective_name(&descriptor.name);
+        let effective_aliases = descriptor
+            .aliases
+            .iter()
+            .map(|alias| owner.effective_name(alias))
+            .collect::<Vec<_>>();
+        descriptor.aliases = effective_aliases.clone();
+
+        let mut state = self.inner.state.lock();
+        if let Some(expected) = expected {
+            let entry = state
+                .entries
+                .get(&expected)
+                .ok_or(CommandRegistryError::UnknownGeneration(expected))?;
+            if entry.owner != owner {
+                return Err(CommandRegistryError::WrongOwner(expected));
+            }
+
+            if entry.descriptor.name != descriptor.name
+                || entry.effective_aliases != effective_aliases
+            {
+                return Err(CommandRegistryError::InvalidDescriptor(
+                    "replacement must preserve the effective name and aliases".to_string(),
+                ));
+            }
+            if !entry.gate.is_accepting()
+                || state.names.get(&entry.descriptor.name).copied() != Some(expected)
+            {
+                return Err(CommandRegistryError::Retired(expected));
+            }
+        }
+        for name in std::iter::once(&descriptor.name).chain(effective_aliases.iter()) {
+            if state
+                .names
+                .get(name)
+                .is_some_and(|generation| Some(*generation) != expected)
+            {
+                return Err(CommandRegistryError::Collision(name.clone()));
+            }
+        }
+
+        if let Some(expected) = expected {
+            state.names.retain(|_, generation| *generation != expected);
+        }
+        let generation =
+            CommandGeneration(self.inner.next_generation.fetch_add(1, Ordering::Relaxed));
+        let entry = Arc::new(CommandEntry {
+            owner: owner.clone(),
+            generation,
+            descriptor,
+            effective_aliases,
+            callback: Arc::new(move |tail, deadline| Box::pin(callback(tail, deadline))),
+            gate: Arc::new(UseGate::new()),
+            activation_gate,
+            predecessor: expected,
+        });
+        state
+            .names
+            .insert(entry.descriptor.name.clone(), generation);
+        for alias in &entry.effective_aliases {
+            state.names.insert(alias.clone(), generation);
+        }
+        state.entries.insert(generation, entry);
+        drop(state);
+        self.notify_changed();
+        Ok(CommandContribution { generation })
+    }
+
+    pub(crate) fn snapshot(&self) -> CommandSnapshot {
+        let state = self.inner.state.lock();
+        let current = state
+            .names
+            .values()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut entries = current
+            .into_iter()
+            .filter_map(|generation| state.entries.get(&generation).cloned())
+            .filter(|entry| entry.is_accepting())
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| {
+            left.descriptor
+                .order
+                .cmp(&right.descriptor.order)
+                .then_with(|| left.descriptor.name.cmp(&right.descriptor.name))
+                .then_with(|| left.generation.0.cmp(&right.generation.0))
+        });
+        let names = state
+            .names
+            .iter()
+            .filter_map(|(name, generation)| {
+                state
+                    .entries
+                    .get(generation)
+                    .filter(|entry| entry.is_accepting())
+                    .map(|entry| (name.clone(), Arc::clone(entry)))
+            })
+            .collect();
+        CommandSnapshot { entries, names }
+    }
+
+    pub(crate) async fn withdraw(
+        &self,
+        owner: &CommandOwner,
+        generation: CommandGeneration,
+    ) -> Result<(), CommandRegistryError> {
+        let entry = {
+            let mut state = self.inner.state.lock();
+            let entry = state
+                .entries
+                .get(&generation)
+                .cloned()
+                .ok_or(CommandRegistryError::UnknownGeneration(generation))?;
+            if &entry.owner != owner {
+                return Err(CommandRegistryError::WrongOwner(generation));
+            }
+            if !entry.gate.stop() {
+                return Err(CommandRegistryError::Retired(generation));
+            }
+            let was_current = state.names.values().any(|current| *current == generation);
+            state.names.retain(|_, current| *current != generation);
+            if was_current {
+                let mut predecessor = entry.predecessor;
+                while let Some(candidate) = predecessor {
+                    let Some(previous) = state.entries.get(&candidate).cloned() else {
+                        break;
+                    };
+                    if previous.is_accepting() {
+                        state
+                            .names
+                            .insert(previous.descriptor.name.clone(), previous.generation);
+                        for alias in &previous.effective_aliases {
+                            state.names.insert(alias.clone(), previous.generation);
+                        }
+                        break;
+                    }
+                    predecessor = previous.predecessor;
+                }
+            }
+            for descendant in state.entries.values_mut() {
+                if descendant.predecessor == Some(generation) {
+                    Arc::make_mut(descendant).predecessor = entry.predecessor;
+                }
+            }
+
+            state.entries.remove(&generation);
+
+            entry
+        };
+        self.notify_changed();
+        entry.gate.drain().await;
+        Ok(())
+    }
+}
+
+fn validate_descriptor(descriptor: &CommandDescriptor) -> Result<(), CommandRegistryError> {
+    if descriptor.description.trim().is_empty() {
+        return Err(CommandRegistryError::InvalidDescriptor(
+            "description cannot be empty".to_string(),
+        ));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for name in std::iter::once(&descriptor.name).chain(descriptor.aliases.iter()) {
+        if !valid_local_name(name) {
+            return Err(CommandRegistryError::InvalidDescriptor(format!(
+                "name {name:?} must be lowercase ASCII letters, digits, or hyphens"
+            )));
+        }
+        if !names.insert(name) {
+            return Err(CommandRegistryError::InvalidDescriptor(format!(
+                "duplicate name {name:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn valid_local_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[derive(Clone)]
+pub(crate) struct CommandSnapshot {
+    entries: Vec<Arc<CommandEntry>>,
+    names: BTreeMap<String, Arc<CommandEntry>>,
+}
+
+impl fmt::Debug for CommandSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CommandSnapshot")
+            .field("commands", &self.entries.len())
+            .finish()
+    }
+}
+
+impl CommandSnapshot {
+    pub(crate) fn descriptors(&self) -> impl Iterator<Item = &CommandDescriptor> {
+        self.entries.iter().map(|entry| &entry.descriptor)
+    }
+
+    pub(crate) fn commands(&self) -> impl Iterator<Item = (CommandGeneration, &CommandDescriptor)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.generation, &entry.descriptor))
+    }
+
+    pub(crate) fn accept(
+        &self,
+        text: &str,
+    ) -> Option<Result<AcceptedCommand, CommandRegistryError>> {
+        let text = text.trim();
+        let command = text.strip_prefix('/')?;
+        let (name, tail) = command
+            .split_once(char::is_whitespace)
+            .map_or((command, ""), |(name, tail)| (name, tail.trim()));
+        let entry = self.names.get(name)?;
+        let (lease, activation_lease) = match entry.acquire() {
+            Some(leases) => leases,
+            None => return Some(Err(CommandRegistryError::Retired(entry.generation))),
+        };
+        Some(Ok(AcceptedCommand {
+            entry: Arc::clone(entry),
+            tail: tail.to_string(),
+            _lease: lease,
+
+            _activation_lease: activation_lease,
+        }))
+    }
+
+    pub(crate) fn accept_generation(
+        &self,
+        generation: CommandGeneration,
+        tail: impl Into<String>,
+    ) -> Result<AcceptedCommand, CommandRegistryError> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.generation == generation)
+            .ok_or(CommandRegistryError::UnknownGeneration(generation))?;
+        let (lease, activation_lease) = entry
+            .acquire()
+            .ok_or(CommandRegistryError::Retired(generation))?;
+        Ok(AcceptedCommand {
+            entry: Arc::clone(entry),
+            tail: tail.into(),
+            _lease: lease,
+
+            _activation_lease: activation_lease,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AcceptedCommand {
+    entry: Arc<CommandEntry>,
+    tail: String,
+    _lease: Arc<UseLease>,
+
+    _activation_lease: Option<Arc<mimir_runtime::UseLease>>,
+}
+
+impl AcceptedCommand {
+    pub(crate) async fn dispatch(self) -> Result<CommandOutcome, String> {
+        self.dispatch_with_deadline(None).await
+    }
+
+    pub(crate) async fn dispatch_with_deadline(
+        self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<CommandOutcome, String> {
+        if matches!(self.entry.descriptor.argument, CommandArgument::None) && !self.tail.is_empty()
+        {
+            return Err(format!(
+                "Usage: /{} (this command takes no arguments)",
+                self.entry.descriptor.name
+            ));
+        }
+        (self.entry.callback)(self.tail, deadline).await
+    }
+}
+
+impl fmt::Debug for AcceptedCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AcceptedCommand")
+            .field("name", &self.entry.descriptor.name)
+            .field("generation", &self.entry.generation)
+            .field("tail", &self.tail)
+            .finish()
+    }
+}
+
+impl PartialEq for AcceptedCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.entry.generation == other.entry.generation && self.tail == other.tail
+    }
+}
+
+impl Eq for AcceptedCommand {}
+
+struct UseGate {
+    accepting: AtomicBool,
+    active: AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+impl UseGate {
+    fn new() -> Self {
+        Self {
+            accepting: AtomicBool::new(true),
+            active: AtomicUsize::new(0),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn acquire(self: &Arc<Self>) -> Option<Arc<UseLease>> {
+        if !self.accepting.load(Ordering::Acquire) {
+            return None;
+        }
+        self.active.fetch_add(1, Ordering::AcqRel);
+        if self.accepting.load(Ordering::Acquire) {
+            Some(Arc::new(UseLease(Arc::clone(self))))
+        } else {
+            if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.changed.notify_waiters();
+            }
+            None
+        }
+    }
+
+    fn is_accepting(&self) -> bool {
+        self.accepting.load(Ordering::Acquire)
+    }
+
+    fn stop(&self) -> bool {
+        self.accepting.swap(false, Ordering::AcqRel)
+    }
+
+    async fn drain(&self) {
+        loop {
+            let changed = self.changed.notified();
+            if self.active.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
+}
+
+struct UseLease(Arc<UseGate>);
+
+impl Drop for UseLease {
+    fn drop(&mut self) {
+        if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.changed.notify_waiters();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    fn descriptor(name: &str) -> CommandDescriptor {
+        CommandDescriptor::new(name, "Test command", CommandArgument::None, 0)
+    }
+
+    #[tokio::test]
+    async fn namespaces_guests_and_rejects_every_effective_name_collision() {
+        let registry = HumanCommandRegistry::new();
+        let native = CommandOwner::native("mimir.native");
+        registry
+            .add(
+                native.clone(),
+                descriptor("status").aliases(["show"]),
+                |_| async { Ok(CommandOutcome::Display("native".to_string())) },
+            )
+            .unwrap();
+        assert!(matches!(
+            registry.add(native, descriptor("other").aliases(["show"]), |_| async {
+                Ok(CommandOutcome::Display("other".to_string()))
+            }),
+            Err(CommandRegistryError::Collision(name)) if name == "show"
+        ));
+
+        for plugin in ["com.example.alpha", "com.example.beta"] {
+            registry
+                .add(
+                    CommandOwner::guest(plugin, "activation-1"),
+                    descriptor("status"),
+                    |_| async { Ok(CommandOutcome::Display("guest".to_string())) },
+                )
+                .unwrap();
+        }
+        let names = registry
+            .snapshot()
+            .descriptors()
+            .map(|descriptor| descriptor.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "com.example.alpha:status",
+                "com.example.beta:status",
+                "status"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_dispatch_stays_pinned_while_retirement_drains() {
+        let registry = HumanCommandRegistry::new();
+        let owner = CommandOwner::native("mimir.native");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::clone(&calls);
+        let contribution = registry
+            .add(owner.clone(), descriptor("pinned"), move |_| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    captured.fetch_add(1, Ordering::SeqCst);
+                    Ok(CommandOutcome::Display("old".to_string()))
+                }
+            })
+            .unwrap();
+        let accepted = registry.snapshot().accept("/pinned").unwrap().unwrap();
+        let retiring = {
+            let registry = registry.clone();
+            let owner = owner.clone();
+            tokio::spawn(async move {
+                registry
+                    .withdraw(&owner, contribution.generation())
+                    .await
+                    .unwrap();
+            })
+        };
+        tokio::task::yield_now().await;
+        assert!(registry.snapshot().accept("/pinned").is_none());
+        assert_eq!(
+            accepted.dispatch().await.unwrap(),
+            CommandOutcome::Display("old".to_string())
+        );
+        retiring.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn replacement_switches_current_generation_and_preserves_accepted_dispatch() {
+        let registry = HumanCommandRegistry::new();
+        let owner = CommandOwner::native("mimir.native");
+        let first = registry
+            .add(owner.clone(), descriptor("replace"), |_| async {
+                Ok(CommandOutcome::Display("old".to_string()))
+            })
+            .unwrap();
+        let accepted = registry.snapshot().accept("/replace").unwrap().unwrap();
+
+        let replacement = registry
+            .register(
+                owner.clone(),
+                descriptor("replace"),
+                Some(first.generation()),
+                |_, _| async { Ok(CommandOutcome::Display("new".to_string())) },
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/replace")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("new".to_string())
+        );
+        assert_eq!(
+            accepted.dispatch().await.unwrap(),
+            CommandOutcome::Display("old".to_string())
+        );
+
+        registry
+            .withdraw(&owner, replacement.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/replace")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("old".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_removes_only_the_exact_owner_generation() {
+        let registry = HumanCommandRegistry::new();
+        let first_owner = CommandOwner::guest("com.example.first", "activation-1");
+        let second_owner = CommandOwner::guest("com.example.second", "activation-1");
+        let first = registry
+            .add(first_owner.clone(), descriptor("run"), |_| async {
+                Ok(CommandOutcome::Display("first".to_string()))
+            })
+            .unwrap();
+        registry
+            .add(second_owner, descriptor("run"), |_| async {
+                Ok(CommandOutcome::Display("second".to_string()))
+            })
+            .unwrap();
+        assert!(matches!(
+            registry
+                .withdraw(
+                    &CommandOwner::guest("com.example.wrong", "activation-1"),
+                    first.generation()
+                )
+                .await,
+            Err(CommandRegistryError::WrongOwner(_))
+        ));
+        registry
+            .withdraw(&first_owner, first.generation())
+            .await
+            .unwrap();
+        let snapshot = registry.snapshot();
+        assert!(snapshot.accept("/com.example.first:run").is_none());
+        assert!(snapshot.accept("/com.example.second:run").is_some());
+    }
+
+    #[tokio::test]
+    async fn covered_middle_withdrawal_preserves_the_live_predecessor() {
+        let registry = HumanCommandRegistry::new();
+        let owner = CommandOwner::native("mimir.native");
+        let first = registry
+            .add(owner.clone(), descriptor("layered"), |_| async {
+                Ok(CommandOutcome::Display("first".to_string()))
+            })
+            .unwrap();
+        let second = registry
+            .register(
+                owner.clone(),
+                descriptor("layered"),
+                Some(first.generation()),
+                |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                None,
+            )
+            .unwrap();
+        let third = registry
+            .register(
+                owner.clone(),
+                descriptor("layered"),
+                Some(second.generation()),
+                |_, _| async { Ok(CommandOutcome::Display("third".to_string())) },
+                None,
+            )
+            .unwrap();
+
+        registry
+            .withdraw(&owner, second.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/layered")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("third".to_string())
+        );
+
+        registry.withdraw(&owner, third.generation()).await.unwrap();
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/layered")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("first".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribers_observe_add_replace_and_withdraw_commits() {
+        let registry = HumanCommandRegistry::new();
+        let owner = CommandOwner::native("mimir.native");
+        let mut updates = registry.subscribe();
+
+        let first = registry
+            .add(owner.clone(), descriptor("live"), |_| async {
+                Ok(CommandOutcome::Display("first".to_string()))
+            })
+            .unwrap();
+        updates.changed().await.unwrap();
+        assert_eq!(*updates.borrow_and_update(), 1);
+
+        let second = registry
+            .register(
+                owner.clone(),
+                descriptor("live"),
+                Some(first.generation()),
+                |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                None,
+            )
+            .unwrap();
+        updates.changed().await.unwrap();
+        assert_eq!(*updates.borrow_and_update(), 2);
+
+        registry
+            .withdraw(&owner, second.generation())
+            .await
+            .unwrap();
+        updates.changed().await.unwrap();
+        assert_eq!(*updates.borrow_and_update(), 3);
+    }
+
+    #[tokio::test]
+    async fn callback_failure_is_typed_and_does_not_retire_the_generation() {
+        let registry = HumanCommandRegistry::new();
+        registry
+            .add(
+                CommandOwner::native("mimir.native"),
+                descriptor("fail"),
+                |_| async { Err("command failed".to_string()) },
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let error = registry
+                .snapshot()
+                .accept("/fail")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap_err();
+            assert_eq!(error, "command failed");
+        }
+    }
+}

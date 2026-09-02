@@ -97,7 +97,7 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
     session_config.thinking_effort = crate::session::ThinkingEffort::High;
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.submit_prompt(prompt_submission("/effort"));
+    app.submit_prompt(prompt_submission("/effort")).await;
 
     assert_eq!(
         app.host.session_config.thinking_effort,
@@ -117,7 +117,7 @@ async fn slash_effort_sets_explicit_thinking_effort() {
     let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    app.submit_prompt(prompt_submission("/effort max"));
+    app.submit_prompt(prompt_submission("/effort max")).await;
 
     assert_eq!(
         app.host.session_config.thinking_effort,
@@ -136,7 +136,7 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     )));
     app.host.connected_model_supports_thinking = true;
 
-    app.submit_prompt(prompt_submission("/effort low"));
+    app.submit_prompt(prompt_submission("/effort low")).await;
 
     assert_eq!(
         app.host.session_config.thinking_effort,
@@ -699,7 +699,9 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     app.host.session_config.default_model = Some("gpt-test".to_string());
     app.state.push_user("old prompt");
     app.state.insert_str("draft prompt");
-    app.state.view.overlay = Overlay::Commands(Box::default());
+    app.state.view.overlay = Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog(
+        crate::commands::test_command_snapshot(),
+    )));
     app.pending_session_resume = Some(PendingSessionResume {
         request_id: 7,
         target_session_id: "stale-session".to_string(),
@@ -800,6 +802,30 @@ async fn inline_model_command_opens_model_overlay() {
         .await
         .unwrap();
     assert!(matches!(app.state.view.overlay, Overlay::None));
+}
+
+#[tokio::test]
+async fn full_command_palette_remains_actionable_while_streaming() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
+    app.submit_prompt(prompt_submission("keep streaming")).await;
+    assert!(app.host.session.is_streaming());
+
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    for character in ['m', 'o', 'd', 'e', 'l'] {
+        app.handle_key_events(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+            .await
+            .unwrap();
+    }
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+
+    assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
+    assert!(app.host.session.is_streaming());
+    app.host.session.hard_cancel();
 }
 
 #[tokio::test]

@@ -89,7 +89,7 @@ fn execution_started_refreshes_status_from_the_session_agent() {
 async fn stale_mcp_completion_does_not_update_a_new_session() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/mcp"));
+    app.submit_prompt(prompt_submission("/mcp")).await;
     let Event::App(completion @ AppEvent::McpCommandFinished { .. }) =
         app.events.next().await.unwrap()
     else {
@@ -108,7 +108,7 @@ async fn stale_mcp_completion_does_not_update_a_new_session() {
 async fn resume_alias_opens_sessions_overlay() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/resume"));
+    app.submit_prompt(prompt_submission("/resume")).await;
 
     assert!(matches!(app.state.view.overlay, Overlay::Sessions(_)));
 }

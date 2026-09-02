@@ -22,7 +22,7 @@ async fn inline_stats_loads_the_configured_usage_journal() {
         .await
         .expect("usage record should append");
 
-    app.submit_prompt(prompt_submission("/stats"));
+    app.submit_prompt(prompt_submission("/stats")).await;
     assert!(matches!(app.state.view.overlay, Overlay::Stats(_)));
 
     let Event::App(completion @ AppEvent::StatsLoaded { .. }) =

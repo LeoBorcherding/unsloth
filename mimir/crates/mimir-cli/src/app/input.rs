@@ -143,14 +143,14 @@ impl App {
             }
             UiAction::TranscriptExpansion(action) => {
                 if let Some(action) = self.handle_transcript_expansion_action(action) {
-                    self.handle_prompt_action(action);
+                    self.handle_prompt_action(action).await;
                 }
             }
             UiAction::Prompt(action) => {
                 if self.state.plan.review_is_pending() || self.state.plan.is_view_open() {
                     self.state.plan.focus_control_prompt();
                 }
-                self.handle_prompt_action(action);
+                self.handle_prompt_action(action).await;
             }
             UiAction::Ignore => {}
         }

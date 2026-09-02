@@ -211,7 +211,9 @@ mod tests {
 
     fn input_surface_prioritizes_overlay_over_plan_review() {
         let mut view = ViewState {
-            overlay: Overlay::CommandMenu(Box::new(CommandPalette::inline())),
+            overlay: Overlay::CommandMenu(Box::new(CommandPalette::inline(
+                crate::commands::test_command_snapshot(),
+            ))),
             ..ViewState::default()
         };
         let mut plan = PlanState::new();

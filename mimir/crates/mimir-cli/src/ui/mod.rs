@@ -1014,8 +1014,9 @@ mod tests {
                 blocked_by: vec![],
             }]);
         insert_running_subagent(&app, "Hidden while commands are open");
-        app.state.view.overlay =
-            crate::state::Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        app.state.view.overlay = crate::state::Overlay::CommandMenu(Box::new(
+            crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot()),
+        ));
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();
         let area = Rect::new(0, 0, 80, 16);
@@ -1329,8 +1330,9 @@ mod tests {
     #[tokio::test]
     async fn slash_menu_reserves_rows_and_touches_input() {
         let mut app = App::new();
-        app.state.view.overlay =
-            crate::state::Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        app.state.view.overlay = crate::state::Overlay::CommandMenu(Box::new(
+            crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot()),
+        ));
         let area = Rect::new(0, 0, 60, 14);
         let mut transcript_cache = TranscriptRenderCache::default();
         let mut prompt_cache = PromptRenderCache::default();

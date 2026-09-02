@@ -238,6 +238,7 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
 }
 
 const AGENT_INTERCEPTOR_STUB: &str = include_str!("agent_interceptor_dummy.wat");
+const HUMAN_COMMAND_HANDLER_STUB: &str = include_str!("human_command_handler_dummy.wat");
 
 const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
 
@@ -254,14 +255,25 @@ fn component(source: &str) -> Vec<u8> {
         "(component $agent-interceptor-stub",
         1,
     );
+
+    let command_handler = HUMAN_COMMAND_HANDLER_STUB.replacen(
+        "(component $issue30-handler",
+        "(component $human-command-handler-stub",
+        1,
+    );
     source.insert_str(
         end,
         &format!(
             r#"{interceptor}
+{command_handler}
   (instance $agent-interceptor-instance (instantiate $agent-interceptor-stub))
   (alias export $agent-interceptor-instance "mimir:plugin/agent-interceptor@0.1.0"
     (instance $agent-interceptor-export))
   (export "mimir:plugin/agent-interceptor@0.1.0" (instance $agent-interceptor-export))
+  (instance $human-command-handler-instance (instantiate $human-command-handler-stub))
+  (alias export $human-command-handler-instance "mimir:plugin/human-command-handler@0.1.0"
+    (instance $human-command-handler-export))
+  (export "mimir:plugin/human-command-handler@0.1.0" (instance $human-command-handler-export))
 "#,
         ),
     );

@@ -1,11 +1,19 @@
 mod core;
+
+mod guest;
+mod registry;
 mod tui;
 
-pub(crate) use core::{
-    GoalCommand, SESSION_COMMAND_SPECS, SessionCommand, SessionCommandArgument, init_run_input,
-    parse_session_command,
+pub(crate) use guest::service as guest_service;
+
+pub(crate) use core::{GoalCommand, SessionCommand, init_run_input};
+pub(crate) use registry::{
+    AcceptedCommand, CommandArgument, CommandDescriptor, CommandGeneration, CommandOutcome,
+    CommandOwner, CommandRegistryError, CommandSnapshot, HumanCommandRegistry,
 };
 pub(crate) use tui::{
-    CommandId, CommandItem, CommandPalette, McpCommand, TuiCommand, command_for_item,
-    filtered_commands, parse_inline_command,
+    CommandItem, CommandPalette, McpCommand, TuiCommand, register_native_commands,
 };
+
+#[cfg(test)]
+pub(crate) use tui::test_command_snapshot;

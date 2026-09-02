@@ -6,7 +6,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -20,9 +20,9 @@ use sha2::{Digest, Sha256};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline, component};
 
 use crate::{
-    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, OPERATION_CONTEXT_CAPABILITY,
-    PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package, SESSION_OBSERVATION_CAPABILITY,
-    TOOL_CATALOG_CAPABILITY,
+    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, HUMAN_COMMANDS_CAPABILITY,
+    OPERATION_CONTEXT_CAPABILITY, PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package,
+    SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
     foundation::{
         CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
         OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PROMPT_CONTEXT_SERVICE,
@@ -45,6 +45,16 @@ pub mod session_observation {
 /// Owned Tool Catalog values from the exact current WIT contract.
 pub mod tool_catalog {
     pub use super::bindings::mimir::plugin::tool_catalog::*;
+}
+
+/// Owned Human Command descriptor values from the exact current WIT contract.
+pub mod human_commands {
+    pub use super::bindings::mimir::plugin::human_commands::*;
+}
+
+/// Owned values returned by guest Human Command callbacks.
+pub mod human_command_handler {
+    pub use super::bindings::exports::mimir::plugin::human_command_handler::*;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
@@ -377,6 +387,7 @@ impl InstanceFactory {
                     | SESSION_OBSERVATION_CAPABILITY
                     | AGENT_INTERCEPTION_CAPABILITY
                     | TOOL_CATALOG_CAPABILITY
+                    | HUMAN_COMMANDS_CAPABILITY
             )
         })
     }
@@ -431,6 +442,16 @@ impl InstanceFactory {
             .and_then(|()| {
                 if declared(PROMPT_CONTEXT_CAPABILITY) {
                     bindings::mimir::plugin::prompt_context::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(HUMAN_COMMANDS_CAPABILITY) {
+                    bindings::mimir::plugin::human_commands::add_to_linker::<
                         _,
                         component::HasSelf<GuestStore>,
                     >(&mut linker, |store| store)
@@ -558,6 +579,8 @@ impl InstanceFactory {
             gate,
             #[cfg(test)]
             admitted_calls,
+            next_operation: Arc::new(AtomicU64::new(1)),
+
             interrupt: GuestInterrupt {
                 engine: self.engine.clone(),
                 interrupted,
@@ -663,6 +686,8 @@ pub struct GuestInterceptor {
 
     #[cfg(test)]
     admitted_calls: Arc<AtomicUsize>,
+    next_operation: Arc<AtomicU64>,
+
     interrupt: GuestInterrupt,
 }
 
@@ -754,7 +779,7 @@ impl GuestInterceptor {
         self.interrupt.interrupt();
     }
 
-    async fn retire(&self) -> Result<(), String> {
+    pub async fn retire(&self) -> Result<(), String> {
         let _admission = self.admission.lock().await;
         self.instance
             .lock()
@@ -884,6 +909,68 @@ impl GuestInterceptor {
         let outcome = task
             .await
             .map_err(|error| format!("guest {point} task failed: {error}"))?;
+        guard.disarm();
+        outcome
+    }
+
+    /// Executes a command whose registry acceptance already pins this
+    /// activation's UseGate.
+    pub async fn execute_accepted_command(
+        &self,
+        handler_id: String,
+        tail: String,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<human_command_handler::Outcome, String> {
+        let admission = Arc::clone(&self.admission).lock_owned().await;
+        self.interrupt.prepare();
+        let completion = Arc::new(GuestCallCompletion::new());
+        let worker_completion = Arc::clone(&completion);
+        let interceptor = self.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let _admission = admission;
+            #[cfg(test)]
+            interceptor.admitted_calls.fetch_add(1, Ordering::SeqCst);
+            let _worker = GuestCallWorkerGuard(worker_completion);
+            let mut instance = interceptor
+                .instance
+                .lock()
+                .map_err(|_| "guest command instance is unavailable".to_string())?;
+            let instance = instance
+                .as_mut()
+                .ok_or_else(|| "guest command instance has retired".to_string())?;
+
+            let operation = instance.store.data().activation().context.command_call(
+                interceptor.next_operation.fetch_add(1, Ordering::Relaxed),
+                Arc::clone(&interceptor.interrupt.interrupted),
+                deadline,
+            );
+            instance.store.data_mut().call_context = Some(operation);
+            instance
+                .store
+                .set_fuel(instance.activation_fuel)
+                .map_err(|error| format!("cannot assign guest human-command fuel: {error}"))?;
+            let _callback = GuestCallbackGuard::new(
+                instance.store.data().activation().active_callbacks.clone(),
+            );
+            let outcome = instance
+                .bindings
+                .mimir_plugin_human_command_handler()
+                .call_execute(&mut instance.store, &handler_id, &tail)
+                .map_err(|error| format!("guest human-command trapped: {error:#}"))
+                .and_then(|outcome| {
+                    outcome.map_err(|error| format!("guest human-command failed: {error}"))
+                });
+            instance.store.data_mut().call_context = None;
+            outcome
+        });
+        let mut guard = GuestCallGuard {
+            interrupt: self.interrupt.clone(),
+            completion,
+            armed: true,
+        };
+        let outcome = task
+            .await
+            .map_err(|error| format!("guest human-command task failed: {error}"))?;
         guard.disarm();
         outcome
     }
@@ -1105,6 +1192,106 @@ impl AgentInterceptionRegistration {
 pub const AGENT_INTERCEPTION_SERVICE: ServiceKey<AgentInterceptionService> =
     ServiceKey::new("mimir.agent.interception");
 
+/// Session service through which guests contribute Human Commands.
+pub const HUMAN_COMMANDS_SERVICE: ServiceKey<HumanCommandsService> =
+    ServiceKey::new("mimir.human-commands");
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HumanCommandArgument {
+    None,
+    Optional(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HumanCommandDescriptor {
+    pub name: String,
+    pub description: String,
+    pub aliases: Vec<String>,
+    pub argument: HumanCommandArgument,
+    pub order: i32,
+}
+
+type CommandRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+type CommandRegistrar = Arc<
+    dyn Fn(
+            String,
+            String,
+            String,
+            HumanCommandDescriptor,
+            Option<u64>,
+            GuestInterceptor,
+            mimir_runtime::UseGate,
+        ) -> Result<HumanCommandRegistration, String>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+pub struct HumanCommandsService {
+    register: CommandRegistrar,
+}
+
+impl std::fmt::Debug for HumanCommandsService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HumanCommandsService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl HumanCommandsService {
+    #[must_use]
+    pub fn new<F>(register: F) -> Self
+    where
+        F: Fn(
+                String,
+                String,
+                String,
+                HumanCommandDescriptor,
+                Option<u64>,
+                GuestInterceptor,
+                mimir_runtime::UseGate,
+            ) -> Result<HumanCommandRegistration, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            register: Arc::new(register),
+        }
+    }
+}
+
+pub struct HumanCommandRegistration {
+    generation: u64,
+    retire: Option<Box<dyn FnOnce() -> CommandRetirement + Send + 'static>>,
+}
+
+impl HumanCommandRegistration {
+    #[must_use]
+    pub fn new<F, Fut>(generation: u64, retire: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            generation,
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    async fn retire(mut self) -> Result<(), String> {
+        self.retire
+            .take()
+            .expect("human command registration retires exactly once")()
+        .await
+    }
+}
+
 /// Session service through which guest adapters become ordinary catalog Tools.
 pub const TOOL_CATALOG_SERVICE: ServiceKey<ToolCatalogService> =
     ServiceKey::new("mimir.tools.catalog");
@@ -1273,7 +1460,7 @@ impl GuestRecoveryLedger {
     }
 }
 
-struct GuestToolRegistration {
+struct GuestRegistration {
     generation: u64,
     recovery_id: u64,
 }
@@ -1283,6 +1470,7 @@ struct GuestStore {
     plugin_id: String,
     configuration: String,
     activation: Option<GuestActivation>,
+    call_context: Option<OperationContext>,
 }
 
 #[derive(Clone)]
@@ -1309,8 +1497,11 @@ struct GuestActivation {
     current_model_response_stream_next: Arc<Mutex<Option<GuestModelStreamNext>>>,
     current_tool_execution_next: Arc<Mutex<Option<GuestToolExecutionNext>>>,
 
+    human_commands: Option<HumanCommandsService>,
+    command_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
+
     tool_catalog: Option<ToolCatalogService>,
-    tool_registrations: Arc<Mutex<Vec<GuestToolRegistration>>>,
+    tool_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
     current_tool_context: Arc<Mutex<Option<mimir_tools::ToolContext>>>,
 
     active_callbacks: Arc<AtomicUsize>,
@@ -1338,6 +1529,9 @@ impl GuestActivation {
             registered_interception_handlers: Arc::new(Mutex::new(Vec::new())),
             current_model_response_stream_next: Arc::new(Mutex::new(None)),
             current_tool_execution_next: Arc::new(Mutex::new(None)),
+            human_commands: self.human_commands.clone(),
+            command_registrations: Arc::clone(&self.command_registrations),
+
             tool_catalog: self.tool_catalog.clone(),
             tool_registrations: Arc::clone(&self.tool_registrations),
             current_tool_context: Arc::new(Mutex::new(None)),
@@ -1847,6 +2041,54 @@ fn host_catalog_tool_result(
     }
 }
 
+impl bindings::mimir::plugin::human_commands::Host for GuestStore {
+    fn add(
+        &mut self,
+        handler_id: String,
+        descriptor: human_commands::Descriptor,
+    ) -> Result<u64, String> {
+        self.register_command(handler_id, descriptor, None)
+    }
+
+    fn replace(
+        &mut self,
+        expected_generation: u64,
+        handler_id: String,
+        descriptor: human_commands::Descriptor,
+    ) -> Result<u64, String> {
+        self.register_command(handler_id, descriptor, Some(expected_generation))
+    }
+
+    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
+        let activation = self.activation().clone();
+        if activation.active_callbacks.load(Ordering::Acquire) != 0 {
+            return Err(
+                "guest command withdrawal is unavailable during a guest callback".to_string(),
+            );
+        }
+        let recovery = {
+            let mut registrations = activation
+                .command_registrations
+                .lock()
+                .map_err(|_| "guest command registrations are unavailable".to_string())?;
+            let index = registrations
+                .iter()
+                .position(|entry| entry.generation == generation)
+                .ok_or_else(|| format!("unknown guest command generation {generation}"))?;
+            let recovery_id = registrations[index].recovery_id;
+            let recovery = activation
+                .recovery_ledger
+                .lock()
+                .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+                .remove(recovery_id)
+                .ok_or_else(|| format!("guest command generation {generation} has no recovery"))?;
+            registrations.remove(index);
+            recovery
+        };
+        activation.runtime.block_on(recovery.recover())
+    }
+}
+
 impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
     fn add(
         &mut self,
@@ -1924,6 +2166,80 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
 }
 
 impl GuestStore {
+    fn register_command(
+        &mut self,
+        handler_id: String,
+        descriptor: human_commands::Descriptor,
+        expected_generation: Option<u64>,
+    ) -> Result<u64, String> {
+        let activation = self.activation().clone();
+        if expected_generation.is_some_and(|expected| {
+            activation
+                .command_registrations
+                .lock()
+                .map_or(true, |registrations| {
+                    !registrations
+                        .iter()
+                        .any(|entry| entry.generation == expected)
+                })
+        }) {
+            return Err(
+                "guest command replacement does not own the expected generation".to_string(),
+            );
+        }
+        let descriptor = HumanCommandDescriptor {
+            name: descriptor.name,
+            description: descriptor.description,
+            aliases: descriptor.aliases,
+            argument: match descriptor.argument {
+                human_commands::Argument::None => HumanCommandArgument::None,
+                human_commands::Argument::Optional(hint) => HumanCommandArgument::Optional(hint),
+            },
+            order: descriptor.order,
+        };
+        let service = activation
+            .human_commands
+            .as_ref()
+            .ok_or_else(|| "human-commands capability is unavailable".to_string())?
+            .clone();
+        let callback = activation
+            .interceptor_factory
+            .create_interceptor(
+                Arc::clone(&activation.interceptor_configuration),
+                activation.interceptor_scope(),
+                #[cfg(test)]
+                Arc::clone(&activation.admitted_interceptions),
+            )
+            .map_err(|error| error.to_string())?;
+        let registration = (service.register)(
+            self.plugin_id.clone(),
+            activation.activation_id.clone(),
+            handler_id,
+            descriptor,
+            expected_generation,
+            callback,
+            activation.gate.clone(),
+        )?;
+        let generation = registration.generation();
+        let recovery_id = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+            .push(
+                format!("guest command generation {generation}"),
+                move || async move { registration.retire().await },
+            );
+        activation
+            .command_registrations
+            .lock()
+            .map_err(|_| "guest command registrations are unavailable".to_string())?
+            .push(GuestRegistration {
+                generation,
+                recovery_id,
+            });
+        Ok(generation)
+    }
+
     fn register_tool(
         &mut self,
         handler_id: String,
@@ -1999,7 +2315,7 @@ impl GuestStore {
                 format!("guest tool generation {generation}"),
                 move || async move { registration.retire().await },
             );
-        registrations.push(GuestToolRegistration {
+        registrations.push(GuestRegistration {
             generation,
             recovery_id,
         });
@@ -2122,8 +2438,16 @@ impl GuestStore {
                 .build(),
             plugin_id,
             configuration,
+            call_context: None,
+
             activation,
         }
+    }
+
+    fn operation_context(&self) -> &OperationContext {
+        self.call_context
+            .as_ref()
+            .unwrap_or(&self.activation().context)
     }
 
     fn activation(&self) -> &GuestActivation {
@@ -2141,7 +2465,7 @@ impl bindings::mimir::plugin::configuration::Host for GuestStore {
 
 impl bindings::mimir::plugin::operation_context::Host for GuestStore {
     fn current(&mut self) -> bindings::mimir::plugin::operation_context::Snapshot {
-        let snapshot = self.activation().context.snapshot();
+        let snapshot = self.operation_context().snapshot();
         bindings::mimir::plugin::operation_context::Snapshot {
             frontend: match snapshot.frontend {
                 crate::Frontend::Tui => bindings::mimir::plugin::operation_context::Frontend::Tui,
@@ -2160,7 +2484,7 @@ impl bindings::mimir::plugin::operation_context::Host for GuestStore {
     }
 
     fn is_cancelled(&mut self) -> bool {
-        self.activation().context.is_cancelled()
+        self.operation_context().is_cancelled()
     }
 }
 
@@ -2897,6 +3221,7 @@ impl Component for GuestComponent {
                     | SESSION_OBSERVATION_CAPABILITY
                     | AGENT_INTERCEPTION_CAPABILITY
                     | TOOL_CATALOG_CAPABILITY
+                    | HUMAN_COMMANDS_CAPABILITY
             )
         });
 
@@ -2965,6 +3290,16 @@ impl Component for GuestComponent {
             None
         };
 
+        let human_commands = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == HUMAN_COMMANDS_CAPABILITY)
+        {
+            Some((*scope.require(HUMAN_COMMANDS_SERVICE).await?).clone())
+        } else {
+            None
+        };
+
         let observation_service = if self
             .capabilities
             .iter()
@@ -3000,7 +3335,8 @@ impl Component for GuestComponent {
         let current_model_response_stream_next = Arc::new(Mutex::new(None));
         let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
-        let tool_registrations = Arc::new(Mutex::new(Vec::<GuestToolRegistration>::new()));
+        let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
+        let tool_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
         let activation = operation_context.map(|context| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context,
@@ -3024,6 +3360,9 @@ impl Component for GuestComponent {
             registered_interception_handlers,
             current_model_response_stream_next,
             current_tool_execution_next,
+
+            human_commands,
+            command_registrations: Arc::clone(&command_registrations),
 
             tool_catalog,
             tool_registrations: Arc::clone(&tool_registrations),

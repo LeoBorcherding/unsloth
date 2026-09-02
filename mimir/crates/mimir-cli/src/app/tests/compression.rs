@@ -50,7 +50,7 @@ async fn manual_compression_runs_immediately_while_idle() {
         .expect("completed history should persist");
     attach_noop_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("/compress"));
+    app.submit_prompt(prompt_submission("/compress")).await;
     assert!(app.pending_compression.is_some());
     assert_eq!(app.state.view.status, "Compressing…");
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
@@ -83,7 +83,7 @@ async fn manual_compression_failure_is_visible() {
         .expect("agent without a session store should build");
     app.host.session.attach_agent(Arc::new(agent));
 
-    app.submit_prompt(prompt_submission("/compress"));
+    app.submit_prompt(prompt_submission("/compress")).await;
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("compression completion event should arrive")

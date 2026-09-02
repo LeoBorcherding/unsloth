@@ -447,7 +447,9 @@ async fn prompt_input_mode_render_matrix() {
 async fn inline_command_menu_filter_renders_in_prompt_area() {
     let mut app = App::new();
     app.state.insert_str("draft");
-    app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+    app.state.view.overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline(
+        crate::commands::test_command_snapshot(),
+    )));
     let area = Rect::new(0, 0, 40, 3);
     let mut buffer = Buffer::empty(area);
 

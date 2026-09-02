@@ -486,7 +486,6 @@ impl App {
     }
 
     #[cfg(test)]
-
     fn apply_configured_theme(session_config: &mut SessionConfig) -> Option<String> {
         theme::set_active_theme_or_default(&session_config.theme_name)
             .err()
@@ -917,7 +916,7 @@ impl App {
         match app_event {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
-                self.submit_prompt(prompt);
+                self.submit_prompt(prompt).await;
             }
 
             AppEvent::ClipboardPasteFinished { request_id, result } => {
@@ -1232,15 +1231,17 @@ impl App {
 
     fn open_commands(&mut self) {
         self.state.view.command_palette_return = None;
-        self.state.view.overlay =
-            Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
+        self.state.view.overlay = Overlay::Commands(Box::new(
+            crate::commands::CommandPalette::dialog(self.host.command_snapshot()),
+        ));
         self.state.set_status("Commands");
     }
 
     fn open_command_menu(&mut self) {
         self.state.view.command_palette_return = None;
-        self.state.view.overlay =
-            Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        self.state.view.overlay = Overlay::CommandMenu(Box::new(
+            crate::commands::CommandPalette::inline(self.host.command_snapshot()),
+        ));
         self.state.set_status("Commands");
     }
 

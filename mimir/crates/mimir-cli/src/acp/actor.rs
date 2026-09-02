@@ -146,6 +146,28 @@ impl SessionActor {
             .options()
     }
 
+    pub(super) async fn command_snapshot(
+        &self,
+    ) -> agent_client_protocol::Result<crate::commands::CommandSnapshot> {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .map(crate::runtime::SessionHost::command_snapshot)
+            .ok_or_else(|| invalid_request("session is closed"))
+    }
+
+    pub(super) async fn command_updates(
+        &self,
+    ) -> agent_client_protocol::Result<tokio::sync::watch::Receiver<u64>> {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .map(crate::runtime::SessionHost::command_updates)
+            .ok_or_else(|| invalid_request("session is closed"))
+    }
+
     pub(super) async fn set_config_option(
         &self,
         request: &SetSessionConfigOptionRequest,
@@ -383,104 +405,138 @@ impl SessionActor {
         let mut command_mode = None;
 
         let mut pending_goal = None;
-        let session_command = crate::commands::parse_session_command(input.visible_text());
-        let ordinary_prompt = session_command.is_none();
-        if let Some(command) = session_command {
-            let command = command.map_err(|error| invalid_params(error.to_string()))?;
-            match command {
-                crate::commands::SessionCommand::Compress => {
-                    let locked = self.host.lock().await;
-                    let host = locked
-                        .as_ref()
-                        .ok_or_else(|| invalid_request("session is closed"))?;
-                    let result = host.session().compress_context(token).await;
-                    return if token.is_cancelled() {
-                        Ok(PromptResponse::new(StopReason::Cancelled))
-                    } else {
-                        result
-                            .map_err(|error| {
-                                internal(format!("failed to compress context: {error}"))
-                            })
-                            .and_then(|outcome| {
+        let accepted = {
+            let locked = self.host.lock().await;
+            let host = locked
+                .as_ref()
+                .ok_or_else(|| invalid_request("session is closed"))?;
+            host.command_snapshot().accept(input.visible_text())
+        };
+        let mut ordinary_prompt = accepted.is_none();
+        if let Some(accepted) = accepted {
+            let accepted = accepted.map_err(|error| invalid_params(error.to_string()))?;
+            let outcome = tokio::select! {
+                biased;
+                () = token.cancelled() => {
+                    return Ok(PromptResponse::new(StopReason::Cancelled));
+                }
+                outcome = accepted.dispatch() => {
+                    outcome.map_err(invalid_params)?
+                }
+            };
+            match outcome {
+                crate::commands::CommandOutcome::Display(message) => {
+                    send_agent_text(&connection, &request.session_id, &message)?;
+                    return Ok(PromptResponse::new(StopReason::EndTurn));
+                }
+                crate::commands::CommandOutcome::Prompt(prompt) => {
+                    input = RunInput::new(prompt);
+                    ordinary_prompt = true;
+                }
+                crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+                    command,
+                )) => match command {
+                    crate::commands::SessionCommand::Compress => {
+                        let locked = self.host.lock().await;
+                        let host = locked
+                            .as_ref()
+                            .ok_or_else(|| invalid_request("session is closed"))?;
+                        let result = host.session().compress_context(token).await;
+                        return if token.is_cancelled() {
+                            Ok(PromptResponse::new(StopReason::Cancelled))
+                        } else {
+                            result
+                                .map_err(|error| {
+                                    internal(format!("failed to compress context: {error}"))
+                                })
+                                .and_then(|outcome| {
+                                    send_agent_text(
+                                        &connection,
+                                        &request.session_id,
+                                        compression_message(&outcome),
+                                    )?;
+                                    Ok(PromptResponse::new(StopReason::EndTurn))
+                                })
+                        };
+                    }
+
+                    crate::commands::SessionCommand::Goal(command) => {
+                        let start_input = command.start_objective().map(RunInput::new);
+                        let action = crate::goal::lower(
+                            &mut self.goal.lock().expect("ACP goal mutex poisoned"),
+                            command,
+                            start_input,
+                            None,
+                        )
+                        .map_err(|message| invalid_request(message))?;
+                        match action {
+                            crate::goal::GoalAction::Start(goal)
+                            | crate::goal::GoalAction::Resume(goal) => {
+                                command_mode = Some(SessionMode::Build);
+                                input = goal.input();
+                                pending_goal = Some(goal);
+                            }
+                            crate::goal::GoalAction::Show(record) => {
+                                let text = record.as_ref().map_or_else(
+                                    || "No goal exists in this session.".to_string(),
+                                    crate::goal::render,
+                                );
+                                send_agent_text(&connection, &request.session_id, &text)?;
+                                return Ok(PromptResponse::new(StopReason::EndTurn));
+                            }
+                            crate::goal::GoalAction::Changed(record) => {
+                                self.persist_goal_changes().await?;
+
+                                self.settle_stopped_goal_children();
                                 send_agent_text(
                                     &connection,
                                     &request.session_id,
-                                    compression_message(&outcome),
+                                    &crate::goal::render(&record),
                                 )?;
-                                Ok(PromptResponse::new(StopReason::EndTurn))
-                            })
-                    };
-                }
-
-                crate::commands::SessionCommand::Goal(command) => {
-                    let start_input = command.start_objective().map(RunInput::new);
-                    let action = crate::goal::lower(
-                        &mut self.goal.lock().expect("ACP goal mutex poisoned"),
-                        command,
-                        start_input,
-                        None,
-                    )
-                    .map_err(|message| invalid_request(message))?;
-                    match action {
-                        crate::goal::GoalAction::Start(goal)
-                        | crate::goal::GoalAction::Resume(goal) => {
-                            command_mode = Some(SessionMode::Build);
-                            input = goal.input();
-                            pending_goal = Some(goal);
-                        }
-                        crate::goal::GoalAction::Show(record) => {
-                            let text = record.as_ref().map_or_else(
-                                || "No goal exists in this session.".to_string(),
-                                crate::goal::render,
-                            );
-                            send_agent_text(&connection, &request.session_id, &text)?;
-                            return Ok(PromptResponse::new(StopReason::EndTurn));
-                        }
-                        crate::goal::GoalAction::Changed(record) => {
-                            self.persist_goal_changes().await?;
-
-                            self.settle_stopped_goal_children();
-                            send_agent_text(
-                                &connection,
-                                &request.session_id,
-                                &crate::goal::render(&record),
-                            )?;
-                            return if crate::goal::interaction(&record).is_some() {
-                                Ok(interaction_required_response(&record))
-                            } else {
-                                Ok(PromptResponse::new(StopReason::EndTurn))
-                            };
-                        }
-                        crate::goal::GoalAction::Cleared(record) => {
-                            self.persist_goal_changes().await?;
-                            self.settle_terminal_goal();
-                            send_agent_text(
-                                &connection,
-                                &request.session_id,
-                                &crate::goal::render(&record),
-                            )?;
-                            return Ok(PromptResponse::new(StopReason::EndTurn));
+                                return if crate::goal::interaction(&record).is_some() {
+                                    Ok(interaction_required_response(&record))
+                                } else {
+                                    Ok(PromptResponse::new(StopReason::EndTurn))
+                                };
+                            }
+                            crate::goal::GoalAction::Cleared(record) => {
+                                self.persist_goal_changes().await?;
+                                self.settle_terminal_goal();
+                                send_agent_text(
+                                    &connection,
+                                    &request.session_id,
+                                    &crate::goal::render(&record),
+                                )?;
+                                return Ok(PromptResponse::new(StopReason::EndTurn));
+                            }
                         }
                     }
-                }
-                crate::commands::SessionCommand::Plan { task } => {
-                    command_mode = Some(SessionMode::Plan);
-                    let Some(task) = task else {
-                        let selected = self
-                            .config
-                            .lock()
-                            .expect("ACP config mutex poisoned")
-                            .clone()
-                            .with_mode(SessionMode::Plan);
-                        self.rebuild_host(&selected, true, Some(token)).await?;
-                        send_agent_text(&connection, &request.session_id, "Plan mode enabled.")?;
-                        return Ok(PromptResponse::new(StopReason::EndTurn));
-                    };
-                    input = RunInput::new(task);
-                }
-                crate::commands::SessionCommand::Init { focus } => {
-                    command_mode = Some(SessionMode::Build);
-                    input = crate::commands::init_run_input(focus.as_deref());
+                    crate::commands::SessionCommand::Plan { task } => {
+                        command_mode = Some(SessionMode::Plan);
+                        let Some(task) = task else {
+                            let selected = self
+                                .config
+                                .lock()
+                                .expect("ACP config mutex poisoned")
+                                .clone()
+                                .with_mode(SessionMode::Plan);
+                            self.rebuild_host(&selected, true, Some(token)).await?;
+                            send_agent_text(
+                                &connection,
+                                &request.session_id,
+                                "Plan mode enabled.",
+                            )?;
+                            return Ok(PromptResponse::new(StopReason::EndTurn));
+                        };
+                        input = RunInput::new(task);
+                    }
+                    crate::commands::SessionCommand::Init { focus } => {
+                        command_mode = Some(SessionMode::Build);
+                        input = crate::commands::init_run_input(focus.as_deref());
+                    }
+                },
+                crate::commands::CommandOutcome::Native(_) => {
+                    return Err(internal("frontend-specific command reached ACP dispatch"));
                 }
             }
         }

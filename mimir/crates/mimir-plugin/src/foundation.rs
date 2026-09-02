@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Frontend, SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
+    Frontend, HUMAN_COMMANDS_CAPABILITY, SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
     carrier::{
-        AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, SESSION_OBSERVATION_SERVICE,
-        TOOL_CATALOG_SERVICE,
+        AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, HUMAN_COMMANDS_SERVICE,
+        SESSION_OBSERVATION_SERVICE, TOOL_CATALOG_SERVICE,
     },
 };
 
@@ -110,6 +110,8 @@ impl OperationContextService {
             generation,
             available_capabilities: available_capabilities.into(),
             gate,
+            cancelled: None,
+
             deadline,
         }
     }
@@ -126,10 +128,29 @@ pub(crate) struct OperationContext {
     generation: u64,
     available_capabilities: Arc<[String]>,
     gate: UseGate,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+
     deadline: Option<tokio::time::Instant>,
 }
 
 impl OperationContext {
+    pub(crate) fn command_call(
+        &self,
+        sequence: u64,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Self {
+        let mut context = self.clone();
+        context.operation_id = opaque_id(
+            "operation",
+            format!("{}:human-command:{sequence}", self.operation_id).as_bytes(),
+        )
+        .into();
+        context.cancelled = Some(cancelled);
+        context.deadline = deadline;
+        context
+    }
+
     pub(crate) fn snapshot(&self) -> OperationSnapshot {
         OperationSnapshot {
             frontend: self.frontend,
@@ -151,6 +172,10 @@ impl OperationContext {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         !self.gate.is_accepting()
+            || self
+                .cancelled
+                .as_ref()
+                .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
             || self
                 .deadline
                 .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
@@ -727,6 +752,7 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
                 | PROMPT_CONTEXT_CAPABILITY
                 | SESSION_OBSERVATION_CAPABILITY
                 | TOOL_CATALOG_CAPABILITY
+                | HUMAN_COMMANDS_CAPABILITY
         )
     }) {
         spec = spec.require(OPERATION_CONTEXT_SERVICE);
@@ -749,6 +775,10 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
     }
     if capabilities.contains(AGENT_INTERCEPTION_CAPABILITY) {
         spec = spec.require(AGENT_INTERCEPTION_SERVICE);
+    }
+
+    if capabilities.contains(HUMAN_COMMANDS_CAPABILITY) {
+        spec = spec.require(HUMAN_COMMANDS_SERVICE);
     }
 
     if capabilities.contains(TOOL_CATALOG_CAPABILITY) {

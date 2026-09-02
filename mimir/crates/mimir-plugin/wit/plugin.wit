@@ -76,6 +76,38 @@ interface prompt-context {
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
+/// Owner-scoped access to the session's sole live Human Command Registry.
+interface human-commands {
+    variant argument {
+        none,
+        optional(string),
+    }
+
+    /// Names are local to the contributing plugin; the host applies the
+    /// deterministic plugin namespace and owns generation identity.
+    record descriptor {
+        name: string,
+        description: string,
+        aliases: list<string>,
+        argument: argument,
+        order: s32,
+    }
+
+    add: func(handler-id: string, descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, handler-id: string, descriptor: descriptor) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+}
+
+/// Typed callback surface for guest-contributed Human Commands.
+interface human-command-handler {
+    variant outcome {
+        display(string),
+        prompt(string),
+    }
+
+    execute: func(handler-id: string, tail: string) -> result<outcome, string>;
+}
+
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
@@ -852,7 +884,6 @@ interface agent-interception {
     run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
 }
 
-
 /// The one current Mimir plugin world. Imports are linked only when declared
 /// in the manifest; the carrier itself adds no ambient WASI authority.
 world plugin {
@@ -862,6 +893,7 @@ world plugin {
     import private-storage;
 
     import prompt-context;
+    import human-commands;
 
     import session-observation;
 
@@ -874,4 +906,5 @@ world plugin {
     export observe: func();
 
     export agent-interceptor;
+    export human-command-handler;
 }
