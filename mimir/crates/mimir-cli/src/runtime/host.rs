@@ -64,6 +64,12 @@ impl RuntimeHost {
         &self.config_store
     }
 
+    fn swap_catalog_bound_resources(left: &mut SessionHost, right: &mut SessionHost) {
+        std::mem::swap(&mut left.subagents, &mut right.subagents);
+        std::mem::swap(&mut left.mcp, &mut right.mcp);
+        std::mem::swap(&mut left.completion_rx, &mut right.completion_rx);
+    }
+
     pub(crate) async fn open_session(
         &self,
         request: SessionHostOpen,
@@ -91,6 +97,10 @@ impl RuntimeHost {
                 current.agent_interception.clone(),
             ));
             next.stage_prompt_context_from(current);
+            next.tool_catalog = current.tool_catalog.clone();
+            next.web_search_tool = current.web_search_tool.clone();
+
+            Self::swap_catalog_bound_resources(&mut next, current);
             let replacement_agent = match (next.connected_provider.clone(), next.session.agent()) {
                 (Some(connection), Some(retired_agent)) => {
                     let (credentials, credential_warnings) = self.config_store.load_auth();
@@ -108,6 +118,8 @@ impl RuntimeHost {
                     ) {
                         Ok((agent, warnings)) => Some((agent, retired_agent, warnings)),
                         Err(error) => {
+                            Self::swap_catalog_bound_resources(&mut next, current);
+
                             next.agent_interception = replacement_agent_interception
                                 .take()
                                 .expect("staged interception service should be retained");
@@ -122,6 +134,8 @@ impl RuntimeHost {
                 }
                 (None, None) => None,
                 _ => {
+                    Self::swap_catalog_bound_resources(&mut next, current);
+
                     next.agent_interception = replacement_agent_interception
                         .take()
                         .expect("staged interception service should be retained");
@@ -135,6 +149,10 @@ impl RuntimeHost {
                     ));
                 }
             };
+
+            next.subagents
+                .set_max_concurrent(next.session_config.subagents.max_concurrent.max(1))
+                .expect("normalized session subagent concurrency is positive");
 
             let committed_session = next.session_config.clone();
             let committed_connection = next.connected_provider.clone();
@@ -249,6 +267,22 @@ impl Component for AgentInterceptionAttachment {
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
             .provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+struct ToolCatalogAttachment(mimir_plugin::ToolCatalogService);
+
+#[async_trait]
+impl Component for ToolCatalogAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::TOOL_CATALOG_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::TOOL_CATALOG_SERVICE, self.0.clone())
             .await?;
         Ok(())
     }
@@ -1772,6 +1806,13 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(eyre!("agent trace did not start"));
         }
+        let session_tools = crate::agent::tools::session_tool_catalog(
+            &request.session_config,
+            subagents.clone(),
+            mcp.clone(),
+        );
+        let guest_tool_service = crate::agent::guest_tools::service(session_tools.catalog.clone());
+
         let context = Context::new();
 
         let observation_broker = mimir_agent::SessionObservationBroker::new();
@@ -1825,6 +1866,15 @@ impl SessionHost {
             .mount(Arc::new(AgentInterceptionAttachment(
                 guest_interception_service,
             )))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        if let Err(error) = context
+            .mount(Arc::new(ToolCatalogAttachment(guest_tool_service)))
             .await
         {
             context.shutdown().await;
@@ -1887,12 +1937,6 @@ impl SessionHost {
         if let Some(trace) = trace_recorder.clone() {
             observation_registrations.push(register_trace_observer(&observation_broker, trace));
         }
-
-        let session_tools = crate::agent::tools::session_tool_catalog(
-            &request.session_config,
-            subagents.clone(),
-            mcp.clone(),
-        );
 
         let mut session = MimirSession::new();
         if let Some(connection) = connection.as_ref() {
@@ -2751,6 +2795,68 @@ mod shutdown_outcome_tests {
 
     struct NoopProvider;
 
+    struct HostTarget;
+
+    struct HostBlock {
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl mimir_tools::Tool for HostTarget {
+        fn name(&self) -> &str {
+            "HostTarget"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object", "additionalProperties": false })
+        }
+
+        fn permission_level(&self) -> mimir_tools::PermissionLevel {
+            mimir_tools::PermissionLevel::ReadOnly
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: &mimir_tools::ToolContext,
+        ) -> mimir_tools::ToolResult {
+            mimir_tools::ToolResult::success("host-target")
+        }
+    }
+
+    #[async_trait]
+    impl mimir_tools::Tool for HostBlock {
+        fn name(&self) -> &str {
+            "HostBlock"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object", "additionalProperties": false })
+        }
+
+        fn permission_level(&self) -> mimir_tools::PermissionLevel {
+            mimir_tools::PermissionLevel::ReadOnly
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            context: &mimir_tools::ToolContext,
+        ) -> mimir_tools::ToolResult {
+            self.started.notify_one();
+            context.cancel_token.cancelled().await;
+            mimir_tools::ToolResult::error("host block cancelled")
+        }
+    }
+
     #[async_trait]
     impl mimir_provider::Provider for NoopProvider {
         fn name(&self) -> &'static str {
@@ -2796,6 +2902,103 @@ mod shutdown_outcome_tests {
             _: mimir_provider::CompletionRequest,
         ) -> mimir_types::Result<mimir_provider::CompletionStream> {
             std::future::pending().await
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct GuestToolProvider {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        observed_results: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl mimir_provider::Provider for GuestToolProvider {
+        fn name(&self) -> &'static str {
+            "guest-tool-provider"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            16_384
+        }
+
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities {
+                streaming: true,
+                tool_use: true,
+                ..mimir_provider::ProviderCapabilities::default()
+            }
+        }
+
+        async fn complete(
+            &self,
+            request: mimir_provider::CompletionRequest,
+        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+            use std::sync::atomic::Ordering;
+
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let (sender, receiver) = mpsc::channel(8);
+            let events = if call.is_multiple_of(2) {
+                vec![
+                    mimir_types::StreamEvent::MessageStart {
+                        id: format!("message-{call}"),
+                        model: "host-replacement-model".to_string(),
+                    },
+                    mimir_types::StreamEvent::ContentBlockStart {
+                        index: 0,
+                        block_type: "tool_use".to_string(),
+                        id: Some(format!("guest-tool-call-{call}")),
+                        name: Some("GuestEcho".to_string()),
+                        provider_data: serde_json::Value::Null,
+                    },
+                    mimir_types::StreamEvent::InputJsonDelta {
+                        index: 0,
+                        partial_json: r#"{"value":"model"}"#.to_string(),
+                    },
+                    mimir_types::StreamEvent::ContentBlockStop { index: 0 },
+                    mimir_types::StreamEvent::MessageDelta {
+                        stop_reason: Some(mimir_types::StopReason::ToolUse),
+                        usage: Some(mimir_types::Usage::default()),
+                    },
+                    mimir_types::StreamEvent::MessageStop,
+                ]
+            } else {
+                let history = serde_json::to_string(&request.messages)
+                    .expect("provider request history should serialize");
+                if history.contains("guest-echo") {
+                    self.observed_results.fetch_add(1, Ordering::SeqCst);
+                }
+                vec![
+                    mimir_types::StreamEvent::MessageStart {
+                        id: format!("message-{call}"),
+                        model: "host-replacement-model".to_string(),
+                    },
+                    mimir_types::StreamEvent::ContentBlockStart {
+                        index: 0,
+                        block_type: "text".to_string(),
+                        id: None,
+                        name: None,
+                        provider_data: serde_json::Value::Null,
+                    },
+                    mimir_types::StreamEvent::TextDelta {
+                        index: 0,
+                        text: "guest tool observed".to_string(),
+                    },
+                    mimir_types::StreamEvent::ContentBlockStop { index: 0 },
+                    mimir_types::StreamEvent::MessageDelta {
+                        stop_reason: Some(mimir_types::StopReason::EndTurn),
+                        usage: Some(mimir_types::Usage::default()),
+                    },
+                    mimir_types::StreamEvent::MessageStop,
+                ]
+            };
+            tokio::spawn(async move {
+                for event in events {
+                    if sender.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(mimir_provider::CompletionStream::new(receiver))
         }
     }
 
@@ -3062,6 +3265,23 @@ mod shutdown_outcome_tests {
         std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
     }
 
+    fn install_tool_guest(agent_dir: &std::path::Path, id: &str, artifact: &[u8]) {
+        let package = agent_dir.join("plugins").join(id);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join(mimir_plugin::MANIFEST_FILE_NAME),
+            format!(
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"configuration\", \"agent-interception\", \"tool-catalog\"]\n",
+                mimir_plugin::SUPPORTED_CONTRACT
+            ),
+        )
+        .unwrap();
+        std::fs::write(package.join("plugin.wasm"), artifact).unwrap();
+    }
+
+    const TOOL_CATALOG_GUEST: &[u8] =
+        include_bytes!("../../../mimir-plugin/src/tool_catalog_guest.wasm");
+
     const AGENT_INTERCEPTOR_STUB: &str =
         include_str!("../../../mimir-plugin/src/agent_interceptor_dummy.wat");
     const AGENT_INTERCEPTOR_STUB_EXPORT: &str = r#"
@@ -3155,6 +3375,306 @@ mod shutdown_outcome_tests {
             runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
+        let tempdir = tempfile::tempdir().unwrap();
+        install_tool_guest(
+            tempdir.path(),
+            "com.example.tool-catalog",
+            TOOL_CATALOG_GUEST,
+        );
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+
+        for (index, frontend) in [
+            SessionFrontend::Tui,
+            SessionFrontend::Headless,
+            SessionFrontend::Acp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut host, warnings) = runtime
+                .open_session(SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("tool-catalog-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: Some(test_connection()),
+                    resolve_default: false,
+                    completion_callback: None,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                })
+                .await
+                .expect("frontend session with guest tools should open");
+            assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
+
+            let _host_target = host
+                .tool_catalog
+                .add(
+                    mimir_tools::ToolOwner::new("test.native"),
+                    Arc::new(HostTarget),
+                )
+                .expect("native target should join the same live catalog");
+
+            let pinned = host
+                .tool_catalog
+                .view()
+                .snapshot()
+                .get("GuestEcho")
+                .cloned()
+                .expect("guest tool should share the session catalog");
+            assert!(
+                pinned
+                    .owner()
+                    .as_str()
+                    .starts_with("mimir.plugin.com.example.tool-catalog.")
+            );
+
+            let result = host
+                .session
+                .agent()
+                .expect("connected frontend should attach a parent agent")
+                .execute_tool_once("GuestEcho", serde_json::json!({ "value": "frontend" }))
+                .await
+                .expect("guest tool should return a structured production result");
+            assert!(!result.is_error, "{frontend:?}: {}", result.result);
+            assert_eq!(result.result, "guest-echo");
+
+            let nested = host
+                .session
+                .agent()
+                .expect("connected frontend should retain the parent agent")
+                .execute_tool_once("GuestNested", serde_json::json!({ "value": "nested" }))
+                .await
+                .expect("real guest import should invoke through the production broker");
+            assert!(!nested.is_error, "{frontend:?}: {}", nested.result);
+            assert_eq!(nested.result, "host-target");
+
+            drop(pinned);
+            assert!(runtime.close_session(&mut host).await.completed());
+        }
+    }
+
+    #[tokio::test]
+    async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
+        let tempdir = tempfile::tempdir().unwrap();
+        install_tool_guest(
+            tempdir.path(),
+            "com.example.tool-catalog",
+            TOOL_CATALOG_GUEST,
+        );
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let connection = test_connection();
+        let (mut host, warnings) = runtime
+            .open_session(SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-models"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(connection.clone()),
+                resolve_default: false,
+                completion_callback: None,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            })
+            .await
+            .expect("session with a real guest tool should open");
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let credentials = HashMap::new();
+        let provider = GuestToolProvider::default();
+        let (builder, warning) = crate::agent::MimirAgentBuilder::for_session(
+            host.session_config.clone(),
+            host.mcp.clone(),
+            host.tool_catalog.clone(),
+            host.prompt_context.clone(),
+            runtime.config_store(),
+            &credentials,
+        );
+        assert!(warning.is_none(), "{warning:?}");
+        let builder = builder
+            .with_observation_broker(host.observation_broker.clone())
+            .with_agent_interception(host.agent_interception.clone())
+            .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+        let parent = builder
+            .build_parent(ParentAgentBuild {
+                connection: &connection,
+                classifier_connection: None,
+                mode: SessionMode::Build,
+                trace_recorder: None,
+                interactive: false,
+                session_memory: Arc::clone(&host.memory),
+                subagents: None,
+            })
+            .expect("model-driven parent should build on the live catalog");
+        let child = builder
+            .build_subagent(crate::subagents::runs::SubagentBuildRequest {
+                run_id: "guest-tool-child".to_string(),
+                launch: crate::subagents::runs::SubagentLaunch {
+                    agent: "general-purpose".to_string(),
+                    role: None,
+                    report_sink: None,
+                    attempt: crate::subagents::runs::SubagentAttemptInput {
+                        brief: mimir_types::SubagentBrief {
+                            objective: "Invoke the installed guest tool".to_string(),
+                            scope: None,
+                            known_findings: Vec::new(),
+                            constraints: Vec::new(),
+                            acceptance_criteria: Vec::new(),
+                            verification: Vec::new(),
+                        },
+                        parent_context: mimir_agent::DelegationContextSnapshot {
+                            current_request: "Invoke the installed guest tool".to_string(),
+                            references: Vec::new(),
+                            skills: Vec::new(),
+                            task_intent: mimir_types::TaskIntent::CodeTask,
+                            plan_markdown: None,
+                            plan_artifact: None,
+                            issue_updates: Vec::new(),
+                            parent_session_mode: mimir_types::SessionMode::Build,
+                            parent_turn_mode: mimir_types::TurnMode::Build(
+                                mimir_types::BuildSubmode::Code,
+                            ),
+                        },
+                        description: "guest tool child".to_string(),
+                        operation: crate::subagents::assignment::DelegationOperation::Launch,
+                        relations: crate::subagents::assignment::DelegationRelations::default(),
+                        handoff: None,
+                        execution_window: Some(mimir_agent::ExecutionWindow::new(
+                            std::time::Duration::from_secs(60),
+                            mimir_agent::ExecutionBudgetSource::SubagentAllocation,
+                        )),
+                        run_in_background: false,
+                        parent_tool_call_id: None,
+                    },
+                    role_context: None,
+                    working_dir: host.session_config.cwd.clone(),
+                    role_prompt: "Invoke the requested tool.".to_string(),
+                    mode_selection: mimir_agent::turn_mode::code_task_selection(),
+                    connection: connection.clone(),
+                    effective_tools: vec!["GuestEcho".to_string()],
+                    mcp_servers: crate::subagents::definition::McpServerScope::None,
+                    preloaded_skills: Vec::new(),
+                    reasoning_level: None,
+                    definition_timeout: std::num::NonZeroU64::new(60),
+                },
+            })
+            .expect("model-driven subagent should build on the live catalog");
+
+        for (agent, prompt) in [
+            (&parent, "Parent invokes the guest tool"),
+            (&child, "Subagent invokes the guest tool"),
+        ] {
+            let output = agent
+                .run(mimir_agent::RunInput::new(prompt))
+                .await
+                .expect("model-driven guest tool turn should complete");
+            assert_eq!(output.text(), "guest tool observed");
+        }
+        assert_eq!(
+            provider
+                .observed_results
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "both model histories should receive the real guest result"
+        );
+
+        drop((parent, child));
+        assert!(runtime.close_session(&mut host).await.completed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
+        let tempdir = tempfile::tempdir().unwrap();
+        install_tool_guest(
+            tempdir.path(),
+            "com.example.tool-catalog",
+            TOOL_CATALOG_GUEST,
+        );
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let (mut host, warnings) = runtime
+            .open_session(SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-fatal"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                completion_callback: None,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            })
+            .await
+            .expect("session with blocking guest tool should open");
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let _host_block = host
+            .tool_catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.native"),
+                Arc::new(HostBlock {
+                    started: Arc::clone(&started),
+                }),
+            )
+            .expect("blocking native target should join the catalog");
+        let agent = host
+            .session
+            .agent()
+            .expect("parent agent should be attached");
+        let call = tokio::spawn(async move {
+            agent
+                .execute_tool_once("GuestBlocking", serde_json::json!({ "value": "wait" }))
+                .await
+                .expect("accepted guest call should settle")
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+            .await
+            .expect("nested host target should start");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            host.plugin_mounts[0].carrier_failed("guest store became unusable"),
+        )
+        .await
+        .expect("fatal recovery should drain the active guest call");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), call)
+            .await
+            .expect("guest call should settle after interruption")
+            .expect("guest call task should not panic");
+        assert!(result.is_error, "fatal interruption cannot report success");
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("GuestBlocking")
+                .is_none(),
+            "fatal recovery must withdraw the guest contribution"
+        );
+        let failure = host.plugin_mounts[0]
+            .mount()
+            .failure()
+            .await
+            .expect("carrier loss should remain diagnosed");
+        assert_eq!(failure[0].stage(), mimir_runtime::DiagnosticStage::Carrier);
+        assert_eq!(
+            runtime
+                .plugin_runtime
+                .as_ref()
+                .unwrap()
+                .live_instance_count(),
+            0
+        );
+        assert!(runtime.close_session(&mut host).await.completed());
     }
 
     #[tokio::test]
@@ -3532,7 +4052,11 @@ mod shutdown_outcome_tests {
                 .mount(Arc::new(SiblingProvider))
                 .await
                 .expect("generation context should accept marker service");
-            let next = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
+
+            let preserved_subagents = current.subagents.clone();
+            let preserved_mcp = current.mcp.clone();
+            let mut next = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
+            next.session_config.subagents.max_concurrent = 2;
 
             assert!(
                 runtime
@@ -3541,6 +4065,15 @@ mod shutdown_outcome_tests {
                     .expect("context-preserving replacement should succeed")
                     .completed()
             );
+            assert!(
+                current.subagents.shares_runtime_with(&preserved_subagents),
+                "{frontend:?} replacement host must own the runtime bound into preserved native tools"
+            );
+            assert!(
+                current.mcp.shares_runtime_with(&preserved_mcp),
+                "{frontend:?} replacement host must own the MCP runtime bound into preserved native tools"
+            );
+            assert_eq!(current.subagents.max_concurrent(), 2);
             let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
             current
                 .context()

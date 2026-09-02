@@ -2,8 +2,8 @@ use std::{
     fs,
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -198,6 +198,28 @@ impl Component for InterceptionAttachment {
     }
 }
 
+fn unused_interception_service() -> crate::AgentInterceptionService {
+    crate::AgentInterceptionService::new(|_, _, _, _, _, _| {
+        Err("guest interception registration is not expected".to_string())
+    })
+}
+
+struct ToolCatalogAttachment(crate::ToolCatalogService);
+
+#[async_trait]
+impl Component for ToolCatalogAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::TOOL_CATALOG_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::TOOL_CATALOG_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
 fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
@@ -218,6 +240,8 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
 const AGENT_INTERCEPTOR_STUB: &str = include_str!("agent_interceptor_dummy.wat");
 
 const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
+
+const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
 
 fn component(source: &str) -> Vec<u8> {
     let end = source
@@ -1480,5 +1504,622 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
         .await
         .expect("retirement should settle after interrupting the accepted guest call");
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_through_wit() {
+    use crate::agent_interception as ai;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let mut guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
+    guest_package.capabilities = vec![
+        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
+        crate::CONFIGURATION_CAPABILITY.to_string(),
+        crate::TOOL_CATALOG_CAPABILITY.to_string(),
+        crate::SESSION_OBSERVATION_CAPABILITY.to_string(),
+    ];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+
+    let registrations = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&registrations);
+    let next_generation = Arc::new(AtomicUsize::new(1));
+    let generations = Arc::clone(&next_generation);
+    let retirements = Arc::new(AtomicUsize::new(0));
+    let retired = Arc::clone(&retirements);
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let invoked = Arc::clone(&invocations);
+
+    let block_started = Arc::new(tokio::sync::Notify::new());
+    let block_started_by_host = Arc::clone(&block_started);
+    let release_block = Arc::new(tokio::sync::Notify::new());
+    let release_block_from_host = Arc::clone(&release_block);
+
+    let observer = Arc::new(Mutex::new(None));
+    let captured_observer = Arc::clone(&observer);
+    let service = crate::ToolCatalogService::new(
+        move |plugin_id,
+              _activation_id,
+              handler_id,
+              descriptor,
+              expected_generation,
+              interceptor,
+              _gate| {
+            assert_eq!(plugin_id, "com.example.tool-catalog");
+            captured.lock().unwrap().push((
+                handler_id,
+                descriptor,
+                expected_generation,
+                interceptor,
+            ));
+            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
+            let retired = Arc::clone(&retired);
+            Ok(crate::ToolCatalogRegistration::new(
+                generation,
+                move || async move {
+                    retired.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            ))
+        },
+        move |name, _input, _context| {
+            let invoked = Arc::clone(&invoked);
+            let block_started = Arc::clone(&block_started_by_host);
+            let release_block = Arc::clone(&release_block_from_host);
+            async move {
+                match name.as_str() {
+                    "HostTarget" => {
+                        invoked.fetch_add(1, Ordering::SeqCst);
+                    }
+                    "HostBlock" => {
+                        block_started.notify_one();
+                        release_block.notified().await;
+                    }
+                    other => panic!("unexpected host tool invocation `{other}`"),
+                }
+                Ok(ai::ToolResult {
+                    content: "host-target".to_string(),
+                    model_content: Some(vec![ai::ContentBlock::Text(ai::TextBlock {
+                        text: "host structured block".to_string(),
+                        provider_metadata: ai::ProviderMetadata {
+                            openai_responses: None,
+                        },
+                    })]),
+                    is_error: false,
+                    metadata: None,
+                    output_profile: ai::JsonValue {
+                        root: 0,
+                        nodes: vec![ai::JsonNode::Object(Vec::new())],
+                    },
+                    presentation: None,
+                    retry_policy: ai::ToolRetryPolicy::Retryable,
+                    model_guidance: None,
+                })
+            }
+        },
+    );
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ToolCatalogAttachment(service)))
+        .await
+        .unwrap();
+
+    context
+        .mount(Arc::new(ObservationAttachment(
+            SessionObservationService::new(move |_, _, guest| {
+                *captured_observer.lock().unwrap() = Some(guest);
+                Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+            }),
+        )))
+        .await
+        .unwrap();
+
+    context
+        .mount(Arc::new(InterceptionAttachment(
+            unused_interception_service(),
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+
+    let registrations = std::mem::take(&mut *registrations.lock().unwrap());
+    assert_eq!(registrations.len(), 6);
+    assert_eq!(registrations[0].0, "echo");
+    assert_eq!(registrations[0].1.name, "GuestEcho");
+    assert_eq!(registrations[0].2, None);
+    assert_eq!(registrations[1].0, "echo");
+    assert_eq!(registrations[1].1.name, "GuestEcho");
+    assert_eq!(registrations[1].2, Some(1));
+    assert_eq!(
+        registrations[1].1.permission_level,
+        mimir_tools::PermissionLevel::ReadOnly
+    );
+    assert_eq!(registrations[2].0, "temporary");
+    assert_eq!(registrations[2].1.name, "GuestTemporary");
+    assert_eq!(registrations[2].2, None);
+    assert_eq!(registrations[3].0, "nested");
+    assert_eq!(registrations[3].1.name, "GuestNested");
+    assert_eq!(registrations[3].2, None);
+
+    assert_eq!(registrations[4].0, "blocking");
+    assert_eq!(registrations[4].1.name, "GuestBlocking");
+    assert_eq!(registrations[4].2, None);
+
+    assert_eq!(registrations[5].0, "self-withdraw");
+    assert_eq!(registrations[5].1.name, "GuestSelfWithdraw");
+    assert_eq!(registrations[5].2, None);
+    assert_eq!(
+        retirements.load(Ordering::SeqCst),
+        1,
+        "explicit WIT withdrawal should retire immediately"
+    );
+
+    let tool_context = mimir_tools::ToolContext {
+        working_dir: temp.path().to_path_buf(),
+        session_id: "tool-catalog-wit".to_string(),
+        cancel_token: Default::default(),
+        tool_call_id: Some("guest-tool-1".to_string()),
+        invocation_deadline: None,
+        session_mode: Default::default(),
+        tool_runtime: mimir_tools::ToolRuntimeState::default(),
+        extensions: mimir_tools::Extensions::default(),
+    };
+    let input = ai::ToolExecution {
+        tool_call_id: "guest-tool-1".to_string(),
+        tool_name: "GuestEcho".to_string(),
+        input: ai::JsonValue {
+            root: 0,
+            nodes: vec![ai::JsonNode::Object(Vec::new())],
+        },
+    };
+    let echo = registrations[1]
+        .3
+        .execute_contributed_tool("echo".to_string(), input.clone(), tool_context.clone())
+        .await
+        .unwrap();
+    assert_eq!(echo.content, "guest-echo");
+    let nested = registrations[3]
+        .3
+        .execute_contributed_tool("nested".to_string(), input.clone(), tool_context.clone())
+        .await
+        .unwrap();
+    assert_eq!(nested.content, "host-target");
+
+    assert!(matches!(
+        nested.model_content.as_deref(),
+        Some([ai::ContentBlock::Text(block)]) if block.text == "host structured block"
+    ));
+    assert_eq!(invocations.load(Ordering::SeqCst), 1);
+
+    let self_withdraw = registrations[5].3.clone();
+    let withdraw_input = input.clone();
+    let withdraw_context = tool_context.clone();
+    let withdrawal = tokio::spawn(async move {
+        self_withdraw
+            .execute_contributed_tool(
+                "self-withdraw".to_string(),
+                withdraw_input,
+                withdraw_context,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(1), block_started.notified())
+        .await
+        .expect("self-withdraw callback should reach its nested host invocation");
+    registrations[1]
+        .3
+        .execute_contributed_tool("echo".to_string(), input, tool_context)
+        .await
+        .expect("overlapping callback should complete");
+    release_block.notify_one();
+    let withdrawal = tokio::time::timeout(std::time::Duration::from_secs(1), withdrawal)
+        .await
+        .expect("callback-time withdrawal must not deadlock")
+        .expect("self-withdraw callback task should settle")
+        .expect_err("callback-time withdrawal should be rejected");
+    assert!(withdrawal.contains("withdrawal is unavailable during a guest callback"));
+
+    observer
+        .lock()
+        .unwrap()
+        .take()
+        .expect("guest activation should register its observer")
+        .observe(GuestObservation {
+            sequence: 1,
+            source: GuestObservationSource {
+                session_id: "tool-catalog-wit".to_string(),
+                run_id: "run-1".to_string(),
+                agent_id: "agent-1".to_string(),
+                parent_agent_id: None,
+                turn: Some(1),
+                model_attempt: None,
+                tool_call_id: None,
+            },
+            event: crate::session_observation::Event::TextDelta(
+                crate::session_observation::IndexedValue {
+                    index: 0,
+                    value: "observation".to_string(),
+                },
+            ),
+        })
+        .await
+        .expect("observation callback should settle");
+    assert_eq!(
+        retirements.load(Ordering::SeqCst),
+        1,
+        "observation callback withdrawal must be rejected before retirement"
+    );
+
+    drop(registrations);
+    tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
+        .await
+        .expect("shutdown after rejected callback-time withdrawal should settle");
+    assert_eq!(retirements.load(Ordering::SeqCst), 6);
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let mut guest_package = package(
+        temp.path(),
+        "com.example.tool-catalog-trap",
+        TOOL_CATALOG_GUEST,
+    );
+    guest_package.capabilities = vec![
+        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
+        crate::CONFIGURATION_CAPABILITY.to_string(),
+        crate::TOOL_CATALOG_CAPABILITY.to_string(),
+    ];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate_with_configuration("trap-after-register".to_string())
+        .unwrap();
+
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let captured_accepted = Arc::clone(&accepted);
+    let retired = Arc::new(AtomicUsize::new(0));
+    let captured_retired = Arc::clone(&retired);
+    let service = crate::ToolCatalogService::new(
+        move |_, _, _, _, _, _, _| {
+            captured_accepted.fetch_add(1, Ordering::SeqCst);
+            let retired = Arc::clone(&captured_retired);
+            Ok(crate::ToolCatalogRegistration::new(1, move || async move {
+                retired.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }))
+        },
+        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
+    );
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ToolCatalogAttachment(service)))
+        .await
+        .unwrap();
+
+    context
+        .mount(Arc::new(InterceptionAttachment(
+            unused_interception_service(),
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+
+    let failure = mount.failure().await.expect("activation should fail");
+    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
+    assert!(failure[0].message().contains("guest activation trapped"));
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(retired.load(Ordering::SeqCst), 1);
+    assert_eq!(runtime.live_instance_count(), 0);
+
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn activation_recovery_attempts_every_inverse_after_an_early_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let mut guest_package = package(
+        temp.path(),
+        "com.example.tool-catalog-recovery",
+        TOOL_CATALOG_GUEST,
+    );
+    guest_package.capabilities = vec![
+        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
+        crate::CONFIGURATION_CAPABILITY.to_string(),
+        crate::TOOL_CATALOG_CAPABILITY.to_string(),
+    ];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate_with_configuration("trap-after-all-register".to_string())
+        .unwrap();
+
+    let next_generation = Arc::new(AtomicUsize::new(1));
+    let generations = Arc::clone(&next_generation);
+    let retirement_order = Arc::new(Mutex::new(Vec::new()));
+    let captured_order = Arc::clone(&retirement_order);
+    let tool_service = crate::ToolCatalogService::new(
+        move |_, _, _, _, _, _, _| {
+            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
+            let retirement_order = Arc::clone(&captured_order);
+            Ok(crate::ToolCatalogRegistration::new(
+                generation,
+                move || async move {
+                    retirement_order
+                        .lock()
+                        .unwrap()
+                        .push(format!("tool:{generation}"));
+                    Ok(())
+                },
+            ))
+        },
+        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
+    );
+
+    let interception_order = Arc::clone(&retirement_order);
+    let interception_service = crate::AgentInterceptionService::new(move |_, _, _, _, _, _| {
+        let retirement_order = Arc::clone(&interception_order);
+        Ok(crate::AgentInterceptionRegistration::new(
+            move || async move {
+                retirement_order
+                    .lock()
+                    .unwrap()
+                    .push("interception".to_string());
+                Err("injected first recovery failure".to_string())
+            },
+        ))
+    });
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ToolCatalogAttachment(tool_service)))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(InterceptionAttachment(interception_service)))
+        .await
+        .unwrap();
+
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    let failure = mount.failure().await.expect("activation should fail");
+    assert!(failure.iter().any(|diagnostic| {
+        diagnostic.stage() == ContextDiagnosticStage::Activation
+            && diagnostic.message().contains("guest activation trapped")
+    }));
+    assert!(failure.iter().any(|diagnostic| {
+        diagnostic.stage() == ContextDiagnosticStage::Recovery
+            && diagnostic
+                .message()
+                .contains("injected first recovery failure")
+    }));
+    assert_eq!(
+        *retirement_order.lock().unwrap(),
+        [
+            "tool:3",
+            "interception",
+            "tool:6",
+            "tool:5",
+            "tool:4",
+            "tool:2",
+            "tool:1",
+        ],
+        "recovery must preserve strict cross-domain reverse installation order after failure"
+    );
+    assert_eq!(runtime.live_instance_count(), 0);
+
+    context.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retirement_waits_for_interceptor_contributions_before_draining_recovery() {
+    use crate::agent_interception as ai;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let mut guest_package = package(
+        temp.path(),
+        "com.example.late-interceptor",
+        TOOL_CATALOG_GUEST,
+    );
+    guest_package.capabilities = vec![
+        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
+        crate::CONFIGURATION_CAPABILITY.to_string(),
+        crate::TOOL_CATALOG_CAPABILITY.to_string(),
+    ];
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate_with_configuration("late-interceptor".to_string())
+        .unwrap();
+
+    let gate = Arc::new(Mutex::new(None));
+    let captured_gate = Arc::clone(&gate);
+    let late_live = Arc::new(AtomicBool::new(false));
+    let live_on_add = Arc::clone(&late_live);
+    let late_retirements = Arc::new(AtomicUsize::new(0));
+    let retired = Arc::clone(&late_retirements);
+    let (late_started_tx, late_started_rx) = std::sync::mpsc::sync_channel(1);
+    let late_started_tx = Arc::new(Mutex::new(Some(late_started_tx)));
+    let signal_late_started = Arc::clone(&late_started_tx);
+    let release_late = Arc::new((Mutex::new(false), Condvar::new()));
+    let wait_for_release = Arc::clone(&release_late);
+    let next_generation = Arc::new(AtomicUsize::new(1));
+    let generations = Arc::clone(&next_generation);
+    let tool_service = crate::ToolCatalogService::new(
+        move |_, _, handler_id, _, _, _, contribution_gate| {
+            *captured_gate.lock().unwrap() = Some(contribution_gate);
+            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
+            let is_late = handler_id == "late";
+            if is_late {
+                live_on_add.store(true, Ordering::SeqCst);
+                signal_late_started
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("late registration starts once")
+                    .send(())
+                    .unwrap();
+                let (released, changed) = &*wait_for_release;
+                let mut released = released.lock().unwrap();
+                while !*released {
+                    released = changed.wait(released).unwrap();
+                }
+            }
+            let late_live = Arc::clone(&live_on_add);
+            let late_retirements = Arc::clone(&retired);
+            Ok(crate::ToolCatalogRegistration::new(
+                generation,
+                move || async move {
+                    if is_late {
+                        late_live.store(false, Ordering::SeqCst);
+                        late_retirements.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(())
+                },
+            ))
+        },
+        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
+    );
+
+    let interceptor = Arc::new(Mutex::new(None));
+    let captured_interceptor = Arc::clone(&interceptor);
+    let recovery_started = Arc::new(tokio::sync::Notify::new());
+    let signal_recovery_started = Arc::clone(&recovery_started);
+    let interception_service =
+        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, guest| {
+            assert_eq!(handler_id, "late-register");
+            assert_eq!(point, ai::Point::TurnInput);
+            *captured_interceptor.lock().unwrap() = Some(guest);
+            let recovery_started = Arc::clone(&signal_recovery_started);
+            Ok(crate::AgentInterceptionRegistration::new(
+                move || async move {
+                    recovery_started.notify_one();
+                    Ok(())
+                },
+            ))
+        });
+
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(ToolCatalogAttachment(tool_service)))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(InterceptionAttachment(interception_service)))
+        .await
+        .unwrap();
+    context.mount(Arc::new(guest)).await.unwrap();
+
+    let interceptor = interceptor
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("guest interceptor should be registered");
+    let callback = tokio::spawn(async move {
+        interceptor
+            .intercept_turn_input(
+                "late-register".to_string(),
+                ai::TurnInput {
+                    visible_text: "late".to_string(),
+                },
+            )
+            .await
+    });
+    tokio::task::spawn_blocking(move || late_started_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(late_live.load(Ordering::SeqCst));
+
+    let gate = gate
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("tool registration should expose the activation gate");
+    let shutdown_context = context.clone();
+    let shutdown = tokio::spawn(async move { shutdown_context.shutdown().await });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while gate.is_accepting() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("retirement should close callback admission");
+    let recovery_raced_callback = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        recovery_started.notified(),
+    )
+    .await
+    .is_ok();
+
+    let (released, changed) = &*release_late;
+    *released.lock().unwrap() = true;
+    changed.notify_all();
+    callback
+        .await
+        .expect("guest callback task should settle")
+        .expect("accepted guest callback should complete");
+    tokio::time::timeout(std::time::Duration::from_secs(2), shutdown)
+        .await
+        .expect("retirement should settle after the accepted callback")
+        .expect("shutdown task should not panic");
+
+    assert!(
+        !recovery_raced_callback,
+        "recovery must wait for the accepted interceptor callback"
+    );
+    assert!(!late_live.load(Ordering::SeqCst));
+    assert_eq!(late_retirements.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.live_instance_count(), 0);
 }

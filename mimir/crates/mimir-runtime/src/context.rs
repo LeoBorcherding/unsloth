@@ -189,7 +189,8 @@ impl UseGate {
         self.inner.accepting.load(Ordering::SeqCst)
     }
 
-    async fn wait_for_close(&self) {
+    /// Waits until retirement or fatal carrier loss stops new work.
+    pub async fn closed(&self) {
         while self.is_accepting() {
             let changed = self.inner.changed.notified();
             if !self.is_accepting() {
@@ -428,7 +429,7 @@ impl ActivationScope {
     }
 
     pub async fn cancelled(&self) {
-        self.uses.wait_for_close().await;
+        self.uses.closed().await;
     }
 
     /// Stages one declared provision for this activation.

@@ -2,6 +2,10 @@ pub(crate) mod command_interception;
 
 pub(crate) mod guest_interception;
 
+mod guest_interception_codec;
+
+pub(crate) mod guest_tools;
+
 pub(crate) mod tools;
 
 #[cfg(test)]

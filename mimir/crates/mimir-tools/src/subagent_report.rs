@@ -73,6 +73,11 @@ impl Tool for ReportSubagentResultTool {
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
+            "properties": {
+                "role": {},
+                "summary": {},
+                "payload": {}
+            },
             "anyOf": [
                 SubagentReport::input_schema(SubagentRole::GeneralPurpose),
                 SubagentReport::input_schema(SubagentRole::Explore),

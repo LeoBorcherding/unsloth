@@ -7,7 +7,7 @@ use mimir_tools::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agent, ToolPostExecution, ToolPreExecution, ToolPreExecutionOutcome,
+    AgentInterception, ToolPostExecution, ToolPreExecution, ToolPreExecutionOutcome,
     interception::InterceptionFailure,
 };
 
@@ -15,6 +15,8 @@ use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
 
 pub(super) struct EffectiveToolPreExecution {
     pub(super) input: serde_json::Value,
+
+    pub(super) approved: bool,
     pub(super) context: Vec<String>,
 }
 
@@ -24,7 +26,7 @@ pub(super) struct FailedToolPreExecution {
 }
 
 pub(super) async fn run_tool_pre_execution(
-    agent: &Agent,
+    interception: &AgentInterception,
     request: &ToolRunRequest,
 ) -> Result<EffectiveToolPreExecution, FailedToolPreExecution> {
     let candidate = ToolPreExecution::new(
@@ -36,9 +38,7 @@ pub(super) async fn run_tool_pre_execution(
     );
     let accepted = Arc::new(Mutex::new(candidate.clone()));
     let outcome = match run_bounded(
-        agent
-            .interception
-            .tool_pre_execution_tracked(candidate, Arc::clone(&accepted)),
+        interception.tool_pre_execution_tracked(candidate, Arc::clone(&accepted)),
         request.tool_ctx.invocation_deadline,
         &request.tool_ctx.cancel_token,
     )
@@ -75,6 +75,8 @@ pub(super) async fn run_tool_pre_execution(
     match outcome {
         ToolPreExecutionOutcome::Continue(effective) => Ok(EffectiveToolPreExecution {
             input: effective.input,
+
+            approved: false,
             context: effective.context,
         }),
         ToolPreExecutionOutcome::Ask(effective, reason) => {
@@ -157,6 +159,8 @@ async fn request_tool_approval(
         {
             Ok(EffectiveToolPreExecution {
                 input: effective.input,
+
+                approved: true,
                 context: effective.context,
             })
         }
@@ -179,7 +183,7 @@ async fn request_tool_approval(
 }
 
 pub(super) async fn run_tool_post_execution(
-    agent: &Agent,
+    interception: &AgentInterception,
     request: &ToolRunRequest,
     input: serde_json::Value,
     result: ToolResult,
@@ -196,9 +200,7 @@ pub(super) async fn run_tool_post_execution(
     );
     let accepted = Arc::new(Mutex::new(candidate.clone()));
     match run_bounded(
-        agent
-            .interception
-            .tool_post_execution_tracked(candidate, Arc::clone(&accepted)),
+        interception.tool_post_execution_tracked(candidate, Arc::clone(&accepted)),
         request.tool_ctx.invocation_deadline,
         &request.tool_ctx.cancel_token,
     )

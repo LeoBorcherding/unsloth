@@ -56,6 +56,8 @@ semver = "1"
 toml = "0.8"
 schemars = "1.2"
 
+jsonschema = { version = "0.52.1", default-features = false }
+
 rand = "0.9"
 
 # Error handling

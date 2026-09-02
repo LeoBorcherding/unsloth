@@ -202,11 +202,27 @@ pub(super) fn record_runtime_observation(
     result: &ToolResult,
     duration: Duration,
 ) -> Option<mimir_tools::WorkspaceRuntimeState> {
+    record_runtime_observation_with(
+        &agent.runtime.tool_runtime,
+        tool_name,
+        tool_input,
+        result,
+        duration,
+    )
+}
+
+pub(super) fn record_runtime_observation_with(
+    tool_runtime: &mimir_tools::ToolRuntimeState,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) -> Option<mimir_tools::WorkspaceRuntimeState> {
     let mut workspace_changed = false;
     if !result.is_error
         && let mimir_tools::ToolOutputProfile::FileChange(profile) = &result.output_profile
     {
-        agent.runtime.tool_runtime.record_workspace_mutation(
+        tool_runtime.record_workspace_mutation(
             tool_name,
             profile.files.iter().map(|file| file.path.clone()),
         );
@@ -223,7 +239,7 @@ pub(super) fn record_runtime_observation(
                 .and_then(serde_json::Value::as_str)
         });
     if is_terminal_validation_attempt(tool_name, result) {
-        agent.runtime.tool_runtime.record_validation(
+        tool_runtime.record_validation(
             command.unwrap_or_default(),
             result.shell_execution.as_ref().is_some_and(|execution| {
                 execution.status == Some(mimir_tools::RetainedTerminalStatus::Completed)
@@ -243,11 +259,8 @@ pub(super) fn record_runtime_observation(
         Some(result.retry_policy.as_str()),
         Some(duration_millis(duration)),
     );
-    agent
-        .runtime
-        .tool_runtime
-        .record_runtime_observation(observation);
-    workspace_changed.then(|| agent.runtime.tool_runtime.workspace_runtime_state())
+    tool_runtime.record_runtime_observation(observation);
+    workspace_changed.then(|| tool_runtime.workspace_runtime_state())
 }
 
 pub(super) fn write_completed_tool_presentation(

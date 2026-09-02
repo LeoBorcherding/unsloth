@@ -589,6 +589,7 @@ impl ToolExecutionNext {
 
 type ToolExecutionFuture =
     Pin<Box<dyn Future<Output = Result<ToolResult, ToolExecutionError>> + Send + 'static>>;
+type ToolExecutionGuard = Arc<dyn Fn(&ToolExecution) -> Option<ToolResult> + Send + Sync>;
 type ToolExecutionCallback =
     Arc<dyn Fn(ToolExecution, ToolExecutionNext) -> ToolExecutionFuture + Send + Sync>;
 
@@ -1187,7 +1188,7 @@ impl AgentInterception {
         Fut: Future<Output = Result<ToolResult, String>> + Send + 'static,
     {
         let accepted = Arc::new(Mutex::new(input.clone()));
-        self.tool_execution_tracked(input, cancel, accepted, terminal)
+        self.tool_execution_tracked(input, cancel, accepted, Arc::new(|_| None), terminal)
             .await
     }
 
@@ -1196,6 +1197,8 @@ impl AgentInterception {
         input: ToolExecution,
         cancel: CancellationToken,
         accepted: Arc<Mutex<ToolExecution>>,
+        guard: ToolExecutionGuard,
+
         terminal: F,
     ) -> Result<ToolResult, InterceptionFailure>
     where
@@ -1210,7 +1213,7 @@ impl AgentInterception {
             .snapshot();
         let terminal: Arc<dyn Fn(ToolExecution) -> CallbackFuture<ToolResult> + Send + Sync> =
             Arc::new(move |input| Box::pin(terminal(input)));
-        invoke_tool_chain(entries, 0, input, terminal, cancel, accepted).await
+        invoke_tool_chain(entries, 0, input, terminal, cancel, accepted, guard).await
     }
 
     pub async fn tool_post_execution(
@@ -1459,9 +1462,15 @@ fn invoke_tool_chain(
     terminal: Arc<dyn Fn(ToolExecution) -> CallbackFuture<ToolResult> + Send + Sync>,
     cancel: CancellationToken,
     accepted: Arc<Mutex<ToolExecution>>,
+
+    guard: ToolExecutionGuard,
 ) -> Pin<Box<dyn Future<Output = Result<ToolResult, InterceptionFailure>> + Send>> {
     Box::pin(async move {
         *accepted.lock().expect("tool-execution accepted value lock") = input.clone();
+
+        if let Some(result) = guard(&input) {
+            return Ok(result);
+        }
         let Some(entry) = entries.entries.get(index).cloned() else {
             return terminal(input)
                 .await
@@ -1476,6 +1485,8 @@ fn invoke_tool_chain(
         let next_terminal = Arc::clone(&terminal);
 
         let next_accepted = Arc::clone(&accepted);
+
+        let next_guard = Arc::clone(&guard);
         let next_cancel = cancel.clone();
         let next_state = Arc::new(ToolExecutionNextState {
             inner: Mutex::new(ToolExecutionNextInner {
@@ -1484,11 +1495,21 @@ fn invoke_tool_chain(
                     let terminal = Arc::clone(&next_terminal);
                     let cancel = next_cancel.clone();
 
+                    let guard = Arc::clone(&next_guard);
+
                     let accepted = Arc::clone(&next_accepted);
                     Box::pin(async move {
-                        invoke_tool_chain(entries, index + 1, input, terminal, cancel, accepted)
-                            .await
-                            .map_err(ToolExecutionError::Downstream)
+                        invoke_tool_chain(
+                            entries,
+                            index + 1,
+                            input,
+                            terminal,
+                            cancel,
+                            accepted,
+                            guard,
+                        )
+                        .await
+                        .map_err(ToolExecutionError::Downstream)
                     })
                 })),
                 active: false,

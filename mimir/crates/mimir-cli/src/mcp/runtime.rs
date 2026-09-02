@@ -110,6 +110,11 @@ impl McpRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shares_runtime_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub(crate) fn load_for_session(
         agent_dir: impl Into<std::path::PathBuf>,
         cwd: impl Into<std::path::PathBuf>,

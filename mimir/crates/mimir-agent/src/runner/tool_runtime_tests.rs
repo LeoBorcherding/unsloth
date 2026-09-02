@@ -29,6 +29,8 @@ mod tests {
 
     struct TestReadTool;
 
+    struct StructuredLargeTool;
+
     struct TestWorkspaceFactTool;
 
     struct ToolCallIdTool;
@@ -53,6 +55,17 @@ mod tests {
         available: Arc<AtomicBool>,
         executions: Arc<AtomicUsize>,
     }
+
+    struct NestedTool {
+        name: &'static str,
+        target: &'static str,
+    }
+
+    struct ConsumingNestedTool {
+        captured: Arc<parking_lot::Mutex<Option<crate::RawOutputArtifact>>>,
+    }
+
+    struct StrictSchemaTool(Arc<AtomicUsize>);
 
     fn tool_state(agent: &Agent) -> ToolExecutionState {
         let mut state = ToolExecutionState::new(agent, CancellationToken::new());
@@ -161,7 +174,11 @@ mod tests {
         }
 
         fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
+            json!({
+                "type": "object",
+                "properties": { "command": { "type": "string" } },
+                "required": ["command"]
+            })
         }
 
         fn permission_level(&self) -> PermissionLevel {
@@ -205,7 +222,10 @@ mod tests {
         }
 
         fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
+            json!({
+                "type": "object",
+                "properties": { "value": { "type": "string" } }
+            })
         }
 
         fn permission_level(&self) -> PermissionLevel {
@@ -219,6 +239,112 @@ mod tests {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("missing"),
             )
+        }
+    }
+
+    #[async_trait]
+    impl Tool for StructuredLargeTool {
+        fn name(&self) -> &'static str {
+            "StructuredLarge"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            ToolResult::success("structured-large-output\n".repeat(2_000)).with_model_content(vec![
+                mimir_types::ContentBlock::Text {
+                    text: "structured model block".to_string(),
+                    provider_metadata: mimir_types::ProviderMetadata::default(),
+                },
+            ])
+        }
+    }
+
+    #[async_trait]
+    impl Tool for ConsumingNestedTool {
+        fn name(&self) -> &'static str {
+            "ConsumeNestedLarge"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            let nested = ctx
+                .extensions
+                .get::<crate::ToolInvocationBroker>()
+                .expect("nested tool should receive the invocation broker")
+                .invoke("StructuredLarge", input, ctx.clone())
+                .await;
+            let projection = crate::runner::tool_output::ToolOutputProjection::from_details(
+                &nested.details(),
+                &nested.content,
+            )
+            .expect("large nested result should be projected");
+            *self.captured.lock() = projection.raw_artifact;
+            ToolResult::success("consumed nested output")
+        }
+    }
+
+    #[async_trait]
+    impl Tool for NestedTool {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": { "value": {} }
+            })
+        }
+
+        async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+            ctx.extensions
+                .get::<crate::ToolInvocationBroker>()
+                .expect("nested tool should receive the invocation broker")
+                .invoke(self.target, input, ctx.clone())
+                .await
+        }
+    }
+
+    #[async_trait]
+    impl Tool for StrictSchemaTool {
+        fn name(&self) -> &'static str {
+            "StrictSchema"
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": { "value": { "type": "string" } },
+                "required": ["value"],
+                "additionalProperties": false
+            })
+        }
+
+        async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ToolResult::success("executed")
         }
     }
 
@@ -455,7 +581,11 @@ mod tests {
         }
 
         fn input_schema(&self) -> serde_json::Value {
-            json!({ "type": "object" })
+            json!({
+                "type": "object",
+                "properties": { "paths": { "type": "array" } },
+                "required": ["paths"]
+            })
         }
 
         fn permission_level(&self) -> PermissionLevel {
@@ -615,7 +745,8 @@ mod tests {
         assert!(catalog.view().snapshot().get("GenerationTool").is_none());
 
         release.notify_waiters();
-        let results = run.await;
+        let (results, nested_calls) = run.await;
+        assert_eq!(nested_calls, 0);
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|result| {
             !result.result.is_error && result.result.content == "original generation"
@@ -984,6 +1115,132 @@ mod tests {
 
         assert_eq!(record.input, json!({ "value": "effective" }));
         assert_eq!(record.result, "replacement");
+    }
+
+    #[tokio::test]
+    async fn around_short_circuit_cannot_accept_schema_invalid_rewrite() {
+        let interception = crate::AgentInterception::default();
+        let outer = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("invalid-rewrite"),
+            crate::InterceptionPlacement::Normal,
+            |input, next| async move { next.run(input.with_input(json!({ "value": 7 }))).await },
+        );
+        let inner_calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::clone(&inner_calls);
+        let inner = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("short-circuit"),
+            crate::InterceptionPlacement::Normal,
+            move |_input, _next| {
+                captured.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok::<_, crate::ToolExecutionError>(ToolResult::success("replacement"))
+                }
+            },
+        );
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(StrictSchemaTool(Arc::clone(&executions)))
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        let _registrations = (outer, inner);
+
+        let record = agent
+            .execute_tool_once("StrictSchema", json!({ "value": "valid" }))
+            .await
+            .expect("guard rejection should complete");
+
+        assert_eq!(record.input, json!({ "value": 7 }));
+        assert!(record.is_error);
+        assert!(record.result.contains("does not match its schema"));
+        assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn around_short_circuit_cannot_accept_plan_policy_denied_rewrite() {
+        let temp = tempfile::tempdir().unwrap();
+        let plan_path = temp.path().join("active-plan.md");
+        std::fs::write(&plan_path, "one\n").unwrap();
+        let outside_path = temp.path().join("outside.md");
+        std::fs::write(&outside_path, "one\n").unwrap();
+
+        let edit_input = |path: &std::path::Path| {
+            json!({
+                "files": [{
+                    "path": path,
+                    "edits": [{
+                        "edit_type": "replace",
+                        "anchor": "Test§one",
+                        "end_anchor": "Test§one",
+                        "text": "two"
+                    }]
+                }]
+            })
+        };
+        let rewritten = edit_input(&outside_path);
+        let interception = crate::AgentInterception::default();
+        let effective = rewritten.clone();
+        let outer = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("outside-plan-rewrite"),
+            crate::InterceptionPlacement::Normal,
+            move |input, next| {
+                let effective = effective.clone();
+                async move { next.run(input.with_input(effective)).await }
+            },
+        );
+        let inner_calls = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::clone(&inner_calls);
+        let inner = interception.intercept_tool_execution(
+            crate::InterceptionOwner::native("plan-short-circuit"),
+            crate::InterceptionPlacement::Normal,
+            move |_input, _next| {
+                captured.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok::<_, crate::ToolExecutionError>(ToolResult::success("replacement"))
+                }
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(mimir_tools::anchor_edit::EditFileTool)
+            .working_dir(temp.path())
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+        agent.set_plan_file_artifact(mimir_tools::PlanFileArtifact::new(
+            plan_path.clone(),
+            Some("active plan".to_string()),
+        ));
+        let _registrations = (outer, inner);
+        let state = tool_state(&agent);
+        let metadata = ToolBatchMetadata {
+            mode_selection: crate::turn_mode::SelectedMode::new(
+                crate::turn_mode::TurnMode::Plan,
+                crate::turn_mode::ModeSelectionOrigin::Requested,
+            ),
+            ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
+        };
+
+        let mut records = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "plan-edit".to_string(),
+                mimir_tools::tool_names::EDIT_FILE.to_string(),
+                edit_input(&plan_path),
+            )],
+            metadata,
+        )
+        .await;
+        let record = records.pop().expect("guard rejection should complete");
+
+        assert_eq!(record.tool_input, rewritten);
+        assert!(record.result.is_error);
+        assert!(record.result.content.contains("Permission denied"));
+        assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_to_string(outside_path).unwrap(), "one\n");
     }
 
     #[tokio::test]
@@ -2330,6 +2587,280 @@ mod tests {
         assert_eq!(second_calls.load(Ordering::SeqCst), 2);
         assert_eq!(results[0].result.content, "one-first-second");
         assert_eq!(results[1].result.content, "two-first-second");
+    }
+
+    #[tokio::test]
+    async fn plugin_nested_invocation_uses_the_production_pipeline_and_rejects_cycles() {
+        let interception = crate::AgentInterception::default();
+        let intercepted = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::clone(&intercepted);
+        let _registration = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("nested-invocation-test"),
+            crate::InterceptionPlacement::Normal,
+            move |input| {
+                captured.fetch_add(1, Ordering::SeqCst);
+                async move { Ok(crate::ToolPreExecutionOutcome::Continue(input)) }
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestReadTool)
+            .tool(NestedTool {
+                name: "Nested",
+                target: "TestRead",
+            })
+            .tool(NestedTool {
+                name: "CycleA",
+                target: "CycleB",
+            })
+            .tool(NestedTool {
+                name: "CycleB",
+                target: "CycleA",
+            })
+            .agent_interception(interception)
+            .build()
+            .expect("agent should build");
+
+        let nested = agent
+            .execute_tool_once("Nested", json!({ "value": "nested" }))
+            .await
+            .unwrap();
+        assert_eq!(nested.result, "nested");
+        assert!(!nested.is_error);
+        assert_eq!(intercepted.load(Ordering::SeqCst), 2);
+
+        let cycle = agent.execute_tool_once("CycleA", json!({})).await.unwrap();
+        assert!(cycle.is_error);
+        assert!(cycle.result.contains("CycleA -> CycleB -> CycleA"));
+    }
+
+    #[tokio::test]
+    async fn nested_invocation_preserves_structured_content_and_exact_large_output() {
+        let temp = tempfile::tempdir().unwrap();
+
+        let parent = temp.path().canonicalize().unwrap();
+        let root = parent.join("artifacts-session");
+        let memory = mimir_memory::JsonlSessionStore::new(parent.join("sessions"));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(StructuredLargeTool)
+            .tool(NestedTool {
+                name: "NestedStructuredLarge",
+                target: "StructuredLarge",
+            })
+            .memory(memory.clone())
+            .session_id("nested-structured-large")
+            .tool_output_artifact_dir(&root)
+            .build()
+            .expect("agent should build");
+        let mut state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "nested-structured".to_string(),
+                "NestedStructuredLarge".to_string(),
+                json!({}),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        let result = &results.first().expect("nested result").result;
+
+        let blocks = result.model_content().expect("structured content survives");
+        assert!(matches!(
+            &blocks[0],
+            mimir_types::ContentBlock::Text { text, .. } if text == "structured model block"
+        ));
+
+        let nested_projection = crate::runner::tool_output::ToolOutputProjection::from_details(
+            &result.details(),
+            &result.content,
+        )
+        .expect("nested completion uses the canonical projection path");
+        assert!(nested_projection.raw_artifact.is_some());
+        assert_eq!(
+            nested_projection.restored_display_text(Some(&root)).text,
+            "structured-large-output\n".repeat(2_000)
+        );
+
+        let event_tx = agent.event_emitter();
+        let mut tool_calls = Vec::new();
+        let mut guidance = crate::runner::guidance::GuidanceQueue::new();
+        crate::runner::tool_results::record_tool_results(
+            &agent,
+            &crate::ExecutionController::new(None),
+            &mut state,
+            &event_tx,
+            &mut tool_calls,
+            results,
+            &mut guidance,
+        )
+        .await
+        .expect("nested result should pass the canonical completion pipeline");
+
+        let persisted = memory
+            .load("nested-structured-large")
+            .await
+            .expect("nested result should persist");
+        let persisted = persisted
+            .iter()
+            .find_map(mimir_types::Message::as_tool_result)
+            .expect("persisted tool result");
+        let projection = crate::runner::tool_output::ToolOutputProjection::from_details(
+            &persisted.details,
+            persisted.display_content_text(),
+        )
+        .expect("outer completion owns the canonical projection");
+        assert!(projection.raw_artifact.is_some());
+        let restored = projection.restored_display_text(Some(&root));
+        assert_eq!(restored.text, "structured-large-output\n".repeat(2_000));
+        assert_eq!(
+            restored.source,
+            crate::runner::tool_output::RestoredToolDisplaySource::RawArtifact
+        );
+        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn consumed_nested_large_output_releases_its_artifact_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let root = parent.join("artifacts-session");
+        let captured = Arc::new(parking_lot::Mutex::new(None));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(StructuredLargeTool)
+            .tool(ConsumingNestedTool {
+                captured: Arc::clone(&captured),
+            })
+            .memory(mimir_memory::JsonlSessionStore::new(
+                parent.join("sessions"),
+            ))
+            .session_id("consumed-nested-large")
+            .tool_output_artifact_dir(&root)
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "consume-nested-large".to_string(),
+                "ConsumeNestedLarge".to_string(),
+                json!({}),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+
+        assert_eq!(results[0].result.content, "consumed nested output");
+        let artifact = captured
+            .lock()
+            .clone()
+            .expect("nested projection should publish a raw artifact");
+        assert!(!root.join(artifact.path).exists());
+        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+        crate::runner::tool_output::cleanup_artifacts(&agent)
+            .await
+            .expect("released nested publication must not block cleanup");
+    }
+
+    #[tokio::test]
+    async fn nested_invocation_rejects_goal_and_terminal_tools() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(NestedTool {
+                name: "NestedFinishGoal",
+                target: mimir_tools::tool_names::FINISH_GOAL,
+            })
+            .tool(NestedTool {
+                name: "NestedSubmit",
+                target: mimir_tools::tool_names::SUBMIT,
+            })
+            .build()
+            .expect("agent should build");
+
+        for name in ["NestedFinishGoal", "NestedSubmit"] {
+            let result = agent.execute_tool_once(name, json!({})).await.unwrap();
+            assert!(result.is_error, "{name} unexpectedly succeeded");
+            assert!(
+                result
+                    .result
+                    .contains("cannot be invoked through another tool"),
+                "unexpected {name} result: {}",
+                result.result
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_nested_invocation_cannot_bypass_plan_mode_policy() {
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(TestWorkspaceFactTool)
+            .tool(NestedTool {
+                name: "NestedWrite",
+                target: mimir_tools::tool_names::SHELL,
+            })
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let metadata = ToolBatchMetadata {
+            mode_selection: crate::turn_mode::SelectedMode::new(
+                crate::turn_mode::TurnMode::Plan,
+                crate::turn_mode::ModeSelectionOrigin::Requested,
+            ),
+            ..tool_batch_metadata(&state, ToolInvocationOrigin::Model)
+        };
+
+        let mut results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "nested-write".to_string(),
+                "NestedWrite".to_string(),
+                json!({}),
+            )],
+            metadata,
+        )
+        .await;
+        let result = results.pop().expect("nested write result").result;
+
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("is not visible"),
+            "unexpected result: {}",
+            result.content
+        );
+        assert!(result.content.contains("plan mode"));
+    }
+
+    #[tokio::test]
+    async fn schema_validation_rejects_input_before_tool_execution() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(StrictSchemaTool(Arc::clone(&executions)))
+            .build()
+            .expect("agent should build");
+
+        let rejected = agent
+            .execute_tool_once("StrictSchema", json!({ "value": 7 }))
+            .await
+            .unwrap();
+        assert!(rejected.is_error);
+        assert!(rejected.result.contains("does not match its schema"));
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+
+        let accepted = agent
+            .execute_tool_once("StrictSchema", json!({ "value": "valid" }))
+            .await
+            .unwrap();
+        assert!(!accepted.is_error);
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
     }
 
     #[cfg(unix)]

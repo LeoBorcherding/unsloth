@@ -50,7 +50,7 @@ pub(super) async fn execute_tool_calls(
         .execution
         .grant()
         .map(|grant| mimir_tools::InvocationDeadline::new(grant.deadline));
-    let results = run_tools_parallel_pinned(
+    let (results, nested_tool_calls) = run_tools_parallel_pinned(
         agent,
         &state.tool_ctx,
         &state.tool_snapshot,
@@ -65,7 +65,9 @@ pub(super) async fn execute_tool_calls(
         },
     )
     .await;
-    run_context.execution.record_tool_calls(results.len());
+    run_context
+        .execution
+        .record_tool_calls(results.len().saturating_add(nested_tool_calls));
     for context in super::tool_interception::tool_batch_context(&results) {
         guidance.push_tool_outcome(context);
     }
@@ -104,7 +106,7 @@ pub(super) async fn execute_tool_once(
     let tool_id = format!("user-{}", uuid::Uuid::new_v4());
     let blocks = vec![(tool_id.clone(), tool_name.clone(), tool_input.clone())];
     let message_count = agent.conversation.messages.lock().len();
-    let mut results = run_tools_parallel_pinned(
+    let (mut results, _) = run_tools_parallel_pinned(
         agent,
         &state.tool_ctx,
         &state.tool_snapshot,

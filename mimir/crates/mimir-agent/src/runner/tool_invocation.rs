@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -16,6 +16,24 @@ use super::{
 use crate::{Agent, turn_mode::SelectedMode};
 
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
+
+#[derive(Clone, Default)]
+struct ToolInvocationLineage(Vec<String>);
+
+#[derive(Clone, Default)]
+struct NestedArtifactPublications(Arc<parking_lot::Mutex<Vec<crate::RawOutputArtifact>>>);
+
+impl NestedArtifactPublications {
+    fn record(&self, artifact: Option<crate::RawOutputArtifact>) {
+        if let Some(artifact) = artifact {
+            self.0.lock().push(artifact);
+        }
+    }
+
+    fn take(&self) -> Vec<crate::RawOutputArtifact> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
 
 pub(super) struct ToolExecutionResult {
     pub(super) tool_id: String,
@@ -41,7 +59,16 @@ pub(super) async fn run_tools_parallel_pinned(
     snapshot: &mimir_tools::ToolCatalogSnapshot,
     tool_use_blocks: &[ToolUseBlock],
     metadata: ToolBatchMetadata,
-) -> Vec<ToolExecutionResult> {
+) -> (Vec<ToolExecutionResult>, usize) {
+    let nested_call_count = Arc::new(AtomicUsize::new(0));
+    let broker = tool_invocation_broker(
+        agent.tools.clone(),
+        agent.interception.clone(),
+        Arc::clone(&agent.runtime),
+        metadata.clone(),
+        Arc::clone(&nested_call_count),
+    );
+
     let finish_goal_index = tool_use_blocks
         .iter()
         .position(|(_, name, _)| name == mimir_tools::tool_names::FINISH_GOAL);
@@ -49,7 +76,12 @@ pub(super) async fn run_tools_parallel_pinned(
         .iter()
         .enumerate()
         .map(|(index, (tool_id, tool_name, tool_input))| {
+            let broker = broker.clone();
             let mut tool_ctx = tool_ctx.clone();
+            tool_ctx.extensions = tool_ctx.extensions.fork();
+            tool_ctx.extensions.insert(broker);
+            let nested_artifacts = NestedArtifactPublications::default();
+            tool_ctx.extensions.insert(nested_artifacts.clone());
             tool_ctx.tool_call_id = Some(tool_id.clone());
 
             tool_ctx.invocation_deadline = metadata.invocation_deadline;
@@ -73,7 +105,6 @@ pub(super) async fn run_tools_parallel_pinned(
             async move {
                 let result = if finish_goal_index.is_some_and(|finish| finish != index) {
                     finish_tool_execution_observed(
-                        agent,
                         request,
                         tool_input.clone(),
                         ToolResult::error(
@@ -83,8 +114,13 @@ pub(super) async fn run_tools_parallel_pinned(
                         Instant::now(),
                     )
                 } else {
-                    run_single_tool(agent, request).await
+                    run_single_tool(&agent.interception, request).await
                 };
+                super::tool_output::release_unpersisted_artifact_publications(
+                    agent,
+                    &nested_artifacts.take(),
+                )
+                .await;
                 (index, result)
             }
         })
@@ -104,10 +140,11 @@ pub(super) async fn run_tools_parallel_pinned(
         ordered[index] = Some(result);
     }
 
-    ordered
+    let results = ordered
         .into_iter()
         .map(|result| result.expect("every tool future produced one result"))
-        .collect()
+        .collect();
+    (results, nested_call_count.load(Ordering::Relaxed))
 }
 #[cfg(test)]
 pub(super) async fn run_tools_parallel(
@@ -117,7 +154,166 @@ pub(super) async fn run_tools_parallel(
     metadata: ToolBatchMetadata,
 ) -> Vec<ToolExecutionResult> {
     let snapshot = agent.tools.snapshot();
-    run_tools_parallel_pinned(agent, tool_ctx, &snapshot, tool_use_blocks, metadata).await
+    run_tools_parallel_pinned(agent, tool_ctx, &snapshot, tool_use_blocks, metadata)
+        .await
+        .0
+}
+
+fn tool_invocation_broker(
+    catalog: mimir_tools::ToolCatalogView,
+    interception: crate::AgentInterception,
+    runtime: Arc<crate::RuntimeSettings>,
+    metadata: ToolBatchMetadata,
+    nested_call_count: Arc<AtomicUsize>,
+) -> crate::ToolInvocationBroker {
+    crate::ToolInvocationBroker::new(move |name, input, context| {
+        let catalog = catalog.clone();
+        let interception = interception.clone();
+        let runtime = Arc::clone(&runtime);
+        let metadata = metadata.clone();
+
+        let nested_call_count = Arc::clone(&nested_call_count);
+
+        let events = context.extensions.get::<crate::SessionEventEmitter>();
+
+        let nested_artifacts = context.extensions.get::<NestedArtifactPublications>();
+        async move {
+            let snapshot = catalog.snapshot_where(|tool| tool.name() == name);
+            let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());
+            let mut context = context;
+            context.extensions = context.extensions.fork();
+            context.tool_call_id = Some(tool_id.clone());
+            let request = ToolRunRequest {
+                presentation: tool_presentation(&snapshot, &name, &input),
+                tool: snapshot.get(&name).cloned(),
+                tool_id,
+                tool_name: name,
+                tool_input: input,
+                tool_ctx: context,
+                turn: metadata.turn,
+                message_count: metadata.message_count,
+                origin: ToolInvocationOrigin::Plugin,
+                mode_selection: metadata.mode_selection,
+            };
+            let execution = if request.tool_name == mimir_tools::tool_names::FINISH_GOAL
+                || runtime.terminal_tool_names.contains(&request.tool_name)
+            {
+                let input = request.tool_input.clone();
+                finish_tool_execution_observed(
+                    request,
+                    input,
+                    ToolResult::error("Terminal tools cannot be invoked through another tool")
+                        .with_retry_policy(ToolRetryPolicy::ContractRejected),
+                    Instant::now(),
+                )
+            } else {
+                run_single_tool(&interception, request).await
+            };
+            nested_call_count.fetch_add(1, Ordering::Relaxed);
+            if let Some(events) = &events {
+                events.emit(crate::events::SessionEvent::Tool(
+                    crate::events::ToolEvent::CompletionStatus {
+                        id: execution.tool_id.clone(),
+                        is_error: execution.result.is_error,
+                    },
+                ));
+            }
+            let result = finalize_nested_tool(
+                execution,
+                &runtime,
+                events.as_deref(),
+                metadata.message_count,
+            )
+            .await;
+            if let Some(publications) = nested_artifacts {
+                publications.record(
+                    super::tool_output::ToolOutputProjection::from_details(
+                        &result.details(),
+                        &result.content,
+                    )
+                    .and_then(|projection| projection.raw_artifact),
+                );
+            }
+            result
+        }
+    })
+}
+
+async fn finalize_nested_tool(
+    execution: ToolExecutionResult,
+    runtime: &crate::RuntimeSettings,
+    events: Option<&crate::SessionEventEmitter>,
+    message_count: usize,
+) -> ToolResult {
+    let ToolExecutionResult {
+        tool_id,
+        tool_name,
+        tool_input,
+        mut result,
+        duration,
+    } = execution;
+    let projection = super::tool_output::project_tool_output_with_runtime(
+        runtime,
+        &tool_name,
+        &tool_input,
+        &result,
+        duration,
+    )
+    .await;
+    if let Some(events) = events {
+        for reduction in &projection.reductions {
+            events.emit(crate::events::SessionEvent::Tool(
+                crate::events::ToolEvent::ResultCompacted(
+                    crate::events::ToolResultCompaction::from_reduction(
+                        &tool_id,
+                        &tool_name,
+                        result.output_profile.diagnostic_kind(),
+                        reduction,
+                        projection.raw_artifact.as_ref(),
+                    ),
+                ),
+            ));
+        }
+    }
+    let mut details = result.details();
+    if let Some(workspace_state) = super::tool_results::record_runtime_observation_with(
+        &runtime.tool_runtime,
+        &tool_name,
+        &tool_input,
+        &result,
+        duration,
+    ) {
+        workspace_state.write_to_details(&mut details);
+    }
+    projection.write_to_details(&mut details);
+    super::context::write_context_visibility_for_result(&mut details, &projection.model_text);
+    super::context::write_canonical_tool_metadata(
+        &mut details,
+        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+        &format!("tool-round-{message_count}"),
+    );
+    let presentation =
+        super::tool_results::write_completed_tool_presentation(&result, &mut details);
+    if let Some(events) = events {
+        events.emit(crate::events::SessionEvent::Tool(
+            crate::events::ToolEvent::Finished(crate::FinishedTool {
+                name: tool_name,
+                id: tool_id,
+                input: tool_input,
+                result: projection.display.text.clone(),
+                model_result: projection.model_text.clone(),
+                is_error: result.is_error,
+                details: details.clone(),
+                output_profile: result.output_profile.clone(),
+                presentation: presentation.clone(),
+                duration,
+            }),
+        ));
+    }
+
+    result.metadata = (!details.is_null()).then_some(details);
+    result.presentation = Some(presentation);
+    result
 }
 
 pub(super) struct ToolRunRequest {
@@ -134,13 +330,36 @@ pub(super) struct ToolRunRequest {
     pub(super) mode_selection: SelectedMode,
 }
 
-async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExecutionResult {
+async fn run_single_tool(
+    interception: &crate::AgentInterception,
+    mut request: ToolRunRequest,
+) -> ToolExecutionResult {
     let start = Instant::now();
     let mut executed_input = request.tool_input.clone();
+
+    let mut lineage = request
+        .tool_ctx
+        .extensions
+        .get::<ToolInvocationLineage>()
+        .map_or_else(Vec::new, |lineage| lineage.0.clone());
+    if lineage.iter().any(|name| name == &request.tool_name) {
+        let result = ToolResult::error(format!(
+            "Tool invocation cycle rejected: {} -> {}",
+            lineage.join(" -> "),
+            request.tool_name
+        ))
+        .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        return finish_tool_execution_observed(request, executed_input, result, start);
+    }
+    lineage.push(request.tool_name.clone());
+    request.tool_ctx.extensions = request.tool_ctx.extensions.fork();
+    request
+        .tool_ctx
+        .extensions
+        .insert(ToolInvocationLineage(lineage));
     let Some(pinned) = request.tool.clone() else {
         let reason = format!("Unknown or suppressed tool: {}", request.tool_name);
         return finish_tool_execution_observed(
-            agent,
             request,
             executed_input,
             ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::ContractRejected),
@@ -156,7 +375,6 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
         &request.tool_ctx,
     ) {
         return finish_tool_execution_observed(
-            agent,
             request,
             executed_input,
             ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::PolicyDenied),
@@ -168,7 +386,7 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
         &request.tool_ctx,
         "Tool execution skipped because its run deadline was reached",
     ) {
-        return finish_tool_execution_observed(agent, request, executed_input, result, start);
+        return finish_tool_execution_observed(request, executed_input, result, start);
     }
     if let Some(error) = tool_policy::model_plan_mode_input_error(
         request.origin,
@@ -177,7 +395,6 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
         &request.tool_input,
     ) {
         return finish_tool_execution_observed(
-            agent,
             request,
             executed_input,
             ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected),
@@ -192,7 +409,6 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
         &request.tool_input,
     ) {
         return finish_tool_execution_observed(
-            agent,
             request,
             executed_input,
             ToolResult::error(format!("Permission denied: {reason}"))
@@ -200,21 +416,16 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
             start,
         );
     }
-    let pre = match run_tool_pre_execution(agent, &request).await {
+    let pre = match run_tool_pre_execution(interception, &request).await {
         Ok(outcome) => outcome,
         Err(failure) => {
             executed_input = failure.input;
             request.presentation = tool.presentation(&executed_input);
-            return finish_tool_execution_observed(
-                agent,
-                request,
-                executed_input,
-                failure.result,
-                start,
-            );
+            return finish_tool_execution_observed(request, executed_input, failure.result, start);
         }
     };
     executed_input = pre.input.clone();
+    let approved_input = pre.approved.then(|| pre.input.clone());
     request.presentation = tool.presentation(&executed_input);
     let execution = crate::ToolExecution::new(
         request.tool_id.clone(),
@@ -225,10 +436,23 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
     let origin = request.origin;
     let executable = pinned.clone();
 
-    let started = ToolStartedEmitter::new(agent, &request);
+    let started = ToolStartedEmitter::new(&request);
 
     let terminal_started = started.clone();
     let host_context = request.tool_ctx.clone();
+
+    let guard_tool = executable.clone();
+    let guard_context = host_context.clone();
+    let execution_guard = Arc::new(move |effective: &crate::ToolExecution| {
+        invocation_guard_error(
+            mode_selection,
+            origin,
+            &guard_tool,
+            effective.input(),
+            &guard_context,
+            approved_input.as_ref(),
+        )
+    });
     let accepted_execution = Arc::new(std::sync::Mutex::new(execution.clone()));
     let accepted_execution_for_chain = Arc::clone(&accepted_execution);
     let terminal_phase = Arc::new(AtomicU8::new(0));
@@ -238,10 +462,11 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
     let dispatch_cancel = tokio_util::sync::CancellationToken::new();
     let dispatch_cancel_for_chain = dispatch_cancel.clone();
 
-    let dispatch = agent.interception.tool_execution_tracked(
+    let dispatch = interception.tool_execution_tracked(
         execution,
         dispatch_cancel_for_chain,
         accepted_execution_for_chain,
+        execution_guard,
         move |effective| {
             let executable = executable.clone();
             let host_context = host_context.clone();
@@ -254,8 +479,7 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
 
                 started.emit(executable.tool().presentation(&input), &input);
                 terminal_phase.store(1, Ordering::Release);
-                let result =
-                    invoke_tool(mode_selection, origin, executable, input, &host_context).await;
+                let result = invoke_tool(executable, input, &host_context).await;
                 terminal_phase.store(2, Ordering::Release);
                 terminal_settled.notify_waiters();
                 Ok(result)
@@ -289,7 +513,7 @@ async fn run_single_tool(agent: &Agent, mut request: ToolRunRequest) -> ToolExec
     request.presentation = tool.presentation(&executed_input);
     started.emit(request.presentation.clone(), &executed_input);
     (executed_input, result) =
-        run_tool_post_execution(agent, &request, executed_input, result, pre.context).await;
+        run_tool_post_execution(interception, &request, executed_input, result, pre.context).await;
     request.presentation = tool.presentation(&executed_input);
     finish_tool_execution(request, executed_input, result, start)
 }
@@ -372,20 +596,47 @@ pub(super) fn tool_presentation(
     )
 }
 
-async fn invoke_tool(
+fn invocation_guard_error(
     mode_selection: SelectedMode,
     origin: ToolInvocationOrigin,
+    tool: &mimir_tools::PinnedTool,
+    input: &serde_json::Value,
+    context: &ToolContext,
+    approved_input: Option<&serde_json::Value>,
+) -> Option<ToolResult> {
+    if let Err(error) = tool.descriptor().validate_input(input) {
+        return Some(
+            ToolResult::error(format!("Tool input does not match its schema: {error}"))
+                .with_retry_policy(ToolRetryPolicy::ContractRejected),
+        );
+    }
+    if let Some(error) =
+        tool_policy::model_plan_mode_input_error(origin, context, tool.tool().name(), input)
+    {
+        return Some(ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected));
+    }
+    if let Some(reason) =
+        tool_policy::model_execution_denial(mode_selection, tool.tool(), origin, context, input)
+    {
+        return Some(
+            ToolResult::error(format!("Permission denied: {reason}"))
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        );
+    }
+    if approved_input.is_some_and(|approved| approved != input) {
+        return Some(
+            ToolResult::error("Permission denied: tool input changed after approval")
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        );
+    }
+    None
+}
+
+async fn invoke_tool(
     tool: mimir_tools::PinnedTool,
     input: serde_json::Value,
     context: &ToolContext,
 ) -> ToolResult {
-    if let Some(reason) =
-        tool_policy::model_execution_denial(mode_selection, tool.tool(), origin, context, &input)
-    {
-        return ToolResult::error(format!("Permission denied: {reason}"))
-            .with_retry_policy(ToolRetryPolicy::PolicyDenied);
-    }
-
     if let Some(result) = invocation_preflight_error(
         context,
         "Tool execution stopped at its run deadline before invocation",
@@ -406,13 +657,13 @@ struct ToolStartedEmitter {
 }
 
 impl ToolStartedEmitter {
-    fn new(agent: &Agent, request: &ToolRunRequest) -> Self {
+    fn new(request: &ToolRunRequest) -> Self {
         Self {
             events: request
                 .tool_ctx
                 .extensions
                 .get::<crate::SessionEventEmitter>(),
-            runtime: agent.runtime.tool_runtime.clone(),
+            runtime: request.tool_ctx.tool_runtime.clone(),
             tool_name: request.tool_name.clone(),
             tool_id: request.tool_id.clone(),
             emitted: Arc::new(AtomicBool::new(false)),
@@ -439,18 +690,17 @@ impl ToolStartedEmitter {
 }
 
 fn finish_tool_execution_observed(
-    agent: &Agent,
     request: ToolRunRequest,
     executed_input: serde_json::Value,
     result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
-    emit_tool_started(agent, &request, &executed_input);
+    emit_tool_started(&request, &executed_input);
     finish_tool_execution(request, executed_input, result, start)
 }
 
-fn emit_tool_started(agent: &Agent, request: &ToolRunRequest, input: &serde_json::Value) {
-    ToolStartedEmitter::new(agent, request).emit(request.presentation.clone(), input);
+fn emit_tool_started(request: &ToolRunRequest, input: &serde_json::Value) {
+    ToolStartedEmitter::new(request).emit(request.presentation.clone(), input);
 }
 
 fn finish_tool_execution(

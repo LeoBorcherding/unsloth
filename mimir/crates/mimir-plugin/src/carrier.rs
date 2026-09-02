@@ -22,6 +22,7 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDea
 use crate::{
     CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, OPERATION_CONTEXT_CAPABILITY,
     PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package, SESSION_OBSERVATION_CAPABILITY,
+    TOOL_CATALOG_CAPABILITY,
     foundation::{
         CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
         OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PROMPT_CONTEXT_SERVICE,
@@ -39,6 +40,11 @@ mod bindings {
 /// Owned types from the exact current Session Observation WIT contract.
 pub mod session_observation {
     pub use super::bindings::mimir::plugin::session_observation::*;
+}
+
+/// Owned Tool Catalog values from the exact current WIT contract.
+pub mod tool_catalog {
+    pub use super::bindings::mimir::plugin::tool_catalog::*;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
@@ -370,6 +376,7 @@ impl InstanceFactory {
                     | PROMPT_CONTEXT_CAPABILITY
                     | SESSION_OBSERVATION_CAPABILITY
                     | AGENT_INTERCEPTION_CAPABILITY
+                    | TOOL_CATALOG_CAPABILITY
             )
         })
     }
@@ -444,6 +451,16 @@ impl InstanceFactory {
             .and_then(|()| {
                 if declared(AGENT_INTERCEPTION_CAPABILITY) {
                     bindings::mimir::plugin::agent_interception::add_to_linker::<
+                        _,
+                        component::HasSelf<GuestStore>,
+                    >(&mut linker, |store| store)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| {
+                if declared(TOOL_CATALOG_CAPABILITY) {
+                    bindings::mimir::plugin::tool_catalog::add_to_linker::<
                         _,
                         component::HasSelf<GuestStore>,
                     >(&mut linker, |store| store)
@@ -527,6 +544,7 @@ impl InstanceFactory {
         activation: GuestActivation,
         #[cfg(test)] admitted_calls: Arc<AtomicUsize>,
     ) -> Result<GuestInterceptor, CarrierDiagnostic> {
+        let gate = activation.gate.clone();
         let interrupted = Arc::new(AtomicBool::new(false));
         let instance = self.create_instance(
             configuration.to_string(),
@@ -536,6 +554,8 @@ impl InstanceFactory {
         Ok(GuestInterceptor {
             instance: Arc::new(Mutex::new(Some(instance))),
             admission: Arc::new(tokio::sync::Mutex::new(())),
+
+            gate,
             #[cfg(test)]
             admitted_calls,
             interrupt: GuestInterrupt {
@@ -639,6 +659,8 @@ pub struct GuestInterceptor {
 
     admission: Arc<tokio::sync::Mutex<()>>,
 
+    gate: mimir_runtime::UseGate,
+
     #[cfg(test)]
     admitted_calls: Arc<AtomicUsize>,
     interrupt: GuestInterrupt,
@@ -685,6 +707,21 @@ impl Drop for GuestCallWorkerGuard {
     }
 }
 
+struct GuestCallbackGuard(Arc<AtomicUsize>);
+
+impl GuestCallbackGuard {
+    fn new(active: Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self(active)
+    }
+}
+
+impl Drop for GuestCallbackGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct GuestCallGuard {
     interrupt: GuestInterrupt,
     completion: Arc<GuestCallCompletion>,
@@ -712,6 +749,11 @@ impl GuestInterceptor {
         self.admitted_calls.load(Ordering::SeqCst)
     }
 
+    /// Interrupts the currently admitted guest callback, if any.
+    pub fn interrupt_call(&self) {
+        self.interrupt.interrupt();
+    }
+
     async fn retire(&self) -> Result<(), String> {
         let _admission = self.admission.lock().await;
         self.instance
@@ -726,6 +768,7 @@ impl GuestInterceptor {
         point: &'static str,
         model_next: Option<GuestModelStreamNext>,
         tool_next: Option<GuestToolExecutionNext>,
+        tool_context: Option<mimir_tools::ToolContext>,
         call: impl FnOnce(
             &bindings::exports::mimir::plugin::agent_interceptor::Guest,
             &mut Store<GuestStore>,
@@ -750,6 +793,9 @@ impl GuestInterceptor {
             .ok_or_else(|| "guest interceptor is not active".to_string())?;
         let model_slot = activation.current_model_response_stream_next.clone();
         let tool_slot = activation.current_tool_execution_next.clone();
+        let context_slot = activation.current_tool_context.clone();
+
+        let active_callbacks = Arc::clone(&activation.active_callbacks);
         *model_slot
             .lock()
             .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())? =
@@ -757,6 +803,12 @@ impl GuestInterceptor {
         *tool_slot
             .lock()
             .map_err(|_| "guest tool downstream authority is unavailable".to_string())? = tool_next;
+        *context_slot
+            .lock()
+            .map_err(|_| "guest tool invocation context is unavailable".to_string())? =
+            tool_context;
+        let _callback = GuestCallbackGuard::new(active_callbacks);
+
         let guest = instance.bindings.mimir_plugin_agent_interceptor();
         let outcome = call(guest, &mut instance.store)
             .map_err(|error| format!("guest {point} trapped: {error:#}"))
@@ -769,15 +821,21 @@ impl GuestInterceptor {
             .lock()
             .map_err(|_| "guest tool downstream authority is unavailable".to_string())
             .map(|mut slot| *slot = None);
+        let clear_context = context_slot
+            .lock()
+            .map_err(|_| "guest tool invocation context is unavailable".to_string())
+            .map(|mut slot| *slot = None);
         match outcome {
             Ok(value) => {
                 clear_model?;
                 clear_tool?;
+                clear_context?;
                 Ok(value)
             }
             Err(error) => {
                 let _ = clear_model;
                 let _ = clear_tool;
+                let _ = clear_context;
                 Err(error)
             }
         }
@@ -788,6 +846,7 @@ impl GuestInterceptor {
         point: &'static str,
         model_next: Option<GuestModelStreamNext>,
         tool_next: Option<GuestToolExecutionNext>,
+        tool_context: Option<mimir_tools::ToolContext>,
         call: F,
     ) -> Result<T, String>
     where
@@ -801,6 +860,8 @@ impl GuestInterceptor {
     {
         let admission = Arc::clone(&self.admission).lock_owned().await;
 
+        let use_lease = self.gate.acquire().map_err(|error| error.to_string())?;
+
         self.interrupt.prepare();
         let completion = Arc::new(GuestCallCompletion::new());
         let worker_completion = Arc::clone(&completion);
@@ -808,10 +869,12 @@ impl GuestInterceptor {
         let task = tokio::task::spawn_blocking(move || {
             let _admission = admission;
 
+            let _use_lease = use_lease;
+
             #[cfg(test)]
             interceptor.admitted_calls.fetch_add(1, Ordering::SeqCst);
             let _worker = GuestCallWorkerGuard(worker_completion);
-            interceptor.invoke(point, model_next, tool_next, call)
+            interceptor.invoke(point, model_next, tool_next, tool_context, call)
         });
         let mut guard = GuestCallGuard {
             interrupt: self.interrupt.clone(),
@@ -830,7 +893,7 @@ impl GuestInterceptor {
         handler_id: String,
         input: agent_interception::TurnInput,
     ) -> Result<agent_interception::TurnInputOutcome, String> {
-        self.invoke_async("turn-input", None, None, move |guest, store| {
+        self.invoke_async("turn-input", None, None, None, move |guest, store| {
             guest.call_intercept_turn_input(store, &handler_id, &input)
         })
         .await
@@ -841,7 +904,7 @@ impl GuestInterceptor {
         handler_id: String,
         input: agent_interception::ModelRequest,
     ) -> Result<agent_interception::ModelRequestOutcome, String> {
-        self.invoke_async("model-request", None, None, move |guest, store| {
+        self.invoke_async("model-request", None, None, None, move |guest, store| {
             guest.call_intercept_model_request(store, &handler_id, &input)
         })
         .await
@@ -856,6 +919,7 @@ impl GuestInterceptor {
             "model-response-stream",
             Some(next),
             None,
+            None,
             move |guest, store| guest.call_intercept_model_response_stream(store, &handler_id),
         )
         .await
@@ -866,9 +930,13 @@ impl GuestInterceptor {
         handler_id: String,
         input: agent_interception::ToolPreExecution,
     ) -> Result<agent_interception::ToolPreExecutionOutcome, String> {
-        self.invoke_async("tool-pre-execution", None, None, move |guest, store| {
-            guest.call_intercept_tool_pre_execution(store, &handler_id, &input)
-        })
+        self.invoke_async(
+            "tool-pre-execution",
+            None,
+            None,
+            None,
+            move |guest, store| guest.call_intercept_tool_pre_execution(store, &handler_id, &input),
+        )
         .await
     }
 
@@ -878,9 +946,31 @@ impl GuestInterceptor {
         input: agent_interception::ToolExecution,
         next: GuestToolExecutionNext,
     ) -> Result<agent_interception::ToolResult, String> {
-        self.invoke_async("tool-execution", None, Some(next), move |guest, store| {
-            guest.call_intercept_tool_execution(store, &handler_id, &input)
-        })
+        self.invoke_async(
+            "tool-execution",
+            None,
+            Some(next),
+            None,
+            move |guest, store| guest.call_intercept_tool_execution(store, &handler_id, &input),
+        )
+        .await
+    }
+
+    /// Executes one guest-contributed Tool callback with the host invocation
+    /// context available to nested Tool Catalog imports.
+    pub async fn execute_contributed_tool(
+        &self,
+        handler_id: String,
+        input: agent_interception::ToolExecution,
+        context: mimir_tools::ToolContext,
+    ) -> Result<agent_interception::ToolResult, String> {
+        self.invoke_async(
+            "contributed-tool",
+            None,
+            None,
+            Some(context),
+            move |guest, store| guest.call_intercept_tool_execution(store, &handler_id, &input),
+        )
         .await
     }
 
@@ -889,9 +979,15 @@ impl GuestInterceptor {
         handler_id: String,
         input: agent_interception::ToolPostExecution,
     ) -> Result<agent_interception::ToolPostExecution, String> {
-        self.invoke_async("tool-post-execution", None, None, move |guest, store| {
-            guest.call_intercept_tool_post_execution(store, &handler_id, &input)
-        })
+        self.invoke_async(
+            "tool-post-execution",
+            None,
+            None,
+            None,
+            move |guest, store| {
+                guest.call_intercept_tool_post_execution(store, &handler_id, &input)
+            },
+        )
         .await
     }
 
@@ -900,7 +996,7 @@ impl GuestInterceptor {
         handler_id: String,
         input: agent_interception::TurnStopping,
     ) -> Result<agent_interception::TurnStoppingOutcome, String> {
-        self.invoke_async("turn-stopping", None, None, move |guest, store| {
+        self.invoke_async("turn-stopping", None, None, None, move |guest, store| {
             guest.call_intercept_turn_stopping(store, &handler_id, &input)
         })
         .await
@@ -1009,6 +1105,179 @@ impl AgentInterceptionRegistration {
 pub const AGENT_INTERCEPTION_SERVICE: ServiceKey<AgentInterceptionService> =
     ServiceKey::new("mimir.agent.interception");
 
+/// Session service through which guest adapters become ordinary catalog Tools.
+pub const TOOL_CATALOG_SERVICE: ServiceKey<ToolCatalogService> =
+    ServiceKey::new("mimir.tools.catalog");
+
+/// Carrier-neutral guest descriptor presented to the host Tool Catalog adapter.
+pub struct ToolCatalogDescriptor {
+    pub name: String,
+    pub summary: String,
+    pub usage: String,
+    pub input_schema: agent_interception::JsonValue,
+    pub examples: Vec<String>,
+    pub recovery: String,
+    pub permission_level: mimir_tools::PermissionLevel,
+    pub use_scope: mimir_tools::ToolUseScope,
+    pub presentation: agent_interception::JsonValue,
+}
+
+type ToolRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+type ToolRegistrar = Arc<
+    dyn Fn(
+            String,
+            String,
+            String,
+            ToolCatalogDescriptor,
+            Option<u64>,
+            GuestInterceptor,
+            mimir_runtime::UseGate,
+        ) -> Result<ToolCatalogRegistration, String>
+        + Send
+        + Sync,
+>;
+type ToolInvoker = Arc<
+    dyn Fn(
+            String,
+            agent_interception::JsonValue,
+            mimir_tools::ToolContext,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<agent_interception::ToolResult, String>>
+                    + Send
+                    + 'static,
+            >,
+        > + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+pub struct ToolCatalogService {
+    register: ToolRegistrar,
+    invoke: ToolInvoker,
+}
+
+impl std::fmt::Debug for ToolCatalogService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ToolCatalogService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ToolCatalogService {
+    #[must_use]
+    pub fn new<R, I, Fut>(register: R, invoke: I) -> Self
+    where
+        R: Fn(
+                String,
+                String,
+                String,
+                ToolCatalogDescriptor,
+                Option<u64>,
+                GuestInterceptor,
+                mimir_runtime::UseGate,
+            ) -> Result<ToolCatalogRegistration, String>
+            + Send
+            + Sync
+            + 'static,
+        I: Fn(String, agent_interception::JsonValue, mimir_tools::ToolContext) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<agent_interception::ToolResult, String>> + Send + 'static,
+    {
+        Self {
+            register: Arc::new(register),
+            invoke: Arc::new(move |name, input, context| Box::pin(invoke(name, input, context))),
+        }
+    }
+}
+
+pub struct ToolCatalogRegistration {
+    generation: u64,
+    retire: Option<Box<dyn FnOnce() -> ToolRetirement + Send + 'static>>,
+}
+
+impl ToolCatalogRegistration {
+    #[must_use]
+    pub fn new<F, Fut>(generation: u64, retire: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            generation,
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    async fn retire(mut self) -> Result<(), String> {
+        self.retire
+            .take()
+            .expect("tool registration retires exactly once")()
+        .await
+    }
+}
+
+type GuestRecoveryFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
+type GuestRecoveryAction = Box<dyn FnOnce() -> GuestRecoveryFuture + Send + 'static>;
+
+struct GuestRecoveryEntry {
+    id: u64,
+    description: String,
+    recover: Option<GuestRecoveryAction>,
+}
+
+impl GuestRecoveryEntry {
+    async fn recover(mut self) -> Result<(), String> {
+        let recover = self
+            .recover
+            .take()
+            .expect("guest recovery entry runs exactly once");
+        recover()
+            .await
+            .map_err(|error| format!("cannot recover {}: {error}", self.description))
+    }
+}
+
+#[derive(Default)]
+struct GuestRecoveryLedger {
+    next_id: u64,
+    entries: Vec<GuestRecoveryEntry>,
+}
+
+impl GuestRecoveryLedger {
+    fn push<F, Fut>(&mut self, description: impl Into<String>, recover: F) -> u64
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.entries.push(GuestRecoveryEntry {
+            id,
+            description: description.into(),
+            recover: Some(Box::new(move || Box::pin(recover()))),
+        });
+        id
+    }
+
+    fn remove(&mut self, id: u64) -> Option<GuestRecoveryEntry> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        Some(self.entries.remove(index))
+    }
+}
+
+struct GuestToolRegistration {
+    generation: u64,
+    recovery_id: u64,
+}
+
 struct GuestStore {
     limits: StoreLimits,
     plugin_id: String,
@@ -1021,6 +1290,8 @@ struct GuestActivation {
     prompt_owner: mimir_tools::prompt_context::PromptOwner,
     context: OperationContext,
     activation_id: String,
+    runtime: tokio::runtime::Handle,
+    gate: mimir_runtime::UseGate,
 
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
@@ -1033,10 +1304,16 @@ struct GuestActivation {
     interceptor_configuration: Arc<str>,
     #[cfg(test)]
     admitted_interceptions: Arc<AtomicUsize>,
-    interception_registrations: Arc<Mutex<Vec<AgentInterceptionRegistration>>>,
+    recovery_ledger: Arc<Mutex<GuestRecoveryLedger>>,
     registered_interception_handlers: Arc<Mutex<Vec<String>>>,
     current_model_response_stream_next: Arc<Mutex<Option<GuestModelStreamNext>>>,
     current_tool_execution_next: Arc<Mutex<Option<GuestToolExecutionNext>>>,
+
+    tool_catalog: Option<ToolCatalogService>,
+    tool_registrations: Arc<Mutex<Vec<GuestToolRegistration>>>,
+    current_tool_context: Arc<Mutex<Option<mimir_tools::ToolContext>>>,
+
+    active_callbacks: Arc<AtomicUsize>,
 }
 
 impl GuestActivation {
@@ -1045,6 +1322,8 @@ impl GuestActivation {
             prompt_owner: self.prompt_owner.clone(),
             context: self.context.clone(),
             activation_id: self.activation_id.clone(),
+            runtime: self.runtime.clone(),
+            gate: self.gate.clone(),
             current_observation: Arc::new(Mutex::new(None)),
             diagnostics: self.diagnostics.clone(),
             storage: self.storage.clone(),
@@ -1055,10 +1334,15 @@ impl GuestActivation {
             interceptor_configuration: Arc::clone(&self.interceptor_configuration),
             #[cfg(test)]
             admitted_interceptions: Arc::clone(&self.admitted_interceptions),
-            interception_registrations: Arc::new(Mutex::new(Vec::new())),
+            recovery_ledger: Arc::clone(&self.recovery_ledger),
             registered_interception_handlers: Arc::new(Mutex::new(Vec::new())),
             current_model_response_stream_next: Arc::new(Mutex::new(None)),
             current_tool_execution_next: Arc::new(Mutex::new(None)),
+            tool_catalog: self.tool_catalog.clone(),
+            tool_registrations: Arc::clone(&self.tool_registrations),
+            current_tool_context: Arc::new(Mutex::new(None)),
+
+            active_callbacks: Arc::clone(&self.active_callbacks),
         }
     }
 }
@@ -1179,6 +1463,50 @@ fn guest_tool_execution(
         tool_call_id: input.tool_call_id,
         tool_name: input.tool_name,
         input: guest_json(input.input),
+    }
+}
+
+fn guest_interceptor_json(
+    value: host_agent_interceptor::JsonValue,
+) -> agent_interception::JsonValue {
+    agent_interception::JsonValue {
+        root: value.root,
+        nodes: value
+            .nodes
+            .into_iter()
+            .map(|node| match node {
+                host_agent_interceptor::JsonNode::Null => agent_interception::JsonNode::Null,
+                host_agent_interceptor::JsonNode::Boolean(value) => {
+                    agent_interception::JsonNode::Boolean(value)
+                }
+                host_agent_interceptor::JsonNode::Signed(value) => {
+                    agent_interception::JsonNode::Signed(value)
+                }
+                host_agent_interceptor::JsonNode::Unsigned(value) => {
+                    agent_interception::JsonNode::Unsigned(value)
+                }
+                host_agent_interceptor::JsonNode::Float(value) => {
+                    agent_interception::JsonNode::Float(value)
+                }
+                host_agent_interceptor::JsonNode::StringValue(value) => {
+                    agent_interception::JsonNode::StringValue(value)
+                }
+                host_agent_interceptor::JsonNode::Array(value) => {
+                    agent_interception::JsonNode::Array(value)
+                }
+                host_agent_interceptor::JsonNode::Object(fields) => {
+                    agent_interception::JsonNode::Object(
+                        fields
+                            .into_iter()
+                            .map(|field| agent_interception::JsonField {
+                                key: field.key,
+                                value: field.value,
+                            })
+                            .collect(),
+                    )
+                }
+            })
+            .collect(),
     }
 }
 
@@ -1489,6 +1817,196 @@ fn host_tool_result(result: agent_interception::ToolResult) -> host_agent_interc
     }
 }
 
+fn host_catalog_tool_result(
+    result: agent_interception::ToolResult,
+) -> host_agent_interceptor::ToolResult {
+    host_agent_interceptor::ToolResult {
+        content: result.content,
+        model_content: result.model_content.map(|blocks| {
+            blocks
+                .into_iter()
+                .map(host_interceptor_content_block)
+                .collect()
+        }),
+        is_error: result.is_error,
+        metadata: result.metadata.map(host_interceptor_json),
+        output_profile: host_interceptor_json(result.output_profile),
+        presentation: result.presentation.map(host_interceptor_json),
+        retry_policy: match result.retry_policy {
+            agent_interception::ToolRetryPolicy::Retryable => {
+                host_agent_interceptor::ToolRetryPolicy::Retryable
+            }
+            agent_interception::ToolRetryPolicy::ContractRejected => {
+                host_agent_interceptor::ToolRetryPolicy::ContractRejected
+            }
+            agent_interception::ToolRetryPolicy::PolicyDenied => {
+                host_agent_interceptor::ToolRetryPolicy::PolicyDenied
+            }
+        },
+        model_guidance: result.model_guidance,
+    }
+}
+
+impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
+    fn add(
+        &mut self,
+        handler_id: String,
+        descriptor: tool_catalog::Descriptor,
+    ) -> Result<u64, String> {
+        self.register_tool(handler_id, descriptor, None)
+    }
+
+    fn replace(
+        &mut self,
+        expected_generation: u64,
+        handler_id: String,
+        descriptor: tool_catalog::Descriptor,
+    ) -> Result<u64, String> {
+        self.register_tool(handler_id, descriptor, Some(expected_generation))
+    }
+
+    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
+        let activation = self.activation().clone();
+
+        if activation.active_callbacks.load(Ordering::Acquire) != 0 {
+            return Err("guest tool withdrawal is unavailable during a guest callback".to_string());
+        }
+        let recovery = {
+            let mut registrations = activation
+                .tool_registrations
+                .lock()
+                .map_err(|_| "guest tool registrations are unavailable".to_string())?;
+            let index = registrations
+                .iter()
+                .position(|entry| entry.generation == generation)
+                .ok_or_else(|| format!("unknown guest tool generation {generation}"))?;
+            let recovery_id = registrations[index].recovery_id;
+            let recovery = activation
+                .recovery_ledger
+                .lock()
+                .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+                .remove(recovery_id)
+                .ok_or_else(|| format!("guest tool generation {generation} has no recovery"))?;
+            registrations.remove(index);
+            recovery
+        };
+        activation.runtime.block_on(recovery.recover())
+    }
+
+    fn invoke(
+        &mut self,
+        name: String,
+        input: host_agent_interceptor::JsonValue,
+    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        let activation = self.activation().clone();
+        let service = activation
+            .tool_catalog
+            .as_ref()
+            .ok_or_else(|| "tool-catalog capability is unavailable".to_string())?
+            .clone();
+        let context = activation
+            .current_tool_context
+            .lock()
+            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
+            .clone()
+            .ok_or_else(|| {
+                "tool-catalog invocation is only available during a guest tool call".to_string()
+            })?;
+        activation
+            .runtime
+            .block_on((service.invoke)(
+                name,
+                guest_interceptor_json(input),
+                context,
+            ))
+            .map(host_catalog_tool_result)
+    }
+}
+
+impl GuestStore {
+    fn register_tool(
+        &mut self,
+        handler_id: String,
+        descriptor: tool_catalog::Descriptor,
+        expected_generation: Option<u64>,
+    ) -> Result<u64, String> {
+        let activation = self.activation().clone();
+        if expected_generation.is_some_and(|expected| {
+            activation
+                .tool_registrations
+                .lock()
+                .map_or(true, |registrations| {
+                    !registrations
+                        .iter()
+                        .any(|entry| entry.generation == expected)
+                })
+        }) {
+            return Err("guest tool replacement does not own the expected generation".to_string());
+        }
+        let descriptor = ToolCatalogDescriptor {
+            name: descriptor.name,
+            summary: descriptor.summary,
+            usage: descriptor.usage,
+            input_schema: guest_interceptor_json(descriptor.input_schema),
+            examples: descriptor.examples,
+            recovery: descriptor.recovery,
+            permission_level: match descriptor.permission_level {
+                tool_catalog::PermissionLevel::None => mimir_tools::PermissionLevel::None,
+                tool_catalog::PermissionLevel::ReadOnly => mimir_tools::PermissionLevel::ReadOnly,
+                tool_catalog::PermissionLevel::Write => mimir_tools::PermissionLevel::Write,
+                tool_catalog::PermissionLevel::Execute => mimir_tools::PermissionLevel::Execute,
+            },
+            use_scope: match descriptor.use_scope {
+                tool_catalog::UseScope::AllModes => mimir_tools::ToolUseScope::AllModes,
+                tool_catalog::UseScope::PlanOnly => mimir_tools::ToolUseScope::PlanOnly,
+                tool_catalog::UseScope::GoalOnly => mimir_tools::ToolUseScope::GoalOnly,
+            },
+            presentation: guest_interceptor_json(descriptor.presentation),
+        };
+        let service = activation
+            .tool_catalog
+            .as_ref()
+            .ok_or_else(|| "tool-catalog capability is unavailable".to_string())?
+            .clone();
+        let interceptor = activation
+            .interceptor_factory
+            .create_interceptor(
+                Arc::clone(&activation.interceptor_configuration),
+                activation.interceptor_scope(),
+                #[cfg(test)]
+                Arc::clone(&activation.admitted_interceptions),
+            )
+            .map_err(|error| error.to_string())?;
+        let registration = (service.register)(
+            self.plugin_id.clone(),
+            activation.activation_id.clone(),
+            handler_id,
+            descriptor,
+            expected_generation,
+            interceptor,
+            activation.gate.clone(),
+        )?;
+        let generation = registration.generation();
+        let mut registrations = activation
+            .tool_registrations
+            .lock()
+            .map_err(|_| "guest tool registrations are unavailable".to_string())?;
+        let recovery_id = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+            .push(
+                format!("guest tool generation {generation}"),
+                move || async move { registration.retire().await },
+            );
+        registrations.push(GuestToolRegistration {
+            generation,
+            recovery_id,
+        });
+        Ok(generation)
+    }
+}
+
 impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
     fn register(
         &mut self,
@@ -1541,17 +2059,19 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             let guest_result = retirement.retire().await;
             host_result.and(guest_result)
         });
-        activation
+        let mut handlers = activation
             .registered_interception_handlers
             .lock()
-            .map_err(|_| "guest interception handler registry is unavailable".to_string())?
-            .push(handler_id);
-
+            .map_err(|_| "guest interception handler registry is unavailable".to_string())?;
         activation
-            .interception_registrations
+            .recovery_ledger
             .lock()
-            .map_err(|_| "guest interception registrations are unavailable".to_string())?
-            .push(registration);
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+            .push(
+                format!("guest interception handler {handler_id:?}"),
+                move || async move { registration.retire().await },
+            );
+        handlers.push(handler_id);
         Ok(())
     }
 
@@ -1820,6 +2340,8 @@ fn guest_skill_loader(body: String) -> mimir_tools::prompt_context::SkillBodyLoa
 struct TrackedPromptContribution {
     contribution: mimir_tools::prompt_context::PromptContribution,
     retained_bytes: usize,
+
+    recovery_id: u64,
 }
 
 #[derive(Default)]
@@ -1870,6 +2392,8 @@ impl GuestPromptContributions {
         &mut self,
         generation: u64,
         contribution: mimir_tools::prompt_context::PromptContribution,
+
+        recovery_id: u64,
         retained_bytes: usize,
     ) {
         self.generations += 1;
@@ -1879,6 +2403,8 @@ impl GuestPromptContributions {
             TrackedPromptContribution {
                 contribution,
                 retained_bytes,
+
+                recovery_id,
             },
         );
     }
@@ -1888,6 +2414,8 @@ impl GuestPromptContributions {
         expected: u64,
         generation: u64,
         contribution: mimir_tools::prompt_context::PromptContribution,
+
+        recovery_id: u64,
         retained_bytes: usize,
     ) {
         let previous = self
@@ -1904,6 +2432,8 @@ impl GuestPromptContributions {
             TrackedPromptContribution {
                 contribution,
                 retained_bytes,
+
+                recovery_id,
             },
         );
     }
@@ -1913,6 +2443,37 @@ impl GuestPromptContributions {
         self.retained_bytes = self.retained_bytes.saturating_sub(removed.retained_bytes);
         Some(removed)
     }
+}
+
+fn track_prompt_recovery(
+    activation: &GuestActivation,
+    contribution: &mimir_tools::prompt_context::PromptContribution,
+    replaced_recovery: Option<u64>,
+) -> Result<u64, String> {
+    let registry = activation
+        .prompt_context
+        .as_ref()
+        .expect("declared prompt context service is available")
+        .clone();
+    let contribution = contribution.clone();
+    let generation = contribution.generation().get();
+    let mut ledger = activation
+        .recovery_ledger
+        .lock()
+        .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
+    if let Some(replaced_recovery) = replaced_recovery {
+        ledger
+            .remove(replaced_recovery)
+            .ok_or_else(|| "prompt generation replacement has no recovery".to_string())?;
+    }
+    Ok(ledger.push(
+        format!("guest prompt generation {generation}"),
+        move || async move {
+            registry
+                .withdraw(&contribution)
+                .map_err(|error| error.to_string())
+        },
+    ))
 }
 
 fn guest_section_retained_bytes(name: &str, content: &str) -> Result<usize, String> {
@@ -1958,7 +2519,8 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .add_section(owner, guest_section(name, content, stability, order))
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
-        tracked.add(generation, contribution, retained_bytes);
+        let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
+        tracked.add(generation, contribution, recovery_id, retained_bytes);
         Ok(generation)
     }
 
@@ -1982,21 +2544,26 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .active
             .get(&expected_generation)
             .expect("replacement was checked while holding the contribution lock");
+        let expected_contribution = expected.contribution.generation();
+        let replaced_recovery = expected.recovery_id;
         let contribution = activation
             .prompt_context
             .as_ref()
             .expect("declared prompt context service is available")
             .replace_section(
                 owner,
-                expected.contribution.generation(),
+                expected_contribution,
                 guest_section(name, content, stability, order),
             )
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
+        let recovery_id =
+            track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
         tracked.replace(
             expected_generation,
             generation,
             contribution,
+            recovery_id,
             retained_bytes,
         );
         Ok(generation)
@@ -2028,7 +2595,8 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             )
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
-        tracked.add(generation, contribution, retained_bytes);
+        let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
+        tracked.add(generation, contribution, recovery_id, retained_bytes);
         Ok(generation)
     }
 
@@ -2052,22 +2620,27 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .active
             .get(&expected_generation)
             .expect("replacement was checked while holding the contribution lock");
+        let expected_contribution = expected.contribution.generation();
+        let replaced_recovery = expected.recovery_id;
         let contribution = activation
             .prompt_context
             .as_ref()
             .expect("declared prompt context service is available")
             .replace_skill(
                 owner,
-                expected.contribution.generation(),
+                expected_contribution,
                 guest_skill(name, description, order),
                 guest_skill_loader(body),
             )
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
+        let recovery_id =
+            track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
         tracked.replace(
             expected_generation,
             generation,
             contribution,
+            recovery_id,
             retained_bytes,
         );
         Ok(generation)
@@ -2083,45 +2656,21 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .active
             .get(&generation)
             .ok_or_else(|| format!("prompt generation {generation} is not active"))?;
+        let recovery_id = contribution.recovery_id;
         activation
             .prompt_context
             .as_ref()
             .expect("declared prompt context service is available")
             .withdraw(&contribution.contribution)
             .map_err(|error| error.to_string())?;
+        activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+            .remove(recovery_id)
+            .ok_or_else(|| format!("prompt generation {generation} has no recovery"))?;
         tracked.remove(generation);
         Ok(())
-    }
-}
-
-fn withdraw_prompt_contributions(
-    registry: &mimir_tools::prompt_context::PromptContextRegistry,
-    tracked: &Mutex<GuestPromptContributions>,
-) -> Result<(), BoxError> {
-    let contributions = tracked
-        .lock()
-        .map_err(|_| {
-            Box::new(std::io::Error::other(
-                "prompt contribution state is unavailable",
-            )) as BoxError
-        })?
-        .active
-        .drain()
-        .map(|(_, tracked)| tracked.contribution)
-        .collect::<Vec<_>>();
-    let mut first_error = None;
-    for contribution in contributions {
-        if let Err(error) = registry.withdraw(&contribution)
-            && first_error.is_none()
-        {
-            first_error = Some(error);
-        }
-    }
-    match first_error {
-        Some(error) => Err(Box::new(std::io::Error::other(format!(
-            "cannot withdraw guest prompt contribution: {error}"
-        ))) as BoxError),
-        None => Ok(()),
     }
 }
 
@@ -2218,6 +2767,8 @@ impl GuestObserver {
                 .map_err(|_| "guest observation state is unavailable".to_string())? =
                 Some(observation);
             let outcome = {
+                let _callback = GuestCallbackGuard::new(Arc::clone(&activation.active_callbacks));
+
                 let mut instance = instance
                     .lock()
                     .map_err(|_| "guest instance is unavailable".to_string())?;
@@ -2345,6 +2896,7 @@ impl Component for GuestComponent {
                     | PROMPT_CONTEXT_CAPABILITY
                     | SESSION_OBSERVATION_CAPABILITY
                     | AGENT_INTERCEPTION_CAPABILITY
+                    | TOOL_CATALOG_CAPABILITY
             )
         });
 
@@ -2432,17 +2984,29 @@ impl Component for GuestComponent {
         } else {
             None
         };
+
+        let tool_catalog = if self
+            .capabilities
+            .iter()
+            .any(|capability| capability == TOOL_CATALOG_CAPABILITY)
+        {
+            Some((*scope.require(TOOL_CATALOG_SERVICE).await?).clone())
+        } else {
+            None
+        };
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
-        let interception_registrations =
-            Arc::new(Mutex::new(Vec::<AgentInterceptionRegistration>::new()));
+        let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(Vec::new()));
         let current_model_response_stream_next = Arc::new(Mutex::new(None));
         let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
+        let tool_registrations = Arc::new(Mutex::new(Vec::<GuestToolRegistration>::new()));
         let activation = operation_context.map(|context| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context,
             activation_id: activation_id.clone(),
+            runtime: tokio::runtime::Handle::current(),
+            gate: gate.clone(),
 
             current_observation: Arc::new(Mutex::new(None)),
             diagnostics,
@@ -2456,25 +3020,17 @@ impl Component for GuestComponent {
             interceptor_configuration: Arc::clone(&self.configuration),
             #[cfg(test)]
             admitted_interceptions: Arc::clone(&self.admitted_interceptions),
-            interception_registrations: Arc::clone(&interception_registrations),
+            recovery_ledger: Arc::clone(&recovery_ledger),
             registered_interception_handlers,
             current_model_response_stream_next,
             current_tool_execution_next,
-        });
 
-        let prompt_cleanup = activation.as_ref().and_then(|activation| {
-            activation.prompt_context.as_ref().map(|registry| {
-                (
-                    registry.clone(),
-                    Arc::clone(&activation.prompt_contributions),
-                )
-            })
-        });
+            tool_catalog,
+            tool_registrations: Arc::clone(&tool_registrations),
+            current_tool_context: Arc::new(Mutex::new(None)),
 
-        let interception_cleanup = activation
-            .as_ref()
-            .and_then(|activation| activation.interception.as_ref())
-            .map(|_| Arc::clone(&interception_registrations));
+            active_callbacks: Arc::new(AtomicUsize::new(0)),
+        });
 
         let instance = self.instance.clone();
         let factory = self.factory.clone();
@@ -2491,33 +3047,35 @@ impl Component for GuestComponent {
                         interrupt,
                     },
                     move || async move {
-                        if let Some((registry, contributions)) = &prompt_cleanup {
-                            withdraw_prompt_contributions(registry, contributions)?;
-                        }
+                        let mut errors = Vec::new();
 
-                        if let Some(registrations) = &interception_cleanup {
-                            let registrations =
-                                std::mem::take(&mut *registrations.lock().map_err(|_| {
-                                    Box::new(std::io::Error::other(
-                                        "guest interception registrations are unavailable",
-                                    )) as BoxError
-                                })?);
-                            for registration in registrations {
-                                registration.retire().await.map_err(|error| {
-                                    Box::new(std::io::Error::other(error)) as BoxError
-                                })?;
+                        let mut recoveries = match recovery_ledger.lock() {
+                            Ok(mut ledger) => std::mem::take(&mut ledger.entries),
+                            Err(_) => {
+                                errors.push("guest recovery ledger is unavailable".to_string());
+                                Vec::new()
+                            }
+                        };
+                        while let Some(recovery) = recoveries.pop() {
+                            if let Err(error) = recovery.recover().await {
+                                errors.push(error);
                             }
                         }
 
-                        instance_for_recovery
-                            .lock()
-                            .map_err(|_| {
-                                Box::new(std::io::Error::other(
-                                    "guest instance teardown is unavailable",
-                                )) as BoxError
-                            })?
-                            .take();
-                        Ok(())
+                        match instance_for_recovery.lock() {
+                            Ok(mut instance) => {
+                                instance.take();
+                            }
+                            Err(_) => {
+                                errors.push("guest instance teardown is unavailable".to_string());
+                            }
+                        }
+
+                        if errors.is_empty() {
+                            Ok(())
+                        } else {
+                            Err(Box::new(std::io::Error::other(errors.join("; "))) as BoxError)
+                        }
                     },
                 ))
             }))

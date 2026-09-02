@@ -65,6 +65,53 @@ pub use runner::tool_output::{
     ToolOutputProjection, ToolRetentionFacts,
 };
 
+/// Invocation-local entry point used by owner-scoped runtime capabilities.
+///
+/// The broker is installed by the agent on each accepted tool call. It enters
+/// the same catalog, policy, interception, observation, cancellation, and
+/// deadline path as native callers rather than exposing a second dispatcher.
+#[derive(Clone)]
+pub struct ToolInvocationBroker {
+    invoke: Arc<
+        dyn Fn(
+                String,
+                serde_json::Value,
+                mimir_tools::ToolContext,
+            )
+                -> std::pin::Pin<Box<dyn Future<Output = mimir_tools::ToolResult> + Send + 'static>>
+            + Send
+            + Sync,
+    >,
+}
+
+impl std::fmt::Debug for ToolInvocationBroker {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ToolInvocationBroker(..)")
+    }
+}
+
+impl ToolInvocationBroker {
+    pub(crate) fn new<F, Fut>(invoke: F) -> Self
+    where
+        F: Fn(String, serde_json::Value, mimir_tools::ToolContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = mimir_tools::ToolResult> + Send + 'static,
+    {
+        Self {
+            invoke: Arc::new(move |name, input, context| Box::pin(invoke(name, input, context))),
+        }
+    }
+
+    /// Invokes one name through the exact agent-owned production path.
+    pub async fn invoke(
+        &self,
+        name: impl Into<String>,
+        input: serde_json::Value,
+        context: mimir_tools::ToolContext,
+    ) -> mimir_tools::ToolResult {
+        (self.invoke)(name.into(), input, context).await
+    }
+}
+
 use mimir_memory::{
     JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
     SessionLeafTarget, SessionPlanLifecycle, SessionProjectionSnapshot, SessionPromptCommand,
@@ -295,7 +342,7 @@ pub struct Agent {
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     model: ModelSettings,
     prompts: PromptSettings,
-    runtime: RuntimeSettings,
+    runtime: Arc<RuntimeSettings>,
     integrations: AgentIntegrations,
     interception: AgentInterception,
 

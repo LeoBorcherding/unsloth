@@ -18,6 +18,7 @@ pub use retention::{
     ToolRetentionFacts,
 };
 
+pub(in crate::runner) use artifacts::release_unpersisted_artifact_publications;
 pub(crate) use artifacts::{
     InFlightArtifact, checkpoint_artifact_details, cleanup_artifacts, delete_session,
     mark_artifacts_durable, open_artifact_filesystem, recover_pending_artifact_deletion,
@@ -25,7 +26,7 @@ pub(crate) use artifacts::{
 };
 pub(in crate::runner) use projection::{
     hydrate_artifact_recovery_paths_from_filesystem, project_largest_file_read_for_pressure,
-    project_tool_output,
+    project_tool_output, project_tool_output_with_runtime,
 };
 
 #[cfg(test)]

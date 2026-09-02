@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Frontend, SESSION_OBSERVATION_CAPABILITY,
+    Frontend, SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
     carrier::{
         AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, SESSION_OBSERVATION_SERVICE,
+        TOOL_CATALOG_SERVICE,
     },
 };
 
@@ -725,6 +726,7 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
                 | PRIVATE_STORAGE_CAPABILITY
                 | PROMPT_CONTEXT_CAPABILITY
                 | SESSION_OBSERVATION_CAPABILITY
+                | TOOL_CATALOG_CAPABILITY
         )
     }) {
         spec = spec.require(OPERATION_CONTEXT_SERVICE);
@@ -747,6 +749,10 @@ pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec 
     }
     if capabilities.contains(AGENT_INTERCEPTION_CAPABILITY) {
         spec = spec.require(AGENT_INTERCEPTION_SERVICE);
+    }
+
+    if capabilities.contains(TOOL_CATALOG_CAPABILITY) {
+        spec = spec.require(TOOL_CATALOG_SERVICE);
     }
 
     spec

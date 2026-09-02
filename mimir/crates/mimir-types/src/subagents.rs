@@ -216,8 +216,22 @@ impl ImplementationReport {
     fn schema() -> serde_json::Value {
         let mut data = generated_schema::<Self>();
         data["anyOf"] = serde_json::json!([
-            {"properties": {"changes": {"minItems": 1}}, "required": ["changes"]},
-            {"properties": {"verification": {"minItems": 1}}, "required": ["verification"]}
+            {
+                "properties": {
+                    "changes": {"minItems": 1},
+                    "verification": {},
+                    "remaining_concerns": {}
+                },
+                "required": ["changes"]
+            },
+            {
+                "properties": {
+                    "changes": {},
+                    "verification": {"minItems": 1},
+                    "remaining_concerns": {}
+                },
+                "required": ["verification"]
+            }
         ]);
         tagged_payload_schema("implementation", data)
     }

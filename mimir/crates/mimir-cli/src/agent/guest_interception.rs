@@ -417,6 +417,4 @@ async fn send_model_stream_error(
         .await;
 }
 
-#[path = "guest_interception_codec.rs"]
-mod codec;
-use codec::*;
+use super::guest_interception_codec::*;

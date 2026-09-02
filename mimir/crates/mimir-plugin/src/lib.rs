@@ -15,8 +15,9 @@ pub use carrier::{
     AgentInterceptionService, CarrierDiagnostic, CarrierStage, GuestComponent, GuestInterceptor,
     GuestModelStreamNext, GuestObservation, GuestObservationSource, GuestToolExecutionNext,
     InstanceFactory, MountedPlugin, PluginRuntime, SESSION_OBSERVATION_SERVICE,
-    SessionObservationRegistration, SessionObservationService, agent_interception,
-    session_observation,
+    SessionObservationRegistration, SessionObservationService, TOOL_CATALOG_SERVICE,
+    ToolCatalogDescriptor, ToolCatalogRegistration, ToolCatalogService, agent_interception,
+    session_observation, tool_catalog,
 };
 
 pub use foundation::{
@@ -39,6 +40,8 @@ pub const SUPPORTED_MANIFEST_VERSION: u32 = 1;
 pub const SUPPORTED_CONTRACT: &str = "mimir:plugin@0.1.0";
 
 pub const SESSION_OBSERVATION_CAPABILITY: &str = "session-observation";
+
+pub const TOOL_CATALOG_CAPABILITY: &str = "tool-catalog";
 
 /// Host capabilities named by the first exact plugin contract.
 pub const SUPPORTED_CAPABILITIES: &[&str] = &[

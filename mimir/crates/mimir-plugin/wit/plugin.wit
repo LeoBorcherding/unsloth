@@ -77,6 +77,37 @@ interface prompt-context {
 }
 
 
+/// Owner-scoped access to the session's sole live Tool Catalog.
+interface tool-catalog {
+    use agent-interceptor.{json-value, tool-result};
+
+    enum permission-level { none, read-only, write, execute }
+    enum use-scope { all-modes, plan-only, goal-only }
+
+    /// Complete immutable host tool contract. The host derives owner and
+    /// generation identity; guests supply only a local callback ID.
+    record descriptor {
+        name: string,
+        summary: string,
+        usage: string,
+        input-schema: json-value,
+        examples: list<string>,
+        recovery: string,
+        permission-level: permission-level,
+        use-scope: use-scope,
+        presentation: json-value,
+    }
+
+    add: func(handler-id: string, descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, handler-id: string, descriptor: descriptor) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+
+    /// Pins the currently effective generation and enters the ordinary host
+    /// invocation path with the caller's cancellation and deadline context.
+    invoke: func(name: string, input: json-value) -> result<tool-result, string>;
+}
+
+
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
     record source {
@@ -835,6 +866,8 @@ world plugin {
     import session-observation;
 
     import agent-interception;
+
+    import tool-catalog;
 
     export activate: func();
 

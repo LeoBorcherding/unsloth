@@ -44,6 +44,12 @@ impl ToolGeneration {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// Rehydrates an identity transported across a carrier boundary.
+    #[must_use]
+    pub const fn from_raw(value: u64) -> Self {
+        Self(value)
+    }
 }
 
 impl fmt::Display for ToolGeneration {
@@ -53,11 +59,20 @@ impl fmt::Display for ToolGeneration {
 }
 
 /// Immutable structural facts available to deny-only filters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ToolDescriptor {
     contract: ToolContract,
+    validator: Arc<jsonschema::Validator>,
     permission_level: PermissionLevel,
     use_scope: ToolUseScope,
+}
+
+impl PartialEq for ToolDescriptor {
+    fn eq(&self, other: &Self) -> bool {
+        self.contract == other.contract
+            && self.permission_level == other.permission_level
+            && self.use_scope == other.use_scope
+    }
 }
 
 impl ToolDescriptor {
@@ -70,7 +85,15 @@ impl ToolDescriptor {
                 tool.name()
             )));
         }
+
+        let validator = jsonschema::validator_for(&contract.schema).map_err(|error| {
+            ToolCatalogError::InvalidDescriptor(format!(
+                "tool `{}` has an invalid input schema: {error}",
+                contract.name
+            ))
+        })?;
         Ok(Self {
+            validator: Arc::new(validator),
             contract,
             permission_level: tool.permission_level(),
             use_scope: tool.use_scope(),
@@ -85,6 +108,13 @@ impl ToolDescriptor {
     #[must_use]
     pub fn contract(&self) -> &ToolContract {
         &self.contract
+    }
+
+    /// Validates one invocation input against this generation's exact schema.
+    pub fn validate_input(&self, input: &serde_json::Value) -> Result<(), String> {
+        self.validator
+            .validate(input)
+            .map_err(|error| error.to_string())
     }
 
     #[must_use]
@@ -652,6 +682,9 @@ impl ToolCatalogView {
                     let ToolRecord::Live(entry) = state.entries.get(generation)? else {
                         return None;
                     };
+                    if !predicate(entry.tool.as_ref()) {
+                        return None;
+                    }
                     let entry = Arc::clone(entry);
                     let lease = entry.gate.acquire()?;
                     Some((
@@ -690,12 +723,11 @@ impl ToolCatalogView {
                         .chain(self.filters.iter())
                         .all(|filter| filter.allows(pinned.descriptor()))
                     && pinned.tool().is_available()
-                    && predicate(pinned.tool())
             })
             .collect();
         ToolCatalogSnapshot {
             tools,
-            _policy_leases: policy_leases,
+            policy_leases,
         }
     }
 
@@ -754,7 +786,7 @@ impl PinnedTool {
 #[derive(Clone, Default)]
 pub struct ToolCatalogSnapshot {
     tools: BTreeMap<String, PinnedTool>,
-    _policy_leases: Vec<Arc<Lease>>,
+    policy_leases: Vec<Arc<Lease>>,
 }
 
 impl fmt::Debug for ToolCatalogSnapshot {
@@ -830,7 +862,7 @@ impl ToolCatalogSnapshot {
         }
         Ok(Self {
             tools,
-            _policy_leases: self._policy_leases.clone(),
+            policy_leases: self.policy_leases.clone(),
         })
     }
 

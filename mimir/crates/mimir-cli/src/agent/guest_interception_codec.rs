@@ -385,6 +385,37 @@ pub(super) fn apply_tool_result(
     Ok(result)
 }
 
+pub(super) fn tool_result_from_wit(result: wit::ToolResult) -> Result<ToolResult, String> {
+    let result = apply_tool_result(ToolResult::success(String::new()), result)?;
+    if let Some(blocks) = result.model_content() {
+        for block in blocks {
+            match block {
+                ContentBlock::Image { source }
+                    if source.source_type != mimir_types::IMAGE_SOURCE_TYPE_BASE64 =>
+                {
+                    return Err(
+                        "guest tool model-content images must use inline base64 sources"
+                            .to_string(),
+                    );
+                }
+                ContentBlock::ToolCall { .. }
+                | ContentBlock::Thinking { .. }
+                | ContentBlock::RedactedThinking { .. } => {
+                    return Err(
+                        "guest tool model content cannot contain host-owned content blocks"
+                            .to_string(),
+                    );
+                }
+                ContentBlock::Text { .. }
+                | ContentBlock::DisplayText { .. }
+                | ContentBlock::ModelContext { .. }
+                | ContentBlock::Image { .. } => {}
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn turn_stopping_to_wit(input: TurnStopping) -> Result<wit::TurnStopping, String> {
     Ok(wit::TurnStopping {
         turn: input.turn,
@@ -407,7 +438,7 @@ pub(super) fn turn_stopping_to_wit(input: TurnStopping) -> Result<wit::TurnStopp
     })
 }
 
-fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
+pub(super) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
     fn encode(value: &Value, nodes: &mut Vec<wit::JsonNode>) -> Result<u32, String> {
         let node = match value {
             Value::Null => wit::JsonNode::Null,
@@ -455,7 +486,7 @@ fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
     Ok(wit::JsonValue { root, nodes })
 }
 
-fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
+pub(super) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
     if value.nodes.is_empty() {
         return Err("WIT JSON tree has no nodes".to_string());
     }
@@ -1181,5 +1212,49 @@ mod tests {
             })
         );
         assert_eq!(effective.presentation, Some(presentation));
+    }
+
+    #[test]
+    fn contributed_tool_results_reject_host_path_and_host_owned_model_content() {
+        for source in [
+            ImageSource::local_path("/private/host-image.png", None),
+            ImageSource::session_artifact("artifacts/image.png", None),
+        ] {
+            let projected = tool_result_to_wit(
+                &ToolResult::success("image")
+                    .with_model_content(vec![ContentBlock::Image { source }]),
+            )
+            .expect("project tool result");
+            assert!(
+                tool_result_from_wit(projected)
+                    .unwrap_err()
+                    .contains("inline base64")
+            );
+        }
+
+        let projected =
+            tool_result_to_wit(&ToolResult::success("tool call").with_model_content(vec![
+                ContentBlock::ToolCall {
+                    id: "call-1".to_string(),
+                    name: "shell".to_string(),
+                    arguments: json!({}),
+                    provider_data: Value::Null,
+                    provider_metadata: ProviderMetadata::default(),
+                },
+            ]))
+            .expect("project tool result");
+        assert!(
+            tool_result_from_wit(projected)
+                .unwrap_err()
+                .contains("host-owned")
+        );
+
+        let inline = tool_result_to_wit(&ToolResult::success("inline").with_model_content(vec![
+            ContentBlock::Image {
+                source: ImageSource::base64("image/png", "aW1hZ2U=", None),
+            },
+        ]))
+        .expect("project tool result");
+        assert!(tool_result_from_wit(inline).is_ok());
     }
 }

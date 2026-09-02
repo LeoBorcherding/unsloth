@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{TOOL_OUTPUT_PROJECTION_DETAILS_KEY, usize_to_u64};
 
-use crate::{Agent, ArtifactFilesystem};
+use crate::{Agent, ArtifactFilesystem, RuntimeSettings};
 
 pub(super) const ARTIFACT_ROOT: &str = "artifacts/tool-output";
 
@@ -229,15 +229,35 @@ pub(super) struct WrittenArtifact {
     created: bool,
 }
 
+#[cfg(test)]
+#[allow(dead_code, reason = "test helper uses the canonical runtime writer")]
+
 pub(super) async fn write_raw_output_artifact(
     agent: &Agent,
     raw_output: &str,
 ) -> Option<RawOutputArtifact> {
-    let filesystem = agent.runtime.artifact_filesystem.as_ref()?;
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
-    let publication_lock = match inject_artifact_fault(agent, ARTIFACT_FAULT_PUBLICATION_LOCK) {
-        Ok(()) => match lock_artifact_lifecycle(filesystem, false).await {
-            Ok(lock) => lock,
+    write_raw_output_artifact_with_runtime(&agent.runtime, raw_output).await
+}
+
+pub(super) async fn write_raw_output_artifact_with_runtime(
+    runtime: &RuntimeSettings,
+    raw_output: &str,
+) -> Option<RawOutputArtifact> {
+    let filesystem = runtime.artifact_filesystem.as_ref()?;
+    let _lifecycle = runtime.artifact_lifecycle.lock().await;
+    let publication_lock =
+        match inject_artifact_fault_runtime(runtime, ARTIFACT_FAULT_PUBLICATION_LOCK) {
+            Ok(()) => match lock_artifact_lifecycle(filesystem, false).await {
+                Ok(lock) => lock,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "mimir_agent",
+                        error = %error,
+                        "failed to lock raw tool output publication; using bounded model projection"
+                    );
+                    return None;
+                }
+            },
             Err(error) => {
                 tracing::warn!(
                     target: "mimir_agent",
@@ -246,16 +266,7 @@ pub(super) async fn write_raw_output_artifact(
                 );
                 return None;
             }
-        },
-        Err(error) => {
-            tracing::warn!(
-                target: "mimir_agent",
-                error = %error,
-                "failed to lock raw tool output publication; using bounded model projection"
-            );
-            return None;
-        }
-    };
+        };
     if filesystem
         .root
         .metadata(".delete-pending")
@@ -265,14 +276,14 @@ pub(super) async fn write_raw_output_artifact(
     {
         return None;
     }
-    let written = match inject_artifact_fault(agent, ARTIFACT_FAULT_PUBLICATION_OPEN) {
+    let written = match inject_artifact_fault_runtime(runtime, ARTIFACT_FAULT_PUBLICATION_OPEN) {
         Ok(()) => write_content_addressed_artifact_at_root(&filesystem.root, raw_output).await,
         Err(error) => Err(error),
     };
     match written {
         Ok(written) => {
             let path = PathBuf::from(&written.artifact.path);
-            let mut in_flight = agent.runtime.in_flight_artifacts.lock();
+            let mut in_flight = runtime.in_flight_artifacts.lock();
             if let Some(publication) = in_flight.get_mut(&path) {
                 publication
                     .publications
@@ -470,6 +481,27 @@ pub(crate) async fn release_unpersisted_artifacts(
     agent: &Agent,
     messages: &[mimir_types::Message],
 ) {
+    release_artifact_publications(agent, artifact_publications_from_messages(messages)).await;
+}
+
+pub(in crate::runner) async fn release_unpersisted_artifact_publications(
+    agent: &Agent,
+    artifacts: &[RawOutputArtifact],
+) {
+    let publications = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            canonical_artifact_relative_path(artifact)
+                .map(|path| (path.to_path_buf(), artifact.publication_id.clone()))
+        })
+        .collect();
+    release_artifact_publications(agent, publications).await;
+}
+
+async fn release_artifact_publications(agent: &Agent, publications: HashSet<(PathBuf, String)>) {
+    if publications.is_empty() {
+        return;
+    }
     let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() else {
         return;
     };
@@ -477,7 +509,7 @@ pub(crate) async fn release_unpersisted_artifacts(
     let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
     {
         let mut in_flight = agent.runtime.in_flight_artifacts.lock();
-        for (path, publication_id) in artifact_publications_from_messages(messages) {
+        for (path, publication_id) in publications {
             let Some(publication) = in_flight.get_mut(&path) else {
                 continue;
             };
@@ -635,9 +667,12 @@ fn create_delete_tombstone(root: &ContainedDir) -> mimir_types::Result<()> {
 }
 
 fn inject_artifact_fault(agent: &Agent, expected: u8) -> std::io::Result<()> {
+    inject_artifact_fault_runtime(&agent.runtime, expected)
+}
+
+fn inject_artifact_fault_runtime(runtime: &RuntimeSettings, expected: u8) -> std::io::Result<()> {
     #[cfg(test)]
-    if agent
-        .runtime
+    if runtime
         .artifact_fault_once
         .compare_exchange(
             expected,
@@ -652,7 +687,7 @@ fn inject_artifact_fault(agent: &Agent, expected: u8) -> std::io::Result<()> {
         ));
     }
     #[cfg(not(test))]
-    let _ = (agent, expected);
+    let _ = (runtime, expected);
     Ok(())
 }
 

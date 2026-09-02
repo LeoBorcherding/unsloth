@@ -504,7 +504,7 @@ impl AgentBuilder {
             prompt_context: self.prompt_context,
             model: self.model,
             prompts: self.prompts,
-            runtime: RuntimeSettings {
+            runtime: Arc::new(RuntimeSettings {
                 working_dir,
                 is_git_worktree,
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
@@ -533,7 +533,7 @@ impl AgentBuilder {
                 subagent_report_role: self.runtime.subagent_report_role,
 
                 terminal_tool_names: self.runtime.terminal_tool_names,
-            },
+            }),
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
                 usage_journal: self.integrations.usage_journal,
