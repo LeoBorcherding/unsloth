@@ -39,7 +39,7 @@ pub(crate) enum HostImport {
     WasiHttpOutgoingHandler,
     Process,
     PluginRuntime,
-    PrivateStorage,
+    PluginState,
     PromptContext,
     HumanCommands,
     SessionObservation,
@@ -181,8 +181,8 @@ const IMPORT_REGISTRY: [ImportEntry; 30] = [
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/private-storage@1.0.0",
-        HostImport::PrivateStorage,
+        "mimir:plugin-runtime/plugin-state@1.0.0",
+        HostImport::PluginState,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
@@ -254,7 +254,7 @@ impl HostImport {
         match self {
             import if import.is_host_system() => "Host System",
             Self::PluginRuntime => "Plugin Runtime",
-            Self::PrivateStorage => "Plugin State",
+            Self::PluginState => "Plugin State",
             Self::PromptContext => "Prompt and Context Registry",
             Self::HumanCommands => "Human Command Registry",
             Self::SessionObservation | Self::AgentInterception => "Agent Runtime",
@@ -268,7 +268,7 @@ impl HostImport {
         match self {
             import if import.is_host_system() => spec.require(HOST_SYSTEM_SERVICE),
             Self::PluginRuntime => spec.require(PLUGIN_RUNTIME_SERVICE),
-            Self::PrivateStorage => spec.require(PLUGIN_STATE_SERVICE),
+            Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
             Self::SessionObservation | Self::AgentInterception => {
@@ -421,7 +421,7 @@ impl HostImport {
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
-            Self::PrivateStorage => bindings::mimir::plugin::private_storage::add_to_linker::<
+            Self::PluginState => bindings::mimir::plugin::plugin_state::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),

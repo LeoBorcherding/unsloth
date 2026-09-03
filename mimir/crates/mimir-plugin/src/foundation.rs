@@ -1,17 +1,12 @@
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
-use fs2::FileExt;
 use mimir_runtime::{
     ActivationScope, Component, ComponentResult, ComponentSpec, MountId, ServiceKey, UseGate,
 };
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -21,7 +16,7 @@ use crate::{
 
 pub(crate) const PLUGIN_RUNTIME_SERVICE: ServiceKey<PluginRuntimeService> =
     ServiceKey::new("mimir.plugin-runtime");
-pub(crate) const PLUGIN_STATE_SERVICE: ServiceKey<PrivateStorageService> =
+pub(crate) const PLUGIN_STATE_SERVICE: ServiceKey<crate::PluginStateService> =
     ServiceKey::new("mimir.plugin-state");
 
 pub const PROMPT_CONTEXT_SERVICE: ServiceKey<mimir_tools::prompt_context::PromptContextRegistry> =
@@ -201,7 +196,7 @@ fn opaque_id(kind: &str, source: &[u8]) -> String {
     value
 }
 
-fn opaque_path_id(kind: &str, source: &Path) -> String {
+pub(crate) fn opaque_path_id(kind: &str, source: &Path) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -428,304 +423,6 @@ impl DiagnosticsService {
     }
 }
 
-pub const DEFAULT_STORAGE_QUOTA_BYTES: u64 = 1024 * 1024;
-pub const DEFAULT_STORAGE_VALUE_BYTES: u64 = 256 * 1024;
-const MAX_STORAGE_KEY_BYTES: usize = 128;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StorageScope {
-    Global,
-    Workspace,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StorageEntry {
-    pub revision: u64,
-    pub value: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum StorageError {
-    #[error("storage key is invalid")]
-    InvalidKey,
-    #[error("storage revision conflict; current revision is {current:?}")]
-    RevisionConflict { current: Option<u64> },
-    #[error("storage quota exceeded")]
-    QuotaExceeded,
-    #[error("private storage is unavailable: {0}")]
-    Unavailable(String),
-}
-
-#[derive(Clone)]
-pub struct PrivateStorageService {
-    root: Arc<PathBuf>,
-    workspace_id: Arc<str>,
-    quota_bytes: u64,
-    value_bytes: u64,
-}
-
-impl std::fmt::Debug for PrivateStorageService {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PrivateStorageService")
-            .field("quota_bytes", &self.quota_bytes)
-            .field("value_bytes", &self.value_bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PrivateStorageService {
-    fn new(root: PathBuf, workspace_identity: impl AsRef<Path>) -> Self {
-        Self {
-            root: Arc::new(root),
-            workspace_id: opaque_path_id("workspace", workspace_identity.as_ref()).into(),
-            quota_bytes: DEFAULT_STORAGE_QUOTA_BYTES,
-            value_bytes: DEFAULT_STORAGE_VALUE_BYTES,
-        }
-    }
-
-    #[cfg(test)]
-    fn with_limits(mut self, quota_bytes: u64, value_bytes: u64) -> Self {
-        self.quota_bytes = quota_bytes;
-        self.value_bytes = value_bytes;
-        self
-    }
-
-    pub(crate) fn get(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-        key: &str,
-    ) -> Result<Option<StorageEntry>, StorageError> {
-        validate_storage_key(key)?;
-        self.with_namespace(plugin_id, scope, |store| {
-            Ok(store.entries.get(key).cloned())
-        })
-    }
-
-    pub(crate) fn put(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-        key: &str,
-        expected_revision: u64,
-        value: Vec<u8>,
-    ) -> Result<u64, StorageError> {
-        validate_storage_key(key)?;
-        if u64::try_from(value.len()).unwrap_or(u64::MAX) > self.value_bytes {
-            return Err(StorageError::QuotaExceeded);
-        }
-        self.with_namespace_mut(plugin_id, scope, |store| {
-            let current = store.entries.get(key).map(|entry| entry.revision);
-            if current.unwrap_or(0) != expected_revision {
-                return Err(StorageError::RevisionConflict { current });
-            }
-            let revision = store.next_revision;
-            let next_revision = revision
-                .checked_add(1)
-                .ok_or(StorageError::RevisionConflict { current })?;
-            let mut candidate = store.clone();
-            candidate.next_revision = next_revision;
-            candidate
-                .entries
-                .insert(key.to_string(), StorageEntry { revision, value });
-            if persisted_size(&candidate)? > self.quota_bytes {
-                return Err(StorageError::QuotaExceeded);
-            }
-            *store = candidate;
-            Ok(revision)
-        })
-    }
-
-    pub(crate) fn delete(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-        key: &str,
-        expected_revision: u64,
-    ) -> Result<(), StorageError> {
-        validate_storage_key(key)?;
-        self.with_namespace_mut(plugin_id, scope, |store| {
-            let current = store.entries.get(key).map(|entry| entry.revision);
-            if current != Some(expected_revision) {
-                return Err(StorageError::RevisionConflict { current });
-            }
-            store.entries.remove(key);
-            Ok(())
-        })
-    }
-
-    fn namespace_path(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-    ) -> Result<PathBuf, StorageError> {
-        if !crate::valid_plugin_id(plugin_id) {
-            return Err(StorageError::Unavailable(
-                "host supplied an invalid plugin identity".to_string(),
-            ));
-        }
-        let scope = match scope {
-            StorageScope::Global => PathBuf::from("global"),
-            StorageScope::Workspace => PathBuf::from("workspaces").join(self.workspace_id.as_ref()),
-        };
-        Ok(self.root.join(plugin_id).join(scope))
-    }
-
-    fn with_namespace<T>(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-        operation: impl FnOnce(&StoredNamespace) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        let directory = self.namespace_path(plugin_id, scope)?;
-        fs::create_dir_all(&directory).map_err(storage_io)?;
-        let lock = lock_namespace(&directory)?;
-        let store = read_namespace(&directory)?;
-        let result = operation(&store);
-        drop(lock);
-        result
-    }
-
-    fn with_namespace_mut<T>(
-        &self,
-        plugin_id: &str,
-        scope: StorageScope,
-        operation: impl FnOnce(&mut StoredNamespace) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        let directory = self.namespace_path(plugin_id, scope)?;
-        fs::create_dir_all(&directory).map_err(storage_io)?;
-        let lock = lock_namespace(&directory)?;
-        let mut store = read_namespace(&directory)?;
-        let result = operation(&mut store)?;
-        write_namespace(&directory, &store)?;
-        drop(lock);
-        Ok(result)
-    }
-}
-
-fn validate_storage_key(key: &str) -> Result<(), StorageError> {
-    if key.is_empty()
-        || key == "."
-        || key == ".."
-        || key.len() > MAX_STORAGE_KEY_BYTES
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        return Err(StorageError::InvalidKey);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct StoredNamespace {
-    next_revision: u64,
-    entries: BTreeMap<String, StorageEntry>,
-}
-
-impl Default for StoredNamespace {
-    fn default() -> Self {
-        Self {
-            next_revision: 1,
-            entries: BTreeMap::new(),
-        }
-    }
-}
-
-fn persisted_size(store: &StoredNamespace) -> Result<u64, StorageError> {
-    serde_json::to_vec(store)
-        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-        .map_err(|error| StorageError::Unavailable(error.to_string()))
-}
-
-impl Serialize for StorageEntry {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        StoredEntryRef {
-            revision: self.revision,
-            value: &self.value,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for StorageEntry {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let entry = StoredEntryOwned::deserialize(deserializer)?;
-        Ok(Self {
-            revision: entry.revision,
-            value: entry.value,
-        })
-    }
-}
-
-#[derive(Serialize)]
-#[serde(deny_unknown_fields)]
-struct StoredEntryRef<'a> {
-    revision: u64,
-    value: &'a [u8],
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredEntryOwned {
-    revision: u64,
-    value: Vec<u8>,
-}
-
-fn lock_namespace(directory: &Path) -> Result<File, StorageError> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join("store.lock"))
-        .map_err(storage_io)?;
-    lock.lock_exclusive().map_err(storage_io)?;
-    Ok(lock)
-}
-
-fn read_namespace(directory: &Path) -> Result<StoredNamespace, StorageError> {
-    let path = directory.join("store.json");
-    let mut file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(StoredNamespace::default());
-        }
-        Err(error) => return Err(storage_io(error)),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(storage_io)?;
-    serde_json::from_slice(&bytes).map_err(|error| StorageError::Unavailable(error.to_string()))
-}
-
-fn write_namespace(directory: &Path, store: &StoredNamespace) -> Result<(), StorageError> {
-    let bytes =
-        serde_json::to_vec(store).map_err(|error| StorageError::Unavailable(error.to_string()))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(storage_io)?;
-    temporary.write_all(&bytes).map_err(storage_io)?;
-    temporary.as_file().sync_all().map_err(storage_io)?;
-    temporary
-        .persist(directory.join("store.json"))
-        .map_err(|error| storage_io(error.error))?;
-    #[cfg(unix)]
-    File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(storage_io)?;
-    Ok(())
-}
-
-fn storage_io(error: std::io::Error) -> StorageError {
-    StorageError::Unavailable(error.to_string())
-}
-
 /// Semantic Plugin Runtime Service shared by configuration, operation identity,
 /// cancellation/deadline, and diagnostics interfaces.
 #[derive(Clone, Debug)]
@@ -757,13 +454,13 @@ impl PluginRuntimeService {
 pub struct FoundationHost {
     host_system: HostSystemService,
     plugin_runtime: PluginRuntimeService,
-    private_storage: PrivateStorageService,
+    plugin_state: crate::PluginStateService,
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 }
 
 impl FoundationHost {
     pub fn new(
-        storage_root: PathBuf,
+        state_root: PathBuf,
         frontend: Frontend,
         session_identity: &str,
         workspace_identity: impl AsRef<Path>,
@@ -780,7 +477,7 @@ impl FoundationHost {
                 operation_context,
                 diagnostics,
             },
-            private_storage: PrivateStorageService::new(storage_root, workspace_identity),
+            plugin_state: crate::PluginStateService::new(state_root, workspace_identity),
             prompt_context,
         }
     }
@@ -808,7 +505,7 @@ impl Component for FoundationHost {
             .provide(PLUGIN_RUNTIME_SERVICE, self.plugin_runtime.clone())
             .await?;
         scope
-            .provide(PLUGIN_STATE_SERVICE, self.private_storage.clone())
+            .provide(PLUGIN_STATE_SERVICE, self.plugin_state.clone())
             .await?;
         scope
             .provide(PROMPT_CONTEXT_SERVICE, self.prompt_context.clone())
@@ -917,194 +614,6 @@ mod tests {
         assert!(!json.contains("private-value"));
         assert!(json.contains("[redacted]"));
         assert_eq!(text, "[redacted]");
-    }
-
-    #[test]
-    fn storage_isolated_by_plugin_and_explicit_scope() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage = PrivateStorageService::new(temp.path().to_path_buf(), "workspace-a");
-        let first = "com.example.first";
-        let second = "com.example.second";
-
-        assert_eq!(
-            storage.put(first, StorageScope::Global, "key", 0, b"global".to_vec()),
-            Ok(1)
-        );
-        assert_eq!(
-            storage.put(
-                first,
-                StorageScope::Workspace,
-                "key",
-                0,
-                b"workspace".to_vec()
-            ),
-            Ok(1)
-        );
-        assert_eq!(storage.get(second, StorageScope::Global, "key"), Ok(None));
-        assert_eq!(
-            storage.get(first, StorageScope::Global, "key").unwrap(),
-            Some(StorageEntry {
-                revision: 1,
-                value: b"global".to_vec(),
-            })
-        );
-        assert_eq!(
-            storage.get(first, StorageScope::Workspace, "key").unwrap(),
-            Some(StorageEntry {
-                revision: 1,
-                value: b"workspace".to_vec(),
-            })
-        );
-    }
-
-    #[test]
-    fn storage_persists_across_service_recreation_and_never_uses_canonical_stores() {
-        let temp = tempfile::tempdir().unwrap();
-        let canonical = temp.path().join("usage.jsonl");
-        fs::write(&canonical, b"canonical").unwrap();
-        let root = temp.path().join("plugin-data");
-        let first = PrivateStorageService::new(root.clone(), "workspace-a");
-        first
-            .put(
-                "com.example.plugin",
-                StorageScope::Global,
-                "durable",
-                0,
-                b"value".to_vec(),
-            )
-            .unwrap();
-        drop(first);
-
-        let second = PrivateStorageService::new(root, "workspace-a");
-        assert_eq!(
-            second
-                .get("com.example.plugin", StorageScope::Global, "durable")
-                .unwrap()
-                .unwrap()
-                .value,
-            b"value"
-        );
-        assert_eq!(fs::read(canonical).unwrap(), b"canonical");
-    }
-
-    #[test]
-    fn revision_and_quota_failures_leave_existing_value_unchanged() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage =
-            PrivateStorageService::new(temp.path().to_path_buf(), "workspace").with_limits(90, 6);
-        let plugin = "com.example.plugin";
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "key", 0, b"one".to_vec()),
-            Ok(1)
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "key", 0, b"stale".to_vec()),
-            Err(StorageError::RevisionConflict { current: Some(1) })
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "large", 0, vec![0; 7]),
-            Err(StorageError::QuotaExceeded)
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "other", 0, vec![0; 6]),
-            Err(StorageError::QuotaExceeded)
-        );
-        assert_eq!(
-            storage.get(plugin, StorageScope::Global, "key").unwrap(),
-            Some(StorageEntry {
-                revision: 1,
-                value: b"one".to_vec(),
-            })
-        );
-    }
-    #[test]
-    fn revisions_never_repeat_across_delete_and_recreate() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage = PrivateStorageService::new(temp.path().to_path_buf(), "workspace");
-        let plugin = "com.example.plugin";
-
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "key", 0, b"first".to_vec()),
-            Ok(1)
-        );
-        assert_eq!(
-            storage.delete(plugin, StorageScope::Global, "key", 1),
-            Ok(())
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "key", 0, b"second".to_vec()),
-            Ok(2)
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "key", 1, b"stale".to_vec()),
-            Err(StorageError::RevisionConflict { current: Some(2) })
-        );
-        assert_eq!(
-            storage.get(plugin, StorageScope::Global, "key").unwrap(),
-            Some(StorageEntry {
-                revision: 2,
-                value: b"second".to_vec(),
-            })
-        );
-    }
-
-    #[test]
-    fn storage_quota_charges_keys_and_empty_entries() {
-        let temp = tempfile::tempdir().unwrap();
-        let storage =
-            PrivateStorageService::new(temp.path().to_path_buf(), "workspace").with_limits(96, 6);
-        let plugin = "com.example.plugin";
-
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "entry-0", 0, Vec::new()),
-            Ok(1)
-        );
-        assert_eq!(
-            storage.put(plugin, StorageScope::Global, "entry-1", 0, Vec::new()),
-            Err(StorageError::QuotaExceeded)
-        );
-        assert_eq!(
-            storage
-                .get(plugin, StorageScope::Global, "entry-0")
-                .unwrap(),
-            Some(StorageEntry {
-                revision: 1,
-                value: Vec::new(),
-            })
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn workspace_storage_identity_preserves_non_utf8_path_bytes() {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-
-        let temp = tempfile::tempdir().unwrap();
-        let first_workspace = PathBuf::from(OsString::from_vec(b"/workspace/\x80".to_vec()));
-        let second_workspace = PathBuf::from(OsString::from_vec(b"/workspace/\x81".to_vec()));
-        assert_eq!(
-            first_workspace.to_string_lossy(),
-            second_workspace.to_string_lossy()
-        );
-        let first = PrivateStorageService::new(temp.path().to_path_buf(), &first_workspace);
-        let second = PrivateStorageService::new(temp.path().to_path_buf(), &second_workspace);
-        let plugin = "com.example.plugin";
-
-        first
-            .put(
-                plugin,
-                StorageScope::Workspace,
-                "isolated",
-                0,
-                b"first".to_vec(),
-            )
-            .unwrap();
-        assert_eq!(
-            second
-                .get(plugin, StorageScope::Workspace, "isolated")
-                .unwrap(),
-            None
-        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ mod foundation;
 mod host_system;
 mod service_registry;
 
+mod state;
+
 #[cfg(test)]
 mod carrier_tests;
 
@@ -26,9 +28,14 @@ pub use carrier::{
 
 pub use foundation::{
     DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
-    PROMPT_CONTEXT_SERVICE, StorageEntry, StorageError, StorageScope,
+    PROMPT_CONTEXT_SERVICE,
 };
 pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+pub use state::{
+    PLUGIN_STATE_KEY_BYTES, PLUGIN_STATE_NAMESPACE_BYTES, PLUGIN_STATE_VALUE_BYTES,
+    PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,
+    StateScope,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

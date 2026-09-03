@@ -1921,7 +1921,7 @@ impl SessionHost {
         let prompt_context = native_prompt_context.registry();
 
         let foundation = Arc::new(FoundationHost::new(
-            config_store.agent_dir().join("plugin-data"),
+            config_store.agent_dir().join("plugin-state"),
             request.frontend,
             &request.session_config.id,
             &request.session_config.cwd,

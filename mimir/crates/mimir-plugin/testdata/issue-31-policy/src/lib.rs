@@ -6,7 +6,7 @@ wit_bindgen::generate!({
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
 use mimir::plugin_runtime::{
-    agent_interception, callback_handlers, plugin_runtime as runtime, private_storage,
+    agent_interception, callback_handlers, plugin_runtime as runtime, plugin_state,
     session_observation,
 };
 
@@ -15,7 +15,7 @@ struct PolicyTelemetry;
 static LAST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 static TOOL_POST_TRAPPED: AtomicBool = AtomicBool::new(false);
-const LATEST_OBSERVATION_KEY: &str = "latest-observation";
+const LATEST_OBSERVATION_KEY: &[u8] = b"latest-observation";
 const VARIANT: &str = match option_env!("MIMIR_ISSUE_31_VARIANT") {
     Some(value) => value,
     None => "original",
@@ -35,8 +35,8 @@ fn generic_profile() -> ai::JsonValue {
 }
 
 fn latest_observation() -> Option<String> {
-    private_storage::get(
-        private_storage::StorageScope::Workspace,
+    plugin_state::get(
+        plugin_state::StateScope::TrustedProject,
         LATEST_OBSERVATION_KEY,
     )
     .ok()??
@@ -56,14 +56,14 @@ impl Guest for PolicyTelemetry {
                 "Plugin Runtime import linked",
             );
         }
-        if let Some(existing) = private_storage::get(
-            private_storage::StorageScope::Workspace,
+        if let Some(existing) = plugin_state::get(
+            plugin_state::StateScope::TrustedProject,
             LATEST_OBSERVATION_KEY,
         )
-        .expect("policy storage should be available")
+        .expect("policy state should be available")
         {
-            private_storage::delete(
-                private_storage::StorageScope::Workspace,
+            plugin_state::delete(
+                plugin_state::StateScope::TrustedProject,
                 LATEST_OBSERVATION_KEY,
                 existing.revision,
             )
@@ -108,14 +108,14 @@ impl Guest for PolicyTelemetry {
                 .turn
                 .map_or_else(|| "none".into(), |turn| turn.to_string()),
         );
-        let existing = private_storage::get(
-            private_storage::StorageScope::Workspace,
+        let existing = plugin_state::get(
+            plugin_state::StateScope::TrustedProject,
             LATEST_OBSERVATION_KEY,
         )
-        .expect("policy storage should be available");
-        let expected_revision = existing.map_or(0, |entry| entry.revision);
-        private_storage::put(
-            private_storage::StorageScope::Workspace,
+        .expect("policy state should be available");
+        let expected_revision = existing.map(|entry| entry.revision);
+        plugin_state::put(
+            plugin_state::StateScope::TrustedProject,
             LATEST_OBSERVATION_KEY,
             expected_revision,
             value.as_bytes(),
