@@ -88,6 +88,9 @@ base64 = "0.22"
 sha2 = "0.11"
 
 wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p2"] }
+wasmtime-wasi-io = { version = "48.0.1", default-features = false, features = ["std"] }
 wat = "1"
 
 fs2 = "0.4"

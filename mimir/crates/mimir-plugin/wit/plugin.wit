@@ -905,6 +905,55 @@ interface agent-interception {
     run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
 }
 
+/// Host-owned local process execution. Process resources are Activation-owned;
+/// dropping one kills and reaps it unless handoff transferred real ownership.
+interface process {
+    record environment-variable {
+        name: string,
+        value: string,
+    }
+
+    record start-options {
+        program: string,
+        arguments: list<string>,
+        working-directory: option<string>,
+        environment: list<environment-variable>,
+    }
+
+    variant process-error {
+        cancelled,
+        deadline,
+        limit-exhausted,
+        handoff-unsupported(string),
+        failed(string),
+    }
+
+    variant stream-read {
+        data(list<u8>),
+        pending,
+        closed,
+    }
+
+    record exit-status {
+        success: bool,
+        code: option<s32>,
+    }
+
+    resource child {
+        write-stdin: func(bytes: list<u8>) -> result<u64, process-error>;
+        close-stdin: func() -> result<_, process-error>;
+        read-stdout: func(max-bytes: u64) -> result<stream-read, process-error>;
+        read-stderr: func(max-bytes: u64) -> result<stream-read, process-error>;
+        try-wait: func() -> result<option<exit-status>, process-error>;
+        wait: func() -> result<exit-status, process-error>;
+        cancel: func() -> result<_, process-error>;
+        handoff: func() -> result<_, process-error>;
+    }
+
+    start: func(options: start-options) -> result<child, process-error>;
+}
+
+
 /// The one current Mimir plugin Component world. Its exact imports are the
 /// sole declarations of required host Services.
 world component {
@@ -924,6 +973,8 @@ world component {
 
     import tool-catalog;
 
+    import process;
+
     export activate: func();
 
     export observe: func();
@@ -940,4 +991,11 @@ world callback-stub {
 
     export agent-interceptor;
     export human-command-handler;
+}
+
+
+/// Executable process fixture world used by isolated host/guest contract tests.
+world host-system-process-test {
+    import process;
+    export run: func() -> string;
 }

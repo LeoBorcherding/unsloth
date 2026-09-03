@@ -1,13 +1,16 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt, fs,
     future::Future,
+    io::{Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     time::Duration,
 };
@@ -29,6 +32,7 @@ use crate::{
         DiagnosticsService, OperationContext, PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE,
         PROMPT_CONTEXT_SERVICE, PrivateStorageService, StorageError, StorageScope,
     },
+    host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
     service_registry::{HostImport, inspect_imports, requirements},
 };
 
@@ -82,6 +86,7 @@ pub mod agent_interception {
 
 use bindings::mimir::plugin::{
     agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
+    process as host_process,
 };
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
@@ -1551,7 +1556,149 @@ struct GuestRegistration {
     _callback_rep: u32,
 }
 
+const MAX_OWNED_PROCESSES: usize = 64;
+const PROCESS_IO_CHUNK_BYTES: usize = 8 * 1024;
+const MAX_PROCESS_IO_BYTES: usize = 64 * 1024;
+const MAX_PROCESS_OUTPUT_BYTES: usize = 1024 * 1024;
+const PROCESS_STDIN_QUEUE_CAPACITY: usize = 8;
+
+enum ProcessOutput {
+    Data(Vec<u8>),
+    LimitExhausted,
+}
+
+struct ProcessPipe {
+    receiver: Receiver<ProcessOutput>,
+    pending: VecDeque<u8>,
+    closed: bool,
+    limit_exhausted: bool,
+}
+
+impl ProcessPipe {
+    fn new(reader: impl Read + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut retained = 0usize;
+            let mut limit_reported = false;
+            loop {
+                let mut chunk = vec![0; PROCESS_IO_CHUNK_BYTES];
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if retained.saturating_add(read) <= MAX_PROCESS_OUTPUT_BYTES {
+                            retained += read;
+                            chunk.truncate(read);
+                            if sender.send(ProcessOutput::Data(chunk)).is_err() {
+                                break;
+                            }
+                        } else if !limit_reported {
+                            limit_reported = true;
+                            if sender.send(ProcessOutput::LimitExhausted).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            receiver,
+            pending: VecDeque::new(),
+            closed: false,
+            limit_exhausted: false,
+        }
+    }
+
+    fn read(
+        &mut self,
+        max_bytes: u64,
+    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
+        let maximum = usize::try_from(max_bytes)
+            .unwrap_or(usize::MAX)
+            .min(MAX_PROCESS_IO_BYTES);
+        while self.pending.len() < maximum && !self.closed && !self.limit_exhausted {
+            match self.receiver.try_recv() {
+                Ok(ProcessOutput::Data(chunk)) => self.pending.extend(chunk),
+                Ok(ProcessOutput::LimitExhausted) => self.limit_exhausted = true,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.closed = true,
+            }
+        }
+        if maximum > 0 && !self.pending.is_empty() {
+            let count = maximum.min(self.pending.len());
+            Ok(host_process::StreamRead::Data(
+                self.pending.drain(..count).collect(),
+            ))
+        } else if self.limit_exhausted {
+            Err(host_process::ProcessError::LimitExhausted)
+        } else if self.closed {
+            Ok(host_process::StreamRead::Closed)
+        } else {
+            Ok(host_process::StreamRead::Pending)
+        }
+    }
+}
+
+fn process_input(stdin: impl Write + Send + 'static) -> SyncSender<Vec<u8>> {
+    let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(PROCESS_STDIN_QUEUE_CAPACITY);
+    std::thread::spawn(move || {
+        let mut stdin = stdin;
+        for bytes in receiver {
+            if stdin.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+    });
+    sender
+}
+
+struct OwnedProcess {
+    child: Child,
+    stdin: Option<SyncSender<Vec<u8>>>,
+    stdout: ProcessPipe,
+    stderr: ProcessPipe,
+    terminal: Option<ExitStatus>,
+    #[cfg(unix)]
+    process_group: nix::unistd::Pid,
+}
+
+impl OwnedProcess {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        if self.terminal.is_none() {
+            self.terminal = self.child.try_wait()?;
+        }
+        Ok(self.terminal)
+    }
+
+    fn cancel(&mut self) -> std::io::Result<()> {
+        self.stdin.take();
+        #[cfg(unix)]
+        match nix::sys::signal::killpg(self.process_group, nix::sys::signal::Signal::SIGKILL) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+            Err(error) => return Err(std::io::Error::other(error)),
+        }
+        #[cfg(not(unix))]
+        if self.try_wait()?.is_none() {
+            self.child.kill()?;
+        }
+        if self.terminal.is_none() {
+            self.terminal = Some(self.child.wait()?);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedProcess {
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
+}
+
 pub(crate) struct GuestStore {
+    host_system: HostSystemState,
+    next_process_rep: u32,
+    processes: HashMap<u32, OwnedProcess>,
     next_callback_rep: u32,
     human_callbacks: HashMap<u32, String>,
     agent_callbacks: HashMap<u32, String>,
@@ -1560,6 +1707,7 @@ pub(crate) struct GuestStore {
     configuration: String,
     activation: Option<GuestActivation>,
     call_context: Option<OperationContext>,
+    interrupted: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Clone)]
@@ -1573,6 +1721,7 @@ struct GuestActivation {
 
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
+    host_system: Option<HostSystemService>,
     storage: Option<PrivateStorageService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
@@ -2552,7 +2701,21 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
 
 impl GuestStore {
     fn new(plugin_id: String, configuration: String, activation: Option<GuestActivation>) -> Self {
+        let host_system = activation
+            .as_ref()
+            .and_then(|activation| activation.host_system.as_ref())
+            .map(HostSystemService::store_state)
+            .transpose()
+            .expect("validated Host System configuration")
+            .unwrap_or_else(|| HostSystemState::unavailable(crate::Frontend::Headless));
+        let interrupted = activation
+            .as_ref()
+            .map(|activation| Arc::clone(&activation.interrupt.interrupted));
+
         Self {
+            host_system,
+            next_process_rep: 0,
+            processes: HashMap::new(),
             next_callback_rep: 0,
             human_callbacks: HashMap::new(),
             agent_callbacks: HashMap::new(),
@@ -2567,9 +2730,14 @@ impl GuestStore {
             plugin_id,
             configuration,
             call_context: None,
+            interrupted,
 
             activation,
         }
+    }
+
+    pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
+        self.host_system.table()
     }
 
     fn next_callback_rep(&mut self) -> u32 {
@@ -2616,6 +2784,28 @@ impl GuestStore {
             .ok_or_else(|| "unknown Agent Interceptor callback resource".to_string())
     }
 
+    fn process_interruption(&self) -> Option<host_process::ProcessError> {
+        if self
+            .interrupted
+            .as_ref()
+            .is_some_and(|interrupted| interrupted.load(Ordering::SeqCst))
+        {
+            return Some(host_process::ProcessError::Cancelled);
+        }
+        let context = self.call_context.as_ref().or_else(|| {
+            self.activation
+                .as_ref()
+                .map(|activation| &activation.context)
+        })?;
+        if context.deadline_reached() {
+            Some(host_process::ProcessError::Deadline)
+        } else if context.is_cancelled() {
+            Some(host_process::ProcessError::Cancelled)
+        } else {
+            None
+        }
+    }
+
     fn operation_context(&self) -> &OperationContext {
         self.call_context
             .as_ref()
@@ -2626,6 +2816,320 @@ impl GuestStore {
         self.activation
             .as_ref()
             .expect("foundation imports are callable only during activation")
+    }
+}
+
+impl wasmtime_wasi::WasiView for GuestStore {
+    fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+        wasmtime_wasi::WasiView::ctx(&mut self.host_system)
+    }
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::poll::Host for GuestStore {
+    fn poll(
+        &mut self,
+        pollables: Vec<Resource<wasmtime_wasi_io::poll::DynPollable>>,
+    ) -> wasmtime::Result<Vec<u32>> {
+        if pollables.is_empty() {
+            return Err(wasmtime::Error::msg("cannot poll an empty pollable list"));
+        }
+        loop {
+            if let Some(error) = self.process_interruption() {
+                return Err(wasmtime::Error::msg(format!(
+                    "Host System operation interrupted: {error:?}"
+                )));
+            }
+            let mut ready = Vec::new();
+            for (index, pollable) in pollables.iter().enumerate() {
+                if <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::ready(
+                    self.host_resource_table(),
+                    Resource::new_borrow(pollable.rep()),
+                )? {
+                    ready.push(u32::try_from(index)?);
+                }
+            }
+            if !ready.is_empty() {
+                return Ok(ready);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for GuestStore {
+    fn ready(
+        &mut self,
+        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
+    ) -> wasmtime::Result<bool> {
+        if let Some(error) = self.process_interruption() {
+            return Err(wasmtime::Error::msg(format!(
+                "Host System operation interrupted: {error:?}"
+            )));
+        }
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::ready(
+            self.host_resource_table(),
+            pollable,
+        )
+    }
+
+    fn block(
+        &mut self,
+        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
+    ) -> wasmtime::Result<()> {
+        loop {
+            if self.ready(Resource::new_borrow(pollable.rep()))? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn drop(
+        &mut self,
+        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
+    ) -> wasmtime::Result<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::drop(
+            self.host_resource_table(),
+            pollable,
+        )
+    }
+}
+
+impl wasmtime_wasi_http::WasiHttpView for GuestStore {
+    fn http(&mut self) -> wasmtime_wasi_http::WasiHttpCtxView<'_> {
+        wasmtime_wasi_http::WasiHttpView::http(&mut self.host_system)
+    }
+}
+
+fn process_error(error: impl ToString) -> host_process::ProcessError {
+    host_process::ProcessError::Failed(error.to_string())
+}
+
+fn process_status(status: ExitStatus) -> host_process::ExitStatus {
+    host_process::ExitStatus {
+        success: status.success(),
+        code: status.code(),
+    }
+}
+
+impl host_process::Host for GuestStore {
+    fn start(
+        &mut self,
+        options: host_process::StartOptions,
+    ) -> Result<Resource<host_process::Child>, host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        if self.processes.len() >= MAX_OWNED_PROCESSES {
+            return Err(host_process::ProcessError::LimitExhausted);
+        }
+
+        let rep = self.next_process_rep;
+        self.next_process_rep = self
+            .next_process_rep
+            .checked_add(1)
+            .ok_or(host_process::ProcessError::LimitExhausted)?;
+        let mut command = Command::new(options.program);
+        command
+            .args(options.arguments)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        if let Some(directory) = options.working_directory {
+            command.current_dir(directory);
+        }
+        command.envs(
+            options
+                .environment
+                .into_iter()
+                .map(|variable| (variable.name, variable.value)),
+        );
+        let mut child = command.spawn().map_err(process_error)?;
+        #[cfg(unix)]
+        let process_group = nix::unistd::Pid::from_raw(
+            i32::try_from(child.id()).map_err(|_| process_error("process id overflow"))?,
+        );
+        let stdin = child
+            .stdin
+            .take()
+            .map(process_input)
+            .ok_or_else(|| process_error("process stdin unavailable"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| process_error("process stdout unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| process_error("process stderr unavailable"))?;
+        self.processes.insert(
+            rep,
+            OwnedProcess {
+                child,
+                stdin: Some(stdin),
+                stdout: ProcessPipe::new(stdout),
+                stderr: ProcessPipe::new(stderr),
+                terminal: None,
+                #[cfg(unix)]
+                process_group,
+            },
+        );
+        Ok(Resource::new_own(rep))
+    }
+}
+
+impl host_process::HostChild for GuestStore {
+    fn write_stdin(
+        &mut self,
+        child: Resource<host_process::Child>,
+        bytes: Vec<u8>,
+    ) -> Result<u64, host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        if bytes.len() > MAX_PROCESS_IO_BYTES {
+            return Err(host_process::ProcessError::LimitExhausted);
+        }
+        let process = self
+            .processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?;
+        let stdin = process
+            .stdin
+            .as_mut()
+            .ok_or_else(|| process_error("process stdin is closed"))?;
+        let byte_count = bytes.len() as u64;
+        match stdin.try_send(bytes) {
+            Ok(()) => Ok(byte_count),
+            Err(TrySendError::Full(bytes)) => {
+                if bytes.is_empty() {
+                    Ok(0)
+                } else {
+                    Err(host_process::ProcessError::LimitExhausted)
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                process.stdin.take();
+                Err(process_error("process stdin is closed"))
+            }
+        }
+    }
+
+    fn close_stdin(
+        &mut self,
+        child: Resource<host_process::Child>,
+    ) -> Result<(), host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        let process = self
+            .processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?;
+        process.stdin.take();
+        Ok(())
+    }
+
+    fn read_stdout(
+        &mut self,
+        child: Resource<host_process::Child>,
+        max_bytes: u64,
+    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        let process = self
+            .processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?;
+        process.stdout.read(max_bytes)
+    }
+
+    fn read_stderr(
+        &mut self,
+        child: Resource<host_process::Child>,
+        max_bytes: u64,
+    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        let process = self
+            .processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?;
+        process.stderr.read(max_bytes)
+    }
+
+    fn try_wait(
+        &mut self,
+        child: Resource<host_process::Child>,
+    ) -> Result<Option<host_process::ExitStatus>, host_process::ProcessError> {
+        if let Some(error) = self.process_interruption() {
+            return Err(error);
+        }
+        let process = self
+            .processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?;
+        process
+            .try_wait()
+            .map(|status| status.map(process_status))
+            .map_err(process_error)
+    }
+
+    fn wait(
+        &mut self,
+        child: Resource<host_process::Child>,
+    ) -> Result<host_process::ExitStatus, host_process::ProcessError> {
+        loop {
+            if let Some(error) = self.process_interruption() {
+                let process = self
+                    .processes
+                    .get_mut(&child.rep())
+                    .ok_or_else(|| process_error("unknown process resource"))?;
+                process.cancel().map_err(process_error)?;
+                return Err(error);
+            }
+            if let Some(status) = self.try_wait(Resource::new_borrow(child.rep()))? {
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn cancel(
+        &mut self,
+        child: Resource<host_process::Child>,
+    ) -> Result<(), host_process::ProcessError> {
+        self.processes
+            .get_mut(&child.rep())
+            .ok_or_else(|| process_error("unknown process resource"))?
+            .cancel()
+            .map_err(process_error)
+    }
+
+    fn handoff(
+        &mut self,
+        _child: Resource<host_process::Child>,
+    ) -> Result<(), host_process::ProcessError> {
+        Err(host_process::ProcessError::HandoffUnsupported(format!(
+            "{} frontend has no process ownership transfer; {}",
+            self.host_system.frontend.as_str(),
+            crate::HOST_SYSTEM_RECOVERY_LIMITATIONS
+        )))
+    }
+
+    fn drop(&mut self, child: Resource<host_process::Child>) -> wasmtime::Result<()> {
+        self.processes
+            .remove(&child.rep())
+            .map(|_| ())
+            .ok_or_else(|| wasmtime::Error::msg("unknown process resource"))
     }
 }
 
@@ -3418,6 +3922,13 @@ impl Component for GuestComponent {
         let deadline = self
             .activation_timeout
             .map(|timeout| tokio::time::Instant::now() + timeout);
+        let needs_host_system = self.imports.iter().copied().any(HostImport::is_host_system);
+        let host_system = if needs_host_system {
+            Some((*scope.require(HOST_SYSTEM_SERVICE).await?).clone())
+        } else {
+            None
+        };
+
         let needs_plugin_runtime = imported(HostImport::Configuration)
             || imported(HostImport::OperationContext)
             || imported(HostImport::Diagnostics);
@@ -3510,6 +4021,7 @@ impl Component for GuestComponent {
             mount_failure: self.mount_failure.clone(),
 
             current_observation: Arc::new(Mutex::new(None)),
+            host_system,
             diagnostics,
             storage,
 
@@ -3681,5 +4193,241 @@ impl MountedPlugin {
 
     pub async fn carrier_failed(&self, message: impl Into<String>) {
         self.mount.carrier_failed(message).await;
+    }
+}
+
+#[cfg(all(test, unix))]
+mod host_process_tests {
+    use super::*;
+
+    mod process_guest_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "host-system-process-test",
+            with: {
+                "mimir:plugin-runtime/process": super::super::bindings::mimir::plugin::process,
+            },
+        });
+    }
+
+    fn start(store: &mut GuestStore, script: &str) -> Resource<host_process::Child> {
+        <GuestStore as host_process::Host>::start(
+            store,
+            host_process::StartOptions {
+                program: "/bin/sh".to_string(),
+                arguments: vec!["-c".to_string(), script.to_string()],
+                working_directory: None,
+                environment: Vec::new(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn drain(store: &mut GuestStore, rep: u32, stdout: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        loop {
+            let read = if stdout {
+                <GuestStore as host_process::HostChild>::read_stdout(
+                    store,
+                    Resource::new_borrow(rep),
+                    MAX_PROCESS_IO_BYTES as u64,
+                )
+            } else {
+                <GuestStore as host_process::HostChild>::read_stderr(
+                    store,
+                    Resource::new_borrow(rep),
+                    MAX_PROCESS_IO_BYTES as u64,
+                )
+            }
+            .unwrap();
+            match read {
+                host_process::StreamRead::Data(chunk) => bytes.extend(chunk),
+                host_process::StreamRead::Pending => std::thread::sleep(Duration::from_millis(1)),
+                host_process::StreamRead::Closed => return bytes,
+            }
+        }
+    }
+
+    #[test]
+    fn executable_guest_process_contract_round_trips_typed_io() {
+        let engine = Engine::default();
+        let component =
+            component::Component::new(&engine, include_bytes!("host_system_process_guest.wasm"))
+                .unwrap();
+        let mut linker = component::Linker::<GuestStore>::new(&engine);
+        host_process::add_to_linker::<_, component::HasSelf<GuestStore>>(&mut linker, |store| {
+            store
+        })
+        .unwrap();
+        let mut store = Store::new(
+            &engine,
+            GuestStore::new("com.example.process-guest".to_string(), String::new(), None),
+        );
+        let bindings = process_guest_bindings::HostSystemProcessTest::instantiate(
+            &mut store, &component, &linker,
+        )
+        .unwrap();
+        assert_eq!(bindings.call_run(&mut store).unwrap(), "guest:contract");
+        assert!(store.data().processes.is_empty());
+    }
+
+    #[test]
+    fn typed_process_contract_streams_waits_and_states_handoff_limits() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = start(
+            &mut store,
+            "read line; printf 'out:%s' \"$line\"; printf 'err:%s' \"$line\" >&2",
+        );
+        let rep = child.rep();
+
+        assert_eq!(
+            <GuestStore as host_process::HostChild>::write_stdin(
+                &mut store,
+                Resource::new_borrow(rep),
+                b"hello\n".to_vec(),
+            )
+            .unwrap(),
+            6
+        );
+        <GuestStore as host_process::HostChild>::close_stdin(&mut store, Resource::new_borrow(rep))
+            .unwrap();
+        let status =
+            <GuestStore as host_process::HostChild>::wait(&mut store, Resource::new_borrow(rep))
+                .unwrap();
+        assert!(status.success);
+        assert_eq!(drain(&mut store, rep, true), b"out:hello");
+        assert_eq!(drain(&mut store, rep, false), b"err:hello");
+
+        let error =
+            <GuestStore as host_process::HostChild>::handoff(&mut store, Resource::new_borrow(rep))
+                .unwrap_err();
+        match error {
+            host_process::ProcessError::HandoffUnsupported(message) => {
+                assert!(message.contains(crate::HOST_SYSTEM_RECOVERY_LIMITATIONS));
+            }
+            other => panic!("unexpected handoff result: {other:?}"),
+        }
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+        assert!(store.processes.is_empty());
+    }
+
+    #[test]
+    fn process_wait_does_not_deadlock_when_output_exceeds_pipe_capacity() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = start(&mut store, "yes x | head -c 700000");
+        let rep = child.rep();
+        let status =
+            <GuestStore as host_process::HostChild>::wait(&mut store, Resource::new_borrow(rep))
+                .unwrap();
+        assert!(status.success);
+        assert_eq!(drain(&mut store, rep, true).len(), 700_000);
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
+    fn process_wait_observes_guest_call_interruption_and_kills_child() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let interrupted = Arc::new(AtomicBool::new(false));
+        store.interrupted = Some(Arc::clone(&interrupted));
+        let child = start(&mut store, "exec sleep 60");
+        let pid = store.processes[&child.rep()].child.id();
+        interrupted.store(true, Ordering::SeqCst);
+
+        assert!(matches!(
+            <GuestStore as host_process::HostChild>::wait(
+                &mut store,
+                Resource::new_borrow(child.rep())
+            ),
+            Err(host_process::ProcessError::Cancelled)
+        ));
+        assert!(store.processes[&child.rep()].terminal.is_some());
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
+    fn process_stdin_backpressure_is_nonblocking_and_bounded() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = start(&mut store, "sleep 60");
+        let rep = child.rep();
+        let mut exhausted = false;
+        for _ in 0..64 {
+            let result = <GuestStore as host_process::HostChild>::write_stdin(
+                &mut store,
+                Resource::new_borrow(rep),
+                vec![0; MAX_PROCESS_IO_BYTES],
+            );
+            if matches!(result, Err(host_process::ProcessError::LimitExhausted)) {
+                exhausted = true;
+                break;
+            }
+        }
+        assert!(exhausted);
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
+    fn process_resource_drop_kills_owned_descendants() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let marker = tempfile::NamedTempFile::new().unwrap();
+        let marker_path = marker.path().to_path_buf();
+        fs::remove_file(&marker_path).unwrap();
+        let child = start(
+            &mut store,
+            &format!("sleep 60 & echo $! > {}; wait", marker_path.display()),
+        );
+        for _ in 0..100 {
+            if marker_path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let descendant = fs::read_to_string(&marker_path)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+        let state = Command::new("/bin/ps")
+            .args(["-o", "state=", "-p", &descendant.to_string()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8(state.stdout).unwrap();
+        assert!(state.trim().is_empty() || state.trim_start().starts_with('Z'));
+    }
+
+    #[test]
+    fn process_resource_drop_kills_and_reaps_and_limits_precede_spawn() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = start(&mut store, "exec sleep 60");
+        let pid = store.processes[&child.rep()].child.id();
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+        assert_eq!(
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
+                None,
+            ),
+            Err(nix::errno::Errno::ESRCH)
+        );
+
+        let marker = tempfile::NamedTempFile::new().unwrap();
+        let marker_path = marker.path().to_path_buf();
+        fs::remove_file(&marker_path).unwrap();
+        store.next_process_rep = u32::MAX;
+        let error = <GuestStore as host_process::Host>::start(
+            &mut store,
+            host_process::StartOptions {
+                program: "/bin/sh".to_string(),
+                arguments: vec!["-c".to_string(), format!("touch {}", marker_path.display())],
+                working_directory: None,
+                environment: Vec::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error, host_process::ProcessError::LimitExhausted));
+        assert!(!marker_path.exists());
     }
 }

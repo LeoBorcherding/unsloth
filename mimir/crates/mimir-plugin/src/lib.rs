@@ -6,6 +6,7 @@
 
 mod carrier;
 mod foundation;
+mod host_system;
 mod service_registry;
 
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use foundation::{
     DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
     PROMPT_CONTEXT_SERVICE, StorageEntry, StorageError, StorageScope,
 };
+pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

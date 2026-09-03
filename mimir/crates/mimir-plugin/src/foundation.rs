@@ -14,7 +14,10 @@ use mimir_runtime::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Frontend;
+use crate::{
+    Frontend,
+    host_system::{HOST_SYSTEM_SERVICE, HostSystemService},
+};
 
 pub(crate) const PLUGIN_RUNTIME_SERVICE: ServiceKey<PluginRuntimeService> =
     ServiceKey::new("mimir.plugin-runtime");
@@ -166,15 +169,18 @@ impl OperationContext {
         }
     }
 
+    pub(crate) fn deadline_reached(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         !self.gate.is_accepting()
             || self
                 .cancelled
                 .as_ref()
                 .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
-            || self
-                .deadline
-                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            || self.deadline_reached()
     }
 }
 
@@ -688,6 +694,7 @@ impl PluginRuntimeService {
 /// Session root that provides the implemented semantic plugin Services.
 #[derive(Clone, Debug)]
 pub struct FoundationHost {
+    host_system: HostSystemService,
     plugin_runtime: PluginRuntimeService,
     private_storage: PrivateStorageService,
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
@@ -707,6 +714,7 @@ impl FoundationHost {
             OperationContextService::new(frontend, session_identity, workspace_identity);
         let diagnostics = DiagnosticsService::default();
         Self {
+            host_system: HostSystemService::new(frontend, workspace_identity),
             plugin_runtime: PluginRuntimeService {
                 operation_context,
                 diagnostics,
@@ -725,12 +733,16 @@ impl FoundationHost {
 impl Component for FoundationHost {
     fn spec(&self) -> ComponentSpec {
         ComponentSpec::new()
+            .provide(HOST_SYSTEM_SERVICE)
             .provide(PLUGIN_RUNTIME_SERVICE)
             .provide(PLUGIN_STATE_SERVICE)
             .provide(PROMPT_CONTEXT_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(HOST_SYSTEM_SERVICE, self.host_system.clone())
+            .await?;
         scope
             .provide(PLUGIN_RUNTIME_SERVICE, self.plugin_runtime.clone())
             .await?;
