@@ -9,7 +9,10 @@ use wasmtime::component::ResourceTable;
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
-use crate::Frontend;
+use crate::{
+    Frontend,
+    foundation::{DiagnosticSeverity, DiagnosticsService, OperationContext},
+};
 
 pub const HOST_SYSTEM_SERVICE: ServiceKey<HostSystemService> = ServiceKey::new("mimir.host-system");
 
@@ -21,15 +24,30 @@ pub struct HostSystemService {
     frontend: Frontend,
     workspace: PathBuf,
     environment: Vec<(String, String)>,
+    diagnostics: DiagnosticsService,
 }
 
 impl HostSystemService {
-    pub(crate) fn new(frontend: Frontend, workspace: impl AsRef<Path>) -> Self {
+    pub(crate) fn new(
+        frontend: Frontend,
+        workspace: impl AsRef<Path>,
+        diagnostics: DiagnosticsService,
+    ) -> Self {
         Self {
             frontend,
             workspace: workspace.as_ref().to_path_buf(),
             environment: sanitized_environment(),
+            diagnostics,
         }
+    }
+
+    pub(crate) fn emit_recovery_boundary(&self, context: &OperationContext) {
+        self.diagnostics.emit(
+            context,
+            DiagnosticSeverity::Info,
+            "host-system.recovery-boundary".to_string(),
+            HOST_SYSTEM_RECOVERY_LIMITATIONS.to_string(),
+        );
     }
 
     pub(crate) fn store_state(&self) -> Result<HostSystemState, String> {

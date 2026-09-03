@@ -322,8 +322,8 @@ impl HostImport {
             >(linker, |store| store),
             Self::WasiIoStreams => wasmtime_wasi::p2::bindings::sync::io::streams::add_to_linker::<
                 _,
-                WasiIo,
-            >(linker, GuestStore::host_resource_table),
+                component::HasSelf<GuestStore>,
+            >(linker, |store| store),
             Self::WasiWallClock => {
                 wasmtime_wasi::p2::bindings::clocks::wall_clock::add_to_linker::<_, WasiClocks>(
                     linker,

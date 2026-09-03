@@ -1572,12 +1572,13 @@ struct ProcessPipe {
     pending: VecDeque<u8>,
     closed: bool,
     limit_exhausted: bool,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ProcessPipe {
     fn new(reader: impl Read + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let mut reader = reader;
             let mut retained = 0usize;
             let mut limit_reported = false;
@@ -1607,6 +1608,7 @@ impl ProcessPipe {
             pending: VecDeque::new(),
             closed: false,
             limit_exhausted: false,
+            worker: Some(worker),
         }
     }
 
@@ -1638,11 +1640,22 @@ impl ProcessPipe {
             Ok(host_process::StreamRead::Pending)
         }
     }
+
+    fn join(&mut self) -> std::io::Result<()> {
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| std::io::Error::other("process output worker panicked"))?;
+        }
+        Ok(())
+    }
 }
 
-fn process_input(stdin: impl Write + Send + 'static) -> SyncSender<Vec<u8>> {
+fn process_input(
+    stdin: impl Write + Send + 'static,
+) -> (SyncSender<Vec<u8>>, std::thread::JoinHandle<()>) {
     let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(PROCESS_STDIN_QUEUE_CAPACITY);
-    std::thread::spawn(move || {
+    let worker = std::thread::spawn(move || {
         let mut stdin = stdin;
         for bytes in receiver {
             if stdin.write_all(&bytes).is_err() {
@@ -1650,12 +1663,13 @@ fn process_input(stdin: impl Write + Send + 'static) -> SyncSender<Vec<u8>> {
             }
         }
     });
-    sender
+    (sender, worker)
 }
 
 struct OwnedProcess {
     child: Child,
     stdin: Option<SyncSender<Vec<u8>>>,
+    stdin_worker: Option<std::thread::JoinHandle<()>>,
     stdout: ProcessPipe,
     stderr: ProcessPipe,
     terminal: Option<ExitStatus>,
@@ -1685,6 +1699,14 @@ impl OwnedProcess {
         if self.terminal.is_none() {
             self.terminal = Some(self.child.wait()?);
         }
+        if let Some(worker) = self.stdin_worker.take() {
+            worker
+                .join()
+                .map_err(|_| std::io::Error::other("process input worker panicked"))?;
+        }
+        self.stdout.join()?;
+        self.stderr.join()?;
+
         Ok(())
     }
 }
@@ -2895,6 +2917,265 @@ impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for GuestStore {
     }
 }
 
+fn interrupted_stream_error(
+    error: host_process::ProcessError,
+) -> wasmtime_wasi_io::streams::StreamError {
+    wasmtime_wasi_io::streams::StreamError::trap(&format!(
+        "Host System operation interrupted: {error:?}"
+    ))
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::streams::Host for GuestStore {
+    fn convert_stream_error(
+        &mut self,
+        error: wasmtime_wasi_io::streams::StreamError,
+    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::sync::io::streams::StreamError> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::Host>::convert_stream_error(
+            self.host_resource_table(),
+            error,
+        )
+    }
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream for GuestStore {
+    fn read(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<Vec<u8>> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::read(
+            self.host_resource_table(), stream, len,
+        )
+    }
+
+    fn blocking_read(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<Vec<u8>> {
+        if len == 0 {
+            return self.read(stream, len);
+        }
+        loop {
+            if let Some(error) = self.process_interruption() {
+                return Err(interrupted_stream_error(error));
+            }
+            let bytes = self.read(Resource::new_borrow(stream.rep()), len)?;
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn skip(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::skip(
+            self.host_resource_table(), stream, len,
+        )
+    }
+
+    fn blocking_skip(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
+        if len == 0 {
+            return self.skip(stream, len);
+        }
+        loop {
+            if let Some(error) = self.process_interruption() {
+                return Err(interrupted_stream_error(error));
+            }
+            let skipped = self.skip(Resource::new_borrow(stream.rep()), len)?;
+            if skipped != 0 {
+                return Ok(skipped);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn subscribe(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+    ) -> wasmtime::Result<Resource<wasmtime_wasi_io::poll::DynPollable>> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::subscribe(
+            self.host_resource_table(), stream,
+        )
+    }
+
+    fn drop(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+    ) -> wasmtime::Result<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::drop(
+            self.host_resource_table(), stream,
+        )
+    }
+}
+
+impl wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream for GuestStore {
+    fn check_write(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::check_write(
+            self.host_resource_table(), stream,
+        )
+    }
+
+    fn write(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        contents: Vec<u8>,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::write(
+            self.host_resource_table(), stream, contents,
+        )
+    }
+
+    fn blocking_write_and_flush(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        contents: Vec<u8>,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        if contents.len() > 4096 {
+            return Err(wasmtime_wasi_io::streams::StreamError::trap(
+                "Buffer too large for blocking-write-and-flush (expected at most 4096)",
+            ));
+        }
+        let mut offset = 0;
+        while offset < contents.len() {
+            if let Some(error) = self.process_interruption() {
+                return Err(interrupted_stream_error(error));
+            }
+            let permit = usize::try_from(self.check_write(Resource::new_borrow(stream.rep()))?)
+                .unwrap_or(usize::MAX);
+            if permit == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            let end = contents.len().min(offset.saturating_add(permit));
+            self.write(
+                Resource::new_borrow(stream.rep()),
+                contents[offset..end].to_vec(),
+            )?;
+            offset = end;
+        }
+        self.blocking_flush(stream)
+    }
+
+    fn flush(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::flush(
+            self.host_resource_table(), stream,
+        )
+    }
+
+    fn blocking_flush(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        self.flush(Resource::new_borrow(stream.rep()))?;
+        let pollable = self
+            .subscribe(Resource::new_borrow(stream.rep()))
+            .map_err(wasmtime_wasi_io::streams::StreamError::Trap)?;
+        let wait = <Self as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::block(
+            self,
+            Resource::new_borrow(pollable.rep()),
+        )
+        .map_err(wasmtime_wasi_io::streams::StreamError::Trap);
+        let drop = <Self as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::drop(
+            self, pollable,
+        )
+        .map_err(wasmtime_wasi_io::streams::StreamError::Trap);
+        wait?;
+        drop
+    }
+
+    fn subscribe(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+    ) -> wasmtime::Result<Resource<wasmtime_wasi_io::poll::DynPollable>> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::subscribe(
+            self.host_resource_table(), stream,
+        )
+    }
+
+    fn write_zeroes(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::write_zeroes(
+            self.host_resource_table(), stream, len,
+        )
+    }
+
+    fn blocking_write_zeroes_and_flush(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
+        if len > 4096 {
+            return Err(wasmtime_wasi_io::streams::StreamError::trap(
+                "Buffer too large for blocking-write-zeroes-and-flush (expected at most 4096)",
+            ));
+        }
+        self.blocking_write_and_flush(stream, vec![0; len as usize])
+    }
+
+    fn splice(
+        &mut self,
+        destination: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        source: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::splice(
+            self.host_resource_table(), destination, source, len,
+        )
+    }
+
+    fn blocking_splice(
+        &mut self,
+        destination: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+        source: Resource<wasmtime_wasi_io::streams::DynInputStream>,
+        len: u64,
+    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
+        if len == 0 {
+            return Ok(0);
+        }
+        loop {
+            if let Some(error) = self.process_interruption() {
+                return Err(interrupted_stream_error(error));
+            }
+            let transferred = self.splice(
+                Resource::new_borrow(destination.rep()),
+                Resource::new_borrow(source.rep()),
+                len,
+            )?;
+            if transferred != 0 {
+                return Ok(transferred);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn drop(
+        &mut self,
+        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
+    ) -> wasmtime::Result<()> {
+        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::drop(
+            self.host_resource_table(), stream,
+        )
+    }
+}
+
 impl wasmtime_wasi_http::WasiHttpView for GuestStore {
     fn http(&mut self) -> wasmtime_wasi_http::WasiHttpCtxView<'_> {
         wasmtime_wasi_http::WasiHttpView::http(&mut self.host_system)
@@ -2955,7 +3236,7 @@ impl host_process::Host for GuestStore {
         let process_group = nix::unistd::Pid::from_raw(
             i32::try_from(child.id()).map_err(|_| process_error("process id overflow"))?,
         );
-        let stdin = child
+        let (stdin, stdin_worker) = child
             .stdin
             .take()
             .map(process_input)
@@ -2973,6 +3254,7 @@ impl host_process::Host for GuestStore {
             OwnedProcess {
                 child,
                 stdin: Some(stdin),
+                stdin_worker: Some(stdin_worker),
                 stdout: ProcessPipe::new(stdout),
                 stderr: ProcessPipe::new(stderr),
                 terminal: None,
@@ -4012,6 +4294,10 @@ impl Component for GuestComponent {
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
         let tool_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
+        if let Some(host_system) = host_system.as_ref() {
+            host_system.emit_recovery_boundary(&operation_context);
+        }
+
         let activation = uses_host_services.then(|| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
             context: operation_context,

@@ -714,7 +714,7 @@ impl FoundationHost {
             OperationContextService::new(frontend, session_identity, workspace_identity);
         let diagnostics = DiagnosticsService::default();
         Self {
-            host_system: HostSystemService::new(frontend, workspace_identity),
+            host_system: HostSystemService::new(frontend, workspace_identity, diagnostics.clone()),
             plugin_runtime: PluginRuntimeService {
                 operation_context,
                 diagnostics,
