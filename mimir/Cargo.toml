@@ -47,6 +47,7 @@ async-trait = "0.1"
 reqwest = { version = "0.13", features = ["json", "query", "stream", "rustls"], default-features = false }
 
 tokio-tungstenite = { version = "0.28", features = ["connect", "rustls-tls-webpki-roots"], default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }

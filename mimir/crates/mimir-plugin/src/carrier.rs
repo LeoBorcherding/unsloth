@@ -33,6 +33,10 @@ use crate::{
         PROMPT_CONTEXT_SERVICE,
     },
     host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
+    model_runtime::{
+        MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference, ModelPull,
+        ModelRuntimeService, ModelTerminal,
+    },
     service_registry::{HostImport, inspect_imports, requirements},
     state::{
         PluginStateService, StateCursor, StateError, StateMutation, StateMutationResult, StateScope,
@@ -89,7 +93,7 @@ pub mod agent_interception {
 
 use bindings::mimir::plugin::{
     agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
-    process as host_process,
+    model_runtime as host_model_runtime, process as host_process,
 };
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
@@ -1905,6 +1909,11 @@ pub(crate) struct GuestStore {
     human_callbacks: HashMap<u32, String>,
     agent_callbacks: HashMap<u32, String>,
 
+    next_model_inference_rep: u32,
+    model_inferences: HashMap<u32, ModelInference>,
+
+    dropped_model_inferences: Vec<ModelInference>,
+
     next_state_cursor_rep: u32,
     state_cursors: HashMap<u32, StateCursor>,
     limits: StoreLimits,
@@ -1928,6 +1937,8 @@ struct GuestActivation {
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
     host_system: Option<HostSystemService>,
+    model_runtime: Option<ModelRuntimeService>,
+
     plugin_state: Option<PluginStateService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
@@ -2475,6 +2486,485 @@ fn host_catalog_tool_result(
     }
 }
 
+fn guest_model_request(
+    request: host_agent_interceptor::ModelRequest,
+) -> agent_interception::ModelRequest {
+    agent_interception::ModelRequest {
+        model: request.model,
+        messages: request
+            .messages
+            .into_iter()
+            .map(guest_model_message)
+            .collect(),
+        stable_instructions: request.stable_instructions,
+        request_local_instructions: request.request_local_instructions,
+        tools: request
+            .tools
+            .into_iter()
+            .map(|tool| agent_interception::ToolDefinition {
+                name: tool.name,
+                description: tool.description,
+                input_schema: guest_interceptor_json(tool.input_schema),
+            })
+            .collect(),
+        max_tokens: request.max_tokens,
+        temperature: request.temperature,
+        stop_sequences: request.stop_sequences,
+        options: guest_provider_options(request.options),
+    }
+}
+
+fn guest_model_message(message: host_agent_interceptor::Message) -> agent_interception::Message {
+    match message {
+        host_agent_interceptor::Message::User(message) => {
+            agent_interception::Message::User(agent_interception::UserMessage {
+                content: guest_message_content(message.content),
+                details: guest_interceptor_json(message.details),
+            })
+        }
+        host_agent_interceptor::Message::Assistant(message) => {
+            agent_interception::Message::Assistant(agent_interception::AssistantMessage {
+                content: guest_message_content(message.content),
+                model: message.model,
+                usage: message.usage.map(guest_model_usage),
+                request_token_anchor: message.request_token_anchor.map(|anchor| {
+                    agent_interception::RequestTokenAnchor {
+                        confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
+                        local_prompt_tokens: anchor.local_prompt_tokens,
+                        local_messages_tokens: anchor.local_messages_tokens,
+                    }
+                }),
+                stop_reason: message.stop_reason.map(guest_stop_reason),
+                provider_data: guest_interceptor_json(message.provider_data),
+            })
+        }
+        host_agent_interceptor::Message::System(message) => {
+            agent_interception::Message::System(agent_interception::SystemMessage {
+                content: guest_message_content(message.content),
+            })
+        }
+        host_agent_interceptor::Message::ToolResult(message) => {
+            agent_interception::Message::ToolResult(agent_interception::ToolResultMessage {
+                tool_call_id: message.tool_call_id,
+                tool_name: message.tool_name,
+                content: match message.content {
+                    host_agent_interceptor::ToolResultContent::Text(text) => {
+                        agent_interception::ToolResultContent::Text(text)
+                    }
+                    host_agent_interceptor::ToolResultContent::Blocks(blocks) => {
+                        agent_interception::ToolResultContent::Blocks(
+                            blocks.into_iter().map(guest_model_content_block).collect(),
+                        )
+                    }
+                },
+                is_error: message.is_error,
+                details: guest_interceptor_json(message.details),
+            })
+        }
+    }
+}
+
+fn guest_message_content(
+    content: host_agent_interceptor::MessageContent,
+) -> agent_interception::MessageContent {
+    match content {
+        host_agent_interceptor::MessageContent::Text(text) => {
+            agent_interception::MessageContent::Text(text)
+        }
+        host_agent_interceptor::MessageContent::Blocks(blocks) => {
+            agent_interception::MessageContent::Blocks(
+                blocks.into_iter().map(guest_model_content_block).collect(),
+            )
+        }
+    }
+}
+
+fn guest_model_content_block(
+    block: host_agent_interceptor::ContentBlock,
+) -> agent_interception::ContentBlock {
+    match block {
+        host_agent_interceptor::ContentBlock::Text(block) => {
+            agent_interception::ContentBlock::Text(agent_interception::TextBlock {
+                text: block.text,
+                provider_metadata: guest_provider_metadata(block.provider_metadata),
+            })
+        }
+        host_agent_interceptor::ContentBlock::DisplayText(text) => {
+            agent_interception::ContentBlock::DisplayText(text)
+        }
+        host_agent_interceptor::ContentBlock::ModelContext(text) => {
+            agent_interception::ContentBlock::ModelContext(text)
+        }
+        host_agent_interceptor::ContentBlock::Image(source) => {
+            agent_interception::ContentBlock::Image(agent_interception::ImageSource {
+                source_type: source.source_type,
+                media_type: source.media_type,
+                data: source.data,
+                url: source.url,
+                detail: source.detail.map(|detail| match detail {
+                    host_agent_interceptor::ImageDetail::Auto => {
+                        agent_interception::ImageDetail::Auto
+                    }
+                    host_agent_interceptor::ImageDetail::Low => {
+                        agent_interception::ImageDetail::Low
+                    }
+                    host_agent_interceptor::ImageDetail::High => {
+                        agent_interception::ImageDetail::High
+                    }
+                }),
+            })
+        }
+        host_agent_interceptor::ContentBlock::ToolCall(block) => {
+            agent_interception::ContentBlock::ToolCall(agent_interception::ToolCallBlock {
+                id: block.id,
+                name: block.name,
+                arguments: guest_interceptor_json(block.arguments),
+                provider_data: guest_interceptor_json(block.provider_data),
+                provider_metadata: guest_provider_metadata(block.provider_metadata),
+            })
+        }
+        host_agent_interceptor::ContentBlock::Thinking(block) => {
+            agent_interception::ContentBlock::Thinking(agent_interception::ThinkingBlock {
+                thinking: block.thinking,
+                signature: block.signature,
+                kind: match block.kind {
+                    host_agent_interceptor::ThinkingKind::Hidden => {
+                        agent_interception::ThinkingKind::Hidden
+                    }
+                    host_agent_interceptor::ThinkingKind::Summary => {
+                        agent_interception::ThinkingKind::Summary
+                    }
+                },
+                duration_ms: block.duration_ms,
+                provider_metadata: guest_provider_metadata(block.provider_metadata),
+            })
+        }
+        host_agent_interceptor::ContentBlock::RedactedThinking(data) => {
+            agent_interception::ContentBlock::RedactedThinking(data)
+        }
+    }
+}
+
+fn guest_provider_metadata(
+    metadata: host_agent_interceptor::ProviderMetadata,
+) -> agent_interception::ProviderMetadata {
+    agent_interception::ProviderMetadata {
+        openai_responses: metadata.openai_responses.map(|metadata| {
+            agent_interception::OpenaiResponsesMetadata {
+                item_id: metadata.item_id,
+                phase: metadata.phase.map(|phase| match phase {
+                    host_agent_interceptor::OpenaiResponsesPhase::Commentary => {
+                        agent_interception::OpenaiResponsesPhase::Commentary
+                    }
+                    host_agent_interceptor::OpenaiResponsesPhase::FinalAnswer => {
+                        agent_interception::OpenaiResponsesPhase::FinalAnswer
+                    }
+                }),
+            }
+        }),
+    }
+}
+
+fn guest_provider_options(
+    options: host_agent_interceptor::ProviderOptions,
+) -> agent_interception::ProviderOptions {
+    agent_interception::ProviderOptions {
+        provider_turn_id: options.provider_turn_id,
+        thinking_budget: options.thinking_budget,
+        reasoning_effort: options.reasoning_effort.map(|value| match value {
+            host_agent_interceptor::ReasoningEffort::Off => {
+                agent_interception::ReasoningEffort::Off
+            }
+            host_agent_interceptor::ReasoningEffort::Minimal => {
+                agent_interception::ReasoningEffort::Minimal
+            }
+            host_agent_interceptor::ReasoningEffort::Low => {
+                agent_interception::ReasoningEffort::Low
+            }
+            host_agent_interceptor::ReasoningEffort::Medium => {
+                agent_interception::ReasoningEffort::Medium
+            }
+            host_agent_interceptor::ReasoningEffort::High => {
+                agent_interception::ReasoningEffort::High
+            }
+            host_agent_interceptor::ReasoningEffort::XHigh => {
+                agent_interception::ReasoningEffort::XHigh
+            }
+            host_agent_interceptor::ReasoningEffort::Max => {
+                agent_interception::ReasoningEffort::Max
+            }
+        }),
+        cache_affinity: agent_interception::CacheAffinity {
+            prompt_cache_key: options.cache_affinity.prompt_cache_key,
+            provider_session_id: options.cache_affinity.provider_session_id,
+        },
+        prompt_cache_breakpoint: options.prompt_cache_breakpoint,
+        local_cache_prompt: options.local_cache_prompt,
+        tool_choice: match options.tool_choice {
+            host_agent_interceptor::ToolChoice::Auto => agent_interception::ToolChoice::Auto,
+            host_agent_interceptor::ToolChoice::None => agent_interception::ToolChoice::None,
+            host_agent_interceptor::ToolChoice::Required => {
+                agent_interception::ToolChoice::Required
+            }
+        },
+        openai: agent_interception::OpenaiOptions {
+            reasoning_summary: options.openai.reasoning_summary.map(|value| match value {
+                host_agent_interceptor::OpenaiReasoningSummary::Auto => {
+                    agent_interception::OpenaiReasoningSummary::Auto
+                }
+                host_agent_interceptor::OpenaiReasoningSummary::Concise => {
+                    agent_interception::OpenaiReasoningSummary::Concise
+                }
+                host_agent_interceptor::OpenaiReasoningSummary::Detailed => {
+                    agent_interception::OpenaiReasoningSummary::Detailed
+                }
+                host_agent_interceptor::OpenaiReasoningSummary::Off => {
+                    agent_interception::OpenaiReasoningSummary::Off
+                }
+                host_agent_interceptor::OpenaiReasoningSummary::On => {
+                    agent_interception::OpenaiReasoningSummary::On
+                }
+            }),
+            text_verbosity: options.openai.text_verbosity.map(|value| match value {
+                host_agent_interceptor::OpenaiTextVerbosity::Low => {
+                    agent_interception::OpenaiTextVerbosity::Low
+                }
+                host_agent_interceptor::OpenaiTextVerbosity::Medium => {
+                    agent_interception::OpenaiTextVerbosity::Medium
+                }
+                host_agent_interceptor::OpenaiTextVerbosity::High => {
+                    agent_interception::OpenaiTextVerbosity::High
+                }
+            }),
+            service_tier: options.openai.service_tier.map(|value| match value {
+                host_agent_interceptor::OpenaiServiceTier::Auto => {
+                    agent_interception::OpenaiServiceTier::Auto
+                }
+                host_agent_interceptor::OpenaiServiceTier::Default => {
+                    agent_interception::OpenaiServiceTier::Default
+                }
+                host_agent_interceptor::OpenaiServiceTier::Flex => {
+                    agent_interception::OpenaiServiceTier::Flex
+                }
+                host_agent_interceptor::OpenaiServiceTier::Priority => {
+                    agent_interception::OpenaiServiceTier::Priority
+                }
+            }),
+            oauth_transport: options.openai.oauth_transport.map(|value| match value {
+                host_agent_interceptor::OpenaiOauthTransport::Auto => {
+                    agent_interception::OpenaiOauthTransport::Auto
+                }
+                host_agent_interceptor::OpenaiOauthTransport::WebSocket => {
+                    agent_interception::OpenaiOauthTransport::WebSocket
+                }
+                host_agent_interceptor::OpenaiOauthTransport::WebSocketCached => {
+                    agent_interception::OpenaiOauthTransport::WebSocketCached
+                }
+                host_agent_interceptor::OpenaiOauthTransport::Sse => {
+                    agent_interception::OpenaiOauthTransport::Sse
+                }
+            }),
+        },
+    }
+}
+
+fn guest_stop_reason(reason: host_agent_interceptor::StopReason) -> agent_interception::StopReason {
+    match reason {
+        host_agent_interceptor::StopReason::EndTurn => agent_interception::StopReason::EndTurn,
+        host_agent_interceptor::StopReason::MaxTokens => agent_interception::StopReason::MaxTokens,
+        host_agent_interceptor::StopReason::ToolUse => agent_interception::StopReason::ToolUse,
+        host_agent_interceptor::StopReason::StopSequence => {
+            agent_interception::StopReason::StopSequence
+        }
+        host_agent_interceptor::StopReason::ContentFilter => {
+            agent_interception::StopReason::ContentFilter
+        }
+        host_agent_interceptor::StopReason::Cancelled => agent_interception::StopReason::Cancelled,
+        host_agent_interceptor::StopReason::Deadline => agent_interception::StopReason::Deadline,
+        host_agent_interceptor::StopReason::Error => agent_interception::StopReason::Error,
+    }
+}
+
+fn host_stop_reason(reason: agent_interception::StopReason) -> host_agent_interceptor::StopReason {
+    match reason {
+        agent_interception::StopReason::EndTurn => host_agent_interceptor::StopReason::EndTurn,
+        agent_interception::StopReason::MaxTokens => host_agent_interceptor::StopReason::MaxTokens,
+        agent_interception::StopReason::ToolUse => host_agent_interceptor::StopReason::ToolUse,
+        agent_interception::StopReason::StopSequence => {
+            host_agent_interceptor::StopReason::StopSequence
+        }
+        agent_interception::StopReason::ContentFilter => {
+            host_agent_interceptor::StopReason::ContentFilter
+        }
+        agent_interception::StopReason::Cancelled => host_agent_interceptor::StopReason::Cancelled,
+        agent_interception::StopReason::Deadline => host_agent_interceptor::StopReason::Deadline,
+        agent_interception::StopReason::Error => host_agent_interceptor::StopReason::Error,
+    }
+}
+
+fn guest_model_usage(usage: host_agent_interceptor::Usage) -> agent_interception::Usage {
+    agent_interception::Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        total_tokens: usage.total_tokens,
+        provider_usage: guest_interceptor_json(usage.provider_usage),
+    }
+}
+
+fn host_model_usage(usage: agent_interception::Usage) -> host_agent_interceptor::Usage {
+    host_agent_interceptor::Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        total_tokens: usage.total_tokens,
+        provider_usage: host_interceptor_json(agent_interception::JsonValue {
+            root: 0,
+            nodes: vec![agent_interception::JsonNode::Null],
+        }),
+    }
+}
+
+fn host_provider_failure(
+    failure: agent_interception::ProviderFailure,
+) -> host_agent_interceptor::ProviderFailure {
+    host_agent_interceptor::ProviderFailure {
+        kind: match failure.kind {
+            agent_interception::ProviderFailureKind::Retryable => {
+                host_agent_interceptor::ProviderFailureKind::Retryable
+            }
+            agent_interception::ProviderFailureKind::ContextOverflow => {
+                host_agent_interceptor::ProviderFailureKind::ContextOverflow
+            }
+            agent_interception::ProviderFailureKind::Fatal => {
+                host_agent_interceptor::ProviderFailureKind::Fatal
+            }
+        },
+        message: failure.message,
+        retry_after_ms: failure.retry_after_ms,
+    }
+}
+
+impl host_model_runtime::Host for GuestStore {
+    fn catalog(&mut self) -> Vec<host_model_runtime::Model> {
+        self.activation()
+            .model_runtime
+            .as_ref()
+            .expect("declared Model Runtime service is available")
+            .catalog()
+            .into_iter()
+            .map(|model| host_model_runtime::Model {
+                id: model.id,
+                name: model.name,
+                context_window: model.context_window,
+                max_output_tokens: model.max_output_tokens,
+                capabilities: host_model_runtime::Capabilities {
+                    streaming: model.capabilities.streaming,
+                    tool_use: model.capabilities.tool_use,
+                    vision: model.capabilities.vision,
+                    thinking: model.capabilities.thinking,
+                    system_prompt: model.capabilities.system_prompt,
+                    caching: model.capabilities.caching,
+                },
+            })
+            .collect()
+    }
+
+    fn infer(
+        &mut self,
+        request: host_agent_interceptor::ModelRequest,
+    ) -> Result<Resource<host_model_runtime::Inference>, String> {
+        self.dropped_model_inferences
+            .retain(|inference| !inference.is_finished());
+
+        if self.model_inferences.len() >= MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
+            return Err("Model Runtime inference resource limit reached".to_string());
+        }
+        let operation = self.operation_context().clone();
+        let activation = self.activation().clone();
+        let service = activation
+            .model_runtime
+            .as_ref()
+            .expect("declared Model Runtime service is available");
+        let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+        let cancellation = crate::ModelCancellation::default();
+        let context = operation.model_call(&activation.activation_id, sequence, cancellation);
+        let inference =
+            service.infer(guest_model_request(request), context, &activation.runtime)?;
+        let rep = self.next_model_inference_rep;
+        self.next_model_inference_rep = self
+            .next_model_inference_rep
+            .checked_add(1)
+            .ok_or_else(|| "Model Runtime inference identity exhausted".to_string())?;
+        self.model_inferences.insert(rep, inference);
+        Ok(Resource::new_own(rep))
+    }
+}
+
+impl host_model_runtime::HostInference for GuestStore {
+    fn pull(
+        &mut self,
+        inference: Resource<host_model_runtime::Inference>,
+        limit: u32,
+    ) -> Result<host_model_runtime::StreamPoll, String> {
+        let inference = self
+            .model_inferences
+            .get(&inference.rep())
+            .ok_or_else(|| "unknown Model Runtime inference resource".to_string())?;
+        inference.pull(limit).map(host_model_pull)
+    }
+
+    fn cancel(&mut self, inference: Resource<host_model_runtime::Inference>) {
+        if let Some(inference) = self.model_inferences.get(&inference.rep()) {
+            inference.cancel();
+        }
+    }
+
+    fn usage(
+        &mut self,
+        inference: Resource<host_model_runtime::Inference>,
+    ) -> Option<host_agent_interceptor::Usage> {
+        self.model_inferences
+            .get(&inference.rep())
+            .and_then(ModelInference::usage)
+            .map(host_model_usage)
+    }
+
+    fn drop(&mut self, inference: Resource<host_model_runtime::Inference>) -> wasmtime::Result<()> {
+        let inference = self
+            .model_inferences
+            .remove(&inference.rep())
+            .ok_or_else(|| wasmtime::Error::msg("unknown Model Runtime inference resource"))?;
+        inference.cancel();
+        self.dropped_model_inferences.push(inference);
+        Ok(())
+    }
+}
+
+fn host_model_pull(pull: ModelPull) -> host_model_runtime::StreamPoll {
+    match pull {
+        ModelPull::Pending => host_model_runtime::StreamPoll::Pending,
+        ModelPull::Events(events) => host_model_runtime::StreamPoll::Events(
+            events.into_iter().map(host_model_stream_event).collect(),
+        ),
+        ModelPull::Terminal(terminal) => host_model_runtime::StreamPoll::Terminal(match terminal {
+            ModelTerminal::End(reason) => {
+                host_model_runtime::Terminal::End(host_stop_reason(reason))
+            }
+            ModelTerminal::Cancelled => host_model_runtime::Terminal::Cancelled,
+            ModelTerminal::Deadline => host_model_runtime::Terminal::Deadline,
+            ModelTerminal::Lagged => host_model_runtime::Terminal::Lagged,
+            ModelTerminal::Failed(failure) => {
+                host_model_runtime::Terminal::Failed(host_provider_failure(failure))
+            }
+        }),
+    }
+}
+
 impl bindings::mimir::plugin::callback_handlers::Host for GuestStore {}
 
 impl bindings::mimir::plugin::callback_handlers::HostHumanCommand for GuestStore {
@@ -2926,6 +3416,11 @@ impl GuestStore {
             human_callbacks: HashMap::new(),
             agent_callbacks: HashMap::new(),
 
+            next_model_inference_rep: 0,
+            model_inferences: HashMap::new(),
+
+            dropped_model_inferences: Vec::new(),
+
             next_state_cursor_rep: 0,
             state_cursors: HashMap::new(),
             limits: StoreLimitsBuilder::new()
@@ -2953,6 +3448,16 @@ impl GuestStore {
             }
         }
         errors
+    }
+
+    fn take_model_inferences(&mut self) -> Vec<ModelInference> {
+        let mut inferences = std::mem::take(&mut self.dropped_model_inferences);
+        inferences.extend(
+            self.model_inferences
+                .drain()
+                .map(|(_, inference)| inference),
+        );
+        inferences
     }
 
     pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
@@ -4287,6 +4792,10 @@ impl GuestInstance {
     fn shutdown_host_resources(&mut self) -> Vec<String> {
         self.store.data_mut().shutdown_owned_processes()
     }
+
+    fn take_model_inferences(&mut self) -> Vec<ModelInference> {
+        self.store.data_mut().take_model_inferences()
+    }
 }
 
 impl Drop for GuestInstance {
@@ -4623,6 +5132,12 @@ impl Component for GuestComponent {
         } else {
             None
         };
+        let model_runtime = if imported(HostImport::ModelRuntime) {
+            Some((*scope.require(MODEL_RUNTIME_SERVICE).await?).clone())
+        } else {
+            None
+        };
+
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
@@ -4648,6 +5163,8 @@ impl Component for GuestComponent {
             host_system,
             diagnostics,
             plugin_state,
+
+            model_runtime,
 
             prompt_context,
             prompt_contributions,
@@ -4692,6 +5209,20 @@ impl Component for GuestComponent {
                     },
                     move || async move {
                         let mut errors = Vec::new();
+
+                        let model_inferences = match instance_for_recovery.lock() {
+                            Ok(mut instance) => instance
+                                .as_mut()
+                                .map_or_else(Vec::new, GuestInstance::take_model_inferences),
+                            Err(_) => {
+                                errors.push("guest instance teardown is unavailable".to_string());
+                                Vec::new()
+                            }
+                        };
+                        for inference in &model_inferences {
+                            inference.shutdown().await;
+                        }
+                        drop(model_inferences);
 
                         let mut recoveries = match recovery_ledger.lock() {
                             Ok(mut ledger) => std::mem::take(&mut ledger.entries),
@@ -4945,6 +5476,296 @@ mod mount_revision_tests {
 
         assert_eq!(current.lock().unwrap().id(), original);
         assert_eq!(activations.load(Ordering::SeqCst), 1);
+        context.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod model_runtime_guest_contract_tests {
+    use super::*;
+
+    mod model_runtime_guest_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "model-runtime-test",
+        });
+    }
+
+    mod production_guest_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "model-runtime-test",
+            with: {
+                "mimir:plugin-runtime/model-runtime": super::super::bindings::mimir::plugin::model_runtime,
+            },
+        });
+    }
+
+    use model_runtime_guest_bindings::mimir::plugin_runtime::{
+        agent_interceptor as guest_agent_interceptor, model_runtime as guest_model_runtime,
+    };
+
+    #[derive(Default)]
+    struct ContractHost {
+        catalog_calls: usize,
+        infer_calls: usize,
+        pull_calls: usize,
+        usage_calls: usize,
+        cancel_calls: usize,
+        drop_calls: usize,
+    }
+
+    impl guest_model_runtime::Host for ContractHost {
+        fn catalog(&mut self) -> Vec<guest_model_runtime::Model> {
+            self.catalog_calls += 1;
+            vec![guest_model_runtime::Model {
+                id: "fixture/model".to_string(),
+                name: Some("Fixture".to_string()),
+                context_window: Some(4096),
+                max_output_tokens: Some(256),
+                capabilities: guest_model_runtime::Capabilities {
+                    streaming: true,
+                    tool_use: false,
+                    vision: false,
+                    thinking: false,
+                    system_prompt: true,
+                    caching: false,
+                },
+            }]
+        }
+
+        fn infer(
+            &mut self,
+            request: guest_agent_interceptor::ModelRequest,
+        ) -> Result<Resource<guest_model_runtime::Inference>, String> {
+            self.infer_calls += 1;
+            assert_eq!(request.model, "fixture/model");
+            Ok(Resource::new_own(1))
+        }
+    }
+
+    impl guest_model_runtime::HostInference for ContractHost {
+        fn pull(
+            &mut self,
+            _inference: Resource<guest_model_runtime::Inference>,
+            limit: u32,
+        ) -> Result<guest_model_runtime::StreamPoll, String> {
+            self.pull_calls += 1;
+            assert_eq!(limit, 32);
+            Ok(guest_model_runtime::StreamPoll::Pending)
+        }
+
+        fn cancel(&mut self, _inference: Resource<guest_model_runtime::Inference>) {
+            self.cancel_calls += 1;
+        }
+
+        fn usage(
+            &mut self,
+            _inference: Resource<guest_model_runtime::Inference>,
+        ) -> Option<guest_agent_interceptor::Usage> {
+            self.usage_calls += 1;
+            None
+        }
+
+        fn drop(
+            &mut self,
+            _inference: Resource<guest_model_runtime::Inference>,
+        ) -> wasmtime::Result<()> {
+            self.drop_calls += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn executable_guest_calls_catalog_infer_stream_usage_cancel_and_drop() {
+        let engine = Engine::default();
+        let component =
+            component::Component::new(&engine, include_bytes!("model_runtime_guest.wasm")).unwrap();
+        let mut linker = component::Linker::<ContractHost>::new(&engine);
+        guest_model_runtime::add_to_linker::<_, component::HasSelf<ContractHost>>(
+            &mut linker,
+            |host| host,
+        )
+        .unwrap();
+        let mut store = Store::new(&engine, ContractHost::default());
+        let bindings = model_runtime_guest_bindings::ModelRuntimeTest::instantiate(
+            &mut store, &component, &linker,
+        )
+        .unwrap();
+
+        assert_eq!(
+            bindings.call_run(&mut store).unwrap().unwrap(),
+            "model-runtime:Fixture:true:true"
+        );
+        let host = store.data();
+        assert_eq!(host.catalog_calls, 1);
+        assert_eq!(host.infer_calls, 1);
+        assert_eq!(host.pull_calls, 1);
+        assert_eq!(host.usage_calls, 1);
+        assert_eq!(host.cancel_calls, 1);
+        assert_eq!(host.drop_calls, 1);
+    }
+    struct GateCapture(Arc<Mutex<Option<(mimir_runtime::MountId, u64, mimir_runtime::UseGate)>>>);
+
+    #[async_trait]
+    impl Component for GateCapture {
+        fn spec(&self) -> mimir_runtime::ComponentSpec {
+            mimir_runtime::ComponentSpec::new()
+        }
+
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            *self.0.lock().expect("gate capture is available") =
+                Some((scope.owner(), scope.generation(), scope.use_gate().await?));
+            Ok(())
+        }
+    }
+
+    async fn production_store(
+        engine: &Engine,
+        service: ModelRuntimeService,
+    ) -> (GuestStore, mimir_runtime::Context) {
+        let captured = Arc::new(Mutex::new(None));
+        let context = mimir_runtime::Context::new();
+        context
+            .mount(Arc::new(GateCapture(Arc::clone(&captured))))
+            .await
+            .unwrap();
+        let (owner, generation, gate) = captured
+            .lock()
+            .expect("gate capture is available")
+            .take()
+            .expect("gate should be captured");
+        let mount_failure = MountFailure::default();
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let activation = GuestActivation {
+            prompt_owner: mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            context: OperationContext::activation_identity(
+                "com.example.model-runtime",
+                owner,
+                generation,
+                gate.clone(),
+                None,
+            ),
+            activation_id: format!("{owner}:{generation}"),
+            runtime: tokio::runtime::Handle::current(),
+            gate,
+            mount_failure: mount_failure.clone(),
+            revision: Arc::new(MountRevision {
+                mount_failure,
+                ..MountRevision::default()
+            }),
+            current_observation: Arc::new(Mutex::new(None)),
+            diagnostics: None,
+            host_system: None,
+            model_runtime: Some(service),
+            plugin_state: None,
+            prompt_context: None,
+            prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),
+            interception: None,
+            instance: Arc::new(Mutex::new(None)),
+            admission: Arc::new(tokio::sync::Mutex::new(())),
+            actor_queue: Arc::new(tokio::sync::Semaphore::new(GUEST_ACTOR_QUEUE_CAPACITY)),
+            next_operation: Arc::new(AtomicU64::new(1)),
+            interrupt: GuestInterrupt {
+                engine: engine.clone(),
+                interrupted,
+            },
+            admitted_interceptions: Arc::new(AtomicUsize::new(0)),
+            recovery_ledger: Arc::new(Mutex::new(GuestRecoveryLedger::default())),
+            registered_interception_handlers: Arc::new(Mutex::new(HashSet::new())),
+            current_model_response_stream_next: Arc::new(Mutex::new(None)),
+            current_tool_execution_next: Arc::new(Mutex::new(None)),
+            human_commands: None,
+            command_registrations: Arc::new(Mutex::new(Vec::new())),
+            tool_catalog: None,
+            tool_registrations: Arc::new(Mutex::new(Vec::new())),
+            current_tool_context: Arc::new(Mutex::new(None)),
+            active_callbacks: Arc::new(AtomicUsize::new(0)),
+        };
+        (
+            GuestStore::new(
+                "com.example.model-runtime".to_string(),
+                String::new(),
+                Some(activation),
+            ),
+            context,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn production_guest_drop_is_cancelled_and_drained_after_external_emission() {
+        struct DropSignal(Arc<AtomicBool>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let emitted = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let service = ModelRuntimeService::new(
+            vec![crate::ModelDescriptor {
+                id: "fixture/model".to_string(),
+                name: Some("Fixture".to_string()),
+                context_window: Some(4096),
+                max_output_tokens: Some(256),
+                capabilities: crate::ModelCapabilities {
+                    streaming: true,
+                    tool_use: false,
+                    vision: false,
+                    thinking: false,
+                    system_prompt: true,
+                    caching: false,
+                },
+            }],
+            {
+                let emitted = Arc::clone(&emitted);
+                let dropped = Arc::clone(&dropped);
+                move |_, _| {
+                    emitted.store(true, Ordering::Release);
+                    let signal = DropSignal(Arc::clone(&dropped));
+                    async move {
+                        Ok(crate::ModelEventStream::new(move || {
+                            let _signal = &signal;
+                            std::future::pending()
+                        }))
+                    }
+                }
+            },
+        );
+        let engine = Engine::default();
+        let component =
+            component::Component::new(&engine, include_bytes!("model_runtime_guest.wasm")).unwrap();
+        let mut linker = component::Linker::<GuestStore>::new(&engine);
+        host_model_runtime::add_to_linker::<_, component::HasSelf<GuestStore>>(
+            &mut linker,
+            |store| store,
+        )
+        .unwrap();
+        let (guest_store, context) = production_store(&engine, service).await;
+        let mut store = Store::new(&engine, guest_store);
+        let bindings = production_guest_bindings::ModelRuntimeTest::instantiate(
+            &mut store, &component, &linker,
+        )
+        .unwrap();
+        assert_eq!(
+            bindings.call_run(&mut store).unwrap().unwrap(),
+            "model-runtime:Fixture:true:true"
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !emitted.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("provider request should emit before recovery");
+        assert_eq!(store.data().dropped_model_inferences.len(), 1);
+
+        let inferences = store.data_mut().take_model_inferences();
+        for inference in &inferences {
+            inference.shutdown().await;
+        }
+        assert!(dropped.load(Ordering::Acquire));
         context.shutdown().await;
     }
 }

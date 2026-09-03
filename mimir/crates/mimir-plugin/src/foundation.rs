@@ -150,6 +150,27 @@ impl OperationContext {
         context.deadline = deadline;
         context
     }
+    pub(crate) fn model_call(
+        &self,
+        activation_id: &str,
+        sequence: u64,
+        cancellation: crate::ModelCancellation,
+    ) -> crate::ModelCallContext {
+        let operation_id = opaque_id(
+            "operation",
+            format!("{}:model-inference:{sequence}", self.operation_id).as_bytes(),
+        );
+        crate::ModelCallContext {
+            plugin_id: self.plugin_id.to_string(),
+            activation_id: activation_id.to_string(),
+            operation_id,
+            deadline: self.deadline,
+            cancellation,
+
+            parent_cancelled: self.cancelled.clone(),
+            gate: Some(self.gate.clone()),
+        }
+    }
 
     pub(crate) fn snapshot(&self) -> OperationSnapshot {
         OperationSnapshot {

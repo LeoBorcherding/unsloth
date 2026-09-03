@@ -18,7 +18,7 @@ use mimir_types::{
 };
 use serde_json::{Map, Number, Value};
 
-pub(super) fn model_request_to_wit(
+pub(crate) fn model_request_to_wit(
     request: &CompletionRequest,
 ) -> Result<wit::ModelRequest, String> {
     Ok(wit::ModelRequest {
@@ -42,7 +42,7 @@ pub(super) fn model_request_to_wit(
     })
 }
 
-pub(super) fn apply_model_request(
+pub(crate) fn apply_model_request(
     mut request: CompletionRequest,
     effective: wit::ModelRequest,
 ) -> Result<CompletionRequest, String> {
@@ -66,7 +66,7 @@ pub(super) fn apply_model_request(
     Ok(request)
 }
 
-pub(super) fn stream_event_to_wit(event: &StreamEvent) -> Result<wit::ModelStreamEvent, String> {
+pub(crate) fn stream_event_to_wit(event: &StreamEvent) -> Result<wit::ModelStreamEvent, String> {
     Ok(match event {
         StreamEvent::CacheDecision(decision) => {
             wit::ModelStreamEvent::CacheDecision(cache_decision_to_wit(decision))

@@ -31,6 +31,9 @@ mod ui;
 
 #[tokio::main]
 async fn main() {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("rustls crypto provider should be installed exactly once");
     if let Err(error) = run().await {
         eprintln!("Error: {error}");
         std::process::exit(1);

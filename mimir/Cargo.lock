@@ -2582,6 +2582,7 @@ dependencies = [
  "ratatui-textarea",
  "reqwest",
  "rmcp",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",

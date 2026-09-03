@@ -937,6 +937,53 @@ interface agent-interception {
     run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
 }
 
+/// Host-owned model discovery and cancellable inference. Provider credentials,
+/// configuration, registration, and raw response bodies never cross this boundary.
+interface model-runtime {
+    use agent-interceptor.{model-request, model-stream-event, provider-failure, stop-reason, usage};
+
+    record capabilities {
+        streaming: bool,
+        tool-use: bool,
+        vision: bool,
+        thinking: bool,
+        system-prompt: bool,
+        caching: bool,
+    }
+
+    record model {
+        id: string,
+        name: option<string>,
+        context-window: option<u64>,
+        max-output-tokens: option<u32>,
+        capabilities: capabilities,
+    }
+
+    variant terminal {
+        end(stop-reason),
+        cancelled,
+        deadline,
+        lagged,
+        failed(provider-failure),
+    }
+
+    variant stream-poll {
+        pending,
+        events(list<model-stream-event>),
+        terminal(terminal),
+    }
+
+    resource inference {
+        pull: func(limit: u32) -> result<stream-poll, string>;
+        cancel: func();
+        usage: func() -> option<usage>;
+    }
+
+    catalog: func() -> list<model>;
+    infer: func(request: model-request) -> result<inference, string>;
+}
+
+
 /// Host-owned local process execution. Process resources are Activation-owned;
 /// dropping one kills and reaps it unless handoff transferred real ownership.
 interface process {
@@ -1003,6 +1050,9 @@ world component {
 
     import tool-catalog;
 
+    import model-runtime;
+
+
     import process;
 
     export activate: func();
@@ -1028,4 +1078,11 @@ world callback-stub {
 world host-system-process-test {
     import process;
     export run: func() -> string;
+}
+
+
+/// Executable Model Runtime fixture world used by isolated host/guest contract tests.
+world model-runtime-test {
+    import model-runtime;
+    export run: func() -> result<string, string>;
 }

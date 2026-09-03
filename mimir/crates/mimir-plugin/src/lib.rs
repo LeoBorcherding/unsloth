@@ -7,6 +7,8 @@
 mod carrier;
 mod foundation;
 mod host_system;
+
+mod model_runtime;
 mod service_registry;
 
 mod state;
@@ -31,6 +33,12 @@ pub use foundation::{
     PROMPT_CONTEXT_SERVICE,
 };
 pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+
+pub use model_runtime::{
+    MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_MAX_PULL_EVENTS, MODEL_RUNTIME_SERVICE,
+    MODEL_RUNTIME_STREAM_CAPACITY, ModelCallContext, ModelCancellation, ModelCapabilities,
+    ModelDescriptor, ModelEventStream, ModelPull, ModelRuntimeService, ModelTerminal,
+};
 pub use state::{
     PLUGIN_STATE_KEY_BYTES, PLUGIN_STATE_NAMESPACE_BYTES, PLUGIN_STATE_VALUE_BYTES,
     PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,

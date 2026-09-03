@@ -14,7 +14,7 @@ use mimir_plugin::{FoundationHost, MountedPlugin, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
 use mimir_runtime::{
     ActivationScope, Component, ComponentResult, ComponentSpec, Context,
-    DiagnosticStage as ContextDiagnosticStage, ServiceKey,
+    DiagnosticStage as ContextDiagnosticStage, MountHandle, ServiceKey,
 };
 use tokio::sync::mpsc;
 
@@ -177,6 +177,10 @@ impl RuntimeHost {
                     tracing::warn!("staged replacement agent generation is still retiring");
                 }
             }
+            let replacement_model_runtime = model_runtime_service(next.connected_provider.as_ref());
+            current
+                .model_runtime_service
+                .replace_with(&replacement_model_runtime);
             next.preserve_mounted_context_from(current);
             replacement_context.shutdown().await;
         }
@@ -287,6 +291,195 @@ impl Component for ToolCatalogAttachment {
             .provide(mimir_plugin::TOOL_CATALOG_SERVICE, self.0.clone())
             .await?;
         Ok(())
+    }
+}
+
+struct ModelRuntimeAttachment(mimir_plugin::ModelRuntimeService);
+
+#[async_trait]
+impl Component for ModelRuntimeAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::MODEL_RUNTIME_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(mimir_plugin::MODEL_RUNTIME_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::ModelRuntimeService {
+    let catalog = connection
+        .map(|connection| {
+            let provider = connection.build_provider();
+            let capabilities = provider.capabilities(connection.model());
+            vec![mimir_plugin::ModelDescriptor {
+                id: connection.model().to_string(),
+                name: Some(connection.display_label()),
+                context_window: Some(connection.context_window()),
+                max_output_tokens: connection.max_output_tokens(),
+                capabilities: mimir_plugin::ModelCapabilities {
+                    streaming: capabilities.streaming,
+                    tool_use: capabilities.tool_use,
+                    vision: capabilities.vision,
+                    thinking: capabilities.thinking,
+                    system_prompt: capabilities.system_prompt,
+                    caching: capabilities.caching,
+                },
+            }]
+        })
+        .unwrap_or_default();
+    let connection = connection.cloned();
+    mimir_plugin::ModelRuntimeService::new(catalog, move |request, _context| {
+        let connection = connection.clone();
+        async move {
+            let Some(connection) = connection else {
+                return Err(model_runtime_failure("no model provider is connected"));
+            };
+            let request = crate::agent::guest_interception_codec::apply_model_request(
+                mimir_provider::CompletionRequest::new(connection.model()),
+                request,
+            )
+            .map_err(model_runtime_failure)?;
+            let stream = connection
+                .build_provider()
+                .complete(request)
+                .await
+                .map_err(model_runtime_provider_error)?;
+            let stream = Arc::new(tokio::sync::Mutex::new(stream));
+            Ok(mimir_plugin::ModelEventStream::new(move || {
+                let stream = Arc::clone(&stream);
+                async move {
+                    stream.lock().await.recv().await.map(|event| {
+                        crate::agent::guest_interception_codec::stream_event_to_wit(&event)
+                            .map(sanitize_model_runtime_event)
+                            .unwrap_or_else(|_| {
+                                mimir_plugin::agent_interception::ModelStreamEvent::Error(
+                                    model_runtime_failure("provider stream conversion failed"),
+                                )
+                            })
+                    })
+                }
+            }))
+        }
+    })
+}
+
+fn model_runtime_failure(
+    message: impl Into<String>,
+) -> mimir_plugin::agent_interception::ProviderFailure {
+    mimir_plugin::agent_interception::ProviderFailure {
+        kind: mimir_plugin::agent_interception::ProviderFailureKind::Fatal,
+        message: message.into(),
+        retry_after_ms: None,
+    }
+}
+
+fn model_runtime_provider_error(
+    error: mimir_types::MimirError,
+) -> mimir_plugin::agent_interception::ProviderFailure {
+    if error.is_context_limit() {
+        return mimir_plugin::agent_interception::ProviderFailure {
+            kind: mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow,
+            message: "model context window exceeded".to_string(),
+            retry_after_ms: None,
+        };
+    }
+    if error.is_retryable() {
+        return mimir_plugin::agent_interception::ProviderFailure {
+            kind: mimir_plugin::agent_interception::ProviderFailureKind::Retryable,
+            message: "provider request temporarily failed".to_string(),
+            retry_after_ms: error
+                .retry_after()
+                .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64),
+        };
+    }
+
+    match error {
+        mimir_types::MimirError::ProviderStream { failure } => {
+            model_runtime_classified_failure(&failure)
+        }
+        mimir_types::MimirError::Auth(_) => model_runtime_failure("provider authentication failed"),
+        mimir_types::MimirError::Cancelled => {
+            model_runtime_failure("provider request was cancelled")
+        }
+        _ => model_runtime_failure("provider request failed"),
+    }
+}
+
+fn model_runtime_classified_failure(
+    failure: &mimir_types::ProviderFailure,
+) -> mimir_plugin::agent_interception::ProviderFailure {
+    let (kind, message) = if failure.is_retryable() {
+        (
+            mimir_plugin::agent_interception::ProviderFailureKind::Retryable,
+            "provider stream temporarily failed",
+        )
+    } else if failure.is_context_overflow() {
+        (
+            mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow,
+            "model context window exceeded",
+        )
+    } else {
+        (
+            mimir_plugin::agent_interception::ProviderFailureKind::Fatal,
+            "provider stream failed",
+        )
+    };
+    mimir_plugin::agent_interception::ProviderFailure {
+        kind,
+        message: message.to_string(),
+        retry_after_ms: failure
+            .retry_after()
+            .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64),
+    }
+}
+
+fn sanitize_model_runtime_event(
+    event: mimir_plugin::agent_interception::ModelStreamEvent,
+) -> mimir_plugin::agent_interception::ModelStreamEvent {
+    match event {
+        mimir_plugin::agent_interception::ModelStreamEvent::Error(mut failure) => {
+            failure.message = match failure.kind {
+                mimir_plugin::agent_interception::ProviderFailureKind::Retryable => {
+                    "provider stream temporarily failed"
+                }
+                mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow => {
+                    "model context window exceeded"
+                }
+                mimir_plugin::agent_interception::ProviderFailureKind::Fatal => {
+                    "provider stream failed"
+                }
+            }
+            .to_string();
+            mimir_plugin::agent_interception::ModelStreamEvent::Error(failure)
+        }
+        event => event,
+    }
+}
+
+#[cfg(test)]
+mod model_runtime_adapter_tests {
+    use super::model_runtime_provider_error;
+    use mimir_plugin::agent_interception::ProviderFailureKind;
+
+    #[test]
+    fn startup_failures_use_body_aware_provider_classification_without_leaking_bodies() {
+        let context = model_runtime_provider_error(mimir_types::MimirError::ProviderStatus {
+            status: 400,
+            message: "maximum context length exceeded: secret request body".to_string(),
+        });
+        assert!(matches!(context.kind, ProviderFailureKind::ContextOverflow));
+        assert_eq!(context.message, "model context window exceeded");
+
+        let quota = model_runtime_provider_error(mimir_types::MimirError::ProviderStatus {
+            status: 429,
+            message: "insufficient_quota: secret provider body".to_string(),
+        });
+        assert!(matches!(quota.kind, ProviderFailureKind::Fatal));
+        assert_eq!(quota.message, "provider request failed");
     }
 }
 
@@ -1704,6 +1897,10 @@ pub(crate) struct SessionHost {
 
     web_search_tool: mimir_tools::ToolContribution,
     context: Context,
+
+    model_runtime_service: mimir_plugin::ModelRuntimeService,
+
+    model_runtime_mount: Option<MountHandle>,
     plugin_foundation: Option<Arc<FoundationHost>>,
 
     plugin_mounts: Vec<MountedPlugin>,
@@ -1884,6 +2081,21 @@ impl SessionHost {
                     },
                 ))
             });
+        let model_runtime_service = model_runtime_service(connection.as_ref());
+        let model_runtime_mount = match context
+            .mount(Arc::new(ModelRuntimeAttachment(
+                model_runtime_service.clone(),
+            )))
+            .await
+        {
+            Ok(mount) => mount,
+            Err(error) => {
+                context.shutdown().await;
+                mcp.shutdown().await;
+                return Err(error.into());
+            }
+        };
+
         if let Err(error) = context
             .mount(Arc::new(AgentRuntimeAttachment(
                 mimir_plugin::AgentRuntimeService::new(
@@ -2071,6 +2283,10 @@ impl SessionHost {
                 retired_agent_generations: Vec::new(),
                 web_search_tool: session_tools.web_search,
                 context,
+
+                model_runtime_service,
+
+                model_runtime_mount: Some(model_runtime_mount),
                 plugin_foundation: Some(foundation),
 
                 plugin_mounts,
@@ -2170,6 +2386,10 @@ impl SessionHost {
             retired_agent_generations: Vec::new(),
             web_search_tool: session_tools.web_search,
             context: Context::new(),
+
+            model_runtime_service: model_runtime_service(None),
+
+            model_runtime_mount: None,
             plugin_foundation: None,
 
             plugin_mounts: Vec::new(),
@@ -2290,6 +2510,10 @@ impl SessionHost {
 
     fn preserve_mounted_context_from(&mut self, previous: &mut Self) {
         self.context = std::mem::take(&mut previous.context);
+
+        self.model_runtime_service = previous.model_runtime_service.clone();
+
+        self.model_runtime_mount = previous.model_runtime_mount.take();
         self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
         self.plugin_foundation = previous.plugin_foundation.take();
 
@@ -3161,7 +3385,10 @@ mod shutdown_outcome_tests {
     }
 
     fn test_connection() -> Connection {
-        let model = "host-replacement-model";
+        test_connection_for_model("host-replacement-model")
+    }
+
+    fn test_connection_for_model(model: &str) -> Connection {
         let provider = mimir_provider::registry::ProviderSpec {
             id: "host-replacement-provider".to_string(),
             name: "Host replacement provider".to_string(),
@@ -3224,6 +3451,29 @@ mod shutdown_outcome_tests {
         async fn activate(&self, scope: ActivationScope) -> ComponentResult {
             let _service = scope.require(SIBLING_SERVICE).await?;
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    struct ModelRuntimeConsumer(Arc<std::sync::Mutex<Vec<String>>>);
+
+    #[async_trait]
+    impl Component for ModelRuntimeConsumer {
+        fn spec(&self) -> ComponentSpec {
+            ComponentSpec::new().require(mimir_plugin::MODEL_RUNTIME_SERVICE)
+        }
+
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            let service = scope.require(mimir_plugin::MODEL_RUNTIME_SERVICE).await?;
+            let model = service
+                .catalog()
+                .into_iter()
+                .next()
+                .map(|model| model.id)
+                .unwrap_or_default();
+            self.0
+                .lock()
+                .expect("model runtime observations are available")
+                .push(model);
             Ok(())
         }
     }
@@ -4562,6 +4812,44 @@ mod shutdown_outcome_tests {
             );
             assert!(runtime.close_session(&mut current).await.completed());
         }
+    }
+
+    #[tokio::test]
+    async fn context_preserving_replacement_rebinds_model_runtime_consumers() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        current
+            .context()
+            .mount(Arc::new(ModelRuntimeConsumer(Arc::clone(&observed))))
+            .await
+            .expect("Model Runtime consumer should mount");
+        let preserved_service = current.model_runtime_service.clone();
+
+        let mut next =
+            open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
+        next.connected_provider = Some(test_connection_for_model("replacement-model"));
+        assert!(
+            runtime
+                .replace_session(&mut current, next, true)
+                .await
+                .expect("context-preserving replacement should succeed")
+                .completed()
+        );
+        assert_eq!(
+            *observed
+                .lock()
+                .expect("model runtime observations are available"),
+            ["host-replacement-model"]
+        );
+        assert_eq!(
+            preserved_service.catalog()[0].id,
+            "replacement-model",
+            "existing Model Runtime borrows must observe the replacement provider"
+        );
+        assert!(runtime.close_session(&mut current).await.completed());
     }
 
     #[tokio::test]
