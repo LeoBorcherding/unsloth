@@ -3,7 +3,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -157,14 +157,10 @@ impl ModelEventStream {
 type StartFuture = Pin<Box<dyn Future<Output = Result<ModelEventStream, ProviderFailure>> + Send>>;
 type StartInference = dyn Fn(ModelRequest, ModelCallContext) -> StartFuture + Send + Sync + 'static;
 
-struct RuntimeSnapshot {
-    catalog: Arc<[ModelDescriptor]>,
-    start: Arc<StartInference>,
-}
-
 #[derive(Clone)]
 pub struct ModelRuntimeService {
-    snapshot: Arc<RwLock<Arc<RuntimeSnapshot>>>,
+    catalog: Arc<[ModelDescriptor]>,
+    start: Arc<StartInference>,
     concurrency: Arc<Semaphore>,
 }
 
@@ -185,31 +181,15 @@ impl ModelRuntimeService {
         Fut: Future<Output = Result<ModelEventStream, ProviderFailure>> + Send + 'static,
     {
         Self {
-            snapshot: Arc::new(RwLock::new(Arc::new(RuntimeSnapshot {
-                catalog: catalog.into(),
-                start: Arc::new(move |request, context| Box::pin(start(request, context))),
-            }))),
+            catalog: catalog.into(),
+            start: Arc::new(move |request, context| Box::pin(start(request, context))),
             concurrency: Arc::new(Semaphore::new(MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES)),
         }
     }
 
     #[must_use]
     pub fn catalog(&self) -> Vec<ModelDescriptor> {
-        self.snapshot().catalog.to_vec()
-    }
-
-    pub fn replace_with(&self, replacement: &Self) {
-        *self
-            .snapshot
-            .write()
-            .expect("Model Runtime snapshot is available") = replacement.snapshot();
-    }
-
-    fn snapshot(&self) -> Arc<RuntimeSnapshot> {
-        self.snapshot
-            .read()
-            .expect("Model Runtime snapshot is available")
-            .clone()
+        self.catalog.to_vec()
     }
 
     pub(crate) fn infer(
@@ -218,12 +198,7 @@ impl ModelRuntimeService {
         context: ModelCallContext,
         runtime: &tokio::runtime::Handle,
     ) -> Result<ModelInference, String> {
-        let snapshot = self.snapshot();
-        if !snapshot
-            .catalog
-            .iter()
-            .any(|model| model.id == request.model)
-        {
+        if !self.catalog.iter().any(|model| model.id == request.model) {
             return Err(format!(
                 "model `{}` is not in the sanitized catalog",
                 request.model
@@ -252,7 +227,7 @@ impl ModelRuntimeService {
             cancellation: context.cancellation.clone(),
             completion: Arc::clone(&completion),
         };
-        let start = Arc::clone(&snapshot.start);
+        let start = Arc::clone(&self.start);
         runtime.spawn(run_inference(
             request, context, start, permit, state, completion,
         ));
@@ -355,9 +330,11 @@ async fn run_inference(
         let mut stop_reason = StopReason::EndTurn;
 
         loop {
-            let event = match select_with_context(&context, stream.next()).await? {
+            let Some(event) = (match select_with_context(&context, stream.next()).await? {
                 Some(event) => sanitize_event(event),
                 None => return Ok(ModelTerminal::End(stop_reason)),
+            }) else {
+                continue;
             };
             match &event {
                 ModelStreamEvent::MessageDelta(delta) => {
@@ -438,7 +415,7 @@ fn sanitize_terminal(terminal: ModelTerminal) -> ModelTerminal {
     }
 }
 
-fn sanitize_event(event: ModelStreamEvent) -> ModelStreamEvent {
+fn sanitize_event(event: ModelStreamEvent) -> Option<ModelStreamEvent> {
     match event {
         ModelStreamEvent::MessageDelta(mut delta) => {
             if let Some(usage) = &mut delta.usage {
@@ -447,10 +424,20 @@ fn sanitize_event(event: ModelStreamEvent) -> ModelStreamEvent {
                     nodes: vec![crate::agent_interception::JsonNode::Null],
                 };
             }
-            ModelStreamEvent::MessageDelta(delta)
+            Some(ModelStreamEvent::MessageDelta(delta))
         }
-        ModelStreamEvent::Error(failure) => ModelStreamEvent::Error(sanitize_failure(failure)),
-        event => event,
+        ModelStreamEvent::ContentBlockStart(mut block) => {
+            block.provider_data = crate::agent_interception::JsonValue {
+                root: 0,
+                nodes: vec![crate::agent_interception::JsonNode::Null],
+            };
+            Some(ModelStreamEvent::ContentBlockStart(block))
+        }
+        ModelStreamEvent::ThinkingSignatureDelta(_) => None,
+        ModelStreamEvent::Error(failure) => {
+            Some(ModelStreamEvent::Error(sanitize_failure(failure)))
+        }
+        event => Some(event),
     }
 }
 
@@ -584,78 +571,6 @@ mod tests {
         assert!(error.contains("sanitized catalog"));
     }
 
-    fn tagged_service(model: &'static str, tokens: u64) -> ModelRuntimeService {
-        ModelRuntimeService::new(vec![descriptor(model)], move |request, _| async move {
-            let observed_tokens = if request.model == model {
-                tokens
-            } else {
-                u64::MAX
-            };
-            let events = Arc::new(Mutex::new(VecDeque::from([
-                ModelStreamEvent::MessageDelta(crate::agent_interception::MessageDelta {
-                    stop_reason: Some(StopReason::EndTurn),
-                    usage: Some(Usage {
-                        input_tokens: observed_tokens,
-                        output_tokens: 0,
-                        reasoning_tokens: 0,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        total_tokens: observed_tokens,
-                        provider_usage: crate::agent_interception::JsonValue {
-                            root: 0,
-                            nodes: vec![crate::agent_interception::JsonNode::Null],
-                        },
-                    }),
-                }),
-                ModelStreamEvent::MessageStop,
-            ])));
-            Ok(ModelEventStream::new(move || {
-                let event = events.lock().unwrap().pop_front();
-                async move { event }
-            }))
-        })
-    }
-
-    #[tokio::test]
-    async fn concurrent_replacement_keeps_catalog_and_executor_from_one_snapshot() {
-        let old = tagged_service("old/model", 1);
-        let new = tagged_service("new/model", 2);
-        let service = old.clone();
-        let replacing = service.clone();
-        let replacement = tokio::spawn(async move {
-            for index in 0..500 {
-                replacing.replace_with(if index % 2 == 0 { &new } else { &old });
-                tokio::task::yield_now().await;
-            }
-        });
-
-        for _ in 0..500 {
-            let model = service.catalog()[0].id.clone();
-            let Ok(inference) = service.infer(
-                request(&model),
-                context(None),
-                &tokio::runtime::Handle::current(),
-            ) else {
-                tokio::task::yield_now().await;
-                continue;
-            };
-            assert!(matches!(
-                terminal(&inference).await,
-                ModelTerminal::End(StopReason::EndTurn)
-            ));
-            let expected = if model == "old/model" { 1 } else { 2 };
-            assert_eq!(
-                inference
-                    .usage()
-                    .expect("tagged usage is retained")
-                    .input_tokens,
-                expected,
-                "a successful inference must use the executor paired with its catalog"
-            );
-        }
-        replacement.await.unwrap();
-    }
-
     #[tokio::test]
     async fn streams_usage_and_normalized_end() {
         let usage = Usage {
@@ -710,6 +625,45 @@ mod tests {
             observed.provider_usage.nodes.as_slice(),
             [crate::agent_interception::JsonNode::Null]
         ));
+    }
+
+    #[test]
+    fn provider_specific_content_block_data_is_sanitized() {
+        let event = sanitize_event(ModelStreamEvent::ContentBlockStart(
+            crate::agent_interception::ContentBlockStart {
+                index: 0,
+                block_type: "redacted_thinking".to_string(),
+                id: None,
+                name: None,
+                provider_data: crate::agent_interception::JsonValue {
+                    root: 0,
+                    nodes: vec![crate::agent_interception::JsonNode::StringValue(
+                        "raw encrypted provider payload".to_string(),
+                    )],
+                },
+            },
+        ))
+        .expect("content block start should be preserved");
+        let ModelStreamEvent::ContentBlockStart(block) = event else {
+            panic!("content block start should be preserved");
+        };
+        assert!(matches!(
+            block.provider_data.nodes.as_slice(),
+            [crate::agent_interception::JsonNode::Null]
+        ));
+    }
+
+    #[test]
+    fn provider_thinking_signatures_are_not_guest_events() {
+        assert!(
+            sanitize_event(ModelStreamEvent::ThinkingSignatureDelta(
+                crate::agent_interception::ThinkingSignatureDelta {
+                    index: 0,
+                    signature: "raw provider signature".to_string(),
+                },
+            ))
+            .is_none()
+        );
     }
 
     #[tokio::test]

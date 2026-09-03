@@ -13,7 +13,7 @@ mod runner;
 #[cfg(test)]
 use crate::runtime::{SessionEventPersistence, SessionHostFollowUp, next_subagent_follow_up_for};
 #[allow(unused_imports)]
-pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, RunArgs};
+pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, PluginStatePurgeArgs, RunArgs};
 use args::{ContractDumpFormat, USAGE};
 #[cfg(test)]
 use args::{OutputFormat, PromptSource, parse_args};
@@ -40,6 +40,34 @@ pub(crate) fn usage() -> &'static str {
 
 pub(crate) fn parse_env() -> Result<Command> {
     args::parse_args(std::env::args_os())
+}
+
+pub(crate) fn purge_plugin_state(
+    config_store: &crate::config::ConfigStore,
+    args: &PluginStatePurgeArgs,
+) -> Result<()> {
+    let project = std::env::current_dir().wrap_err("failed to resolve current directory")?;
+    purge_plugin_state_for_project(config_store, &project, args)
+}
+
+fn purge_plugin_state_for_project(
+    config_store: &crate::config::ConfigStore,
+    project: &std::path::Path,
+    args: &PluginStatePurgeArgs,
+) -> Result<()> {
+    mimir_plugin::PluginStateService::new(config_store.agent_dir().join("plugin-state"), project)
+        .purge(&args.plugin_id, args.scope)?;
+    println!(
+        "Purged {} plugin state for `{}`.",
+        match args.scope {
+            mimir_plugin::StateScope::TrustedProject => "project",
+            mimir_plugin::StateScope::Global => "global",
+            mimir_plugin::StateScope::Session =>
+                unreachable!("the CLI cannot select session scope"),
+        },
+        args.plugin_id
+    );
+    Ok(())
 }
 
 pub(crate) async fn dump_contract(
@@ -387,6 +415,83 @@ mod tests {
             Command::Tui {
                 project_trust_override: None
             }
+        );
+    }
+
+    #[test]
+    fn parse_plugin_state_purge_requires_explicit_durable_scope() {
+        assert_eq!(
+            parse_args([
+                "mimir",
+                "plugin-state",
+                "purge",
+                "--scope",
+                "project",
+                "com.example.plugin",
+            ])
+            .unwrap(),
+            Command::PluginStatePurge(PluginStatePurgeArgs {
+                plugin_id: "com.example.plugin".to_string(),
+                scope: mimir_plugin::StateScope::TrustedProject,
+            })
+        );
+        assert!(parse_args(["mimir", "plugin-state", "purge", "com.example.plugin"]).is_err());
+        assert!(
+            parse_args([
+                "mimir",
+                "plugin-state",
+                "purge",
+                "--scope",
+                "session",
+                "com.example.plugin",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn plugin_state_purge_command_removes_durable_namespace() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let project = tempdir.path().join("project");
+        std::fs::create_dir(&project).expect("project should be created");
+        let config_store = crate::config::ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+        let state = mimir_plugin::PluginStateService::new(
+            config_store.agent_dir().join("plugin-state"),
+            &project,
+        );
+        state
+            .put(
+                "com.example.plugin",
+                mimir_plugin::StateScope::TrustedProject,
+                b"key".to_vec(),
+                None,
+                b"value".to_vec(),
+            )
+            .expect("durable state should be written");
+
+        purge_plugin_state_for_project(
+            &config_store,
+            &project,
+            &PluginStatePurgeArgs {
+                plugin_id: "com.example.plugin".to_string(),
+                scope: mimir_plugin::StateScope::TrustedProject,
+            },
+        )
+        .expect("human purge should succeed");
+
+        let reopened = mimir_plugin::PluginStateService::new(
+            config_store.agent_dir().join("plugin-state"),
+            &project,
+        );
+        assert_eq!(
+            reopened
+                .get(
+                    "com.example.plugin",
+                    mimir_plugin::StateScope::TrustedProject,
+                    b"key",
+                )
+                .expect("durable state should remain readable"),
+            None
         );
     }
 

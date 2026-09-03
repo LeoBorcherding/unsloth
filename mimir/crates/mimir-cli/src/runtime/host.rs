@@ -152,6 +152,64 @@ impl RuntimeHost {
                 }
             };
 
+            if current.connected_provider != next.connected_provider {
+                let replacement_model_runtime =
+                    model_runtime_service(next.connected_provider.as_ref());
+                let previous_model_runtime = current.model_runtime_service.clone();
+                let previous_model_mount = current
+                    .model_runtime_mount
+                    .take()
+                    .expect("an open session owns its Model Runtime provider mount");
+                previous_model_mount.retire().await;
+                if previous_model_mount.stuck_retiring().await.is_some() {
+                    current.model_runtime_mount = Some(previous_model_mount);
+                    Self::swap_catalog_bound_resources(&mut next, current);
+                    next.agent_interception = replacement_agent_interception
+                        .take()
+                        .expect("staged interception service should be retained");
+                    next.prompt_context = replacement_prompt_context;
+                    next.native_prompt_context = replacement_native_prompt_context;
+                    next.context = replacement_context;
+                    let _ = Self::close_host(&mut next).await;
+                    return Err(eyre!("Model Runtime provider retirement did not settle"));
+                }
+                let replacement_model_mount = match current
+                    .context
+                    .mount(Arc::new(ModelRuntimeAttachment(
+                        replacement_model_runtime.clone(),
+                    )))
+                    .await
+                {
+                    Ok(mount) => mount,
+                    Err(error) => {
+                        let rollback = current
+                            .context
+                            .mount(Arc::new(ModelRuntimeAttachment(previous_model_runtime)))
+                            .await;
+                        let error = match rollback {
+                            Ok(mount) => {
+                                current.model_runtime_mount = Some(mount);
+                                eyre!("Model Runtime replacement failed: {error}")
+                            }
+                            Err(rollback) => eyre!(
+                                "Model Runtime replacement failed ({error}); rollback failed ({rollback})"
+                            ),
+                        };
+                        Self::swap_catalog_bound_resources(&mut next, current);
+                        next.agent_interception = replacement_agent_interception
+                            .take()
+                            .expect("staged interception service should be retained");
+                        next.prompt_context = replacement_prompt_context;
+                        next.native_prompt_context = replacement_native_prompt_context;
+                        next.context = replacement_context;
+                        let _ = Self::close_host(&mut next).await;
+                        return Err(error);
+                    }
+                };
+                current.model_runtime_service = replacement_model_runtime;
+                current.model_runtime_mount = Some(replacement_model_mount);
+            }
+
             next.subagents
                 .set_max_concurrent(next.session_config.subagents.max_concurrent.max(1))
                 .expect("normalized session subagent concurrency is positive");
@@ -177,10 +235,6 @@ impl RuntimeHost {
                     tracing::warn!("staged replacement agent generation is still retiring");
                 }
             }
-            let replacement_model_runtime = model_runtime_service(next.connected_provider.as_ref());
-            current
-                .model_runtime_service
-                .replace_with(&replacement_model_runtime);
             next.preserve_mounted_context_from(current);
             replacement_context.shutdown().await;
         }
@@ -3478,6 +3532,28 @@ mod shutdown_outcome_tests {
         }
     }
 
+    struct StuckModelRuntimeConsumer;
+
+    #[async_trait]
+    impl Component for StuckModelRuntimeConsumer {
+        fn spec(&self) -> ComponentSpec {
+            ComponentSpec::new().require(mimir_plugin::MODEL_RUNTIME_SERVICE)
+        }
+
+        async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+            let _service = scope.require(mimir_plugin::MODEL_RUNTIME_SERVICE).await?;
+            scope
+                .install(mimir_runtime::Effect::new(move |_| async move {
+                    Ok::<_, mimir_runtime::BoxError>(mimir_runtime::AppliedEffect::new(
+                        (),
+                        move || std::future::pending::<Result<(), mimir_runtime::BoxError>>(),
+                    ))
+                }))
+                .await?;
+            Ok(())
+        }
+    }
+
     struct PromptContextConsumer(Arc<std::sync::Mutex<Option<String>>>);
 
     #[async_trait]
@@ -4815,7 +4891,7 @@ mod shutdown_outcome_tests {
     }
 
     #[tokio::test]
-    async fn context_preserving_replacement_rebinds_model_runtime_consumers() {
+    async fn context_preserving_replacement_reactivates_model_runtime_consumers() {
         let tempdir = tempfile::tempdir().expect("tempdir should be created");
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
         let mut current =
@@ -4826,7 +4902,6 @@ mod shutdown_outcome_tests {
             .mount(Arc::new(ModelRuntimeConsumer(Arc::clone(&observed))))
             .await
             .expect("Model Runtime consumer should mount");
-        let preserved_service = current.model_runtime_service.clone();
 
         let mut next =
             open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
@@ -4842,14 +4917,44 @@ mod shutdown_outcome_tests {
             *observed
                 .lock()
                 .expect("model runtime observations are available"),
-            ["host-replacement-model"]
-        );
-        assert_eq!(
-            preserved_service.catalog()[0].id,
-            "replacement-model",
-            "existing Model Runtime borrows must observe the replacement provider"
+            ["host-replacement-model", "replacement-model"]
         );
         assert!(runtime.close_session(&mut current).await.completed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_model_runtime_retirement_restores_live_host_ownership() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let mut current =
+            open_connected_test_host(&runtime, tempdir.path(), "model-runtime-stuck").await;
+        current
+            .context()
+            .mount(Arc::new(StuckModelRuntimeConsumer))
+            .await
+            .expect("stuck Model Runtime consumer should mount");
+        let preserved_subagents = current.subagents.clone();
+        let preserved_mcp = current.mcp.clone();
+
+        let mut next =
+            open_connected_test_host(&runtime, tempdir.path(), "model-runtime-stuck").await;
+        next.connected_provider = Some(test_connection_for_model("replacement-model"));
+        let error = runtime
+            .replace_session(&mut current, next, true)
+            .await
+            .expect_err("stuck provider retirement should reject replacement");
+
+        assert!(error.to_string().contains("retirement did not settle"));
+        assert!(current.subagents.shares_runtime_with(&preserved_subagents));
+        assert!(current.mcp.shares_runtime_with(&preserved_mcp));
+        assert_eq!(
+            current
+                .connected_provider
+                .as_ref()
+                .expect("original provider should remain attached")
+                .model(),
+            "host-replacement-model"
+        );
     }
 
     #[tokio::test]

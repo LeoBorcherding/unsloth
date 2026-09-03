@@ -59,6 +59,10 @@ async fn run() -> color_eyre::Result<()> {
             Ok(())
         }
         headless::Command::Run(args) => headless::run(runtime, args).await,
+        headless::Command::PluginStatePurge(args) => {
+            headless::purge_plugin_state(runtime.config_store(), &args)
+        }
+
         headless::Command::ContractDump(args) => headless::dump_contract(runtime, &args).await,
     }
 }
