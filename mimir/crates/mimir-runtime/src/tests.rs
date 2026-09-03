@@ -1181,6 +1181,37 @@ async fn retirement_excludes_new_calls_and_drains_all_admitted_use_kinds() {
 }
 
 #[tokio::test]
+async fn retirement_deadline_retains_an_inspectable_retryable_mount() {
+    let context = Context::with_retirement_timeout(Duration::from_millis(20));
+    let component = Arc::new(QuiescenceComponent::default());
+    let mount = context
+        .mount(component.clone())
+        .await
+        .expect("quiescence mount");
+    let gate = component
+        .gate
+        .lock()
+        .expect("gate lock")
+        .clone()
+        .expect("use gate");
+    let lease = gate.acquire().expect("in-flight call");
+
+    context.retire(mount.id()).await;
+
+    let stuck = mount
+        .stuck_retiring()
+        .await
+        .expect("timed-out mount remains inspectable");
+    assert!(stuck.contains("deadline expired"), "{stuck}");
+    assert!(*component.live.lock().expect("live lock"));
+
+    drop(lease);
+    context.retire(mount.id()).await;
+    assert!(mount.stuck_retiring().await.is_none());
+    assert!(!*component.live.lock().expect("live lock"));
+}
+
+#[tokio::test]
 async fn carrier_fatal_loss_recovers_owner_and_leaves_sticky_failure_without_harming_sibling() {
     let registry = Registry::default();
     let (context, provider) = context_with_registry(registry.clone()).await;

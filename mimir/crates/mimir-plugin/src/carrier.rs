@@ -17,8 +17,8 @@ use std::{
 
 use async_trait::async_trait;
 use mimir_runtime::{
-    ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, Effect, MountHandle,
-    ServiceKey,
+    ActivationScope, AppliedEffect, BoxError, Component, ComponentResult, ContextError, Effect,
+    MountHandle, ServiceKey,
 };
 use sha2::{Digest, Sha256};
 use wasmtime::{
@@ -369,6 +369,11 @@ impl InstanceFactory {
 
         let mount_failure = MountFailure::default();
 
+        let revision = Arc::new(MountRevision {
+            mount_failure: mount_failure.clone(),
+            ..MountRevision::default()
+        });
+
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
@@ -391,6 +396,7 @@ impl InstanceFactory {
 
             actor_queue,
             mount_failure,
+            revision,
 
             #[cfg(test)]
             admitted_interceptions,
@@ -563,6 +569,7 @@ pub type GuestToolExecutionNext = Arc<
 #[derive(Clone, Default)]
 struct MountFailure {
     mount: Arc<Mutex<Weak<MountHandle>>>,
+    failed: Arc<AtomicBool>,
 }
 
 impl MountFailure {
@@ -571,6 +578,7 @@ impl MountFailure {
     }
 
     fn report(&self, message: String) {
+        self.failed.store(true, Ordering::SeqCst);
         let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
         if let Some(mount) = mount {
             tokio::spawn(async move {
@@ -578,6 +586,150 @@ impl MountFailure {
                 mount.carrier_failed(message).await;
             });
         }
+    }
+
+    fn ensure_healthy(&self) -> Result<(), String> {
+        if self.failed.load(Ordering::SeqCst) {
+            Err("guest Activation carrier has failed".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+type CurrentMount = Arc<Mutex<Arc<MountHandle>>>;
+
+#[derive(Default)]
+struct MountRevision {
+    mount: Mutex<Weak<Mutex<Arc<MountHandle>>>>,
+    requested: AtomicBool,
+    running: AtomicBool,
+    activating: AtomicBool,
+    error: Mutex<Option<String>>,
+    mount_failure: MountFailure,
+}
+struct MountRevisionActivation {
+    revision: Arc<MountRevision>,
+    succeeded: bool,
+}
+
+impl MountRevisionActivation {
+    fn succeed(mut self) {
+        self.succeeded = true;
+    }
+}
+
+impl Drop for MountRevisionActivation {
+    fn drop(&mut self) {
+        self.revision.finish_activation(self.succeeded);
+    }
+}
+
+impl MountRevision {
+    fn bind(self: &Arc<Self>, mount: &CurrentMount) {
+        *self.mount.lock().expect("mount revision link is available") = Arc::downgrade(mount);
+        self.schedule();
+    }
+
+    async fn bind_if_healthy(self: &Arc<Self>, mount: &CurrentMount) {
+        let current = mount
+            .lock()
+            .expect("current plugin mount is available")
+            .clone();
+        if current.failure().await.is_some() {
+            self.requested.store(false, Ordering::Release);
+        } else {
+            self.bind(mount);
+        }
+    }
+
+    fn begin_activation(self: &Arc<Self>) -> MountRevisionActivation {
+        self.activating.store(true, Ordering::Release);
+        self.requested.store(false, Ordering::Release);
+        MountRevisionActivation {
+            revision: Arc::clone(self),
+            succeeded: false,
+        }
+    }
+
+    fn finish_activation(self: &Arc<Self>, succeeded: bool) {
+        if !succeeded {
+            self.requested.store(false, Ordering::Release);
+        }
+        self.activating.store(false, Ordering::Release);
+        if succeeded && self.requested.load(Ordering::Acquire) {
+            self.schedule();
+        }
+    }
+
+    fn request(self: &Arc<Self>, reason: &str) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("revision reason must not be empty".to_string());
+        }
+        if let Some(error) = self
+            .error
+            .lock()
+            .map_err(|_| "mount revision state is unavailable".to_string())?
+            .clone()
+        {
+            return Err(error);
+        }
+        self.requested.store(true, Ordering::Release);
+        if !self.activating.load(Ordering::Acquire) {
+            self.schedule();
+        }
+        Ok(())
+    }
+
+    fn schedule(self: &Arc<Self>) {
+        let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
+        let Some(mount) = mount else {
+            return;
+        };
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let revision = Arc::clone(self);
+        tokio::spawn(async move {
+            while revision.requested.swap(false, Ordering::AcqRel) {
+                let current = mount
+                    .lock()
+                    .expect("current plugin mount is available")
+                    .clone();
+                match current.revise().await {
+                    Ok(next) => {
+                        let next = Arc::new(next);
+                        let activation_failed = next.failure().await.is_some();
+                        revision.mount_failure.bind(&next);
+                        *mount.lock().expect("current plugin mount is available") = next;
+                        if activation_failed {
+                            revision.requested.store(false, Ordering::Release);
+                            break;
+                        }
+                    }
+                    Err(ContextError::RetirementIncomplete { .. }) => {
+                        revision.requested.store(true, Ordering::Release);
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+
+                    Err(error) => {
+                        *revision
+                            .error
+                            .lock()
+                            .expect("mount revision state is available") = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            revision.running.store(false, Ordering::Release);
+            if revision.requested.load(Ordering::Acquire) {
+                revision.schedule();
+            }
+        });
     }
 }
 
@@ -779,6 +931,21 @@ impl GuestInterceptor {
         let tool_slot = activation.current_tool_execution_next.clone();
         let context_slot = activation.current_tool_context.clone();
 
+        let deadline = tool_context
+            .as_ref()
+            .and_then(|context| context.invocation_deadline)
+            .map(mimir_tools::InvocationDeadline::instant);
+        let identity = tool_context
+            .as_ref()
+            .and_then(|context| context.tool_call_id.as_deref());
+        let operation = activation.context.call(
+            point,
+            self.next_operation.fetch_add(1, Ordering::Relaxed),
+            identity,
+            Arc::clone(&self.interrupt.interrupted),
+            deadline,
+        );
+
         let active_callbacks = Arc::clone(&activation.active_callbacks);
         *model_slot
             .lock()
@@ -793,6 +960,8 @@ impl GuestInterceptor {
             tool_context;
         let _callback = GuestCallbackGuard::new(active_callbacks);
 
+        instance.store.data_mut().call_context = Some(operation);
+
         let guest = instance.bindings.mimir_plugin_runtime_agent_interceptor();
         let (outcome, trap) = match call(guest, &mut instance.store) {
             Ok(outcome) => (
@@ -804,6 +973,8 @@ impl GuestInterceptor {
                 (invocation.outcome, invocation.trap)
             }
         };
+        instance.store.data_mut().call_context = None;
+
         let clear_model = model_slot
             .lock()
             .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())
@@ -850,6 +1021,7 @@ impl GuestInterceptor {
             + Send
             + 'static,
     {
+        self.mount_failure.ensure_healthy()?;
         if GuestActivationGuard::is_active(&self.activation_id) {
             return Err("same-Activation synchronous re-entry is not allowed".to_string());
         }
@@ -915,6 +1087,7 @@ impl GuestInterceptor {
         tail: String,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<human_command_handler::Outcome, String> {
+        self.mount_failure.ensure_healthy()?;
         if GuestActivationGuard::is_active(&self.activation_id) {
             return Err("same-Activation synchronous re-entry is not allowed".to_string());
         }
@@ -958,8 +1131,10 @@ impl GuestInterceptor {
                 .as_mut()
                 .ok_or_else(|| "guest command instance has retired".to_string())?;
 
-            let operation = instance.store.data().activation().context.command_call(
+            let operation = instance.store.data().activation().context.call(
+                "human-command",
                 interceptor.next_operation.fetch_add(1, Ordering::Relaxed),
+                None,
                 Arc::clone(&interceptor.interrupt.interrupted),
                 deadline,
             );
@@ -1674,7 +1849,7 @@ struct OwnedProcess {
     stderr: ProcessPipe,
     terminal: Option<ExitStatus>,
     #[cfg(unix)]
-    process_group: nix::unistd::Pid,
+    process_group: Option<nix::unistd::Pid>,
 }
 
 impl OwnedProcess {
@@ -1688,9 +1863,11 @@ impl OwnedProcess {
     fn cancel(&mut self) -> std::io::Result<()> {
         self.stdin.take();
         #[cfg(unix)]
-        match nix::sys::signal::killpg(self.process_group, nix::sys::signal::Signal::SIGKILL) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-            Err(error) => return Err(std::io::Error::other(error)),
+        if let Some(process_group) = self.process_group {
+            match nix::sys::signal::killpg(process_group, nix::sys::signal::Signal::SIGKILL) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => self.process_group = None,
+                Err(error) => return Err(std::io::Error::other(error)),
+            }
         }
         #[cfg(not(unix))]
         if self.try_wait()?.is_none() {
@@ -1740,6 +1917,7 @@ struct GuestActivation {
     runtime: tokio::runtime::Handle,
     gate: mimir_runtime::UseGate,
     mount_failure: MountFailure,
+    revision: Arc<MountRevision>,
 
     current_observation: Arc<Mutex<Option<GuestObservation>>>,
     diagnostics: Option<DiagnosticsService>,
@@ -2757,6 +2935,16 @@ impl GuestStore {
             activation,
         }
     }
+    fn shutdown_owned_processes(&mut self) -> Vec<String> {
+        let processes = std::mem::take(&mut self.processes);
+        let mut errors = Vec::new();
+        for (rep, mut process) in processes {
+            if let Err(error) = process.cancel() {
+                errors.push(format!("process resource {rep} cleanup failed: {error}"));
+            }
+        }
+        errors
+    }
 
     pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
         self.host_system.table()
@@ -3222,9 +3410,13 @@ impl host_process::Host for GuestStore {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        if let Some(directory) = options.working_directory {
-            command.current_dir(directory);
-        }
+        command.current_dir(
+            options
+                .working_directory
+                .as_deref()
+                .map(std::path::Path::new)
+                .unwrap_or_else(|| self.host_system.workspace()),
+        );
         command.envs(
             options
                 .environment
@@ -3259,7 +3451,7 @@ impl host_process::Host for GuestStore {
                 stderr: ProcessPipe::new(stderr),
                 terminal: None,
                 #[cfg(unix)]
-                process_group,
+                process_group: Some(process_group),
             },
         );
         Ok(Resource::new_own(rep))
@@ -3408,29 +3600,30 @@ impl host_process::HostChild for GuestStore {
     }
 
     fn drop(&mut self, child: Resource<host_process::Child>) -> wasmtime::Result<()> {
-        self.processes
+        let mut process = self
+            .processes
             .remove(&child.rep())
-            .map(|_| ())
-            .ok_or_else(|| wasmtime::Error::msg("unknown process resource"))
+            .ok_or_else(|| wasmtime::Error::msg("unknown process resource"))?;
+        process
+            .cancel()
+            .map_err(|error| wasmtime::Error::msg(error.to_string()))
     }
 }
 
-impl bindings::mimir::plugin::configuration::Host for GuestStore {
-    fn get(&mut self) -> String {
+impl bindings::mimir::plugin::plugin_runtime::Host for GuestStore {
+    fn configuration(&mut self) -> String {
         self.configuration.clone()
     }
-}
 
-impl bindings::mimir::plugin::operation_context::Host for GuestStore {
-    fn current(&mut self) -> bindings::mimir::plugin::operation_context::Snapshot {
+    fn current_operation(&mut self) -> bindings::mimir::plugin::plugin_runtime::Operation {
         let snapshot = self.operation_context().snapshot();
-        bindings::mimir::plugin::operation_context::Snapshot {
+        bindings::mimir::plugin::plugin_runtime::Operation {
             frontend: match snapshot.frontend {
-                crate::Frontend::Tui => bindings::mimir::plugin::operation_context::Frontend::Tui,
+                crate::Frontend::Tui => bindings::mimir::plugin::plugin_runtime::Frontend::Tui,
                 crate::Frontend::Headless => {
-                    bindings::mimir::plugin::operation_context::Frontend::Headless
+                    bindings::mimir::plugin::plugin_runtime::Frontend::Headless
                 }
-                crate::Frontend::Acp => bindings::mimir::plugin::operation_context::Frontend::Acp,
+                crate::Frontend::Acp => bindings::mimir::plugin::plugin_runtime::Frontend::Acp,
             },
             session_id: snapshot.session_id,
             workspace_id: snapshot.workspace_id,
@@ -3443,6 +3636,35 @@ impl bindings::mimir::plugin::operation_context::Host for GuestStore {
     fn is_cancelled(&mut self) -> bool {
         self.operation_context().is_cancelled()
     }
+
+    fn emit_diagnostic(
+        &mut self,
+        severity: bindings::mimir::plugin::plugin_runtime::Severity,
+        code: String,
+        message: String,
+    ) {
+        let severity = match severity {
+            bindings::mimir::plugin::plugin_runtime::Severity::Info => {
+                crate::DiagnosticSeverity::Info
+            }
+            bindings::mimir::plugin::plugin_runtime::Severity::Warning => {
+                crate::DiagnosticSeverity::Warning
+            }
+            bindings::mimir::plugin::plugin_runtime::Severity::Error => {
+                crate::DiagnosticSeverity::Error
+            }
+        };
+        let context = self.operation_context().clone();
+        self.activation()
+            .diagnostics
+            .as_ref()
+            .expect("declared Plugin Runtime service is available")
+            .emit(&context, severity, code, message);
+    }
+
+    fn request_revision(&mut self, reason: String) -> Result<(), String> {
+        self.activation().revision.request(&reason)
+    }
 }
 
 impl bindings::mimir::plugin::session_observation::Host for GuestStore {
@@ -3452,31 +3674,6 @@ impl bindings::mimir::plugin::session_observation::Host for GuestStore {
             .lock()
             .expect("guest observation state")
             .clone()
-    }
-}
-
-impl bindings::mimir::plugin::diagnostics::Host for GuestStore {
-    fn emit(
-        &mut self,
-        severity: bindings::mimir::plugin::diagnostics::Severity,
-        code: String,
-        message: String,
-    ) {
-        let severity = match severity {
-            bindings::mimir::plugin::diagnostics::Severity::Info => crate::DiagnosticSeverity::Info,
-            bindings::mimir::plugin::diagnostics::Severity::Warning => {
-                crate::DiagnosticSeverity::Warning
-            }
-            bindings::mimir::plugin::diagnostics::Severity::Error => {
-                crate::DiagnosticSeverity::Error
-            }
-        };
-        let activation = self.activation();
-        activation
-            .diagnostics
-            .as_ref()
-            .expect("declared diagnostics service is available")
-            .emit(&activation.context, severity, code, message);
     }
 }
 
@@ -3965,6 +4162,12 @@ struct GuestInstance {
     activation_fuel: u64,
 }
 
+impl GuestInstance {
+    fn shutdown_host_resources(&mut self) -> Vec<String> {
+        self.store.data_mut().shutdown_owned_processes()
+    }
+}
+
 impl Drop for GuestInstance {
     fn drop(&mut self) {
         self.counters.live_instances.fetch_sub(1, Ordering::SeqCst);
@@ -3985,6 +4188,7 @@ pub struct GuestComponent {
 
     actor_queue: Arc<tokio::sync::Semaphore>,
     mount_failure: MountFailure,
+    revision: Arc<MountRevision>,
 
     #[cfg(test)]
     admitted_interceptions: Arc<AtomicUsize>,
@@ -4039,6 +4243,7 @@ pub struct GuestObserver {
 
 impl GuestObserver {
     pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {
+        self.mount_failure.ensure_healthy()?;
         let actor_slot = Arc::clone(&self.actor_queue)
             .try_acquire_owned()
             .map_err(|_| {
@@ -4056,6 +4261,14 @@ impl GuestObserver {
                 .as_ref()
                 .and_then(|instance| instance.store.data().activation.clone())
                 .ok_or_else(|| "guest observer is not active".to_string())?;
+            let operation = activation.context.call(
+                "observation",
+                activation.next_operation.fetch_add(1, Ordering::Relaxed),
+                None,
+                Arc::clone(&activation.interrupt.interrupted),
+                None,
+            );
+
             *activation
                 .current_observation
                 .lock()
@@ -4074,13 +4287,17 @@ impl GuestObserver {
                     .store
                     .set_fuel(instance.activation_fuel)
                     .map_err(|error| error.to_string())?;
-                match instance.bindings.call_observe(&mut instance.store) {
+                instance.store.data_mut().call_context = Some(operation);
+
+                let invocation = match instance.bindings.call_observe(&mut instance.store) {
                     Ok(()) => GuestInvocation {
                         outcome: Ok(()),
                         trap: None,
                     },
                     Err(error) => GuestInvocation::trapped("observation", error),
-                }
+                };
+                instance.store.data_mut().call_context = None;
+                invocation
             };
             *activation
                 .current_observation
@@ -4187,6 +4404,7 @@ impl Component for GuestComponent {
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let revision_activation = self.revision.begin_activation();
         let uses_host_services = !self.imports.is_empty();
         let imported = |import| self.imports.contains(&import);
         let prompt_owner = uses_host_services.then(|| {
@@ -4211,9 +4429,7 @@ impl Component for GuestComponent {
             None
         };
 
-        let needs_plugin_runtime = imported(HostImport::Configuration)
-            || imported(HostImport::OperationContext)
-            || imported(HostImport::Diagnostics);
+        let needs_plugin_runtime = imported(HostImport::PluginRuntime);
         let plugin_runtime = if needs_plugin_runtime {
             Some((*scope.require(PLUGIN_RUNTIME_SERVICE).await?).clone())
         } else {
@@ -4239,7 +4455,7 @@ impl Component for GuestComponent {
                 )
             },
         );
-        let diagnostics = imported(HostImport::Diagnostics).then(|| {
+        let diagnostics = needs_plugin_runtime.then(|| {
             plugin_runtime
                 .as_ref()
                 .expect("Plugin Runtime import has its semantic Service")
@@ -4305,6 +4521,7 @@ impl Component for GuestComponent {
             runtime: tokio::runtime::Handle::current(),
             gate: gate.clone(),
             mount_failure: self.mount_failure.clone(),
+            revision: Arc::clone(&self.revision),
 
             current_observation: Arc::new(Mutex::new(None)),
             host_system,
@@ -4370,6 +4587,9 @@ impl Component for GuestComponent {
 
                         match instance_for_recovery.lock() {
                             Ok(mut instance) => {
+                                if let Some(guest) = instance.as_mut() {
+                                    errors.extend(guest.shutdown_host_resources());
+                                }
                                 instance.take();
                             }
                             Err(_) => {
@@ -4452,6 +4672,8 @@ impl Component for GuestComponent {
                 }))
                 .await?;
         }
+        revision_activation.succeed();
+
         Ok(())
     }
 }
@@ -4459,13 +4681,15 @@ impl Component for GuestComponent {
 /// Session-owned handle for one mounted guest.
 pub struct MountedPlugin {
     plugin_id: String,
-    mount: Arc<MountHandle>,
+    mount: CurrentMount,
 }
 
 impl MountedPlugin {
-    pub fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
-        let mount = Arc::new(mount);
-        component.mount_failure.bind(&mount);
+    pub async fn new(plugin_id: String, mount: MountHandle, component: &GuestComponent) -> Self {
+        let current = Arc::new(mount);
+        component.mount_failure.bind(&current);
+        let mount = Arc::new(Mutex::new(current));
+        component.revision.bind_if_healthy(&mount).await;
         Self { plugin_id, mount }
     }
 
@@ -4473,12 +4697,134 @@ impl MountedPlugin {
         &self.plugin_id
     }
 
-    pub fn mount(&self) -> &MountHandle {
-        &self.mount
+    pub fn mount(&self) -> Arc<MountHandle> {
+        self.mount
+            .lock()
+            .expect("current plugin mount is available")
+            .clone()
     }
 
     pub async fn carrier_failed(&self, message: impl Into<String>) {
-        self.mount.carrier_failed(message).await;
+        self.mount().carrier_failed(message).await;
+    }
+}
+
+#[cfg(test)]
+mod mount_revision_tests {
+    use super::*;
+
+    struct CountingComponent(Arc<AtomicUsize>);
+
+    struct RevisionThenFailComponent {
+        revision: Arc<MountRevision>,
+        activations: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Component for CountingComponent {
+        fn spec(&self) -> mimir_runtime::ComponentSpec {
+            mimir_runtime::ComponentSpec::new()
+        }
+
+        async fn activate(&self, _scope: ActivationScope) -> ComponentResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl Component for RevisionThenFailComponent {
+        fn spec(&self) -> mimir_runtime::ComponentSpec {
+            mimir_runtime::ComponentSpec::new()
+        }
+
+        async fn activate(&self, _scope: ActivationScope) -> ComponentResult {
+            let _activation = self.revision.begin_activation();
+            self.activations.fetch_add(1, Ordering::SeqCst);
+            self.revision
+                .request("activate replacement")
+                .expect("revision request should be accepted");
+            Err(Box::new(std::io::Error::other("activation failed")))
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_revision_retires_and_replaces_the_mount() {
+        let context = mimir_runtime::Context::new();
+        let activations = Arc::new(AtomicUsize::new(0));
+        let mount = context
+            .mount(Arc::new(CountingComponent(Arc::clone(&activations))))
+            .await
+            .unwrap();
+        let original = mount.id();
+        let current = Arc::new(Mutex::new(Arc::new(mount)));
+        let revision = Arc::new(MountRevision::default());
+        revision.bind(&current);
+
+        revision.request("configuration changed").unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if current.lock().unwrap().id() != original {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("revision should replace the Mount");
+        assert_eq!(activations.load(Ordering::SeqCst), 2);
+        assert!(
+            revision
+                .request(" ")
+                .unwrap_err()
+                .contains("must not be empty")
+        );
+        context.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn revision_requested_by_failed_activation_is_discarded() {
+        let context = mimir_runtime::Context::new();
+        let activations = Arc::new(AtomicUsize::new(0));
+        let revision = Arc::new(MountRevision::default());
+        let component = Arc::new(RevisionThenFailComponent {
+            revision: Arc::clone(&revision),
+            activations: Arc::clone(&activations),
+        });
+        let mount = context.mount(component).await.unwrap();
+        let current = Arc::new(Mutex::new(Arc::new(mount)));
+
+        revision.bind_if_healthy(&current).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(activations.load(Ordering::SeqCst), 1);
+        let failed_mount = current.lock().expect("current mount is available").clone();
+        assert!(failed_mount.failure().await.is_some());
+        context.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn revision_from_failed_later_activation_does_not_replace_healthy_mount() {
+        let context = mimir_runtime::Context::new();
+        let activations = Arc::new(AtomicUsize::new(0));
+        let mount = context
+            .mount(Arc::new(CountingComponent(Arc::clone(&activations))))
+            .await
+            .unwrap();
+        let original = mount.id();
+        let current = Arc::new(Mutex::new(Arc::new(mount)));
+        let revision = Arc::new(MountRevision::default());
+        revision.bind(&current);
+
+        let failed_activation = revision.begin_activation();
+        revision.request("provider changed").unwrap();
+        drop(failed_activation);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(current.lock().unwrap().id(), original);
+        assert_eq!(activations.load(Ordering::SeqCst), 1);
+        context.shutdown().await;
     }
 }
 
@@ -4715,5 +5061,49 @@ mod host_process_tests {
         .unwrap_err();
         assert!(matches!(error, host_process::ProcessError::LimitExhausted));
         assert!(!marker_path.exists());
+    }
+
+    #[test]
+    fn process_defaults_to_session_workspace_and_cancellation_is_idempotent() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        store
+            .host_system
+            .set_workspace(workspace.path().to_path_buf());
+        let child = start(&mut store, "pwd");
+        let rep = child.rep();
+        let status =
+            <GuestStore as host_process::HostChild>::wait(&mut store, Resource::new_borrow(rep))
+                .unwrap();
+        assert!(status.success);
+        let reported = String::from_utf8(drain(&mut store, rep, true)).unwrap();
+        assert_eq!(
+            fs::canonicalize(reported.trim()).unwrap(),
+            fs::canonicalize(workspace.path()).unwrap()
+        );
+
+        <GuestStore as host_process::HostChild>::cancel(&mut store, Resource::new_borrow(rep))
+            .unwrap();
+        assert!(store.processes[&rep].process_group.is_none());
+        <GuestStore as host_process::HostChild>::cancel(&mut store, Resource::new_borrow(rep))
+            .unwrap();
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
+    fn activation_shutdown_explicitly_kills_and_reaps_owned_processes() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = start(&mut store, "exec sleep 60");
+        let pid = store.processes[&child.rep()].child.id();
+
+        assert!(store.shutdown_owned_processes().is_empty());
+        assert!(store.processes.is_empty());
+        assert_eq!(
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap()),
+                None,
+            ),
+            Err(nix::errno::Errno::ESRCH)
+        );
     }
 }

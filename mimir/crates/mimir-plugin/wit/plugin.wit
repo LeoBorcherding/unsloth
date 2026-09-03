@@ -1,19 +1,16 @@
 package mimir:plugin-runtime@1.0.0;
 
-/// Immutable non-secret configuration selected for this plugin.
-interface configuration {
-    get: func() -> string;
-}
-
-/// Immutable, opaque context for the current host-attributed operation.
-interface operation-context {
+/// Activation-scoped access to immutable effective configuration, opaque
+/// operation identity, coherent cancellation/deadline state, attributed
+/// diagnostics, and explicit lifecycle revision.
+interface plugin-runtime {
     enum frontend {
         tui,
         headless,
         acp,
     }
 
-    record snapshot {
+    record operation {
         frontend: frontend,
         session-id: string,
         workspace-id: string,
@@ -22,19 +19,17 @@ interface operation-context {
         cancelled: bool,
     }
 
-    current: func() -> snapshot;
-    is-cancelled: func() -> bool;
-}
-
-/// Structured, owner-attributed diagnostics.
-interface diagnostics {
     enum severity {
         info,
         warning,
         error,
     }
 
-    emit: func(severity: severity, code: string, message: string);
+    configuration: func() -> string;
+    current-operation: func() -> operation;
+    is-cancelled: func() -> bool;
+    emit-diagnostic: func(severity: severity, code: string, message: string);
+    request-revision: func(reason: string) -> result<_, string>;
 }
 
 /// Durable storage isolated by plugin and explicit global/workspace scope.
@@ -959,9 +954,7 @@ interface process {
 world component {
 
     import callback-handlers;
-    import configuration;
-    import operation-context;
-    import diagnostics;
+    import plugin-runtime;
     import private-storage;
 
     import prompt-context;

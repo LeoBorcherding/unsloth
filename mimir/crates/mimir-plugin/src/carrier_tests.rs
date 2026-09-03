@@ -96,13 +96,13 @@ const IMPORTING_COMPONENT: &str = r#"
 
 const OPERATION_CONTEXT_COMPONENT: &str = r#"
 (component
-  (type $operation-context-type
+  (type $plugin-runtime-type
     (instance
       (type $is-cancelled-type (func (result bool)))
       (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin-runtime/operation-context@1.0.0"
-    (instance $operation-context (type $operation-context-type)))
-  (alias export $operation-context "is-cancelled" (func $is-cancelled))
+  (import "mimir:plugin-runtime/plugin-runtime@1.0.0"
+    (instance $plugin-runtime (type $plugin-runtime-type)))
+  (alias export $plugin-runtime "is-cancelled" (func $is-cancelled))
   (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
   (core module $module
     (import "host" "is-cancelled" (func $is-cancelled (result i32)))
@@ -119,13 +119,13 @@ const OPERATION_CONTEXT_COMPONENT: &str = r#"
 "#;
 const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
 (component
-  (type $operation-context-type
+  (type $plugin-runtime-type
     (instance
       (type $is-cancelled-type (func (result bool)))
       (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin-runtime/operation-context@1.0.0"
-    (instance $operation-context (type $operation-context-type)))
-  (alias export $operation-context "is-cancelled" (func $is-cancelled))
+  (import "mimir:plugin-runtime/plugin-runtime@1.0.0"
+    (instance $plugin-runtime (type $plugin-runtime-type)))
+  (alias export $plugin-runtime "is-cancelled" (func $is-cancelled))
   (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
   (core module $module
     (import "host" "is-cancelled" (func $is-cancelled (result i32)))
@@ -890,13 +890,15 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         failed_package.id.clone(),
         failed_mount,
         failed_component.as_ref(),
-    );
+    )
+    .await;
     let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
     let sibling = MountedPlugin::new(
         sibling_package.id.clone(),
         sibling_mount,
         sibling_component.as_ref(),
-    );
+    )
+    .await;
     assert_eq!(runtime.live_instance_count(), 2);
 
     let failed_command = commands
@@ -919,15 +921,6 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
             .await
     };
     assert!(first.unwrap_err().contains("guest human-command trapped"));
-    assert!(failed.mount().failure().await.is_none());
-    assert!(
-        commands
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| { entry.plugin_id == failed_package.id && entry.name == "echo" })
-    );
-
     let second = {
         let _use = failed_gate.acquire().unwrap();
         failed_guest
@@ -941,7 +934,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     assert!(
         second
             .unwrap_err()
-            .contains("cannot enter component instance")
+            .contains("guest Activation carrier has failed")
     );
     drop(failed_guest);
     let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {

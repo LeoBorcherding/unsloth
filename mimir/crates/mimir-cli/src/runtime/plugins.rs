@@ -124,10 +124,11 @@ pub(crate) fn select_plugins(
         }
         let global = global.entries.get(&package.id);
         let project = project.entries.get(&package.id);
-        let enabled = project
-            .and_then(|settings| settings.enabled)
-            .or_else(|| global.and_then(|settings| settings.enabled))
-            .unwrap_or(true);
+        let globally_enabled = global.and_then(|settings| settings.enabled).unwrap_or(true);
+        let enabled = globally_enabled
+            && project
+                .and_then(|settings| settings.enabled)
+                .unwrap_or(true);
         let mut config = Value::Object(Map::new());
         if let Some(value) = global.and_then(|settings| settings.config.0.as_ref()) {
             merge_json(&mut config, value);
@@ -324,7 +325,7 @@ mod tests {
         let cwd = temp.path().join("project");
         fs::create_dir_all(cwd.join(".mimir")).unwrap();
         install(&agent, "com.example.plugin", None);
-        fs::write(agent.join("settings.json"), r#"{"plugins":{"com.example.plugin":{"enabled":false,"config":{"nested":{"left":1},"array":[1]}}}}"#).unwrap();
+        fs::write(agent.join("settings.json"), r#"{"plugins":{"com.example.plugin":{"enabled":true,"config":{"nested":{"left":1},"array":[1]}}}}"#).unwrap();
         fs::write(cwd.join(".mimir/settings.json"), r#"{"plugins":{"com.example.plugin":{"enabled":true,"config":{"nested":{"right":2},"array":[2],"value":null}}}}"#).unwrap();
 
         let plan = select_plugins(
@@ -340,6 +341,36 @@ mod tests {
             serde_json::json!({"array":[2],"nested":{"left":1,"right":2},"value":null})
         );
         assert!(plan.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn trusted_project_cannot_override_a_global_disable() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":false}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":true}}}"#,
+        )
+        .unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            true,
+            Frontend::Headless,
+        );
+
+        assert!(plan.selected.is_empty());
+        assert_eq!(plan.diagnostics.len(), 1);
+        assert!(plan.diagnostics[0].contains("disabled by effective settings"));
     }
 
     #[test]

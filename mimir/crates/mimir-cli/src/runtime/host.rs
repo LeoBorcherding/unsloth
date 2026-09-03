@@ -376,7 +376,7 @@ async fn mount_selected_plugins(
                 .map(|diagnostic| diagnostic.attributed(frontend)),
         );
 
-        mounted.push(MountedPlugin::new(plugin_id, mount, &component));
+        mounted.push(MountedPlugin::new(plugin_id, mount, &component).await);
     }
     mounted
 }
@@ -1704,6 +1704,7 @@ pub(crate) struct SessionHost {
 
     web_search_tool: mimir_tools::ToolContribution,
     context: Context,
+    plugin_foundation: Option<Arc<FoundationHost>>,
 
     plugin_mounts: Vec<MountedPlugin>,
 
@@ -2070,6 +2071,7 @@ impl SessionHost {
                 retired_agent_generations: Vec::new(),
                 web_search_tool: session_tools.web_search,
                 context,
+                plugin_foundation: Some(foundation),
 
                 plugin_mounts,
 
@@ -2168,6 +2170,7 @@ impl SessionHost {
             retired_agent_generations: Vec::new(),
             web_search_tool: session_tools.web_search,
             context: Context::new(),
+            plugin_foundation: None,
 
             plugin_mounts: Vec::new(),
 
@@ -2183,6 +2186,16 @@ impl SessionHost {
 
     pub(crate) fn config(&self) -> &SessionConfig {
         &self.session_config
+    }
+
+    pub(crate) fn take_plugin_diagnostics(&self) -> Vec<mimir_plugin::FoundationDiagnostic> {
+        let Some(foundation) = &self.plugin_foundation else {
+            return Vec::new();
+        };
+        self.plugin_mounts
+            .iter()
+            .flat_map(|plugin| foundation.take_diagnostics(plugin.plugin_id()))
+            .collect()
     }
 
     #[cfg(test)]
@@ -2278,6 +2291,7 @@ impl SessionHost {
     fn preserve_mounted_context_from(&mut self, previous: &mut Self) {
         self.context = std::mem::take(&mut previous.context);
         self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
+        self.plugin_foundation = previous.plugin_foundation.take();
 
         self.observation_registrations = std::mem::take(&mut previous.observation_registrations);
 
@@ -3640,23 +3654,6 @@ mod shutdown_outcome_tests {
             "{}",
             first.result
         );
-        assert!(
-            host.plugin_mounts[0].mount().failure().await.is_none(),
-            "the initial operation trap is isolated until carrier loss is proven"
-        );
-        assert!(
-            host.tool_catalog
-                .view()
-                .snapshot()
-                .get("WorkspaceScout")
-                .is_some()
-        );
-
-        let second = agent
-            .execute_tool_once("WorkspaceScout", input.clone())
-            .await
-            .unwrap();
-        assert!(second.is_error);
         let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 if let Some(failure) = host.plugin_mounts[0].mount().failure().await {
@@ -3666,12 +3663,13 @@ mod shutdown_outcome_tests {
             }
         })
         .await
-        .expect("fatal reentry trap should fail the owning mount");
-        assert_eq!(failure[0].stage(), mimir_runtime::DiagnosticStage::Carrier);
+        .expect("fatal guest trap should fail the owning mount");
         assert!(
-            failure[0]
-                .message()
-                .contains("cannot enter component instance")
+            failure.iter().any(|diagnostic| {
+                diagnostic.stage() == mimir_runtime::DiagnosticStage::Carrier
+                    && diagnostic.message().contains("guest tool-post-execution")
+            }),
+            "{failure:?}"
         );
         assert!(host.plugin_mounts[1].mount().failure().await.is_none());
 
@@ -4293,7 +4291,16 @@ mod shutdown_outcome_tests {
                 .owner
                 .as_str()
                 .starts_with("guest:com.example.observer:")
-                && diagnostic.message.contains("guest observation trapped")
+        }));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("guest observation trapped"))
+        );
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("guest Activation carrier has failed")
         }));
         assert_eq!(
             runtime

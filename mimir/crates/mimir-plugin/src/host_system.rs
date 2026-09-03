@@ -72,6 +72,8 @@ impl HostSystemService {
 
         Ok(HostSystemState {
             frontend: self.frontend,
+
+            workspace: self.workspace.clone(),
             wasi: builder.build(),
             table: resource_table(),
             http: WasiHttpCtx::new(),
@@ -114,6 +116,8 @@ fn resource_table() -> ResourceTable {
 
 pub(crate) struct HostSystemState {
     pub(crate) frontend: Frontend,
+
+    workspace: PathBuf,
     wasi: WasiCtx,
     table: ResourceTable,
     http: WasiHttpCtx,
@@ -124,11 +128,22 @@ impl HostSystemState {
     pub(crate) fn unavailable(frontend: Frontend) -> Self {
         Self {
             frontend,
+
+            workspace: PathBuf::from("."),
             wasi: WasiCtxBuilder::new().build(),
             table: resource_table(),
             http: WasiHttpCtx::new(),
             http_hooks: [],
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_workspace(&mut self, workspace: PathBuf) {
+        self.workspace = workspace;
+    }
+
+    pub(crate) fn workspace(&self) -> &Path {
+        &self.workspace
     }
 
     pub(crate) fn table(&mut self) -> &mut ResourceTable {
@@ -175,5 +190,40 @@ mod tests {
                 ("PATH".to_string(), "first".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn configured_state_exposes_real_filesystem_and_network_resources() {
+        use wasmtime_wasi::{
+            filesystem::WasiFilesystemView,
+            p2::bindings::{
+                filesystem::preopens,
+                sockets::{instance_network, network::IpAddressFamily, tcp_create_socket},
+            },
+            sockets::WasiSocketsView,
+        };
+
+        let workspace = tempfile::tempdir().unwrap();
+        let service = HostSystemService::new(
+            Frontend::Headless,
+            workspace.path(),
+            DiagnosticsService::default(),
+        );
+        let mut state = service.store_state().unwrap();
+
+        let mut filesystem = WasiFilesystemView::filesystem(&mut state);
+        let preopened = preopens::Host::get_directories(&mut filesystem).unwrap();
+        assert!(preopened.iter().any(|(_, path)| path == "/" || path == "."));
+        drop(filesystem);
+
+        let mut sockets = WasiSocketsView::sockets(&mut state);
+        let network = instance_network::Host::instance_network(&mut sockets).unwrap();
+        let socket =
+            tcp_create_socket::Host::create_tcp_socket(&mut sockets, IpAddressFamily::Ipv4)
+                .unwrap();
+        drop(sockets);
+
+        state.table().delete(socket).unwrap();
+        state.table().delete(network).unwrap();
     }
 }

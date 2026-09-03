@@ -134,16 +134,21 @@ impl OperationContext {
         }
     }
 
-    pub(crate) fn command_call(
+    pub(crate) fn call(
         &self,
+        kind: &str,
         sequence: u64,
+        identity: Option<&str>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         let mut context = self.clone();
+        let identity = identity
+            .map(str::to_owned)
+            .unwrap_or_else(|| sequence.to_string());
         context.operation_id = opaque_id(
             "operation",
-            format!("{}:human-command:{sequence}", self.operation_id).as_bytes(),
+            format!("{}:{kind}:{identity}", self.operation_id).as_bytes(),
         )
         .into();
         context.cancelled = Some(cancelled);
@@ -273,10 +278,66 @@ struct DiagnosticBuffer {
     retained_bytes: usize,
 }
 
+fn redact_diagnostic_text(text: &str) -> String {
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
+        redact_diagnostic_value(&mut value);
+        return serde_json::to_string(&value).unwrap_or_else(|_| "[redacted]".to_string());
+    }
+    let lowered = text.to_ascii_lowercase();
+    if lowered.starts_with("sk-")
+        || lowered.contains("api_key=")
+        || lowered.contains("apikey=")
+        || lowered.contains("authorization:")
+        || lowered.contains("bearer ")
+        || lowered.contains("password=")
+        || lowered.contains("token=")
+    {
+        "[redacted]".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn redact_diagnostic_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, value) in object {
+                let key = key.to_ascii_lowercase();
+                if key.contains("api_key")
+                    || key.contains("apikey")
+                    || key.contains("authorization")
+                    || key.contains("credential")
+                    || key.contains("password")
+                    || key.contains("secret")
+                    || key.contains("token")
+                {
+                    *value = serde_json::Value::String("[redacted]".to_string());
+                } else {
+                    redact_diagnostic_value(value);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => {
+            values.iter_mut().for_each(redact_diagnostic_value);
+        }
+        serde_json::Value::String(text) => {
+            let redacted = redact_diagnostic_text(text);
+            *text = redacted;
+        }
+        _ => {}
+    }
+}
+
 impl DiagnosticBuffer {
     fn push(&mut self, mut diagnostic: FoundationDiagnostic) {
-        diagnostic.code = bounded_utf8(diagnostic.code, MAX_DIAGNOSTIC_CODE_BYTES);
-        diagnostic.message = bounded_utf8(diagnostic.message, MAX_DIAGNOSTIC_MESSAGE_BYTES);
+        diagnostic.code = bounded_utf8(
+            redact_diagnostic_text(&diagnostic.code),
+            MAX_DIAGNOSTIC_CODE_BYTES,
+        );
+        diagnostic.message = bounded_utf8(
+            redact_diagnostic_text(&diagnostic.message),
+            MAX_DIAGNOSTIC_MESSAGE_BYTES,
+        );
         let bytes = diagnostic_retained_bytes(&diagnostic);
         if self.entries.len() >= MAX_DIAGNOSTIC_ENTRIES
             || self.retained_bytes.saturating_add(bytes) > MAX_DIAGNOSTIC_RETAINED_BYTES
@@ -846,6 +907,16 @@ mod tests {
         assert!(buffer.entries.is_empty());
         assert_eq!(buffer.retained_bytes, 0);
         context.shutdown().await;
+    }
+
+    #[test]
+    fn diagnostic_text_redacts_secret_shaped_text_and_json_values() {
+        let json = redact_diagnostic_text(r#"{"token":"private-value","detail":"safe"}"#);
+        let text = redact_diagnostic_text("Authorization: Bearer private-value");
+
+        assert!(!json.contains("private-value"));
+        assert!(json.contains("[redacted]"));
+        assert_eq!(text, "[redacted]");
     }
 
     #[test]

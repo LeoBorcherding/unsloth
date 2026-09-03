@@ -2,13 +2,16 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::FutureExt;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, watch};
+use tokio::time::Instant;
 
 use crate::effect::Recovery;
 use crate::service::{ComponentSpec, ServiceId, ServiceValue};
@@ -16,6 +19,8 @@ use crate::{Effect, ServiceKey};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub type ComponentResult<T = ()> = Result<T, BoxError>;
+
+const DEFAULT_RETIREMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A reusable native component definition.
 ///
@@ -140,6 +145,8 @@ pub enum ContextError {
         #[source]
         source: BoxError,
     },
+    #[error("mount {mount} did not finish retirement before its deadline")]
+    RetirementIncomplete { mount: MountId },
 }
 
 /// Admission gate shared by every borrow, callback, stream, and carrier call
@@ -270,16 +277,21 @@ pub struct Context {
 
 impl Context {
     pub fn new() -> Self {
+        Self::with_retirement_timeout(DEFAULT_RETIREMENT_TIMEOUT)
+    }
+
+    /// Creates a Context with one host-wide outer deadline for retirement.
+    pub fn with_retirement_timeout(retirement_timeout: Duration) -> Self {
         Self {
             inner: Arc::new(ContextInner {
                 state: Mutex::new(ContextState {
                     next_mount_id: 1,
                     mounts: HashMap::new(),
                     diagnostics: Vec::new(),
-
                     closing: false,
                 }),
                 changed: Notify::new(),
+                retirement_timeout,
             }),
         }
     }
@@ -308,13 +320,14 @@ impl Context {
     /// Retires every mount and returns only after all observers have drained
     /// and all recoveries have been attempted.
     pub async fn shutdown(&self) {
+        let deadline = Instant::now() + self.inner.retirement_timeout;
         let completions = {
             let mut state = self.inner.state.lock().await;
             state.closing = true;
             let completions = state
                 .mounts
-                .values()
-                .map(|record| record.completion.clone())
+                .iter()
+                .map(|(id, record)| (*id, record.completion.clone()))
                 .collect::<Vec<_>>();
             let ids = state.mounts.keys().copied().collect::<Vec<_>>();
             for id in ids {
@@ -325,8 +338,13 @@ impl Context {
         };
         self.inner.changed.notify_waiters();
         self.inner.kick();
-        for completion in completions {
-            completion.wait().await;
+        for (id, completion) in completions {
+            if tokio::time::timeout_at(deadline, completion.wait())
+                .await
+                .is_err()
+            {
+                self.inner.mark_stuck_retiring(id).await;
+            }
         }
     }
 
@@ -538,9 +556,9 @@ impl ActivationScope {
 
 /// Durable identity and retirement capability for one mounted instance.
 pub struct MountHandle {
+    component: Arc<dyn Component>,
     context: Arc<ContextInner>,
     id: MountId,
-    completion: Arc<Completion>,
 }
 
 impl MountHandle {
@@ -551,7 +569,30 @@ impl MountHandle {
     /// Withdraws dependents, descendants, and uses before recovering this mount.
     pub async fn retire(&self) {
         self.context.clone().retire(self.id).await;
-        self.completion.wait().await;
+    }
+
+    /// Retires this Mount completely, then inserts its Component as a fresh
+    /// Mount. The old instance and Effects are gone before replacement begins.
+    pub async fn revise(&self) -> Result<MountHandle, ContextError> {
+        self.context.clone().retire(self.id).await;
+        if self.stuck_retiring().await.is_some() {
+            return Err(ContextError::RetirementIncomplete { mount: self.id });
+        }
+        self.context
+            .clone()
+            .insert(None, Arc::clone(&self.component))
+            .await
+    }
+
+    /// Reports why the Mount remains retained after its outer retirement deadline.
+    pub async fn stuck_retiring(&self) -> Option<String> {
+        self.context
+            .state
+            .lock()
+            .await
+            .mounts
+            .get(&self.id)
+            .and_then(|record| record.stuck_retiring.clone())
     }
 
     /// Handles fatal loss of the carrier backing this mount. Unlike retirement,
@@ -600,6 +641,8 @@ impl MountHandle {
 struct ContextInner {
     state: Mutex<ContextState>,
     changed: Notify,
+
+    retirement_timeout: Duration,
 }
 
 struct ContextState {
@@ -619,6 +662,8 @@ struct MountRecord {
     activation: Option<ActivationRecord>,
     retiring: bool,
     failure: Option<Vec<ContextDiagnostic>>,
+
+    stuck_retiring: Option<String>,
     completion: Arc<Completion>,
 }
 
@@ -723,7 +768,7 @@ impl ContextInner {
         component: Arc<dyn Component>,
     ) -> Result<MountHandle, ContextError> {
         let spec = component.spec();
-        let (id, completion) =
+        let id =
             {
                 let mut state = self.state.lock().await;
 
@@ -763,13 +808,15 @@ impl ContextInner {
                     id,
                     MountRecord {
                         parent: parent.map(|(id, _)| id),
-                        component,
+                        component: Arc::clone(&component),
                         spec,
                         phase: MountPhase::Inactive,
                         next_activation_generation: 1,
                         activation: None,
                         retiring: false,
                         failure: None,
+
+                        stuck_retiring: None,
                         completion: completion.clone(),
                     },
                 );
@@ -782,7 +829,7 @@ impl ContextInner {
                         .children
                         .push(id);
                 }
-                (id, completion)
+                id
             };
 
         self.changed.notify_waiters();
@@ -791,7 +838,7 @@ impl ContextInner {
         Ok(MountHandle {
             context: self,
             id,
-            completion,
+            component,
         })
     }
 
@@ -825,7 +872,13 @@ impl ContextInner {
         self.changed.notify_waiters();
         self.kick();
         if let Some(completion) = completion {
-            completion.wait().await;
+            let deadline = Instant::now() + self.retirement_timeout;
+            if tokio::time::timeout_at(deadline, completion.wait())
+                .await
+                .is_err()
+            {
+                self.mark_stuck_retiring(id).await;
+            }
         }
     }
 
@@ -837,7 +890,25 @@ impl ContextInner {
         }
         self.changed.notify_waiters();
         self.kick();
-        self.wait_until_failed_or_removed(id).await;
+        let deadline = Instant::now() + self.retirement_timeout;
+        if tokio::time::timeout_at(deadline, self.wait_until_failed_or_removed(id))
+            .await
+            .is_err()
+        {
+            self.mark_stuck_retiring(id).await;
+        }
+    }
+
+    async fn mark_stuck_retiring(&self, id: MountId) {
+        let mut state = self.state.lock().await;
+        if let Some(record) = state.mounts.get_mut(&id) {
+            record.stuck_retiring = Some(
+                "retirement deadline expired while waiting for admitted work or recovery"
+                    .to_string(),
+            );
+        }
+        drop(state);
+        self.changed.notify_waiters();
     }
 
     async fn wait_until_failed_or_removed(&self, id: MountId) {
@@ -1218,12 +1289,15 @@ impl ContextState {
             self.diagnostics.extend(failures.iter().cloned());
             record.failure = Some(failures);
             record.phase = MountPhase::Failed;
+
+            record.stuck_retiring = None;
         }
     }
 
     fn request_retirement(&mut self, id: MountId) {
         let children = if let Some(record) = self.mounts.get_mut(&id) {
             record.retiring = true;
+            record.stuck_retiring = None;
             record
                 .activation
                 .as_ref()

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
 use mimir::plugin_runtime::{
-    agent_interceptor, callback_handlers, configuration, human_commands, operation_context,
+    agent_interceptor, callback_handlers, human_commands, plugin_runtime as runtime,
     prompt_context, tool_catalog,
 };
 
@@ -190,7 +190,7 @@ fn string_field(input: &ai::JsonValue, name: &str) -> Option<String> {
 
 impl Guest for WorkspaceScout {
     fn activate() {
-        let config = configuration::get();
+        let config = runtime::configuration();
         prompt_context::add_section(
             "workspace-scout",
             &format!(
@@ -253,10 +253,10 @@ impl command::Guest for WorkspaceScout {
         if handler_id != "scout" {
             return Err(format!("unknown command handler {handler_id}"));
         }
-        let frontend = match operation_context::current().frontend {
-            operation_context::Frontend::Tui => "tui",
-            operation_context::Frontend::Headless => "headless",
-            operation_context::Frontend::Acp => "acp",
+        let frontend = match runtime::current_operation().frontend {
+            runtime::Frontend::Tui => "tui",
+            runtime::Frontend::Headless => "headless",
+            runtime::Frontend::Acp => "acp",
         };
         let query = if tail.trim().is_empty() {
             "RuntimeHost"
@@ -306,7 +306,7 @@ impl ai::Guest for WorkspaceScout {
             return Err(format!("unknown tool handler {handler_id}"));
         }
 
-        if configuration::get().contains("\"trapToolOnce\":true")
+        if runtime::configuration().contains("\"trapToolOnce\":true")
             && !TOOL_TRAPPED.swap(true, Ordering::SeqCst)
         {
             panic!("requested one-shot workspace-scout tool trap");

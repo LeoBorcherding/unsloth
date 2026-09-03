@@ -6,8 +6,8 @@ wit_bindgen::generate!({
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
 use mimir::plugin_runtime::{
-    agent_interception, callback_handlers, configuration, diagnostics, operation_context,
-    private_storage, session_observation,
+    agent_interception, callback_handlers, plugin_runtime as runtime, private_storage,
+    session_observation,
 };
 
 struct PolicyTelemetry;
@@ -49,11 +49,11 @@ fn latest_observation() -> Option<String> {
 impl Guest for PolicyTelemetry {
     fn activate() {
 
-        if configuration::get().contains("__registry_diagnostic_probe") {
-            diagnostics::emit(
-                diagnostics::Severity::Info,
+        if runtime::configuration().contains("__registry_diagnostic_probe") {
+            runtime::emit_diagnostic(
+                runtime::Severity::Info,
                 "registry-probe",
-                "diagnostics import linked",
+                "Plugin Runtime import linked",
             );
         }
         if let Some(existing) = private_storage::get(
@@ -84,7 +84,7 @@ impl Guest for PolicyTelemetry {
             )
             .expect("policy interceptor should register");
         }
-        if configuration::get().contains("\"trapActivation\":true") {
+        if runtime::configuration().contains("\"trapActivation\":true") {
             panic!("requested policy-telemetry activation trap");
         }
     }
@@ -133,11 +133,11 @@ impl ai::Guest for PolicyTelemetry {
         if handler_id != "annotate-input" {
             return Err(format!("unknown turn-input handler {handler_id}"));
         }
-        let snapshot = operation_context::current();
+        let snapshot = runtime::current_operation();
         let frontend = match snapshot.frontend {
-            operation_context::Frontend::Tui => "tui",
-            operation_context::Frontend::Headless => "headless",
-            operation_context::Frontend::Acp => "acp",
+            runtime::Frontend::Tui => "tui",
+            runtime::Frontend::Headless => "headless",
+            runtime::Frontend::Acp => "acp",
         };
         let observed = latest_observation().unwrap_or_else(|| "sequence=0 agent=none".into());
         input.visible_text.push_str(&format!(
@@ -202,7 +202,7 @@ impl ai::Guest for PolicyTelemetry {
             return Err(format!("unknown tool-result handler {handler_id}"));
         }
 
-        if configuration::get().contains("\"trapToolPostOnce\":true")
+        if runtime::configuration().contains("\"trapToolPostOnce\":true")
             && !TOOL_POST_TRAPPED.swap(true, Ordering::SeqCst)
         {
             panic!("requested one-shot policy tool-result trap");

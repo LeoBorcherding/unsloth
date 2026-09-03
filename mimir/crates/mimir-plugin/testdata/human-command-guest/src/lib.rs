@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use exports::mimir::plugin_runtime::{
     agent_interceptor as interceptor, human_command_handler as command,
 };
-use mimir::plugin_runtime::{callback_handlers, human_commands, operation_context};
+use mimir::plugin_runtime::{callback_handlers, human_commands, plugin_runtime as runtime};
 
 struct HumanCommandGuest;
 
@@ -80,16 +80,16 @@ impl command::Guest for HumanCommandGuest {
             ("display", _) => Ok(command::Outcome::Display(format!("guest:{tail}"))),
             ("prompt", _) => Ok(command::Outcome::Prompt(format!("prompt:{tail}"))),
             ("context", _) => {
-                let frontend = match operation_context::current().frontend {
-                    operation_context::Frontend::Tui => "tui",
-                    operation_context::Frontend::Headless => "headless",
-                    operation_context::Frontend::Acp => "acp",
+                let frontend = match runtime::current_operation().frontend {
+                    runtime::Frontend::Tui => "tui",
+                    runtime::Frontend::Headless => "headless",
+                    runtime::Frontend::Acp => "acp",
                 };
                 Ok(command::Outcome::Display(format!("frontend:{frontend}")))
             }
 
             ("operation", _) => {
-                let snapshot = operation_context::current();
+                let snapshot = runtime::current_operation();
                 Ok(command::Outcome::Display(format!(
                     "operation:{}:deadline:{}:cancelled:{}",
                     snapshot.operation_id,

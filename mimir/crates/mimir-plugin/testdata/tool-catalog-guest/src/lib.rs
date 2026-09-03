@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
 use mimir::plugin_runtime::{
-    agent_interception, agent_interceptor, callback_handlers, configuration, tool_catalog,
+    agent_interception, agent_interceptor, callback_handlers, plugin_runtime as runtime,
+    tool_catalog,
 };
 
 struct ToolCatalogGuest;
@@ -110,7 +111,7 @@ fn export_invoked_result(result: agent_interceptor::ToolResult) -> ai::ToolResul
 
 impl Guest for ToolCatalogGuest {
     fn activate() {
-        let configuration = configuration::get();
+        let configuration = runtime::configuration();
         let echo = tool_catalog::add(
             callback_handlers::AgentInterceptor::new("echo"),
             &descriptor("GuestEcho"),

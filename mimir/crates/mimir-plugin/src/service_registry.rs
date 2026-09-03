@@ -38,9 +38,7 @@ pub(crate) enum HostImport {
     WasiHttpTypes,
     WasiHttpOutgoingHandler,
     Process,
-    Configuration,
-    OperationContext,
-    Diagnostics,
+    PluginRuntime,
     PrivateStorage,
     PromptContext,
     HumanCommands,
@@ -71,7 +69,7 @@ const HOST_SYSTEM_FIXTURE: &str = "src/host_system_imports.wat";
 /// Sole inventory of every exact Component import accepted by the carrier.
 /// Callback resources are structural rather than semantic Service requirements,
 /// but their exact import still owns its selective linker binding here.
-const IMPORT_REGISTRY: [ImportEntry; 32] = [
+const IMPORT_REGISTRY: [ImportEntry; 30] = [
     entry(
         "wasi:io/error@0.2.12",
         HostImport::WasiIoError,
@@ -178,18 +176,8 @@ const IMPORT_REGISTRY: [ImportEntry; 32] = [
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/configuration@1.0.0",
-        HostImport::Configuration,
-        "testdata/issue-31-workflow/plugin.wasm",
-    ),
-    entry(
-        "mimir:plugin-runtime/operation-context@1.0.0",
-        HostImport::OperationContext,
-        "testdata/issue-31-workflow/plugin.wasm",
-    ),
-    entry(
-        "mimir:plugin-runtime/diagnostics@1.0.0",
-        HostImport::Diagnostics,
+        "mimir:plugin-runtime/plugin-runtime@1.0.0",
+        HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
@@ -265,7 +253,7 @@ impl HostImport {
     pub(crate) const fn diagnostic_name(self) -> &'static str {
         match self {
             import if import.is_host_system() => "Host System",
-            Self::Configuration | Self::OperationContext | Self::Diagnostics => "Plugin Runtime",
+            Self::PluginRuntime => "Plugin Runtime",
             Self::PrivateStorage => "Plugin State",
             Self::PromptContext => "Prompt and Context Registry",
             Self::HumanCommands => "Human Command Registry",
@@ -279,9 +267,7 @@ impl HostImport {
     fn add_requirement(self, spec: ComponentSpec) -> ComponentSpec {
         match self {
             import if import.is_host_system() => spec.require(HOST_SYSTEM_SERVICE),
-            Self::Configuration | Self::OperationContext | Self::Diagnostics => {
-                spec.require(PLUGIN_RUNTIME_SERVICE)
-            }
+            Self::PluginRuntime => spec.require(PLUGIN_RUNTIME_SERVICE),
             Self::PrivateStorage => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
@@ -431,15 +417,7 @@ impl HostImport {
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
-            Self::Configuration => bindings::mimir::plugin::configuration::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::OperationContext => bindings::mimir::plugin::operation_context::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::Diagnostics => bindings::mimir::plugin::diagnostics::add_to_linker::<
+            Self::PluginRuntime => bindings::mimir::plugin::plugin_runtime::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
@@ -522,7 +500,7 @@ mod tests {
             .filter_map(|entry| entry.service)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 31);
+        assert_eq!(services.len(), 29);
         assert!(
             interfaces
                 .iter()
@@ -558,6 +536,23 @@ mod tests {
                 path.display(),
                 entry.interface
             );
+
+            if let Some(import) = entry.service {
+                let isolated = wat::parse_str(format!(
+                    "(component (type $service (instance)) (import {:?} (instance (type $service))))",
+                    entry.interface
+                ))
+                .expect("valid isolated import fixture");
+                let isolated = component::Component::new(&engine, isolated)
+                    .expect("isolated import fixture compiles");
+                let mut linker = component::Linker::<GuestStore>::new(&engine);
+                import
+                    .add_to_linker(&mut linker)
+                    .unwrap_or_else(|error| panic!("cannot link {}: {error}", entry.interface));
+                linker.instantiate_pre(&isolated).unwrap_or_else(|error| {
+                    panic!("cannot preinstantiate {}: {error}", entry.interface)
+                });
+            }
         }
     }
 
@@ -567,13 +562,13 @@ mod tests {
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance))
-                (import "mimir:plugin-runtime/configuration@0.9.0"
+                (import "mimir:plugin-runtime/plugin-runtime@0.9.0"
                     (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
-        assert!(error.contains("configuration@0.9.0"));
+        assert!(error.contains("plugin-runtime@0.9.0"));
         assert!(error.contains("only exact registered interface versions are accepted"));
     }
 
