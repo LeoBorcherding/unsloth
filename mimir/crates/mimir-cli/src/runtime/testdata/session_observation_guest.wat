@@ -190,7 +190,7 @@
       (export (;0;) "current" (func (type 182)))
     )
   )
-  (import "mimir:plugin/session-observation@0.1.0" (instance (;0;) (type 0)))
+  (import "mimir:plugin-runtime/session-observation@1.0.0" (instance (;0;) (type 0)))
   (alias export 0 "current" (func $current))
   (core module $memory
     (memory (export "memory") 2)

@@ -242,33 +242,17 @@ impl Component for TuiAttachment {
     }
 }
 
-struct SessionObservationAttachment(mimir_plugin::SessionObservationService);
+struct AgentRuntimeAttachment(mimir_plugin::AgentRuntimeService);
 
 #[async_trait]
-impl Component for SessionObservationAttachment {
+impl Component for AgentRuntimeAttachment {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::SESSION_OBSERVATION_SERVICE)
+        ComponentSpec::new().provide(mimir_plugin::AGENT_RUNTIME_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
-            .provide(mimir_plugin::SESSION_OBSERVATION_SERVICE, self.0.clone())
-            .await?;
-        Ok(())
-    }
-}
-
-struct AgentInterceptionAttachment(mimir_plugin::AgentInterceptionService);
-
-#[async_trait]
-impl Component for AgentInterceptionAttachment {
-    fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE)
-    }
-
-    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope
-            .provide(mimir_plugin::AGENT_INTERCEPTION_SERVICE, self.0.clone())
+            .provide(mimir_plugin::AGENT_RUNTIME_SERVICE, self.0.clone())
             .await?;
         Ok(())
     }
@@ -373,6 +357,17 @@ async fn mount_selected_plugins(
                     failure.message(),
                 )
             }));
+        }
+
+        let missing = mount.missing_requirements().await;
+        if !missing.is_empty() {
+            warnings.push(format!(
+                "plugin={} path={} frontend={} stage=inactive: missing Services: {}",
+                package.id,
+                package.package_path.display(),
+                frontend.as_str(),
+                missing.join(", ")
+            ));
         }
         warnings.extend(
             foundation
@@ -1889,17 +1884,11 @@ impl SessionHost {
                 ))
             });
         if let Err(error) = context
-            .mount(Arc::new(SessionObservationAttachment(observation_service)))
-            .await
-        {
-            context.shutdown().await;
-            mcp.shutdown().await;
-            return Err(error.into());
-        }
-
-        if let Err(error) = context
-            .mount(Arc::new(AgentInterceptionAttachment(
-                guest_interception_service,
+            .mount(Arc::new(AgentRuntimeAttachment(
+                mimir_plugin::AgentRuntimeService::new(
+                    observation_service,
+                    guest_interception_service,
+                ),
             )))
             .await
         {
@@ -3295,8 +3284,7 @@ mod shutdown_outcome_tests {
         std::fs::write(
             package.join(mimir_plugin::MANIFEST_FILE_NAME),
             format!(
-                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = []\n",
-                mimir_plugin::SUPPORTED_CONTRACT
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n",
             ),
         )
         .unwrap();
@@ -3309,8 +3297,7 @@ mod shutdown_outcome_tests {
         std::fs::write(
             package.join(mimir_plugin::MANIFEST_FILE_NAME),
             format!(
-                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"session-observation\"]\n",
-                mimir_plugin::SUPPORTED_CONTRACT
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n",
             ),
         )
         .unwrap();
@@ -3323,8 +3310,7 @@ mod shutdown_outcome_tests {
         std::fs::write(
             package.join(mimir_plugin::MANIFEST_FILE_NAME),
             format!(
-                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"configuration\", \"agent-interception\", \"tool-catalog\"]\n",
-                mimir_plugin::SUPPORTED_CONTRACT
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n",
             ),
         )
         .unwrap();
@@ -3337,8 +3323,7 @@ mod shutdown_outcome_tests {
         std::fs::write(
             package.join(mimir_plugin::MANIFEST_FILE_NAME),
             format!(
-                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"human-commands\", \"operation-context\"]\n",
-                mimir_plugin::SUPPORTED_CONTRACT
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n",
             ),
         )
         .unwrap();
@@ -3368,37 +3353,32 @@ mod shutdown_outcome_tests {
     const HUMAN_COMMAND_GUEST: &[u8] =
         include_bytes!("../../../mimir-plugin/src/human_command_guest.wasm");
 
-    const AGENT_INTERCEPTOR_STUB: &str =
-        include_str!("../../../mimir-plugin/src/agent_interceptor_dummy.wat");
-    const HUMAN_COMMAND_HANDLER_STUB: &str =
-        include_str!("../../../mimir-plugin/src/human_command_handler_dummy.wat");
+    const CALLBACK_STUB: &str = include_str!("../../../mimir-plugin/src/callback_stub.wat");
 
     fn plugin_component(source: &str) -> Vec<u8> {
         let end = source
             .rfind(')')
             .expect("component fixture should have a closing delimiter");
         let mut source = source.to_string();
-        let command_handler = HUMAN_COMMAND_HANDLER_STUB.replacen(
-            "(component $issue30-handler",
-            "(component $human-command-handler-stub",
-            1,
-        );
         source.insert_str(
             end,
             &format!(
-                r#"{AGENT_INTERCEPTOR_STUB}
-{command_handler}
-        (instance $agent-interceptor-stub-instance (instantiate $issue28-dummy))
-        (alias export $agent-interceptor-stub-instance "mimir:plugin/agent-interceptor@0.1.0"
-            (instance $agent-interceptor-stub-export))
-        (export "mimir:plugin/agent-interceptor@0.1.0"
-            (instance $agent-interceptor-stub-export))
-        (instance $human-command-handler-stub-instance
-            (instantiate $human-command-handler-stub))
-        (alias export $human-command-handler-stub-instance "mimir:plugin/human-command-handler@0.1.0"
-            (instance $human-command-handler-stub-export))
-        (export "mimir:plugin/human-command-handler@0.1.0"
-            (instance $human-command-handler-stub-export))
+                r#"
+  (type $callback-handlers-type (instance
+    (export "agent-interceptor" (type (sub resource)))
+    (export "human-command" (type (sub resource)))))
+  (import "mimir:plugin-runtime/callback-handlers@1.0.0"
+    (instance $callback-handlers (type $callback-handlers-type)))
+{CALLBACK_STUB}
+  (instance $callback-stub-instance (instantiate $callback-stub
+    (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $callback-handlers))))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
+    (instance $agent-interceptor-export))
+  (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/human-command-handler@1.0.0"
+    (instance $human-command-handler-export))
+  (export "mimir:plugin-runtime/human-command-handler@1.0.0"
+    (instance $human-command-handler-export))
 "#,
             ),
         );

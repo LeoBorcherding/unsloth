@@ -1,12 +1,14 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "plugin",
+    world: "component",
 });
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use exports::mimir::plugin::{agent_interceptor as ai, human_command_handler as command};
-use mimir::plugin::{agent_interception, agent_interceptor, configuration, tool_catalog};
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
+use mimir::plugin_runtime::{
+    agent_interception, agent_interceptor, callback_handlers, configuration, tool_catalog,
+};
 
 struct ToolCatalogGuest;
 
@@ -109,21 +111,46 @@ fn export_invoked_result(result: agent_interceptor::ToolResult) -> ai::ToolResul
 impl Guest for ToolCatalogGuest {
     fn activate() {
         let configuration = configuration::get();
-        let echo = tool_catalog::add("echo", &descriptor("GuestEcho")).unwrap();
+        let echo = tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("echo"),
+            &descriptor("GuestEcho"),
+        )
+        .unwrap();
         if configuration == "trap-after-register" {
             panic!("requested activation trap");
         }
-        tool_catalog::replace(echo, "echo", &descriptor("GuestEcho")).unwrap();
-        let temporary = tool_catalog::add("temporary", &descriptor("GuestTemporary")).unwrap();
+        tool_catalog::replace(
+            echo,
+            callback_handlers::AgentInterceptor::new("echo"),
+            &descriptor("GuestEcho"),
+        )
+        .unwrap();
+        let temporary = tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("temporary"),
+            &descriptor("GuestTemporary"),
+        )
+        .unwrap();
         tool_catalog::withdraw(temporary).unwrap();
-        tool_catalog::add("nested", &descriptor("GuestNested")).unwrap();
-        tool_catalog::add("blocking", &descriptor("GuestBlocking")).unwrap();
+        tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("nested"),
+            &descriptor("GuestNested"),
+        )
+        .unwrap();
+        tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("blocking"),
+            &descriptor("GuestBlocking"),
+        )
+        .unwrap();
         let self_withdraw =
-            tool_catalog::add("self-withdraw", &descriptor("GuestSelfWithdraw")).unwrap();
+            tool_catalog::add(
+                callback_handlers::AgentInterceptor::new("self-withdraw"),
+                &descriptor("GuestSelfWithdraw"),
+            )
+            .unwrap();
         SELF_WITHDRAW_GENERATION.store(self_withdraw, Ordering::Relaxed);
         if configuration == "late-interceptor" {
             agent_interception::register(
-                "late-register",
+                callback_handlers::AgentInterceptor::new("late-register"),
                 agent_interception::Point::TurnInput,
                 agent_interception::Placement::Normal,
             )
@@ -131,7 +158,7 @@ impl Guest for ToolCatalogGuest {
         }
         if configuration == "trap-after-all-register" {
             agent_interception::register(
-                "recovery-probe",
+                callback_handlers::AgentInterceptor::new("recovery-probe"),
                 agent_interception::Point::TurnInput,
                 agent_interception::Placement::Normal,
             )
@@ -147,39 +174,44 @@ impl Guest for ToolCatalogGuest {
 
 impl ai::Guest for ToolCatalogGuest {
     fn intercept_turn_input(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
+        let handler_id = handler.id();
         if handler_id == "late-register" {
-            tool_catalog::add("late", &descriptor("GuestLate"))?;
+            tool_catalog::add(
+                callback_handlers::AgentInterceptor::new("late"),
+                &descriptor("GuestLate"),
+            )?;
         }
         Ok(ai::TurnInputOutcome::Continue(input))
     }
 
     fn intercept_model_request(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         Ok(ai::ModelRequestOutcome::Continue(input))
     }
 
     fn intercept_model_response_stream(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
     ) -> Result<ai::ModelStreamPoll, String> {
         Ok(ai::ModelStreamPoll::End)
     }
 
     fn intercept_tool_pre_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
         Ok(ai::ToolPreExecutionOutcome::Continue(input))
     }
 
     fn intercept_tool_execution(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         _input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
+        let handler_id = handler.id();
         if handler_id == "self-withdraw" {
             tool_catalog::invoke("HostBlock", &object(vec![], vec![]))?;
             tool_catalog::withdraw(SELF_WITHDRAW_GENERATION.load(Ordering::Relaxed))?;
@@ -205,14 +237,14 @@ impl ai::Guest for ToolCatalogGuest {
     }
 
     fn intercept_tool_post_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         Ok(input)
     }
 
     fn intercept_turn_stopping(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: ai::TurnStopping,
     ) -> Result<ai::TurnStoppingOutcome, String> {
         Ok(ai::TurnStoppingOutcome::Continue)
@@ -221,7 +253,10 @@ impl ai::Guest for ToolCatalogGuest {
 
 
 impl command::Guest for ToolCatalogGuest {
-    fn execute(_handler_id: String, _tail: String) -> Result<command::Outcome, String> {
+    fn execute(
+        _handler: &callback_handlers::HumanCommand,
+        _tail: String,
+    ) -> Result<command::Outcome, String> {
         Ok(command::Outcome::Display(String::new()))
     }
 }

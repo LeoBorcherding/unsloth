@@ -573,6 +573,28 @@ impl MountHandle {
             .get(&self.id)
             .and_then(|record| record.failure.clone())
     }
+
+    /// Returns semantic Service names that currently keep this mount inactive.
+    /// The list is stable and empty once all declared requirements resolve.
+    pub async fn missing_requirements(&self) -> Vec<&'static str> {
+        let state = self.context.state.lock().await;
+        let providers = state.effective_services();
+        let mut missing = state
+            .mounts
+            .get(&self.id)
+            .map(|record| {
+                record
+                    .spec
+                    .requirements()
+                    .iter()
+                    .filter(|requirement| !providers.contains_key(requirement))
+                    .map(|requirement| requirement.name())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        missing.sort_unstable();
+        missing
+    }
 }
 
 struct ContextInner {

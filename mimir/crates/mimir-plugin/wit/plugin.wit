@@ -1,4 +1,4 @@
-package mimir:plugin@0.1.0;
+package mimir:plugin-runtime@1.0.0;
 
 /// Immutable non-secret configuration selected for this plugin.
 interface configuration {
@@ -20,7 +20,6 @@ interface operation-context {
         operation-id: string,
         deadline-remaining-ms: option<u64>,
         cancelled: bool,
-        available-capabilities: list<string>,
     }
 
     current: func() -> snapshot;
@@ -76,6 +75,20 @@ interface prompt-context {
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
+
+/// Typed identities carried from guest registration into later callbacks.
+interface callback-handlers {
+    resource human-command {
+        constructor(id: string);
+        id: func() -> string;
+    }
+
+    resource agent-interceptor {
+        constructor(id: string);
+        id: func() -> string;
+    }
+}
+
 /// Owner-scoped access to the session's sole live Human Command Registry.
 interface human-commands {
     variant argument {
@@ -93,25 +106,30 @@ interface human-commands {
         order: s32,
     }
 
-    add: func(handler-id: string, descriptor: descriptor) -> result<u64, string>;
-    replace: func(expected-generation: u64, handler-id: string, descriptor: descriptor) -> result<u64, string>;
+
+    use callback-handlers.{human-command};
+    add: func(callback: human-command, descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, callback: human-command, descriptor: descriptor) -> result<u64, string>;
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
 /// Typed callback surface for guest-contributed Human Commands.
 interface human-command-handler {
+    use callback-handlers.{human-command};
+
     variant outcome {
         display(string),
         prompt(string),
     }
 
-    execute: func(handler-id: string, tail: string) -> result<outcome, string>;
+    execute: func(callback: borrow<human-command>, tail: string) -> result<outcome, string>;
 }
 
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
     use agent-interceptor.{json-value, tool-result};
+    use callback-handlers.{agent-interceptor};
 
     enum permission-level { none, read-only, write, execute }
     enum use-scope { all-modes, plan-only, goal-only }
@@ -130,8 +148,8 @@ interface tool-catalog {
         presentation: json-value,
     }
 
-    add: func(handler-id: string, descriptor: descriptor) -> result<u64, string>;
-    replace: func(expected-generation: u64, handler-id: string, descriptor: descriptor) -> result<u64, string>;
+    add: func(callback: agent-interceptor, descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor) -> result<u64, string>;
     withdraw: func(generation: u64) -> result<_, string>;
 
     /// Pins the currently effective generation and enters the ordinary host
@@ -814,19 +832,22 @@ interface agent-interceptor {
     }
     variant turn-stopping-outcome { continue, stop, steer(string) }
 
-    intercept-turn-input: func(handler-id: string, input: turn-input) -> result<turn-input-outcome, string>;
-    intercept-model-request: func(handler-id: string, input: model-request) -> result<model-request-outcome, string>;
-    intercept-model-response-stream: func(handler-id: string) -> result<model-stream-poll, string>;
-    intercept-tool-pre-execution: func(handler-id: string, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
-    intercept-tool-execution: func(handler-id: string, input: tool-execution) -> result<tool-result, string>;
-    intercept-tool-post-execution: func(handler-id: string, input: tool-post-execution) -> result<tool-post-execution, string>;
-    intercept-turn-stopping: func(handler-id: string, input: turn-stopping) -> result<turn-stopping-outcome, string>;
+    use callback-handlers.{agent-interceptor};
+
+    intercept-turn-input: func(callback: borrow<agent-interceptor>, input: turn-input) -> result<turn-input-outcome, string>;
+    intercept-model-request: func(callback: borrow<agent-interceptor>, input: model-request) -> result<model-request-outcome, string>;
+    intercept-model-response-stream: func(callback: borrow<agent-interceptor>) -> result<model-stream-poll, string>;
+    intercept-tool-pre-execution: func(callback: borrow<agent-interceptor>, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
+    intercept-tool-execution: func(callback: borrow<agent-interceptor>, input: tool-execution) -> result<tool-result, string>;
+    intercept-tool-post-execution: func(callback: borrow<agent-interceptor>, input: tool-post-execution) -> result<tool-post-execution, string>;
+    intercept-turn-stopping: func(callback: borrow<agent-interceptor>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
 }
 
 /// Typed registration and explicit downstream authority for mutable agent boundaries.
 interface agent-interception {
 
     use agent-interceptor.{content-block, model-stream-poll};
+    use callback-handlers.{agent-interceptor};
     enum point {
         turn-input,
         model-request,
@@ -873,7 +894,7 @@ interface agent-interception {
     /// Declares one independently identified callback contribution during
     /// activation. Handler IDs are unique within one activation and allow any
     /// number of listeners at the same point.
-    register: func(handler-id: string, point: point, placement: placement) -> result<_, string>;
+    register: func(callback: agent-interceptor, point: point, placement: placement) -> result<_, string>;
 
     /// Pulls the next around listener or provider stream exactly once while the
     /// guest-produced model response stream remains live.
@@ -884,9 +905,11 @@ interface agent-interception {
     run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
 }
 
-/// The one current Mimir plugin world. Imports are linked only when declared
-/// in the manifest; the carrier itself adds no ambient WASI authority.
-world plugin {
+/// The one current Mimir plugin Component world. Its exact imports are the
+/// sole declarations of required host Services.
+world component {
+
+    import callback-handlers;
     import configuration;
     import operation-context;
     import diagnostics;
@@ -904,6 +927,16 @@ world plugin {
     export activate: func();
 
     export observe: func();
+
+    export agent-interceptor;
+    export human-command-handler;
+}
+
+
+/// Test fixture world for generating inert callback exports used by focused
+/// components that exercise activation and import behavior.
+world callback-stub {
+    import callback-handlers;
 
     export agent-interceptor;
     export human-command-handler;

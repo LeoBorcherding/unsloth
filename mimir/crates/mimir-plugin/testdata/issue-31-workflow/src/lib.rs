@@ -1,14 +1,14 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "plugin",
+    world: "component",
 });
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin::{agent_interceptor as ai, human_command_handler as command};
-use mimir::plugin::{
-    agent_interceptor, configuration, human_commands, operation_context, prompt_context,
-    tool_catalog,
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
+use mimir::plugin_runtime::{
+    agent_interceptor, callback_handlers, configuration, human_commands, operation_context,
+    prompt_context, tool_catalog,
 };
 
 struct WorkspaceScout;
@@ -208,7 +208,7 @@ impl Guest for WorkspaceScout {
         )
         .expect("workspace-scout skill should register");
         human_commands::add(
-            "scout",
+            callback_handlers::HumanCommand::new("scout"),
             &human_commands::Descriptor {
                 name: "scout".into(),
                 description: "Start an evidence-backed workspace scouting turn".into(),
@@ -219,7 +219,7 @@ impl Guest for WorkspaceScout {
         )
         .expect("workspace-scout command should register");
         tool_catalog::add(
-            "workspace-scout",
+            callback_handlers::AgentInterceptor::new("workspace-scout"),
             &tool_catalog::Descriptor {
                 name: "WorkspaceScout".into(),
                 summary:
@@ -245,7 +245,11 @@ impl Guest for WorkspaceScout {
 }
 
 impl command::Guest for WorkspaceScout {
-    fn execute(handler_id: String, tail: String) -> Result<command::Outcome, String> {
+    fn execute(
+        handler: &callback_handlers::HumanCommand,
+        tail: String,
+    ) -> Result<command::Outcome, String> {
+        let handler_id = handler.id();
         if handler_id != "scout" {
             return Err(format!("unknown command handler {handler_id}"));
         }
@@ -267,34 +271,37 @@ impl command::Guest for WorkspaceScout {
 
 impl ai::Guest for WorkspaceScout {
     fn intercept_turn_input(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
         Ok(ai::TurnInputOutcome::Continue(input))
     }
 
     fn intercept_model_request(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         Ok(ai::ModelRequestOutcome::Continue(input))
     }
 
-    fn intercept_model_response_stream(_handler_id: String) -> Result<ai::ModelStreamPoll, String> {
+    fn intercept_model_response_stream(
+        _handler: &callback_handlers::AgentInterceptor,
+    ) -> Result<ai::ModelStreamPoll, String> {
         Ok(ai::ModelStreamPoll::End)
     }
 
     fn intercept_tool_pre_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
         Ok(ai::ToolPreExecutionOutcome::Continue(input))
     }
 
     fn intercept_tool_execution(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
+        let handler_id = handler.id();
         if handler_id != "workspace-scout" {
             return Err(format!("unknown tool handler {handler_id}"));
         }
@@ -324,14 +331,14 @@ impl ai::Guest for WorkspaceScout {
     }
 
     fn intercept_tool_post_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         Ok(input)
     }
 
     fn intercept_turn_stopping(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: ai::TurnStopping,
     ) -> Result<ai::TurnStoppingOutcome, String> {
         Ok(ai::TurnStoppingOutcome::Continue)

@@ -632,6 +632,8 @@ async fn late_provider_arrival_waits_for_full_provider_activation_before_consume
         .mount(Arc::new(DependencyConsumer::new("consumer", trace.clone())))
         .await
         .expect("inactive consumer mount");
+
+    assert_eq!(consumer.missing_requirements().await, [DEPENDENCY.name()]);
     assert!(trace.lock().expect("trace lock").is_empty());
 
     let gate = Arc::new(ActivationGate::default());
@@ -659,6 +661,8 @@ async fn late_provider_arrival_waits_for_full_provider_activation_before_consume
         .expect("provider activation timeout")
         .expect("provider task")
         .expect("provider mount");
+
+    assert!(consumer.missing_requirements().await.is_empty());
     assert_eq!(
         entries(&trace, ":activate"),
         ["provider:activate", "consumer:activate:7"]

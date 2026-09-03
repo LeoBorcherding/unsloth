@@ -1,6 +1,7 @@
 use mimir_plugin::{
-    HumanCommandArgument as GuestArgument, HumanCommandDescriptor as GuestDescriptor,
-    HumanCommandRegistration, HumanCommandsService, human_command_handler,
+    GuestHumanCommandCallback, HumanCommandArgument as GuestArgument,
+    HumanCommandDescriptor as GuestDescriptor, HumanCommandRegistration, HumanCommandsService,
+    human_command_handler,
 };
 
 use super::{
@@ -11,15 +12,9 @@ use super::{
 /// Bridges guest descriptors and callbacks into the session's authoritative registry.
 pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
     HumanCommandsService::new(
-        move |plugin_id, activation, handler_id, descriptor, expected, guest, activation_gate| {
-            if handler_id.trim().is_empty() {
-                return Err("guest command handler ID cannot be empty".to_string());
-            }
+        move |plugin_id, activation, callback, descriptor, expected, guest, activation_gate| {
             let owner = CommandOwner::guest(plugin_id, &activation);
             let descriptor = descriptor_from_guest(descriptor);
-            let callback_handler = handler_id.clone();
-
-            let retiring_guest = guest.clone();
             let contribution = registry
                 .register_guest(
                     owner.clone(),
@@ -27,10 +22,10 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                     expected.map(CommandGeneration::from_raw),
                     move |tail, deadline| {
                         let guest = guest.clone();
-                        let handler_id = callback_handler.clone();
+                        let callback: GuestHumanCommandCallback = callback;
                         async move {
                             guest
-                                .execute_accepted_command(handler_id, tail, deadline)
+                                .execute_accepted_command(callback, tail, deadline)
                                 .await
                                 .map(outcome_from_guest)
                         }
@@ -47,8 +42,7 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                         .withdraw(&owner, generation)
                         .await
                         .map_err(|error| error.to_string());
-                    let guest_result = retiring_guest.retire().await;
-                    registry_result.and(guest_result)
+                    registry_result
                 },
             ))
         },

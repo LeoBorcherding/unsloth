@@ -1,6 +1,4 @@
 manifest_version = 1
 id = "dev.mimir.workspace-scout"
 version = "1.0.0"
-contract = "mimir:plugin@0.1.0"
 artifact = "plugin.wasm"
-capabilities = ["configuration", "human-commands", "operation-context", "prompt-context", "tool-catalog"]

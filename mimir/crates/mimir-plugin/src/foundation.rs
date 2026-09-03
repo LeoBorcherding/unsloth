@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -14,36 +14,15 @@ use mimir_runtime::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    Frontend, HUMAN_COMMANDS_CAPABILITY, SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
-    carrier::{
-        AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, HUMAN_COMMANDS_SERVICE,
-        SESSION_OBSERVATION_SERVICE, TOOL_CATALOG_SERVICE,
-    },
-};
+use crate::Frontend;
 
-pub const CONFIGURATION_CAPABILITY: &str = "configuration";
-pub const OPERATION_CONTEXT_CAPABILITY: &str = "operation-context";
-pub const DIAGNOSTICS_CAPABILITY: &str = "diagnostics";
-pub const PRIVATE_STORAGE_CAPABILITY: &str = "private-storage";
-
-pub const PROMPT_CONTEXT_CAPABILITY: &str = "prompt-context";
-
-pub const CONFIGURATION_SERVICE: ServiceKey<ConfigurationService> =
-    ServiceKey::new("mimir.plugin.configuration");
-pub const OPERATION_CONTEXT_SERVICE: ServiceKey<OperationContextService> =
-    ServiceKey::new("mimir.plugin.operation-context");
-pub const DIAGNOSTICS_SERVICE: ServiceKey<DiagnosticsService> =
-    ServiceKey::new("mimir.plugin.diagnostics");
-pub const PRIVATE_STORAGE_SERVICE: ServiceKey<PrivateStorageService> =
-    ServiceKey::new("mimir.plugin.private-storage");
+pub(crate) const PLUGIN_RUNTIME_SERVICE: ServiceKey<PluginRuntimeService> =
+    ServiceKey::new("mimir.plugin-runtime");
+pub(crate) const PLUGIN_STATE_SERVICE: ServiceKey<PrivateStorageService> =
+    ServiceKey::new("mimir.plugin-state");
 
 pub const PROMPT_CONTEXT_SERVICE: ServiceKey<mimir_tools::prompt_context::PromptContextRegistry> =
-    ServiceKey::new("mimir.plugin.prompt-context");
-
-/// Marker for the immutable per-package configuration carried by the guest adapter.
-#[derive(Clone, Copy, Debug)]
-pub struct ConfigurationService;
+    ServiceKey::new("mimir.prompt-context-registry");
 
 /// Safe immutable values visible to one activation or capability call.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,7 +33,6 @@ pub struct OperationSnapshot {
     pub operation_id: String,
     pub deadline_remaining_ms: Option<u64>,
     pub cancelled: bool,
-    pub available_capabilities: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -89,13 +67,9 @@ impl OperationContextService {
         plugin_id: &str,
         owner: MountId,
         generation: u64,
-        capabilities: &[String],
         gate: UseGate,
         deadline: Option<tokio::time::Instant>,
     ) -> OperationContext {
-        let mut available_capabilities = capabilities.to_vec();
-        available_capabilities.sort();
-        available_capabilities.dedup();
         OperationContext {
             frontend: self.frontend,
             session_id: self.session_id.clone(),
@@ -108,7 +82,6 @@ impl OperationContextService {
             plugin_id: plugin_id.into(),
             owner,
             generation,
-            available_capabilities: available_capabilities.into(),
             gate,
             cancelled: None,
 
@@ -126,7 +99,6 @@ pub(crate) struct OperationContext {
     plugin_id: Arc<str>,
     owner: MountId,
     generation: u64,
-    available_capabilities: Arc<[String]>,
     gate: UseGate,
     cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
 
@@ -134,6 +106,31 @@ pub(crate) struct OperationContext {
 }
 
 impl OperationContext {
+    pub(crate) fn activation_identity(
+        plugin_id: &str,
+        owner: MountId,
+        generation: u64,
+        gate: UseGate,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Self {
+        Self {
+            frontend: Frontend::Headless,
+            session_id: "session-unavailable".into(),
+            workspace_id: "workspace-unavailable".into(),
+            operation_id: opaque_id(
+                "operation",
+                format!("{plugin_id}:{owner}:{generation}").as_bytes(),
+            )
+            .into(),
+            plugin_id: plugin_id.into(),
+            owner,
+            generation,
+            gate,
+            cancelled: None,
+            deadline,
+        }
+    }
+
     pub(crate) fn command_call(
         &self,
         sequence: u64,
@@ -166,7 +163,6 @@ impl OperationContext {
                 .unwrap_or(u64::MAX)
             }),
             cancelled: self.is_cancelled(),
-            available_capabilities: self.available_capabilities.to_vec(),
         }
     }
 
@@ -663,14 +659,37 @@ fn storage_io(error: std::io::Error) -> StorageError {
     StorageError::Unavailable(error.to_string())
 }
 
-/// Session root that provides all foundation capabilities through the Context.
+/// Semantic Plugin Runtime Service shared by configuration, operation identity,
+/// cancellation/deadline, and diagnostics interfaces.
 #[derive(Clone, Debug)]
-pub struct FoundationHost {
-    configuration: ConfigurationService,
+pub(crate) struct PluginRuntimeService {
     operation_context: OperationContextService,
     diagnostics: DiagnosticsService,
-    private_storage: PrivateStorageService,
+}
 
+impl PluginRuntimeService {
+    pub(crate) fn activation(
+        &self,
+        plugin_id: &str,
+        owner: MountId,
+        generation: u64,
+        gate: UseGate,
+        deadline: Option<tokio::time::Instant>,
+    ) -> OperationContext {
+        self.operation_context
+            .activation(plugin_id, owner, generation, gate, deadline)
+    }
+
+    pub(crate) fn diagnostics(&self) -> DiagnosticsService {
+        self.diagnostics.clone()
+    }
+}
+
+/// Session root that provides the implemented semantic plugin Services.
+#[derive(Clone, Debug)]
+pub struct FoundationHost {
+    plugin_runtime: PluginRuntimeService,
+    private_storage: PrivateStorageService,
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 }
 
@@ -684,22 +703,21 @@ impl FoundationHost {
         prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     ) -> Self {
         let workspace_identity = workspace_identity.as_ref();
+        let operation_context =
+            OperationContextService::new(frontend, session_identity, workspace_identity);
+        let diagnostics = DiagnosticsService::default();
         Self {
-            configuration: ConfigurationService,
-            operation_context: OperationContextService::new(
-                frontend,
-                session_identity,
-                workspace_identity,
-            ),
-            diagnostics: DiagnosticsService::default(),
+            plugin_runtime: PluginRuntimeService {
+                operation_context,
+                diagnostics,
+            },
             private_storage: PrivateStorageService::new(storage_root, workspace_identity),
-
             prompt_context,
         }
     }
 
     pub fn take_diagnostics(&self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
-        self.diagnostics.take_for(plugin_id)
+        self.plugin_runtime.diagnostics.take_for(plugin_id)
     }
 }
 
@@ -707,85 +725,23 @@ impl FoundationHost {
 impl Component for FoundationHost {
     fn spec(&self) -> ComponentSpec {
         ComponentSpec::new()
-            .provide(CONFIGURATION_SERVICE)
-            .provide(OPERATION_CONTEXT_SERVICE)
-            .provide(DIAGNOSTICS_SERVICE)
-            .provide(PRIVATE_STORAGE_SERVICE)
+            .provide(PLUGIN_RUNTIME_SERVICE)
+            .provide(PLUGIN_STATE_SERVICE)
             .provide(PROMPT_CONTEXT_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
-            .provide(CONFIGURATION_SERVICE, self.configuration)
+            .provide(PLUGIN_RUNTIME_SERVICE, self.plugin_runtime.clone())
             .await?;
         scope
-            .provide(OPERATION_CONTEXT_SERVICE, self.operation_context.clone())
+            .provide(PLUGIN_STATE_SERVICE, self.private_storage.clone())
             .await?;
-        scope
-            .provide(DIAGNOSTICS_SERVICE, self.diagnostics.clone())
-            .await?;
-        scope
-            .provide(PRIVATE_STORAGE_SERVICE, self.private_storage.clone())
-            .await?;
-
         scope
             .provide(PROMPT_CONTEXT_SERVICE, self.prompt_context.clone())
             .await?;
         Ok(())
     }
-}
-
-pub(crate) fn foundation_requirements(capabilities: &[String]) -> ComponentSpec {
-    let capabilities = capabilities
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let mut spec = ComponentSpec::new();
-
-    if capabilities.iter().any(|capability| {
-        matches!(
-            *capability,
-            CONFIGURATION_CAPABILITY
-                | OPERATION_CONTEXT_CAPABILITY
-                | DIAGNOSTICS_CAPABILITY
-                | PRIVATE_STORAGE_CAPABILITY
-                | PROMPT_CONTEXT_CAPABILITY
-                | SESSION_OBSERVATION_CAPABILITY
-                | TOOL_CATALOG_CAPABILITY
-                | HUMAN_COMMANDS_CAPABILITY
-        )
-    }) {
-        spec = spec.require(OPERATION_CONTEXT_SERVICE);
-    }
-    if capabilities.contains(CONFIGURATION_CAPABILITY) {
-        spec = spec.require(CONFIGURATION_SERVICE);
-    }
-    if capabilities.contains(DIAGNOSTICS_CAPABILITY) {
-        spec = spec.require(DIAGNOSTICS_SERVICE);
-    }
-    if capabilities.contains(PRIVATE_STORAGE_CAPABILITY) {
-        spec = spec.require(PRIVATE_STORAGE_SERVICE);
-    }
-
-    if capabilities.contains(PROMPT_CONTEXT_CAPABILITY) {
-        spec = spec.require(PROMPT_CONTEXT_SERVICE);
-    }
-    if capabilities.contains(SESSION_OBSERVATION_CAPABILITY) {
-        spec = spec.require(SESSION_OBSERVATION_SERVICE);
-    }
-    if capabilities.contains(AGENT_INTERCEPTION_CAPABILITY) {
-        spec = spec.require(AGENT_INTERCEPTION_SERVICE);
-    }
-
-    if capabilities.contains(HUMAN_COMMANDS_CAPABILITY) {
-        spec = spec.require(HUMAN_COMMANDS_SERVICE);
-    }
-
-    if capabilities.contains(TOOL_CATALOG_CAPABILITY) {
-        spec = spec.require(TOOL_CATALOG_SERVICE);
-    }
-
-    spec
 }
 
 #[cfg(test)]

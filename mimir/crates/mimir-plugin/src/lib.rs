@@ -6,25 +6,26 @@
 
 mod carrier;
 mod foundation;
+mod service_registry;
 
 #[cfg(test)]
 mod carrier_tests;
 
 pub use carrier::{
-    AGENT_INTERCEPTION_CAPABILITY, AGENT_INTERCEPTION_SERVICE, AgentInterceptionRegistration,
-    AgentInterceptionService, CarrierDiagnostic, CarrierStage, GuestComponent, GuestInterceptor,
-    GuestModelStreamNext, GuestObservation, GuestObservationSource, GuestToolExecutionNext,
-    HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration,
-    HumanCommandsService, InstanceFactory, MountedPlugin, PluginRuntime,
-    SESSION_OBSERVATION_SERVICE, SessionObservationRegistration, SessionObservationService,
-    TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogRegistration, ToolCatalogService,
-    agent_interception, human_command_handler, human_commands, session_observation, tool_catalog,
+    AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,
+    AgentRuntimeService, CarrierDiagnostic, CarrierStage, GuestAgentInterceptorCallback,
+    GuestComponent, GuestHumanCommandCallback, GuestInterceptor, GuestModelStreamNext,
+    GuestObservation, GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE,
+    HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration, HumanCommandsService,
+    InstanceFactory, MountedPlugin, PluginRuntime, SessionObservationRegistration,
+    SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor,
+    ToolCatalogRegistration, ToolCatalogService, agent_interception, human_command_handler,
+    human_commands, session_observation, tool_catalog,
 };
 
 pub use foundation::{
-    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, DiagnosticSeverity, FoundationDiagnostic,
-    FoundationHost, OPERATION_CONTEXT_CAPABILITY, OperationSnapshot, PRIVATE_STORAGE_CAPABILITY,
-    PROMPT_CONTEXT_CAPABILITY, PROMPT_CONTEXT_SERVICE, StorageEntry, StorageError, StorageScope,
+    DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
+    PROMPT_CONTEXT_SERVICE, StorageEntry, StorageError, StorageScope,
 };
 
 use std::{
@@ -38,33 +39,6 @@ use serde::Deserialize;
 
 pub const MANIFEST_FILE_NAME: &str = "mimir-plugin.toml";
 pub const SUPPORTED_MANIFEST_VERSION: u32 = 1;
-pub const SUPPORTED_CONTRACT: &str = "mimir:plugin@0.1.0";
-
-pub const SESSION_OBSERVATION_CAPABILITY: &str = "session-observation";
-
-pub const HUMAN_COMMANDS_CAPABILITY: &str = "human-commands";
-
-pub const TOOL_CATALOG_CAPABILITY: &str = "tool-catalog";
-
-/// Host capabilities named by the first exact plugin contract.
-pub const SUPPORTED_CAPABILITIES: &[&str] = &[
-    "agent-interception",
-    "agent-invocation",
-    "configuration",
-    "agent-profiles",
-    "diagnostics",
-    "human-commands",
-    "mcp",
-    "model-inference",
-    "operation-context",
-    "private-storage",
-    "prompt-context",
-    "session-observation",
-    "subagent-invocation",
-    "subagent-provider",
-    "tool-catalog",
-    "tui",
-];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "lowercase")]
@@ -90,7 +64,6 @@ impl Frontend {
 pub enum DiagnosticStage {
     Catalog,
     Manifest,
-    Contract,
     Artifact,
 }
 
@@ -99,7 +72,6 @@ impl DiagnosticStage {
         match self {
             Self::Catalog => "catalog",
             Self::Manifest => "manifest",
-            Self::Contract => "contract",
             Self::Artifact => "artifact",
         }
     }
@@ -144,10 +116,10 @@ impl Diagnostic {
 pub struct Package {
     pub id: String,
     pub version: Version,
-    pub contract: String,
     pub artifact: PathBuf,
-    pub capabilities: Vec<String>,
     pub frontends: Vec<Frontend>,
+
+    pub configuration: Option<serde_json::Value>,
     pub package_path: PathBuf,
     pub manifest_path: PathBuf,
 }
@@ -164,11 +136,10 @@ struct Manifest {
     manifest_version: u32,
     id: String,
     version: String,
-    contract: String,
     artifact: String,
-    #[serde(default)]
-    capabilities: Vec<String>,
     frontends: Option<Vec<Frontend>>,
+
+    configuration: Option<serde_json::Value>,
 }
 
 impl CatalogScan {
@@ -280,6 +251,157 @@ impl CatalogScan {
             packages,
             diagnostics,
         }
+    }
+}
+
+impl PluginRuntime {
+    /// Validates a package completely before atomically installing or replacing it.
+    ///
+    /// The caller owns global enablement settings; this operation changes only
+    /// admitted package bytes, so an update preserves the existing enabled state.
+    pub fn install_or_update(&self, source: &Path, catalog_root: &Path) -> Result<Package, String> {
+        let source_package = validated_package(source)?;
+        self.compile(&source_package)
+            .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
+
+        ensure_catalog_root(catalog_root)?;
+        let transaction = tempfile::Builder::new()
+            .prefix(".mimir-plugin-install-")
+            .tempdir_in(catalog_root)
+            .map_err(|error| format!("cannot create package transaction: {error}"))?;
+        let staged_path = transaction.path().join(&source_package.id);
+        copy_package_tree(source, &staged_path)?;
+        let staged_package = validated_package(&staged_path)?;
+        self.compile(&staged_package)
+            .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
+
+        let target = catalog_root.join(&source_package.id);
+        let replaced = match fs::symlink_metadata(&target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(format!(
+                        "installed package target {} is not an ordinary directory",
+                        target.display()
+                    ));
+                }
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("cannot inspect installed package target: {error}")),
+        };
+
+        // Once prior installed bytes move, persist the transaction directory so
+        // failed rollback can never make TempDir cleanup delete the only copy.
+        let transaction_path = transaction.keep();
+        let previous = transaction_path.join("previous");
+        if replaced {
+            fs::rename(&target, &previous).map_err(|error| {
+                format!("cannot stage installed package for replacement: {error}")
+            })?;
+        }
+
+        if let Err(commit_error) = fs::rename(&staged_path, &target) {
+            if replaced {
+                fs::rename(&previous, &target).map_err(|rollback_error| {
+                    format!(
+                        "cannot commit package transaction: {commit_error}; rollback failed: {rollback_error}; prior package retained at {}",
+                        previous.display()
+                    )
+                })?;
+            }
+            let _ = fs::remove_dir_all(&transaction_path);
+            return Err(format!("cannot commit package transaction: {commit_error}"));
+        }
+
+        match validated_package(&target) {
+            Ok(package) => {
+                let _ = fs::remove_dir_all(&transaction_path);
+                Ok(package)
+            }
+            Err(validation_error) => {
+                let failed = transaction_path.join("failed");
+                fs::rename(&target, &failed).map_err(|rollback_error| {
+                    format!(
+                        "committed package failed validation: {validation_error}; cannot preserve failed candidate for rollback: {rollback_error}; prior package retained at {}",
+                        previous.display()
+                    )
+                })?;
+                if replaced {
+                    fs::rename(&previous, &target).map_err(|rollback_error| {
+                        format!(
+                            "committed package failed validation: {validation_error}; rollback failed: {rollback_error}; prior package retained at {}",
+                            previous.display()
+                        )
+                    })?;
+                }
+                let _ = fs::remove_dir_all(&transaction_path);
+                Err(format!(
+                    "committed package failed validation and was rolled back: {validation_error}"
+                ))
+            }
+        }
+    }
+}
+
+fn ensure_catalog_root(root: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(root) {
+        Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_dir() => Ok(()),
+        Ok(_) => Err(format!(
+            "catalog root {} must be an ordinary directory",
+            root.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(root)
+            .map_err(|error| format!("cannot create catalog root {}: {error}", root.display())),
+        Err(error) => Err(format!(
+            "cannot inspect catalog root {}: {error}",
+            root.display()
+        )),
+    }
+}
+
+fn copy_package_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::create_dir(destination).map_err(|error| {
+        format!(
+            "cannot create staged package {}: {error}",
+            destination.display()
+        )
+    })?;
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("cannot enumerate package {}: {error}", source.display()))?
+    {
+        let entry = entry.map_err(|error| format!("cannot inspect package entry: {error}"))?;
+        let metadata = entry
+            .file_type()
+            .map_err(|error| format!("cannot inspect package entry type: {error}"))?;
+        let target = destination.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_package_tree(&entry.path(), &target)?;
+        } else if metadata.is_file() {
+            fs::copy(entry.path(), &target).map_err(|error| {
+                format!(
+                    "cannot copy package file {}: {error}",
+                    entry.path().display()
+                )
+            })?;
+        } else {
+            return Err(format!(
+                "package entry {} must be an ordinary file or directory",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validated_package(path: &Path) -> Result<Package, String> {
+    match validate_package(path) {
+        PackageValidation::Valid(package) => Ok(package),
+        PackageValidation::Invalid { diagnostic, .. } => Err(format!(
+            "stage={} path={}: {}",
+            diagnostic.stage.as_str(),
+            diagnostic.package_path.display(),
+            diagnostic.message
+        )),
     }
 }
 
@@ -412,36 +534,6 @@ fn validate_package(path: &Path) -> PackageValidation {
             );
         }
     };
-    if manifest.contract != SUPPORTED_CONTRACT {
-        return invalid(
-            DiagnosticStage::Contract,
-            path,
-            Some(id),
-            format!(
-                "unsupported plugin contract {:?}; expected {SUPPORTED_CONTRACT:?}",
-                manifest.contract
-            ),
-        );
-    }
-    let mut capabilities = BTreeSet::new();
-    for capability in &manifest.capabilities {
-        if !SUPPORTED_CAPABILITIES.contains(&capability.as_str()) {
-            return invalid(
-                DiagnosticStage::Contract,
-                path,
-                Some(id),
-                format!("unsupported capability {capability:?}"),
-            );
-        }
-        if !capabilities.insert(capability.clone()) {
-            return invalid(
-                DiagnosticStage::Manifest,
-                path,
-                Some(id),
-                format!("duplicate capability {capability:?}"),
-            );
-        }
-    }
     let frontends = manifest.frontends.unwrap_or_else(|| Frontend::ALL.to_vec());
     if frontends.is_empty() {
         return invalid(
@@ -540,10 +632,10 @@ fn validate_package(path: &Path) -> PackageValidation {
     PackageValidation::Valid(Package {
         id: manifest.id,
         version,
-        contract: manifest.contract,
         artifact,
-        capabilities: capabilities.into_iter().collect(),
         frontends,
+
+        configuration: manifest.configuration,
         package_path: canonical_package,
         manifest_path,
     })
@@ -586,7 +678,7 @@ mod tests {
 
     fn manifest(id: &str) -> String {
         format!(
-            "manifest_version = 1\nid = {id:?}\nversion = \"1.2.3\"\ncontract = {SUPPORTED_CONTRACT:?}\nartifact = \"plugin.wasm\"\ncapabilities = [\"tool-catalog\"]\n"
+            "manifest_version = 1\nid = {id:?}\nversion = \"1.2.3\"\nartifact = \"plugin.wasm\"\n"
         )
     }
 
@@ -617,7 +709,10 @@ mod tests {
         install(
             temp.path(),
             "com.example.alpha",
-            &manifest("com.example.alpha"),
+            &format!(
+                "{}configuration = {{ schema = \"settings-v1\", description = \"Example settings\" }}\n",
+                manifest("com.example.alpha")
+            ),
             "plugin.wasm",
         );
 
@@ -632,6 +727,13 @@ mod tests {
             ["com.example.alpha", "org.example.zed"]
         );
         assert_eq!(scan.packages[0].frontends, Frontend::ALL);
+        assert_eq!(
+            scan.packages[0].configuration,
+            Some(serde_json::json!({
+                "description": "Example settings",
+                "schema": "settings-v1"
+            }))
+        );
     }
 
     #[test]
@@ -649,10 +751,14 @@ mod tests {
             &format!("{}unknown = true\n", manifest("com.example.unknown")),
             "plugin.wasm",
         );
+
         install(
             temp.path(),
-            "com.example.contract",
-            &manifest("com.example.contract").replace(SUPPORTED_CONTRACT, "mimir:plugin@9.0.0"),
+            "com.example.legacy",
+            &format!(
+                "{}contract = \"mimir:plugin@0.1.0\"\ncapabilities = [\"tool-catalog\"]\n",
+                manifest("com.example.legacy")
+            ),
             "plugin.wasm",
         );
 
@@ -668,7 +774,46 @@ mod tests {
         assert!(
             scan.diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.stage == DiagnosticStage::Contract)
+                .all(|diagnostic| diagnostic.stage == DiagnosticStage::Manifest)
+        );
+    }
+
+    #[test]
+    fn managed_update_validates_before_replacing_installed_bytes() {
+        const COMPONENT: &[u8] = include_bytes!("tool_catalog_guest.wasm");
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = temp.path().join("catalog");
+        let initial_root = temp.path().join("initial");
+        let update_root = temp.path().join("update");
+        let id = "com.example.transactional";
+        install(&initial_root, id, &manifest(id), "plugin.wasm");
+        fs::write(initial_root.join(id).join("plugin.wasm"), COMPONENT).unwrap();
+
+        let runtime = PluginRuntime::new().unwrap();
+        let installed = runtime
+            .install_or_update(&initial_root.join(id), &catalog)
+            .unwrap();
+        let installed_bytes = fs::read(&installed.artifact).unwrap();
+
+        install(
+            &update_root,
+            id,
+            &manifest(id).replace("1.2.3", "2.0.0"),
+            "plugin.wasm",
+        );
+        fs::write(update_root.join(id).join("plugin.wasm"), b"not a component").unwrap();
+        let error = runtime
+            .install_or_update(&update_root.join(id), &catalog)
+            .unwrap_err();
+
+        assert!(error.contains("cannot compile Component Model artifact"));
+        assert_eq!(
+            fs::read(catalog.join(id).join("plugin.wasm")).unwrap(),
+            installed_bytes
+        );
+        assert_eq!(
+            CatalogScan::scan(&catalog).packages[0].version,
+            Version::new(1, 2, 3)
         );
     }
 

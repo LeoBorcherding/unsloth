@@ -1,12 +1,14 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "plugin",
+    world: "component",
 });
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin::{agent_interceptor as interceptor, human_command_handler as command};
-use mimir::plugin::{human_commands, operation_context};
+use exports::mimir::plugin_runtime::{
+    agent_interceptor as interceptor, human_command_handler as command,
+};
+use mimir::plugin_runtime::{callback_handlers, human_commands, operation_context};
 
 struct HumanCommandGuest;
 
@@ -15,7 +17,7 @@ static COMMAND_TRAPPED: AtomicBool = AtomicBool::new(false);
 impl Guest for HumanCommandGuest {
     fn activate() {
         human_commands::add(
-            "display",
+            callback_handlers::HumanCommand::new("display"),
             &human_commands::Descriptor {
                 name: "echo".into(),
                 description: "Display guest command input".into(),
@@ -26,7 +28,7 @@ impl Guest for HumanCommandGuest {
         )
         .expect("display command should register");
         human_commands::add(
-            "prompt",
+            callback_handlers::HumanCommand::new("prompt"),
             &human_commands::Descriptor {
                 name: "ask".into(),
                 description: "Submit guest command input as a prompt".into(),
@@ -37,7 +39,7 @@ impl Guest for HumanCommandGuest {
         )
         .expect("prompt command should register");
         human_commands::add(
-            "context",
+            callback_handlers::HumanCommand::new("context"),
             &human_commands::Descriptor {
                 name: "context".into(),
                 description: "Display the mediated operation frontend".into(),
@@ -49,7 +51,7 @@ impl Guest for HumanCommandGuest {
         .expect("context command should register");
 
         human_commands::add(
-            "operation",
+            callback_handlers::HumanCommand::new("operation"),
             &human_commands::Descriptor {
                 name: "operation".into(),
                 description: "Display mediated command operation context".into(),
@@ -65,7 +67,11 @@ impl Guest for HumanCommandGuest {
 }
 
 impl command::Guest for HumanCommandGuest {
-    fn execute(handler_id: String, tail: String) -> Result<command::Outcome, String> {
+    fn execute(
+        handler: &callback_handlers::HumanCommand,
+        tail: String,
+    ) -> Result<command::Outcome, String> {
+        let handler_id = handler.id();
         match (handler_id.as_str(), tail.as_str()) {
             (_, "trap-once") if !COMMAND_TRAPPED.swap(true, Ordering::SeqCst) => {
                 panic!("requested one-shot command trap");
@@ -98,34 +104,34 @@ impl command::Guest for HumanCommandGuest {
 
 impl interceptor::Guest for HumanCommandGuest {
     fn intercept_turn_input(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: interceptor::TurnInput,
     ) -> Result<interceptor::TurnInputOutcome, String> {
         Ok(interceptor::TurnInputOutcome::Continue(input))
     }
 
     fn intercept_model_request(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: interceptor::ModelRequest,
     ) -> Result<interceptor::ModelRequestOutcome, String> {
         Ok(interceptor::ModelRequestOutcome::Continue(input))
     }
 
     fn intercept_model_response_stream(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
     ) -> Result<interceptor::ModelStreamPoll, String> {
         Ok(interceptor::ModelStreamPoll::End)
     }
 
     fn intercept_tool_pre_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: interceptor::ToolPreExecution,
     ) -> Result<interceptor::ToolPreExecutionOutcome, String> {
         Ok(interceptor::ToolPreExecutionOutcome::Continue(input))
     }
 
     fn intercept_tool_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: interceptor::ToolExecution,
     ) -> Result<interceptor::ToolResult, String> {
         Ok(interceptor::ToolResult {
@@ -144,14 +150,14 @@ impl interceptor::Guest for HumanCommandGuest {
     }
 
     fn intercept_tool_post_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: interceptor::ToolPostExecution,
     ) -> Result<interceptor::ToolPostExecution, String> {
         Ok(input)
     }
 
     fn intercept_turn_stopping(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: interceptor::TurnStopping,
     ) -> Result<interceptor::TurnStoppingOutcome, String> {
         Ok(interceptor::TurnStoppingOutcome::Continue)

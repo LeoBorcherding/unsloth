@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mimir_agent::ToolInvocationBroker;
 use mimir_plugin::{
-    GuestInterceptor, ToolCatalogDescriptor, ToolCatalogRegistration, ToolCatalogService,
-    agent_interception as wit,
+    GuestAgentInterceptorCallback, GuestInterceptor, ToolCatalogDescriptor,
+    ToolCatalogRegistration, ToolCatalogService, agent_interception as wit,
 };
 use mimir_runtime::UseGate;
 use mimir_tools::{
@@ -22,9 +22,9 @@ use super::guest_interception_codec::{
 pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
     let registration_catalog = catalog.clone();
     ToolCatalogService::new(
-        move |plugin_id, activation, handler_id, descriptor, expected, guest, gate| {
+        move |plugin_id, activation, callback, descriptor, expected, guest, gate| {
             let owner = ToolOwner::new(format!("mimir.plugin.{plugin_id}.{activation}"));
-            let tool = Arc::new(GuestTool::new(handler_id, descriptor, guest, gate)?);
+            let tool = Arc::new(GuestTool::new(callback, descriptor, guest, gate)?);
             let contribution = match expected {
                 Some(expected) => registration_catalog.replace(
                     owner.clone(),
@@ -59,7 +59,7 @@ pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
 }
 
 struct GuestTool {
-    handler_id: String,
+    callback: GuestAgentInterceptorCallback,
     contract: ToolContract,
     permission_level: PermissionLevel,
     use_scope: ToolUseScope,
@@ -70,19 +70,16 @@ struct GuestTool {
 
 impl GuestTool {
     fn new(
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         descriptor: ToolCatalogDescriptor,
         guest: GuestInterceptor,
         gate: UseGate,
     ) -> Result<Self, String> {
-        if handler_id.trim().is_empty() {
-            return Err("guest tool handler ID cannot be empty".to_string());
-        }
         let schema = json_from_wit(descriptor.input_schema)?;
         let presentation = serde_json::from_value(json_from_wit(descriptor.presentation)?)
             .map_err(|error| format!("invalid guest tool presentation: {error}"))?;
         Ok(Self {
-            handler_id,
+            callback,
             contract: ToolContract {
                 name: descriptor.name,
                 summary: descriptor.summary,
@@ -152,11 +149,9 @@ impl Tool for GuestTool {
         let invocation_cancel = context.cancel_token.child_token();
         let mut callback_context = context.clone();
         callback_context.cancel_token = invocation_cancel.clone();
-        let invocation = self.guest.execute_contributed_tool(
-            self.handler_id.clone(),
-            execution,
-            callback_context,
-        );
+        let invocation =
+            self.guest
+                .execute_contributed_tool(self.callback, execution, callback_context);
         tokio::pin!(invocation);
         let outcome = tokio::select! {
             biased;

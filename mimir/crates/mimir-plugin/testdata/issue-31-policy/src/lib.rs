@@ -1,12 +1,13 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "plugin",
+    world: "component",
 });
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use exports::mimir::plugin::{agent_interceptor as ai, human_command_handler as command};
-use mimir::plugin::{
-    agent_interception, configuration, operation_context, private_storage, session_observation,
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
+use mimir::plugin_runtime::{
+    agent_interception, callback_handlers, configuration, diagnostics, operation_context,
+    private_storage, session_observation,
 };
 
 struct PolicyTelemetry;
@@ -47,6 +48,14 @@ fn latest_observation() -> Option<String> {
 
 impl Guest for PolicyTelemetry {
     fn activate() {
+
+        if configuration::get().contains("__registry_diagnostic_probe") {
+            diagnostics::emit(
+                diagnostics::Severity::Info,
+                "registry-probe",
+                "diagnostics import linked",
+            );
+        }
         if let Some(existing) = private_storage::get(
             private_storage::StorageScope::Workspace,
             LATEST_OBSERVATION_KEY,
@@ -68,8 +77,12 @@ impl Guest for PolicyTelemetry {
                 agent_interception::Point::ToolPostExecution,
             ),
         ] {
-            agent_interception::register(handler, point, agent_interception::Placement::Normal)
-                .expect("policy interceptor should register");
+            agent_interception::register(
+                callback_handlers::AgentInterceptor::new(handler),
+                point,
+                agent_interception::Placement::Normal,
+            )
+            .expect("policy interceptor should register");
         }
         if configuration::get().contains("\"trapActivation\":true") {
             panic!("requested policy-telemetry activation trap");
@@ -113,9 +126,10 @@ impl Guest for PolicyTelemetry {
 
 impl ai::Guest for PolicyTelemetry {
     fn intercept_turn_input(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         mut input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
+        let handler_id = handler.id();
         if handler_id != "annotate-input" {
             return Err(format!("unknown turn-input handler {handler_id}"));
         }
@@ -133,9 +147,10 @@ impl ai::Guest for PolicyTelemetry {
     }
 
     fn intercept_model_request(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         mut input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
+        let handler_id = handler.id();
         if handler_id != "annotate-request" {
             return Err(format!("unknown model-request handler {handler_id}"));
         }
@@ -149,19 +164,21 @@ impl ai::Guest for PolicyTelemetry {
         Ok(ai::ModelRequestOutcome::Continue(input))
     }
 
-    fn intercept_model_response_stream(_handler_id: String) -> Result<ai::ModelStreamPoll, String> {
+    fn intercept_model_response_stream(
+        _handler: &callback_handlers::AgentInterceptor,
+    ) -> Result<ai::ModelStreamPoll, String> {
         Ok(ai::ModelStreamPoll::End)
     }
 
     fn intercept_tool_pre_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
         Ok(ai::ToolPreExecutionOutcome::Continue(input))
     }
 
     fn intercept_tool_execution(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         Ok(ai::ToolResult {
@@ -177,9 +194,10 @@ impl ai::Guest for PolicyTelemetry {
     }
 
     fn intercept_tool_post_execution(
-        handler_id: String,
+        handler: &callback_handlers::AgentInterceptor,
         mut input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
+        let handler_id = handler.id();
         if handler_id != "annotate-tool-result" {
             return Err(format!("unknown tool-result handler {handler_id}"));
         }
@@ -205,7 +223,7 @@ impl ai::Guest for PolicyTelemetry {
     }
 
     fn intercept_turn_stopping(
-        _handler_id: String,
+        _handler: &callback_handlers::AgentInterceptor,
         _input: ai::TurnStopping,
     ) -> Result<ai::TurnStoppingOutcome, String> {
         Ok(ai::TurnStoppingOutcome::Continue)
@@ -213,7 +231,10 @@ impl ai::Guest for PolicyTelemetry {
 }
 
 impl command::Guest for PolicyTelemetry {
-    fn execute(_handler_id: String, _tail: String) -> Result<command::Outcome, String> {
+    fn execute(
+        _handler: &callback_handlers::HumanCommand,
+        _tail: String,
+    ) -> Result<command::Outcome, String> {
         Err("policy-telemetry contributes no Human Command".into())
     }
 }

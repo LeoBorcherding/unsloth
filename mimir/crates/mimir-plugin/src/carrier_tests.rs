@@ -15,13 +15,10 @@ use mimir_runtime::{
 use semver::Version;
 
 use crate::{
-    CarrierStage, Frontend, GuestInterceptor, GuestObservation, GuestObservationSource,
+    AGENT_RUNTIME_SERVICE, AgentRuntimeService, CarrierStage, Frontend, GuestInterceptor,
     HumanCommandRegistration, HumanCommandsService, MountedPlugin, Package, PluginRuntime,
-    SESSION_OBSERVATION_CAPABILITY, SESSION_OBSERVATION_SERVICE, SUPPORTED_CONTRACT,
     SessionObservationRegistration, SessionObservationService,
 };
-
-use crate::carrier::GuestObserver;
 
 const VALID_COMPONENT: &str = r#"
 (component
@@ -52,17 +49,6 @@ const TRAPPING_ACTIVATION: &str = r#"
   (export "activate" (func $activate)))
 "#;
 
-const TRAPPING_INSTANTIATION: &str = r#"
-(component
-  (core module $module
-    (func $start unreachable)
-    (start $start)
-    (func (export "activate")))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
-
 const SPINNING_INSTANTIATION: &str = r#"
 (component
   (core module $module
@@ -82,16 +68,6 @@ const MISSING_EXPORT_WITH_TRAPPING_START: &str = r#"
     (func $start unreachable)
     (start $start))
   (core instance $instance (instantiate $module)))
-"#;
-
-const OVERSIZED_INITIAL_MEMORY: &str = r#"
-(component
-  (core module $module
-    (memory 1025)
-    (func (export "activate")))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
 "#;
 
 const OVERSIZED_MEMORY_GROWTH: &str = r#"
@@ -124,7 +100,7 @@ const OPERATION_CONTEXT_COMPONENT: &str = r#"
     (instance
       (type $is-cancelled-type (func (result bool)))
       (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin/operation-context@0.1.0"
+  (import "mimir:plugin-runtime/operation-context@1.0.0"
     (instance $operation-context (type $operation-context-type)))
   (alias export $operation-context "is-cancelled" (func $is-cancelled))
   (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
@@ -147,7 +123,7 @@ const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
     (instance
       (type $is-cancelled-type (func (result bool)))
       (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin/operation-context@0.1.0"
+  (import "mimir:plugin-runtime/operation-context@1.0.0"
     (instance $operation-context (type $operation-context-type)))
   (alias export $operation-context "is-cancelled" (func $is-cancelled))
   (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
@@ -169,17 +145,17 @@ const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
 
 const PROMPT_CONTEXT_COMPONENT: &str = include_str!("prompt_context_guest.wat");
 
-struct ObservationAttachment(SessionObservationService);
+struct PromptContextAttachment(mimir_tools::prompt_context::PromptContextRegistry);
 
 #[async_trait]
-impl Component for ObservationAttachment {
+impl Component for PromptContextAttachment {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(SESSION_OBSERVATION_SERVICE)
+        ComponentSpec::new().provide(crate::PROMPT_CONTEXT_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
-            .provide(SESSION_OBSERVATION_SERVICE, self.0.clone())
+            .provide(crate::PROMPT_CONTEXT_SERVICE, self.0.clone())
             .await?;
         Ok(())
     }
@@ -205,15 +181,9 @@ impl Component for HumanCommandsAttachment {
 struct CapturedCommand {
     plugin_id: String,
     name: String,
-    handler_id: String,
+    callback: Option<crate::GuestHumanCommandCallback>,
     guest: Option<GuestInterceptor>,
     gate: Option<UseGate>,
-}
-
-#[derive(Clone)]
-struct CapturedObserver {
-    plugin_id: String,
-    guest: Option<GuestObserver>,
 }
 
 struct InterceptionAttachment(crate::AgentInterceptionService);
@@ -221,12 +191,33 @@ struct InterceptionAttachment(crate::AgentInterceptionService);
 #[async_trait]
 impl Component for InterceptionAttachment {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(crate::AGENT_INTERCEPTION_SERVICE)
+        ComponentSpec::new().provide(AGENT_RUNTIME_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
-            .provide(crate::AGENT_INTERCEPTION_SERVICE, self.0.clone())
+            .provide(
+                AGENT_RUNTIME_SERVICE,
+                AgentRuntimeService::new(unused_observation_service(), self.0.clone()),
+            )
+            .await?;
+        Ok(())
+    }
+}
+struct CombinedAgentRuntimeAttachment(SessionObservationService, crate::AgentInterceptionService);
+
+#[async_trait]
+impl Component for CombinedAgentRuntimeAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(AGENT_RUNTIME_SERVICE)
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(
+                AGENT_RUNTIME_SERVICE,
+                AgentRuntimeService::new(self.0.clone(), self.1.clone()),
+            )
             .await?;
         Ok(())
     }
@@ -235,6 +226,12 @@ impl Component for InterceptionAttachment {
 fn unused_interception_service() -> crate::AgentInterceptionService {
     crate::AgentInterceptionService::new(|_, _, _, _, _, _| {
         Err("guest interception registration is not expected".to_string())
+    })
+}
+
+fn unused_observation_service() -> SessionObservationService {
+    SessionObservationService::new(|_, _, _| {
+        Err("guest observation registration is not expected".to_string())
     })
 }
 
@@ -262,17 +259,16 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     Package {
         id: id.to_owned(),
         version: Version::new(1, 0, 0),
-        contract: SUPPORTED_CONTRACT.to_owned(),
         artifact,
-        capabilities: Vec::new(),
         frontends: Frontend::ALL.to_vec(),
+
+        configuration: None,
         manifest_path: package_path.join(crate::MANIFEST_FILE_NAME),
         package_path,
     }
 }
 
-const AGENT_INTERCEPTOR_STUB: &str = include_str!("agent_interceptor_dummy.wat");
-const HUMAN_COMMAND_HANDLER_STUB: &str = include_str!("human_command_handler_dummy.wat");
+const CALLBACK_STUB: &str = include_str!("callback_stub.wat");
 
 const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
 
@@ -285,35 +281,31 @@ fn component(source: &str) -> Vec<u8> {
 }
 
 fn component_with_observer(source: &str, observe_body: &str) -> Vec<u8> {
+    let mut source = source.to_string();
     let end = source
         .rfind(')')
         .expect("component fixture should have a closing delimiter");
-    let mut source = source.to_string();
 
-    let interceptor = AGENT_INTERCEPTOR_STUB.replacen(
-        "(component $issue28-dummy",
-        "(component $agent-interceptor-stub",
-        1,
-    );
-
-    let command_handler = HUMAN_COMMAND_HANDLER_STUB.replacen(
-        "(component $issue30-handler",
-        "(component $human-command-handler-stub",
-        1,
-    );
     source.insert_str(
         end,
         &format!(
-            r#"{interceptor}
-{command_handler}
-  (instance $agent-interceptor-instance (instantiate $agent-interceptor-stub))
-  (alias export $agent-interceptor-instance "mimir:plugin/agent-interceptor@0.1.0"
+            r#"
+  (type $callback-handlers-type (instance
+    (export "agent-interceptor" (type (sub resource)))
+    (export "human-command" (type (sub resource)))))
+  (import "mimir:plugin-runtime/callback-handlers@1.0.0"
+    (instance $callback-handlers (type $callback-handlers-type)))
+  (alias export $callback-handlers "agent-interceptor" (type $agent-callback))
+  (alias export $callback-handlers "human-command" (type $human-command-callback))
+{CALLBACK_STUB}
+  (instance $callback-stub-instance (instantiate $callback-stub
+    (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $callback-handlers))))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
     (instance $agent-interceptor-export))
-  (export "mimir:plugin/agent-interceptor@0.1.0" (instance $agent-interceptor-export))
-  (instance $human-command-handler-instance (instantiate $human-command-handler-stub))
-  (alias export $human-command-handler-instance "mimir:plugin/human-command-handler@0.1.0"
+  (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/human-command-handler@1.0.0"
     (instance $human-command-handler-export))
-  (export "mimir:plugin/human-command-handler@0.1.0" (instance $human-command-handler-export))
+  (export "mimir:plugin-runtime/human-command-handler@1.0.0" (instance $human-command-handler-export))
 "#,
         ),
     );
@@ -347,15 +339,14 @@ fn cache_shares_only_content_fingerprinted_compiled_artifacts() {
     assert_eq!(runtime.compilation_count(), 1);
     let first = first.instantiate().unwrap();
     let second = second.instantiate().unwrap();
-    assert_eq!(runtime.live_instance_count(), 2);
+    assert_eq!(runtime.live_instance_count(), 0);
     drop(first);
-    assert_eq!(runtime.live_instance_count(), 1);
     drop(second);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
 #[test]
-fn compilation_linking_and_instantiation_failures_are_distinct() {
+fn compilation_and_linking_failures_are_distinct() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
 
@@ -373,25 +364,9 @@ fn compilation_linking_and_instantiation_failures_are_distinct() {
         "com.example.link",
         &component(IMPORTING_COMPONENT),
     );
-    let error = runtime
-        .compile(&importing)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
+    let error = runtime.compile(&importing).unwrap_err();
     assert_eq!(error.stage, CarrierStage::Linking);
     assert!(error.message.contains("ambient-authority"));
-
-    let trapping = package(
-        temp.path(),
-        "com.example.instantiate",
-        &component(TRAPPING_INSTANTIATION),
-    );
-    let error = runtime
-        .compile(&trapping)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
-    assert_eq!(error.stage, CarrierStage::Instantiation);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
@@ -405,80 +380,20 @@ fn required_exports_are_linked_before_guest_initialization_runs() {
         &component(MISSING_EXPORT_WITH_TRAPPING_START),
     );
 
-    let error = runtime
-        .compile(&missing)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
+    let error = runtime.compile(&missing).unwrap_err();
 
     assert_eq!(error.stage, CarrierStage::Linking);
     assert!(error.message.contains("activate"), "{}", error.message);
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
-#[test]
-fn oversized_initial_memory_is_rejected_without_a_live_instance() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
-    let oversized = package(
-        temp.path(),
-        "com.example.oversized-memory",
-        &component(OVERSIZED_INITIAL_MEMORY),
-    );
-
-    let error = runtime
-        .compile(&oversized)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
-
-    assert_eq!(error.stage, CarrierStage::Instantiation);
-    assert!(error.message.contains("memory"), "{}", error.message);
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
-#[test]
-fn nonterminating_instantiation_exhausts_its_fuel_budget() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(10_000).unwrap();
-    let spinning = package(
-        temp.path(),
-        "com.example.spinning-start",
-        &component(SPINNING_INSTANTIATION),
-    );
-
-    let error = runtime
-        .compile(&spinning)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
-
-    assert_eq!(error.stage, CarrierStage::Instantiation);
-    assert!(error.message.contains("fuel"), "{}", error.message);
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
 #[tokio::test]
-async fn foundation_import_requires_manifest_declaration_and_host_scope() {
+async fn foundation_import_is_the_only_service_declaration_and_waits_for_host_scope() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
     let bytes = component(OPERATION_CONTEXT_COMPONENT);
 
-    let undeclared = package(temp.path(), "com.example.undeclared", &bytes);
-    let error = runtime
-        .compile(&undeclared)
-        .unwrap()
-        .instantiate()
-        .unwrap_err();
-    assert_eq!(error.stage, CarrierStage::Linking);
-    assert!(
-        error.message.contains("operation-context"),
-        "{}",
-        error.message
-    );
-
-    let mut declared = package(temp.path(), "com.example.declared", &bytes);
-    declared.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
+    let declared = package(temp.path(), "com.example.declared", &bytes);
     let guest = runtime.compile(&declared).unwrap().instantiate().unwrap();
     let context = Context::new();
     let storage_root = temp.path().join("storage");
@@ -491,7 +406,8 @@ async fn foundation_import_requires_manifest_declaration_and_host_scope() {
     );
     let foundation_mount = context.mount(Arc::new(foundation)).await.unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
-    assert!(mount.failure().await.is_none());
+    let failure = mount.failure().await;
+    assert!(failure.is_none(), "{failure:#?}");
     assert_eq!(runtime.live_instance_count(), 1);
 
     foundation_mount.retire().await;
@@ -517,12 +433,11 @@ async fn foundation_import_requires_manifest_declaration_and_host_scope() {
 async fn foundation_imports_are_scoped_before_guest_initializers_run() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    let mut package = package(
+    let package = package(
         temp.path(),
         "com.example.initializer",
         &component(INITIALIZER_OPERATION_CONTEXT_COMPONENT),
     );
-    package.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
     assert_eq!(runtime.live_instance_count(), 0);
 
@@ -538,7 +453,8 @@ async fn foundation_imports_are_scoped_before_guest_initializers_run() {
         .await
         .unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
-    assert!(mount.failure().await.is_none());
+    let failure = mount.failure().await;
+    assert!(failure.is_none(), "{failure:?}");
     assert_eq!(runtime.live_instance_count(), 1);
 
     context.shutdown().await;
@@ -554,24 +470,17 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    let mut package = package(
+    let package = package(
         temp.path(),
         "com.example.prompt-context",
         &component(PROMPT_CONTEXT_COMPONENT),
     );
-    package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
 
     let registry = PromptContextRegistry::new();
     let context = Context::new();
     context
-        .mount(Arc::new(crate::FoundationHost::new(
-            temp.path().join("storage"),
-            Frontend::Headless,
-            "session-secret",
-            "/private/workspace",
-            registry.clone(),
-        )))
+        .mount(Arc::new(PromptContextAttachment(registry.clone())))
         .await
         .unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
@@ -804,12 +713,11 @@ async fn scoped_guest_initialization_obeys_deadline_and_recovers_effect() {
     let temp = tempfile::tempdir().unwrap();
     let runtime =
         PluginRuntime::with_activation_timeout(std::time::Duration::from_millis(20)).unwrap();
-    let mut spinning = package(
+    let spinning = package(
         temp.path(),
         "com.example.initializer-deadline",
         &component(SPINNING_INSTANTIATION),
     );
-    spinning.capabilities = vec![crate::OPERATION_CONTEXT_CAPABILITY.to_string()];
     let guest = runtime.compile(&spinning).unwrap().instantiate().unwrap();
     assert_eq!(runtime.live_instance_count(), 0);
 
@@ -899,136 +807,19 @@ async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
 }
 
 #[tokio::test]
-async fn session_observation_service_drains_accepted_real_guest_before_retirement() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
-    let mut guest_package = package(
-        temp.path(),
-        "com.example.observer",
-        &component(VALID_COMPONENT),
-    );
-    guest_package.capabilities = vec![SESSION_OBSERVATION_CAPABILITY.to_string()];
-    let guest = runtime
-        .compile(&guest_package)
-        .unwrap()
-        .instantiate()
-        .unwrap();
-
-    let captured = Arc::new(Mutex::new(None));
-    let captured_registration = Arc::clone(&captured);
-    let retirements = Arc::new(AtomicUsize::new(0));
-    let retirement_count = Arc::clone(&retirements);
-    let retirement_started = Arc::new(tokio::sync::Notify::new());
-    let retirement_notice = Arc::clone(&retirement_started);
-    let callback_finished = Arc::new(tokio::sync::Notify::new());
-    let retirement_callback_finished = Arc::clone(&callback_finished);
-    let service = SessionObservationService::new(move |plugin_id, activation, observer| {
-        *captured_registration.lock().unwrap() = Some((plugin_id, activation, observer));
-        let retirement_count = Arc::clone(&retirement_count);
-        let retirement_notice = Arc::clone(&retirement_notice);
-        let callback_finished = Arc::clone(&retirement_callback_finished);
-        Ok(SessionObservationRegistration::new(move || async move {
-            retirement_notice.notify_one();
-            callback_finished.notified().await;
-            retirement_count.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }))
-    });
-
-    let context = Context::new();
-    context
-        .mount(Arc::new(crate::FoundationHost::new(
-            temp.path().join("storage"),
-            Frontend::Headless,
-            "session-secret",
-            "/private/workspace",
-            mimir_tools::prompt_context::PromptContextRegistry::new(),
-        )))
-        .await
-        .unwrap();
-    context
-        .mount(Arc::new(ObservationAttachment(service)))
-        .await
-        .unwrap();
-    let mount = context.mount(Arc::new(guest)).await.unwrap();
-    assert!(mount.failure().await.is_none());
-
-    let (plugin_id, activation, observer) = captured
-        .lock()
-        .unwrap()
-        .take()
-        .expect("guest activation should register its observer");
-    assert_eq!(plugin_id, guest_package.id);
-    assert!(activation.ends_with(":1"));
-
-    let release_callback = Arc::new(tokio::sync::Notify::new());
-    let callback_release = Arc::clone(&release_callback);
-    let delivered = tokio::spawn(async move {
-        callback_release.notified().await;
-        let result = observer
-            .observe(GuestObservation {
-                sequence: 17,
-                source: GuestObservationSource {
-                    session_id: "session-1".to_string(),
-                    run_id: "run-2".to_string(),
-                    agent_id: "agent-3".to_string(),
-                    parent_agent_id: None,
-                    turn: Some(4),
-                    model_attempt: Some(2),
-                    tool_call_id: Some("tool-5".to_string()),
-                },
-                event: crate::session_observation::Event::TextDelta(
-                    crate::session_observation::IndexedValue {
-                        index: 0,
-                        value: "hello".to_string(),
-                    },
-                ),
-            })
-            .await;
-        callback_finished.notify_one();
-        result
-    });
-
-    let retiring_context = context.clone();
-    let shutdown = tokio::spawn(async move { retiring_context.shutdown().await });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        retirement_started.notified(),
-    )
-    .await
-    .expect("observation registration retirement should begin");
-    release_callback.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(2), delivered)
-        .await
-        .expect("accepted guest observation should settle")
-        .expect("guest observation task should not panic")
-        .expect("accepted guest observation should be delivered after retirement begins");
-    tokio::time::timeout(std::time::Duration::from_secs(2), shutdown)
-        .await
-        .expect("context shutdown should reach quiescence")
-        .expect("context shutdown task should not panic");
-    assert_eq!(retirements.load(Ordering::SeqCst), 1);
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-#[tokio::test]
 async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    let mut failed_package = package(
+    let failed_package = package(
         temp.path(),
         "com.example.failed-command",
         HUMAN_COMMAND_GUEST,
     );
-    failed_package.capabilities = vec![
-        crate::HUMAN_COMMANDS_CAPABILITY.to_string(),
-        crate::OPERATION_CONTEXT_CAPABILITY.to_string(),
-    ];
-    let mut sibling_package = package(
+    let sibling_package = package(
         temp.path(),
         "com.example.sibling-command",
         HUMAN_COMMAND_GUEST,
     );
-    sibling_package.capabilities = failed_package.capabilities.clone();
     let failed_component = Arc::new(
         runtime
             .compile(&failed_package)
@@ -1047,7 +838,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let commands = Arc::new(Mutex::new(vec![CapturedCommand {
         plugin_id: "native".to_string(),
         name: "native-command".to_string(),
-        handler_id: String::new(),
+        callback: None,
         guest: None,
         gate: None,
     }]));
@@ -1061,7 +852,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
             captured_commands.lock().unwrap().push(CapturedCommand {
                 plugin_id: plugin_id.clone(),
                 name: name.clone(),
-                handler_id,
+                callback: Some(handler_id),
                 guest: Some(guest),
                 gate: Some(gate),
             });
@@ -1106,7 +897,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         sibling_mount,
         sibling_component.as_ref(),
     );
-    assert_eq!(runtime.live_instance_count(), 10);
+    assert_eq!(runtime.live_instance_count(), 2);
 
     let failed_command = commands
         .lock()
@@ -1121,7 +912,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         let _use = failed_gate.acquire().unwrap();
         failed_guest
             .execute_accepted_command(
-                failed_command.handler_id.clone(),
+                failed_command.callback.unwrap(),
                 "trap-once".to_string(),
                 None,
             )
@@ -1140,7 +931,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let second = {
         let _use = failed_gate.acquire().unwrap();
         failed_guest
-            .execute_accepted_command(failed_command.handler_id, "after-trap".to_string(), None)
+            .execute_accepted_command(
+                failed_command.callback.unwrap(),
+                "after-trap".to_string(),
+                None,
+            )
             .await
     };
     assert!(
@@ -1194,7 +989,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let sibling_result = {
         let _use = sibling_command.gate.unwrap().acquire().unwrap();
         sibling_guest
-            .execute_accepted_command(sibling_command.handler_id, "survives".to_string(), None)
+            .execute_accepted_command(
+                sibling_command.callback.unwrap(),
+                "survives".to_string(),
+                None,
+            )
             .await
             .unwrap()
     };
@@ -1211,189 +1010,14 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
 }
 
 #[tokio::test]
-async fn poisoned_observer_instance_withdraws_only_its_mount() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
-    let mut failed_package = package(
-        temp.path(),
-        "com.example.failed-observer",
-        &component_with_observer(VALID_COMPONENT, "unreachable"),
-    );
-    failed_package.capabilities = vec![SESSION_OBSERVATION_CAPABILITY.to_string()];
-    let mut sibling_package = package(
-        temp.path(),
-        "com.example.sibling-observer",
-        &component(VALID_COMPONENT),
-    );
-    sibling_package.capabilities = failed_package.capabilities.clone();
-    let failed_component = Arc::new(
-        runtime
-            .compile(&failed_package)
-            .unwrap()
-            .instantiate()
-            .unwrap(),
-    );
-    let sibling_component = Arc::new(
-        runtime
-            .compile(&sibling_package)
-            .unwrap()
-            .instantiate()
-            .unwrap(),
-    );
-
-    let observers = Arc::new(Mutex::new(vec![CapturedObserver {
-        plugin_id: "native".to_string(),
-        guest: None,
-    }]));
-    let captured_observers = Arc::clone(&observers);
-    let service = SessionObservationService::new(move |plugin_id, _, guest| {
-        captured_observers.lock().unwrap().push(CapturedObserver {
-            plugin_id: plugin_id.clone(),
-            guest: Some(guest),
-        });
-        let retiring_observers = Arc::clone(&captured_observers);
-        Ok(SessionObservationRegistration::new(move || async move {
-            retiring_observers
-                .lock()
-                .unwrap()
-                .retain(|entry| entry.plugin_id != plugin_id);
-            Ok(())
-        }))
-    });
-
-    let context = Context::new();
-    context
-        .mount(Arc::new(crate::FoundationHost::new(
-            temp.path().join("storage"),
-            Frontend::Headless,
-            "session-secret",
-            "/private/workspace",
-            mimir_tools::prompt_context::PromptContextRegistry::new(),
-        )))
-        .await
-        .unwrap();
-    context
-        .mount(Arc::new(ObservationAttachment(service)))
-        .await
-        .unwrap();
-    let failed_mount = context.mount(failed_component.clone()).await.unwrap();
-    let failed = MountedPlugin::new(
-        failed_package.id.clone(),
-        failed_mount,
-        failed_component.as_ref(),
-    );
-    let sibling_mount = context.mount(sibling_component.clone()).await.unwrap();
-    let sibling = MountedPlugin::new(
-        sibling_package.id.clone(),
-        sibling_mount,
-        sibling_component.as_ref(),
-    );
-    assert_eq!(runtime.live_instance_count(), 2);
-
-    let failed_observer = observers
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|entry| entry.plugin_id == failed_package.id)
-        .and_then(|entry| entry.guest.clone())
-        .unwrap();
-    let observation = GuestObservation {
-        sequence: 1,
-        source: GuestObservationSource {
-            session_id: "session-1".to_string(),
-            run_id: "run-1".to_string(),
-            agent_id: "agent-1".to_string(),
-            parent_agent_id: None,
-            turn: Some(1),
-            model_attempt: Some(1),
-            tool_call_id: None,
-        },
-        event: crate::session_observation::Event::TextDelta(
-            crate::session_observation::IndexedValue {
-                index: 0,
-                value: "hello".to_string(),
-            },
-        ),
-    };
-    let first = failed_observer.observe(observation.clone()).await;
-    assert!(first.unwrap_err().contains("guest observation trapped"));
-    assert!(failed.mount().failure().await.is_none());
-    assert!(
-        observers
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.plugin_id == failed_package.id)
-    );
-
-    let second = failed_observer.observe(observation.clone()).await;
-    assert!(
-        second
-            .unwrap_err()
-            .contains("cannot enter component instance")
-    );
-    drop(failed_observer);
-    let failure = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let Some(failure) = failed.mount().failure().await {
-                break failure;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("poisoned observer instance should fail its owner mount");
-    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Carrier);
-    assert!(sibling.mount().failure().await.is_none());
-    assert!(
-        observers
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|entry| entry.plugin_id != failed_package.id)
-    );
-    assert!(
-        observers
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.plugin_id == sibling_package.id)
-    );
-    assert!(
-        observers
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.plugin_id == "native")
-    );
-
-    let sibling_observer = observers
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|entry| entry.plugin_id == sibling_package.id)
-        .and_then(|entry| entry.guest.clone())
-        .unwrap();
-    sibling_observer.observe(observation).await.unwrap();
-    drop(sibling_observer);
-
-    context.shutdown().await;
-    assert_eq!(observers.lock().unwrap().len(), 1);
-    assert_eq!(observers.lock().unwrap()[0].plugin_id, "native");
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
-#[tokio::test]
 async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
     use mimir_tools::prompt_context::{PromptContextRegistry, PromptStability};
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
     let bytes = component(PROMPT_CONTEXT_COMPONENT);
-    let mut failed_package = package(temp.path(), "com.example.failed", &bytes);
-    failed_package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
-    let mut sibling_package = package(temp.path(), "com.example.sibling", &bytes);
-    sibling_package.capabilities = vec![crate::PROMPT_CONTEXT_CAPABILITY.to_string()];
+    let failed_package = package(temp.path(), "com.example.failed", &bytes);
+    let sibling_package = package(temp.path(), "com.example.sibling", &bytes);
     let failed = runtime
         .compile(&failed_package)
         .unwrap()
@@ -1494,20 +1118,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
-    let mut guest_package = package(
+    let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor",
         AGENT_INTERCEPTOR_GUEST,
     );
-    guest_package.capabilities = vec![
-        crate::CONFIGURATION_CAPABILITY.to_string(),
-        crate::OPERATION_CONTEXT_CAPABILITY.to_string(),
-        crate::DIAGNOSTICS_CAPABILITY.to_string(),
-        crate::PRIVATE_STORAGE_CAPABILITY.to_string(),
-        crate::PROMPT_CONTEXT_CAPABILITY.to_string(),
-        crate::SESSION_OBSERVATION_CAPABILITY.to_string(),
-        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
-    ];
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -1544,16 +1159,12 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
         .await
         .unwrap();
     context
-        .mount(Arc::new(ObservationAttachment(
+        .mount(Arc::new(CombinedAgentRuntimeAttachment(
             SessionObservationService::new(|_, _, _| {
                 Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
             }),
+            service,
         )))
-        .await
-        .unwrap();
-
-    context
-        .mount(Arc::new(InterceptionAttachment(service)))
         .await
         .unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
@@ -1565,41 +1176,32 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     assert_eq!(
         registrations
             .iter()
-            .map(|(_, _, handler_id, point, placement, _)| {
-                format!("{handler_id}:{point:?}:{placement:?}")
-            })
+            .map(|(_, _, _, point, placement, _)| format!("{point:?}:{placement:?}"))
             .collect::<Vec<_>>(),
         [
-            "turn-input:Point::TurnInput:Placement::Normal",
-            "model-request:Point::ModelRequest:Placement::Normal",
-            "model-response-stream:Point::ModelResponseStream:Placement::Normal",
-            "model-response-stream-inner:Point::ModelResponseStream:Placement::Normal",
-            "tool-pre-execution:Point::ToolPreExecution:Placement::Normal",
-            "tool-execution:Point::ToolExecution:Placement::Normal",
-            "tool-execution-inner:Point::ToolExecution:Placement::Normal",
-            "tool-post-execution:Point::ToolPostExecution:Placement::Normal",
-            "turn-stopping:Point::TurnStopping:Placement::Normal",
+            "Point::TurnInput:Placement::Normal",
+            "Point::ModelRequest:Placement::Normal",
+            "Point::ModelResponseStream:Placement::Normal",
+            "Point::ModelResponseStream:Placement::Normal",
+            "Point::ToolPreExecution:Placement::Normal",
+            "Point::ToolExecution:Placement::Normal",
+            "Point::ToolExecution:Placement::Normal",
+            "Point::ToolPostExecution:Placement::Normal",
+            "Point::TurnStopping:Placement::Normal",
         ]
     );
 
     assert_eq!(
         runtime.live_instance_count(),
-        10,
-        "the activation plus one isolated instance per registered handler must be live",
+        1,
+        "one activation owns exactly one Component instance regardless of handler count",
     );
 
-    let (model_outer_id, model_outer) = registrations
-        .iter()
-        .find(|(_, _, handler_id, _, _, _)| handler_id == "model-response-stream")
-        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
-        .expect("outer model-stream handler should be registered");
-    let (model_inner_id, model_inner) = registrations
-        .iter()
-        .find(|(_, _, handler_id, _, _, _)| handler_id == "model-response-stream-inner")
-        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
-        .expect("inner model-stream handler should be registered");
+    let (model_outer_id, model_outer) = (registrations[2].2, registrations[2].5.clone());
+    let (model_inner_id, model_inner) = (registrations[3].2, registrations[3].5.clone());
+    assert_ne!(model_outer_id, model_inner_id);
     let model_runtime = tokio::runtime::Handle::current();
-    let model_outcome = tokio::time::timeout(
+    let model_error = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         model_outer.intercept_model_response_stream(
             model_outer_id,
@@ -1616,24 +1218,13 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
         ),
     )
     .await
-    .expect("same-activation model-stream around handlers must not deadlock")
-    .expect("same-activation model-stream chain should succeed");
-    assert!(matches!(
-        model_outcome,
-        ai::ModelStreamPoll::Events(events)
-            if matches!(events.as_slice(), [ai::ModelStreamEvent::MessageStop])
-    ));
+    .expect("same-Activation model-stream re-entry must not deadlock")
+    .unwrap_err();
+    assert!(model_error.contains("same-Activation synchronous re-entry"));
 
-    let (tool_outer_id, tool_outer) = registrations
-        .iter()
-        .find(|(_, _, handler_id, _, _, _)| handler_id == "tool-execution")
-        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
-        .expect("outer tool-execution handler should be registered");
-    let (tool_inner_id, tool_inner) = registrations
-        .iter()
-        .find(|(_, _, handler_id, _, _, _)| handler_id == "tool-execution-inner")
-        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
-        .expect("inner tool-execution handler should be registered");
+    let (tool_outer_id, tool_outer) = (registrations[5].2, registrations[5].5.clone());
+    let (tool_inner_id, tool_inner) = (registrations[6].2, registrations[6].5.clone());
+    assert_ne!(tool_outer_id, tool_inner_id);
     let tool_runtime = tokio::runtime::Handle::current();
     let tool_outcome = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -1665,10 +1256,9 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
         ),
     )
     .await
-    .expect("same-activation tool-execution around handlers must not deadlock")
-    .expect("same-activation tool-execution chain should succeed");
+    .expect("tool-execution callback must not deadlock")
+    .expect("guest may replace tool execution without invoking downstream");
     assert_eq!(tool_outcome.content, "guest-tool-execution");
-
     let (spinning_handler_id, spinning_interceptor) = registrations
         .iter()
         .find(|(_, _, _, point, _, _)| *point == ai::Point::TurnInput)
@@ -1892,34 +1482,68 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     .await
     .expect("spinning callback should enter the guest");
 
-    let queued_interceptor = spinning_interceptor.clone();
-    let queued_handler_id = spinning_handler_id.clone();
-    let queued = tokio::spawn(async move {
-        queued_interceptor
+    let mut queued = Vec::new();
+    for _ in 1..64 {
+        let queued_interceptor = spinning_interceptor.clone();
+        let queued_handler_id = spinning_handler_id.clone();
+        queued.push(tokio::spawn(async move {
+            queued_interceptor
+                .intercept_turn_input(
+                    queued_handler_id,
+                    ai::TurnInput {
+                        visible_text: "hello".to_string(),
+                    },
+                )
+                .await
+        }));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while spinning_interceptor.available_actor_slots() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the bounded activation actor queue should fill");
+    assert_eq!(
+        spinning_interceptor.admitted_call_count(),
+        admitted_before_overlap + 1,
+        "overlapping callbacks must wait without entering the guest"
+    );
+
+    let overflow_interceptor = spinning_interceptor.clone();
+    let overflow_handler_id = spinning_handler_id.clone();
+    let overflow = tokio::spawn(async move {
+        overflow_interceptor
             .intercept_turn_input(
-                queued_handler_id,
+                overflow_handler_id,
                 ai::TurnInput {
-                    visible_text: "hello".to_string(),
+                    visible_text: "overflow".to_string(),
                 },
             )
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    assert_eq!(
-        spinning_interceptor.admitted_call_count(),
-        admitted_before_overlap + 1,
-        "an overlapping callback must wait without resetting the active call's interrupt state"
+    tokio::task::yield_now().await;
+    assert!(
+        !overflow.is_finished(),
+        "authoritative actor admission must backpressure instead of rejecting overflow"
     );
-
-    queued.abort();
-    tokio::time::timeout(std::time::Duration::from_secs(1), queued)
+    overflow.abort();
+    tokio::time::timeout(std::time::Duration::from_secs(1), overflow)
         .await
-        .expect("a cancelled queued callback must settle before entering the guest")
-        .expect_err("queued callback should be cancelled");
+        .expect("cancelled overflow callback must settle")
+        .expect_err("overflow callback should be cancelled");
+
+    for queued in queued {
+        queued.abort();
+        tokio::time::timeout(std::time::Duration::from_secs(1), queued)
+            .await
+            .expect("a cancelled queued callback must settle before entering the guest")
+            .expect_err("queued callback should be cancelled");
+    }
     assert_eq!(
         spinning_interceptor.admitted_call_count(),
         admitted_before_overlap + 1,
-        "a cancelled queued callback must never enter the guest"
+        "cancelled queued callbacks must never enter the guest"
     );
 
     active.abort();
@@ -1939,13 +1563,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
-    let mut guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
-    guest_package.capabilities = vec![
-        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
-        crate::CONFIGURATION_CAPABILITY.to_string(),
-        crate::TOOL_CATALOG_CAPABILITY.to_string(),
-        crate::SESSION_OBSERVATION_CAPABILITY.to_string(),
-    ];
+    let guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -1966,8 +1584,6 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     let release_block = Arc::new(tokio::sync::Notify::new());
     let release_block_from_host = Arc::clone(&release_block);
 
-    let observer = Arc::new(Mutex::new(None));
-    let captured_observer = Arc::clone(&observer);
     let service = crate::ToolCatalogService::new(
         move |plugin_id,
               _activation_id,
@@ -2047,16 +1663,6 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         .unwrap();
 
     context
-        .mount(Arc::new(ObservationAttachment(
-            SessionObservationService::new(move |_, _, guest| {
-                *captured_observer.lock().unwrap() = Some(guest);
-                Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
-            }),
-        )))
-        .await
-        .unwrap();
-
-    context
         .mount(Arc::new(InterceptionAttachment(
             unused_interception_service(),
         )))
@@ -2067,28 +1673,28 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 
     let registrations = std::mem::take(&mut *registrations.lock().unwrap());
     assert_eq!(registrations.len(), 6);
-    assert_eq!(registrations[0].0, "echo");
+    assert_ne!(registrations[0].0, registrations[1].0);
     assert_eq!(registrations[0].1.name, "GuestEcho");
     assert_eq!(registrations[0].2, None);
-    assert_eq!(registrations[1].0, "echo");
+    assert_ne!(registrations[1].0, registrations[2].0);
     assert_eq!(registrations[1].1.name, "GuestEcho");
     assert_eq!(registrations[1].2, Some(1));
     assert_eq!(
         registrations[1].1.permission_level,
         mimir_tools::PermissionLevel::ReadOnly
     );
-    assert_eq!(registrations[2].0, "temporary");
+    assert_ne!(registrations[2].0, registrations[3].0);
     assert_eq!(registrations[2].1.name, "GuestTemporary");
     assert_eq!(registrations[2].2, None);
-    assert_eq!(registrations[3].0, "nested");
+    assert_ne!(registrations[3].0, registrations[4].0);
     assert_eq!(registrations[3].1.name, "GuestNested");
     assert_eq!(registrations[3].2, None);
 
-    assert_eq!(registrations[4].0, "blocking");
+    assert_ne!(registrations[4].0, registrations[5].0);
     assert_eq!(registrations[4].1.name, "GuestBlocking");
     assert_eq!(registrations[4].2, None);
 
-    assert_eq!(registrations[5].0, "self-withdraw");
+    assert_ne!(registrations[5].0, registrations[0].0);
     assert_eq!(registrations[5].1.name, "GuestSelfWithdraw");
     assert_eq!(registrations[5].2, None);
     assert_eq!(
@@ -2117,13 +1723,13 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     };
     let echo = registrations[1]
         .3
-        .execute_contributed_tool("echo".to_string(), input.clone(), tool_context.clone())
+        .execute_contributed_tool(registrations[1].0, input.clone(), tool_context.clone())
         .await
         .unwrap();
     assert_eq!(echo.content, "guest-echo");
     let nested = registrations[3]
         .3
-        .execute_contributed_tool("nested".to_string(), input.clone(), tool_context.clone())
+        .execute_contributed_tool(registrations[3].0, input.clone(), tool_context.clone())
         .await
         .unwrap();
     assert_eq!(nested.content, "host-target");
@@ -2135,25 +1741,36 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
 
     let self_withdraw = registrations[5].3.clone();
+
+    let self_withdraw_callback = registrations[5].0;
     let withdraw_input = input.clone();
     let withdraw_context = tool_context.clone();
     let withdrawal = tokio::spawn(async move {
         self_withdraw
-            .execute_contributed_tool(
-                "self-withdraw".to_string(),
-                withdraw_input,
-                withdraw_context,
-            )
+            .execute_contributed_tool(self_withdraw_callback, withdraw_input, withdraw_context)
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(1), block_started.notified())
         .await
         .expect("self-withdraw callback should reach its nested host invocation");
-    registrations[1]
-        .3
-        .execute_contributed_tool("echo".to_string(), input, tool_context)
+    let queued_interceptor = registrations[1].3.clone();
+
+    let queued_callback = registrations[1].0;
+    let queued = tokio::spawn(async move {
+        queued_interceptor
+            .execute_contributed_tool(queued_callback, input, tool_context)
+            .await
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        !queued.is_finished(),
+        "one Activation must serialize callbacks"
+    );
+    release_block.notify_one();
+    queued
         .await
-        .expect("overlapping callback should complete");
+        .expect("queued callback task should settle")
+        .expect("queued callback should run after the active callback");
     release_block.notify_one();
     let withdrawal = tokio::time::timeout(std::time::Duration::from_secs(1), withdrawal)
         .await
@@ -2161,37 +1778,6 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         .expect("self-withdraw callback task should settle")
         .expect_err("callback-time withdrawal should be rejected");
     assert!(withdrawal.contains("withdrawal is unavailable during a guest callback"));
-
-    observer
-        .lock()
-        .unwrap()
-        .take()
-        .expect("guest activation should register its observer")
-        .observe(GuestObservation {
-            sequence: 1,
-            source: GuestObservationSource {
-                session_id: "tool-catalog-wit".to_string(),
-                run_id: "run-1".to_string(),
-                agent_id: "agent-1".to_string(),
-                parent_agent_id: None,
-                turn: Some(1),
-                model_attempt: None,
-                tool_call_id: None,
-            },
-            event: crate::session_observation::Event::TextDelta(
-                crate::session_observation::IndexedValue {
-                    index: 0,
-                    value: "observation".to_string(),
-                },
-            ),
-        })
-        .await
-        .expect("observation callback should settle");
-    assert_eq!(
-        retirements.load(Ordering::SeqCst),
-        1,
-        "observation callback withdrawal must be rejected before retirement"
-    );
 
     drop(registrations);
     tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
@@ -2205,16 +1791,11 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
-    let mut guest_package = package(
+    let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-trap",
         TOOL_CATALOG_GUEST,
     );
-    guest_package.capabilities = vec![
-        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
-        crate::CONFIGURATION_CAPABILITY.to_string(),
-        crate::TOOL_CATALOG_CAPABILITY.to_string(),
-    ];
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -2275,16 +1856,11 @@ async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
 async fn activation_recovery_attempts_every_inverse_after_an_early_failure() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
-    let mut guest_package = package(
+    let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-recovery",
         TOOL_CATALOG_GUEST,
     );
-    guest_package.capabilities = vec![
-        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
-        crate::CONFIGURATION_CAPABILITY.to_string(),
-        crate::TOOL_CATALOG_CAPABILITY.to_string(),
-    ];
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -2383,16 +1959,11 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
-    let mut guest_package = package(
+    let guest_package = package(
         temp.path(),
         "com.example.late-interceptor",
         TOOL_CATALOG_GUEST,
     );
-    guest_package.capabilities = vec![
-        crate::AGENT_INTERCEPTION_CAPABILITY.to_string(),
-        crate::CONFIGURATION_CAPABILITY.to_string(),
-        crate::TOOL_CATALOG_CAPABILITY.to_string(),
-    ];
     let guest = runtime
         .compile(&guest_package)
         .unwrap()
@@ -2413,10 +1984,10 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
     let next_generation = Arc::new(AtomicUsize::new(1));
     let generations = Arc::clone(&next_generation);
     let tool_service = crate::ToolCatalogService::new(
-        move |_, _, handler_id, _, _, _, contribution_gate| {
+        move |_, _, _callback, descriptor, _, _, contribution_gate| {
             *captured_gate.lock().unwrap() = Some(contribution_gate);
             let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
-            let is_late = handler_id == "late";
+            let is_late = descriptor.name == "GuestLate";
             if is_late {
                 live_on_add.store(true, Ordering::SeqCst);
                 signal_late_started
@@ -2453,10 +2024,9 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
     let recovery_started = Arc::new(tokio::sync::Notify::new());
     let signal_recovery_started = Arc::clone(&recovery_started);
     let interception_service =
-        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, guest| {
-            assert_eq!(handler_id, "late-register");
+        crate::AgentInterceptionService::new(move |_, _, callback, point, _, guest| {
+            *captured_interceptor.lock().unwrap() = Some((callback, guest));
             assert_eq!(point, ai::Point::TurnInput);
-            *captured_interceptor.lock().unwrap() = Some(guest);
             let recovery_started = Arc::clone(&signal_recovery_started);
             Ok(crate::AgentInterceptionRegistration::new(
                 move || async move {
@@ -2487,7 +2057,7 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
         .unwrap();
     context.mount(Arc::new(guest)).await.unwrap();
 
-    let interceptor = interceptor
+    let (callback_resource, interceptor) = interceptor
         .lock()
         .unwrap()
         .clone()
@@ -2495,7 +2065,7 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
     let callback = tokio::spawn(async move {
         interceptor
             .intercept_turn_input(
-                "late-register".to_string(),
+                callback_resource,
                 ai::TurnInput {
                     visible_text: "late".to_string(),
                 },

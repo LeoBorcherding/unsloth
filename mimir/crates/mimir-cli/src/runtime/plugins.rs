@@ -310,8 +310,7 @@ mod tests {
         fs::write(
             package.join(mimir_plugin::MANIFEST_FILE_NAME),
             format!(
-                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\ncontract = {:?}\nartifact = \"plugin.wasm\"\ncapabilities = []\n{frontends}",
-                mimir_plugin::SUPPORTED_CONTRACT
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n{frontends}",
             ),
         )
         .unwrap();

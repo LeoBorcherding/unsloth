@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     fmt, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -17,24 +18,39 @@ use mimir_runtime::{
     ServiceKey,
 };
 use sha2::{Digest, Sha256};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline, component};
-
-use crate::{
-    CONFIGURATION_CAPABILITY, DIAGNOSTICS_CAPABILITY, HUMAN_COMMANDS_CAPABILITY,
-    OPERATION_CONTEXT_CAPABILITY, PRIVATE_STORAGE_CAPABILITY, PROMPT_CONTEXT_CAPABILITY, Package,
-    SESSION_OBSERVATION_CAPABILITY, TOOL_CATALOG_CAPABILITY,
-    foundation::{
-        CONFIGURATION_SERVICE, DIAGNOSTICS_SERVICE, DiagnosticsService, OPERATION_CONTEXT_SERVICE,
-        OperationContext, OperationContextService, PRIVATE_STORAGE_SERVICE, PROMPT_CONTEXT_SERVICE,
-        PrivateStorageService, StorageError, StorageScope, foundation_requirements,
-    },
+use wasmtime::{
+    Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline,
+    component::{self, Resource},
 };
 
-mod bindings {
+use crate::{
+    Package,
+    foundation::{
+        DiagnosticsService, OperationContext, PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE,
+        PROMPT_CONTEXT_SERVICE, PrivateStorageService, StorageError, StorageScope,
+    },
+    service_registry::{HostImport, inspect_imports, requirements},
+};
+
+mod generated {
     wasmtime::component::bindgen!({
         path: "wit",
-        world: "plugin",
+        world: "component",
     });
+}
+
+pub(crate) mod bindings {
+    pub use super::generated::{Component as Plugin, ComponentPre as PluginPre};
+
+    pub mod mimir {
+        pub use super::super::generated::mimir::plugin_runtime as plugin;
+    }
+
+    pub mod exports {
+        pub mod mimir {
+            pub use super::super::super::generated::exports::mimir::plugin_runtime as plugin;
+        }
+    }
 }
 
 /// Owned types from the exact current Session Observation WIT contract.
@@ -68,11 +84,11 @@ use bindings::mimir::plugin::{
     agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
 };
 
-pub const AGENT_INTERCEPTION_CAPABILITY: &str = "agent-interception";
-
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
 
 const MIN_INSTANTIATION_FUEL: u64 = 1_000_000;
+
+const GUEST_ACTOR_QUEUE_CAPACITY: usize = 64;
 const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
@@ -260,16 +276,20 @@ impl PluginRuntime {
             self.counters.compilations.fetch_add(1, Ordering::SeqCst);
             component
         };
-        Ok(InstanceFactory {
+        let imports = inspect_imports(&self.engine, &component)
+            .map_err(|error| CarrierDiagnostic::new(package, CarrierStage::Linking, error))?;
+        let factory = InstanceFactory {
             engine: self.engine.clone(),
             component,
             counters: self.counters.clone(),
             package: package.clone(),
             fingerprint,
-
+            imports: imports.into(),
             activation_fuel: self.activation_fuel,
             activation_timeout: self.activation_timeout,
-        })
+        };
+        factory.preinstantiate()?;
+        Ok(factory)
     }
 
     pub fn cached_artifact_count(&self) -> usize {
@@ -297,6 +317,7 @@ pub struct InstanceFactory {
     counters: Arc<RuntimeCounters>,
     package: Package,
     fingerprint: [u8; 32],
+    imports: Arc<[HostImport]>,
 
     activation_fuel: u64,
     activation_timeout: Option<Duration>,
@@ -337,36 +358,33 @@ impl InstanceFactory {
         configuration: String,
     ) -> Result<GuestComponent, CarrierDiagnostic> {
         let interrupted = Arc::new(AtomicBool::new(false));
-        let instance = if self.uses_foundation() {
-            self.preinstantiate()?;
-            None
-        } else {
-            Some(self.create_instance(configuration.clone(), interrupted.clone(), None)?)
-        };
-        let instance = Arc::new(Mutex::new(instance));
+        let instance = Arc::new(Mutex::new(None));
+
+        let actor_queue = Arc::new(tokio::sync::Semaphore::new(GUEST_ACTOR_QUEUE_CAPACITY));
 
         let mount_failure = MountFailure::default();
 
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
-            .package
-            .capabilities
-            .iter()
-            .any(|capability| capability == SESSION_OBSERVATION_CAPABILITY)
+            .imports
+            .contains(&HostImport::SessionObservation)
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
-                mount_failure: mount_failure.clone(),
 
+                actor_queue: Arc::clone(&actor_queue),
+                mount_failure: mount_failure.clone(),
                 counters: Arc::clone(&self.counters),
             });
         Ok(GuestComponent {
             plugin_id: self.package.id.clone(),
-            capabilities: self.package.capabilities.clone(),
+            imports: Arc::clone(&self.imports),
             factory: self.clone(),
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
             instance,
+
+            actor_queue,
             mount_failure,
 
             #[cfg(test)]
@@ -379,127 +397,18 @@ impl InstanceFactory {
         })
     }
 
-    fn uses_foundation(&self) -> bool {
-        self.package.capabilities.iter().any(|capability| {
-            matches!(
-                capability.as_str(),
-                CONFIGURATION_CAPABILITY
-                    | OPERATION_CONTEXT_CAPABILITY
-                    | DIAGNOSTICS_CAPABILITY
-                    | PRIVATE_STORAGE_CAPABILITY
-                    | PROMPT_CONTEXT_CAPABILITY
-                    | SESSION_OBSERVATION_CAPABILITY
-                    | AGENT_INTERCEPTION_CAPABILITY
-                    | TOOL_CATALOG_CAPABILITY
-                    | HUMAN_COMMANDS_CAPABILITY
-            )
-        })
-    }
-
     fn preinstantiate(&self) -> Result<GuestPre, CarrierDiagnostic> {
         let mut linker = component::Linker::<GuestStore>::new(&self.engine);
-        let declared = |capability: &str| {
-            self.package
-                .capabilities
-                .iter()
-                .any(|declared| declared == capability)
-        };
-        let linked =
-            if declared(CONFIGURATION_CAPABILITY) {
-                bindings::mimir::plugin::configuration::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(&mut linker, |store| store)
-            } else {
-                Ok(())
-            }
-            .and_then(|()| {
-                if declared(OPERATION_CONTEXT_CAPABILITY) {
-                    bindings::mimir::plugin::operation_context::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(DIAGNOSTICS_CAPABILITY) {
-                    bindings::mimir::plugin::diagnostics::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(PRIVATE_STORAGE_CAPABILITY) {
-                    bindings::mimir::plugin::private_storage::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(PROMPT_CONTEXT_CAPABILITY) {
-                    bindings::mimir::plugin::prompt_context::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(HUMAN_COMMANDS_CAPABILITY) {
-                    bindings::mimir::plugin::human_commands::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(SESSION_OBSERVATION_CAPABILITY) {
-                    bindings::mimir::plugin::session_observation::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(AGENT_INTERCEPTION_CAPABILITY) {
-                    bindings::mimir::plugin::agent_interception::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| {
-                if declared(TOOL_CATALOG_CAPABILITY) {
-                    bindings::mimir::plugin::tool_catalog::add_to_linker::<
-                        _,
-                        component::HasSelf<GuestStore>,
-                    >(&mut linker, |store| store)
-                } else {
-                    Ok(())
-                }
-            });
-        linked.map_err(|error| {
-            CarrierDiagnostic::new(
-                &self.package,
-                CarrierStage::Linking,
-                format!("cannot link declared foundation capability: {error}"),
-            )
-        })?;
+        for import in self.imports.iter().copied() {
+            let result = import.add_to_linker(&mut linker);
+            result.map_err(|error| {
+                CarrierDiagnostic::new(
+                    &self.package,
+                    CarrierStage::Linking,
+                    format!("cannot link {}: {error}", import.diagnostic_name()),
+                )
+            })?;
+        }
         let pre = linker.instantiate_pre(&self.component).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
@@ -562,42 +471,7 @@ impl InstanceFactory {
             activation_fuel: self.activation_fuel,
         })
     }
-
-    fn create_interceptor(
-        &self,
-        configuration: Arc<str>,
-        activation: GuestActivation,
-        #[cfg(test)] admitted_calls: Arc<AtomicUsize>,
-    ) -> Result<GuestInterceptor, CarrierDiagnostic> {
-        let gate = activation.gate.clone();
-        let mount_failure = activation.mount_failure.clone();
-        let interrupted = Arc::new(AtomicBool::new(false));
-        let instance = self.create_instance(
-            configuration.to_string(),
-            Arc::clone(&interrupted),
-            Some(activation),
-        )?;
-        Ok(GuestInterceptor {
-            mount_failure,
-            instance: Arc::new(Mutex::new(Some(instance))),
-            admission: Arc::new(tokio::sync::Mutex::new(())),
-
-            gate,
-            #[cfg(test)]
-            admitted_calls,
-            next_operation: Arc::new(AtomicU64::new(1)),
-
-            interrupt: GuestInterrupt {
-                engine: self.engine.clone(),
-                interrupted,
-            },
-        })
-    }
 }
-
-/// Context service that binds one guest callback to the session's authoritative broker.
-pub const SESSION_OBSERVATION_SERVICE: ServiceKey<SessionObservationService> =
-    ServiceKey::new("mimir.agent.session-observation");
 
 type ObservationRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type ObservationRegistrar = Arc<
@@ -710,14 +584,38 @@ struct GuestInvocation<T> {
 impl<T> GuestInvocation<T> {
     fn trapped(point: &str, error: wasmtime::Error) -> Self {
         let message = format!("guest {point} trapped: {error:#}");
-        let trap = error
-            .downcast_ref::<wasmtime::Trap>()
-            .is_some_and(|trap| matches!(trap, wasmtime::Trap::CannotEnterComponent))
-            .then(|| message.clone());
         Self {
-            outcome: Err(message),
-            trap,
+            outcome: Err(message.clone()),
+            trap: Some(message),
         }
+    }
+}
+
+thread_local! {
+    static ACTIVE_GUEST_ACTIVATIONS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+struct GuestActivationGuard(String);
+
+impl GuestActivationGuard {
+    fn is_active(activation_id: &str) -> bool {
+        ACTIVE_GUEST_ACTIVATIONS.with(|active| active.borrow().contains(activation_id))
+    }
+
+    fn enter(activation_id: String) -> Result<Self, String> {
+        let inserted = ACTIVE_GUEST_ACTIVATIONS
+            .with(|active| active.borrow_mut().insert(activation_id.clone()));
+        inserted
+            .then_some(Self(activation_id))
+            .ok_or_else(|| "same-Activation synchronous re-entry is not allowed".to_string())
+    }
+}
+
+impl Drop for GuestActivationGuard {
+    fn drop(&mut self) {
+        ACTIVE_GUEST_ACTIVATIONS.with(|active| {
+            active.borrow_mut().remove(&self.0);
+        });
     }
 }
 
@@ -727,7 +625,11 @@ pub struct GuestInterceptor {
     mount_failure: MountFailure,
     instance: Arc<Mutex<Option<GuestInstance>>>,
 
+    activation_id: String,
+
     admission: Arc<tokio::sync::Mutex<()>>,
+
+    actor_queue: Arc<tokio::sync::Semaphore>,
 
     gate: mimir_runtime::UseGate,
 
@@ -821,6 +723,11 @@ impl GuestInterceptor {
         self.admitted_calls.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub(crate) fn available_actor_slots(&self) -> usize {
+        self.actor_queue.available_permits()
+    }
+
     /// Interrupts the currently admitted guest callback, if any.
     pub fn interrupt_call(&self) {
         self.interrupt.interrupt();
@@ -881,7 +788,7 @@ impl GuestInterceptor {
             tool_context;
         let _callback = GuestCallbackGuard::new(active_callbacks);
 
-        let guest = instance.bindings.mimir_plugin_agent_interceptor();
+        let guest = instance.bindings.mimir_plugin_runtime_agent_interceptor();
         let (outcome, trap) = match call(guest, &mut instance.store) {
             Ok(outcome) => (
                 outcome.map_err(|error| format!("guest {point} failed: {error}")),
@@ -938,6 +845,15 @@ impl GuestInterceptor {
             + Send
             + 'static,
     {
+        if GuestActivationGuard::is_active(&self.activation_id) {
+            return Err("same-Activation synchronous re-entry is not allowed".to_string());
+        }
+
+        let queue_slot = Arc::clone(&self.actor_queue)
+            .acquire_owned()
+            .await
+            .map_err(|_| "guest activation actor queue is closed".to_string())?;
+
         let admission = Arc::clone(&self.admission).lock_owned().await;
 
         let use_lease = self.gate.acquire().map_err(|error| error.to_string())?;
@@ -947,7 +863,10 @@ impl GuestInterceptor {
         let worker_completion = Arc::clone(&completion);
         let interceptor = self.clone();
         let task = tokio::task::spawn_blocking(move || {
+            let _activation = GuestActivationGuard::enter(interceptor.activation_id.clone())?;
             let _admission = admission;
+
+            let _queue_slot = queue_slot;
 
             let _use_lease = use_lease;
 
@@ -961,9 +880,21 @@ impl GuestInterceptor {
             completion,
             armed: true,
         };
-        let invocation = task
-            .await
-            .map_err(|error| format!("guest {point} task failed: {error}"))??;
+        let invocation = match task.await {
+            Ok(Ok(invocation)) => invocation,
+            Ok(Err(error)) => {
+                guard.disarm();
+                self.mount_failure
+                    .report(format!("guest {point} carrier failed: {error}"));
+                return Err(error);
+            }
+            Err(error) => {
+                guard.disarm();
+                let message = format!("guest {point} task failed: {error}");
+                self.mount_failure.report(message.clone());
+                return Err(message);
+            }
+        };
         guard.disarm();
         if let Some(trap) = invocation.trap {
             self.mount_failure.report(trap);
@@ -975,17 +906,42 @@ impl GuestInterceptor {
     /// activation's UseGate.
     pub async fn execute_accepted_command(
         &self,
-        handler_id: String,
+        callback: GuestHumanCommandCallback,
         tail: String,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<human_command_handler::Outcome, String> {
-        let admission = Arc::clone(&self.admission).lock_owned().await;
+        if GuestActivationGuard::is_active(&self.activation_id) {
+            return Err("same-Activation synchronous re-entry is not allowed".to_string());
+        }
+
+        let acquire = Arc::clone(&self.actor_queue).acquire_owned();
+        let queue_slot = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, acquire)
+                .await
+                .map_err(|_| {
+                    "guest human-command deadline elapsed while awaiting actor admission"
+                        .to_string()
+                })?,
+            None => acquire.await,
+        }
+        .map_err(|_| "guest activation actor queue is closed".to_string())?;
+
+        let lock = Arc::clone(&self.admission).lock_owned();
+        let admission = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, lock).await.map_err(|_| {
+                "guest human-command deadline elapsed while awaiting execution".to_string()
+            })?,
+            None => lock.await,
+        };
         self.interrupt.prepare();
         let completion = Arc::new(GuestCallCompletion::new());
         let worker_completion = Arc::clone(&completion);
         let interceptor = self.clone();
         let task = tokio::task::spawn_blocking(move || {
+            let _activation = GuestActivationGuard::enter(interceptor.activation_id.clone())?;
             let _admission = admission;
+
+            let _queue_slot = queue_slot;
             #[cfg(test)]
             interceptor.admitted_calls.fetch_add(1, Ordering::SeqCst);
             let _worker = GuestCallWorkerGuard(worker_completion);
@@ -1012,8 +968,8 @@ impl GuestInterceptor {
             );
             let invocation = match instance
                 .bindings
-                .mimir_plugin_human_command_handler()
-                .call_execute(&mut instance.store, &handler_id, &tail)
+                .mimir_plugin_runtime_human_command_handler()
+                .call_execute(&mut instance.store, Resource::new_borrow(callback.0), &tail)
             {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome
@@ -1030,9 +986,21 @@ impl GuestInterceptor {
             completion,
             armed: true,
         };
-        let invocation = task
-            .await
-            .map_err(|error| format!("guest human-command task failed: {error}"))??;
+        let invocation = match task.await {
+            Ok(Ok(invocation)) => invocation,
+            Ok(Err(error)) => {
+                guard.disarm();
+                self.mount_failure
+                    .report(format!("guest human-command carrier failed: {error}"));
+                return Err(error);
+            }
+            Err(error) => {
+                guard.disarm();
+                let message = format!("guest human-command task failed: {error}");
+                self.mount_failure.report(message.clone());
+                return Err(message);
+            }
+        };
         guard.disarm();
         if let Some(trap) = invocation.trap {
             self.mount_failure.report(trap);
@@ -1042,29 +1010,29 @@ impl GuestInterceptor {
 
     pub async fn intercept_turn_input(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::TurnInput,
     ) -> Result<agent_interception::TurnInputOutcome, String> {
         self.invoke_async("turn-input", None, None, None, move |guest, store| {
-            guest.call_intercept_turn_input(store, &handler_id, &input)
+            guest.call_intercept_turn_input(store, Resource::new_borrow(callback.0), &input)
         })
         .await
     }
 
     pub async fn intercept_model_request(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::ModelRequest,
     ) -> Result<agent_interception::ModelRequestOutcome, String> {
         self.invoke_async("model-request", None, None, None, move |guest, store| {
-            guest.call_intercept_model_request(store, &handler_id, &input)
+            guest.call_intercept_model_request(store, Resource::new_borrow(callback.0), &input)
         })
         .await
     }
 
     pub async fn intercept_model_response_stream(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         next: GuestModelStreamNext,
     ) -> Result<agent_interception::ModelStreamPoll, String> {
         self.invoke_async(
@@ -1072,14 +1040,16 @@ impl GuestInterceptor {
             Some(next),
             None,
             None,
-            move |guest, store| guest.call_intercept_model_response_stream(store, &handler_id),
+            move |guest, store| {
+                guest.call_intercept_model_response_stream(store, Resource::new_borrow(callback.0))
+            },
         )
         .await
     }
 
     pub async fn intercept_tool_pre_execution(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::ToolPreExecution,
     ) -> Result<agent_interception::ToolPreExecutionOutcome, String> {
         self.invoke_async(
@@ -1087,14 +1057,20 @@ impl GuestInterceptor {
             None,
             None,
             None,
-            move |guest, store| guest.call_intercept_tool_pre_execution(store, &handler_id, &input),
+            move |guest, store| {
+                guest.call_intercept_tool_pre_execution(
+                    store,
+                    Resource::new_borrow(callback.0),
+                    &input,
+                )
+            },
         )
         .await
     }
 
     pub async fn intercept_tool_execution(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::ToolExecution,
         next: GuestToolExecutionNext,
     ) -> Result<agent_interception::ToolResult, String> {
@@ -1103,7 +1079,9 @@ impl GuestInterceptor {
             None,
             Some(next),
             None,
-            move |guest, store| guest.call_intercept_tool_execution(store, &handler_id, &input),
+            move |guest, store| {
+                guest.call_intercept_tool_execution(store, Resource::new_borrow(callback.0), &input)
+            },
         )
         .await
     }
@@ -1112,7 +1090,7 @@ impl GuestInterceptor {
     /// context available to nested Tool Catalog imports.
     pub async fn execute_contributed_tool(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::ToolExecution,
         context: mimir_tools::ToolContext,
     ) -> Result<agent_interception::ToolResult, String> {
@@ -1121,14 +1099,16 @@ impl GuestInterceptor {
             None,
             None,
             Some(context),
-            move |guest, store| guest.call_intercept_tool_execution(store, &handler_id, &input),
+            move |guest, store| {
+                guest.call_intercept_tool_execution(store, Resource::new_borrow(callback.0), &input)
+            },
         )
         .await
     }
 
     pub async fn intercept_tool_post_execution(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::ToolPostExecution,
     ) -> Result<agent_interception::ToolPostExecution, String> {
         self.invoke_async(
@@ -1137,7 +1117,11 @@ impl GuestInterceptor {
             None,
             None,
             move |guest, store| {
-                guest.call_intercept_tool_post_execution(store, &handler_id, &input)
+                guest.call_intercept_tool_post_execution(
+                    store,
+                    Resource::new_borrow(callback.0),
+                    &input,
+                )
             },
         )
         .await
@@ -1145,15 +1129,23 @@ impl GuestInterceptor {
 
     pub async fn intercept_turn_stopping(
         &self,
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         input: agent_interception::TurnStopping,
     ) -> Result<agent_interception::TurnStoppingOutcome, String> {
         self.invoke_async("turn-stopping", None, None, None, move |guest, store| {
-            guest.call_intercept_turn_stopping(store, &handler_id, &input)
+            guest.call_intercept_turn_stopping(store, Resource::new_borrow(callback.0), &input)
         })
         .await
     }
 }
+
+/// Durable identity of a guest-owned Human Command handler resource.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct GuestHumanCommandCallback(u32);
+
+/// Durable identity of a guest-owned Agent Interceptor handler resource.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct GuestAgentInterceptorCallback(u32);
 
 type InterceptionRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type InterceptionRegistrar = Arc<
@@ -1161,7 +1153,7 @@ type InterceptionRegistrar = Arc<
             String,
             String,
 
-            String,
+            GuestAgentInterceptorCallback,
             agent_interception::Point,
             agent_interception::Placement,
             GuestInterceptor,
@@ -1192,7 +1184,7 @@ impl AgentInterceptionService {
                 String,
                 String,
 
-                String,
+                GuestAgentInterceptorCallback,
                 agent_interception::Point,
                 agent_interception::Placement,
                 GuestInterceptor,
@@ -1211,7 +1203,7 @@ impl AgentInterceptionService {
         plugin_id: String,
         activation: String,
 
-        handler_id: String,
+        callback: GuestAgentInterceptorCallback,
         point: agent_interception::Point,
         placement: agent_interception::Placement,
         interceptor: GuestInterceptor,
@@ -1219,7 +1211,7 @@ impl AgentInterceptionService {
         (self.register)(
             plugin_id,
             activation,
-            handler_id,
+            callback,
             point,
             placement,
             interceptor,
@@ -1253,9 +1245,36 @@ impl AgentInterceptionRegistration {
     }
 }
 
-/// Session service required by packages declaring Agent Interception.
-pub const AGENT_INTERCEPTION_SERVICE: ServiceKey<AgentInterceptionService> =
-    ServiceKey::new("mimir.agent.interception");
+/// Semantic Agent Runtime Service shared by observation and interception interfaces.
+#[derive(Clone)]
+pub struct AgentRuntimeService {
+    observations: SessionObservationService,
+    interception: AgentInterceptionService,
+}
+
+impl std::fmt::Debug for AgentRuntimeService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AgentRuntimeService")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentRuntimeService {
+    #[must_use]
+    pub fn new(
+        observations: SessionObservationService,
+        interception: AgentInterceptionService,
+    ) -> Self {
+        Self {
+            observations,
+            interception,
+        }
+    }
+}
+
+pub const AGENT_RUNTIME_SERVICE: ServiceKey<AgentRuntimeService> =
+    ServiceKey::new("mimir.agent-runtime");
 
 /// Session service through which guests contribute Human Commands.
 pub const HUMAN_COMMANDS_SERVICE: ServiceKey<HumanCommandsService> =
@@ -1281,7 +1300,7 @@ type CommandRegistrar = Arc<
     dyn Fn(
             String,
             String,
-            String,
+            GuestHumanCommandCallback,
             HumanCommandDescriptor,
             Option<u64>,
             GuestInterceptor,
@@ -1311,7 +1330,7 @@ impl HumanCommandsService {
         F: Fn(
                 String,
                 String,
-                String,
+                GuestHumanCommandCallback,
                 HumanCommandDescriptor,
                 Option<u64>,
                 GuestInterceptor,
@@ -1379,7 +1398,7 @@ type ToolRegistrar = Arc<
     dyn Fn(
             String,
             String,
-            String,
+            GuestAgentInterceptorCallback,
             ToolCatalogDescriptor,
             Option<u64>,
             GuestInterceptor,
@@ -1424,7 +1443,7 @@ impl ToolCatalogService {
         R: Fn(
                 String,
                 String,
-                String,
+                GuestAgentInterceptorCallback,
                 ToolCatalogDescriptor,
                 Option<u64>,
                 GuestInterceptor,
@@ -1528,9 +1547,14 @@ impl GuestRecoveryLedger {
 struct GuestRegistration {
     generation: u64,
     recovery_id: u64,
+
+    _callback_rep: u32,
 }
 
-struct GuestStore {
+pub(crate) struct GuestStore {
+    next_callback_rep: u32,
+    human_callbacks: HashMap<u32, String>,
+    agent_callbacks: HashMap<u32, String>,
     limits: StoreLimits,
     plugin_id: String,
     configuration: String,
@@ -1554,12 +1578,16 @@ struct GuestActivation {
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
 
     interception: Option<AgentInterceptionService>,
-    interceptor_factory: InstanceFactory,
-    interceptor_configuration: Arc<str>,
+    instance: Arc<Mutex<Option<GuestInstance>>>,
+    admission: Arc<tokio::sync::Mutex<()>>,
+
+    actor_queue: Arc<tokio::sync::Semaphore>,
+    next_operation: Arc<AtomicU64>,
+    interrupt: GuestInterrupt,
     #[cfg(test)]
     admitted_interceptions: Arc<AtomicUsize>,
     recovery_ledger: Arc<Mutex<GuestRecoveryLedger>>,
-    registered_interception_handlers: Arc<Mutex<Vec<String>>>,
+    registered_interception_handlers: Arc<Mutex<HashSet<GuestAgentInterceptorCallback>>>,
     current_model_response_stream_next: Arc<Mutex<Option<GuestModelStreamNext>>>,
     current_tool_execution_next: Arc<Mutex<Option<GuestToolExecutionNext>>>,
 
@@ -1574,36 +1602,20 @@ struct GuestActivation {
 }
 
 impl GuestActivation {
-    fn interceptor_scope(&self) -> Self {
-        Self {
-            prompt_owner: self.prompt_owner.clone(),
-            context: self.context.clone(),
-            activation_id: self.activation_id.clone(),
-            runtime: self.runtime.clone(),
-            gate: self.gate.clone(),
+    fn interceptor(&self) -> GuestInterceptor {
+        GuestInterceptor {
             mount_failure: self.mount_failure.clone(),
-            current_observation: Arc::new(Mutex::new(None)),
-            diagnostics: self.diagnostics.clone(),
-            storage: self.storage.clone(),
-            prompt_context: self.prompt_context.clone(),
-            prompt_contributions: Arc::clone(&self.prompt_contributions),
-            interception: None,
-            interceptor_factory: self.interceptor_factory.clone(),
-            interceptor_configuration: Arc::clone(&self.interceptor_configuration),
+            instance: Arc::clone(&self.instance),
+            admission: Arc::clone(&self.admission),
+
+            actor_queue: Arc::clone(&self.actor_queue),
+
+            activation_id: self.activation_id.clone(),
+            gate: self.gate.clone(),
             #[cfg(test)]
-            admitted_interceptions: Arc::clone(&self.admitted_interceptions),
-            recovery_ledger: Arc::clone(&self.recovery_ledger),
-            registered_interception_handlers: Arc::new(Mutex::new(Vec::new())),
-            current_model_response_stream_next: Arc::new(Mutex::new(None)),
-            current_tool_execution_next: Arc::new(Mutex::new(None)),
-            human_commands: self.human_commands.clone(),
-            command_registrations: Arc::clone(&self.command_registrations),
-
-            tool_catalog: self.tool_catalog.clone(),
-            tool_registrations: Arc::clone(&self.tool_registrations),
-            current_tool_context: Arc::new(Mutex::new(None)),
-
-            active_callbacks: Arc::clone(&self.active_callbacks),
+            admitted_calls: Arc::clone(&self.admitted_interceptions),
+            next_operation: Arc::clone(&self.next_operation),
+            interrupt: self.interrupt.clone(),
         }
     }
 }
@@ -2108,22 +2120,86 @@ fn host_catalog_tool_result(
     }
 }
 
+impl bindings::mimir::plugin::callback_handlers::Host for GuestStore {}
+
+impl bindings::mimir::plugin::callback_handlers::HostHumanCommand for GuestStore {
+    fn new(
+        &mut self,
+        id: String,
+    ) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
+        self.new_human_callback(id)
+    }
+
+    fn id(
+        &mut self,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
+    ) -> String {
+        self.human_callback_id(&callback)
+            .expect("live Human Command callback resource")
+            .to_string()
+    }
+
+    fn drop(
+        &mut self,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
+    ) -> wasmtime::Result<()> {
+        self.human_callbacks
+            .remove(&callback.rep())
+            .map(|_| ())
+            .ok_or_else(|| wasmtime::Error::msg("unknown Human Command callback resource"))
+    }
+}
+
+impl bindings::mimir::plugin::callback_handlers::HostAgentInterceptor for GuestStore {
+    fn new(
+        &mut self,
+        id: String,
+    ) -> Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor> {
+        self.new_agent_callback(id)
+    }
+
+    fn id(
+        &mut self,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+    ) -> String {
+        self.agent_callback_id(&callback)
+            .expect("live Agent Interceptor callback resource")
+            .to_string()
+    }
+
+    fn drop(
+        &mut self,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+    ) -> wasmtime::Result<()> {
+        self.agent_callbacks
+            .remove(&callback.rep())
+            .map(|_| ())
+            .ok_or_else(|| wasmtime::Error::msg("unknown Agent Interceptor callback resource"))
+    }
+}
+
 impl bindings::mimir::plugin::human_commands::Host for GuestStore {
     fn add(
         &mut self,
-        handler_id: String,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
         descriptor: human_commands::Descriptor,
     ) -> Result<u64, String> {
-        self.register_command(handler_id, descriptor, None)
+        self.human_callback_id(&callback)?;
+        self.register_command(GuestHumanCommandCallback(callback.rep()), descriptor, None)
     }
 
     fn replace(
         &mut self,
         expected_generation: u64,
-        handler_id: String,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
         descriptor: human_commands::Descriptor,
     ) -> Result<u64, String> {
-        self.register_command(handler_id, descriptor, Some(expected_generation))
+        self.human_callback_id(&callback)?;
+        self.register_command(
+            GuestHumanCommandCallback(callback.rep()),
+            descriptor,
+            Some(expected_generation),
+        )
     }
 
     fn withdraw(&mut self, generation: u64) -> Result<(), String> {
@@ -2159,19 +2235,29 @@ impl bindings::mimir::plugin::human_commands::Host for GuestStore {
 impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
     fn add(
         &mut self,
-        handler_id: String,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
     ) -> Result<u64, String> {
-        self.register_tool(handler_id, descriptor, None)
+        self.agent_callback_id(&callback)?;
+        self.register_tool(
+            GuestAgentInterceptorCallback(callback.rep()),
+            descriptor,
+            None,
+        )
     }
 
     fn replace(
         &mut self,
         expected_generation: u64,
-        handler_id: String,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
     ) -> Result<u64, String> {
-        self.register_tool(handler_id, descriptor, Some(expected_generation))
+        self.agent_callback_id(&callback)?;
+        self.register_tool(
+            GuestAgentInterceptorCallback(callback.rep()),
+            descriptor,
+            Some(expected_generation),
+        )
     }
 
     fn withdraw(&mut self, generation: u64) -> Result<(), String> {
@@ -2235,7 +2321,7 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
 impl GuestStore {
     fn register_command(
         &mut self,
-        handler_id: String,
+        callback_resource: GuestHumanCommandCallback,
         descriptor: human_commands::Descriptor,
         expected_generation: Option<u64>,
     ) -> Result<u64, String> {
@@ -2269,19 +2355,11 @@ impl GuestStore {
             .as_ref()
             .ok_or_else(|| "human-commands capability is unavailable".to_string())?
             .clone();
-        let callback = activation
-            .interceptor_factory
-            .create_interceptor(
-                Arc::clone(&activation.interceptor_configuration),
-                activation.interceptor_scope(),
-                #[cfg(test)]
-                Arc::clone(&activation.admitted_interceptions),
-            )
-            .map_err(|error| error.to_string())?;
+        let callback = activation.interceptor();
         let registration = (service.register)(
             self.plugin_id.clone(),
             activation.activation_id.clone(),
-            handler_id,
+            callback_resource,
             descriptor,
             expected_generation,
             callback,
@@ -2303,13 +2381,15 @@ impl GuestStore {
             .push(GuestRegistration {
                 generation,
                 recovery_id,
+
+                _callback_rep: callback_resource.0,
             });
         Ok(generation)
     }
 
     fn register_tool(
         &mut self,
-        handler_id: String,
+        callback_resource: GuestAgentInterceptorCallback,
         descriptor: tool_catalog::Descriptor,
         expected_generation: Option<u64>,
     ) -> Result<u64, String> {
@@ -2351,19 +2431,11 @@ impl GuestStore {
             .as_ref()
             .ok_or_else(|| "tool-catalog capability is unavailable".to_string())?
             .clone();
-        let interceptor = activation
-            .interceptor_factory
-            .create_interceptor(
-                Arc::clone(&activation.interceptor_configuration),
-                activation.interceptor_scope(),
-                #[cfg(test)]
-                Arc::clone(&activation.admitted_interceptions),
-            )
-            .map_err(|error| error.to_string())?;
+        let interceptor = activation.interceptor();
         let registration = (service.register)(
             self.plugin_id.clone(),
             activation.activation_id.clone(),
-            handler_id,
+            callback_resource,
             descriptor,
             expected_generation,
             interceptor,
@@ -2385,6 +2457,8 @@ impl GuestStore {
         registrations.push(GuestRegistration {
             generation,
             recovery_id,
+
+            _callback_rep: callback_resource.0,
         });
         Ok(generation)
     }
@@ -2393,23 +2467,23 @@ impl GuestStore {
 impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
     fn register(
         &mut self,
-        handler_id: String,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
         point: host_agent_interception::Point,
         placement: host_agent_interception::Placement,
     ) -> Result<(), String> {
+        self.agent_callback_id(&callback)?;
+        let callback = GuestAgentInterceptorCallback(callback.rep());
+
         let activation = self.activation();
-        let handler_id = handler_id.trim().to_string();
-        if handler_id.is_empty() {
-            return Err("guest interception handler ID cannot be empty".to_string());
-        }
         {
             let handlers = activation
                 .registered_interception_handlers
                 .lock()
                 .map_err(|_| "guest interception handler registry is unavailable".to_string())?;
-            if handlers.contains(&handler_id) {
+            if handlers.contains(&callback) {
                 return Err(format!(
-                    "guest interceptor handler {handler_id:?} is already registered for this activation"
+                    "guest interceptor resource {} is already registered for this activation",
+                    callback.0
                 ));
             }
         }
@@ -2417,31 +2491,15 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             .interception
             .as_ref()
             .ok_or_else(|| "agent-interception capability is unavailable".to_string())?;
-        let interceptor = activation
-            .interceptor_factory
-            .create_interceptor(
-                Arc::clone(&activation.interceptor_configuration),
-                activation.interceptor_scope(),
-                #[cfg(test)]
-                Arc::clone(&activation.admitted_interceptions),
-            )
-            .map_err(|error| {
-                format!("cannot instantiate guest interceptor {handler_id:?}: {error}")
-            })?;
-        let retirement = interceptor.clone();
+        let interceptor = activation.interceptor();
         let registration = service.register(
             self.plugin_id.clone(),
             activation.activation_id.clone(),
-            handler_id.clone(),
+            callback,
             guest_point(point),
             guest_placement(placement),
             interceptor,
         )?;
-        let registration = AgentInterceptionRegistration::new(move || async move {
-            let host_result = registration.retire().await;
-            let guest_result = retirement.retire().await;
-            host_result.and(guest_result)
-        });
         let mut handlers = activation
             .registered_interception_handlers
             .lock()
@@ -2451,10 +2509,10 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             .lock()
             .map_err(|_| "guest recovery ledger is unavailable".to_string())?
             .push(
-                format!("guest interception handler {handler_id:?}"),
+                format!("guest interception resource {}", callback.0),
                 move || async move { registration.retire().await },
             );
-        handlers.push(handler_id);
+        handlers.insert(callback);
         Ok(())
     }
 
@@ -2495,6 +2553,9 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
 impl GuestStore {
     fn new(plugin_id: String, configuration: String, activation: Option<GuestActivation>) -> Self {
         Self {
+            next_callback_rep: 0,
+            human_callbacks: HashMap::new(),
+            agent_callbacks: HashMap::new(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(MAX_LINEAR_MEMORY_BYTES)
                 .table_elements(MAX_TABLE_ELEMENTS)
@@ -2509,6 +2570,50 @@ impl GuestStore {
 
             activation,
         }
+    }
+
+    fn next_callback_rep(&mut self) -> u32 {
+        let rep = self.next_callback_rep;
+        self.next_callback_rep = self.next_callback_rep.wrapping_add(1);
+        rep
+    }
+
+    fn new_human_callback(
+        &mut self,
+        id: String,
+    ) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
+        let rep = self.next_callback_rep();
+        self.human_callbacks.insert(rep, id);
+        Resource::new_own(rep)
+    }
+
+    fn new_agent_callback(
+        &mut self,
+        id: String,
+    ) -> Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor> {
+        let rep = self.next_callback_rep();
+        self.agent_callbacks.insert(rep, id);
+        Resource::new_own(rep)
+    }
+
+    fn human_callback_id(
+        &self,
+        callback: &Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
+    ) -> Result<&str, String> {
+        self.human_callbacks
+            .get(&callback.rep())
+            .map(String::as_str)
+            .ok_or_else(|| "unknown Human Command callback resource".to_string())
+    }
+
+    fn agent_callback_id(
+        &self,
+        callback: &Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+    ) -> Result<&str, String> {
+        self.agent_callbacks
+            .get(&callback.rep())
+            .map(String::as_str)
+            .ok_or_else(|| "unknown Agent Interceptor callback resource".to_string())
     }
 
     fn operation_context(&self) -> &OperationContext {
@@ -2546,7 +2651,6 @@ impl bindings::mimir::plugin::operation_context::Host for GuestStore {
             operation_id: snapshot.operation_id,
             deadline_remaining_ms: snapshot.deadline_remaining_ms,
             cancelled: snapshot.cancelled,
-            available_capabilities: snapshot.available_capabilities,
         }
     }
 
@@ -3085,13 +3189,15 @@ impl Drop for GuestInstance {
 pub struct GuestComponent {
     plugin_id: String,
 
-    capabilities: Vec<String>,
+    imports: Arc<[HostImport]>,
 
     factory: InstanceFactory,
     configuration: Arc<str>,
     activation_timeout: Option<Duration>,
 
     instance: Arc<Mutex<Option<GuestInstance>>>,
+
+    actor_queue: Arc<tokio::sync::Semaphore>,
     mount_failure: MountFailure,
 
     #[cfg(test)]
@@ -3138,6 +3244,8 @@ impl GuestComponent {
 #[derive(Clone)]
 pub struct GuestObserver {
     instance: Arc<Mutex<Option<GuestInstance>>>,
+
+    actor_queue: Arc<tokio::sync::Semaphore>,
     mount_failure: MountFailure,
 
     counters: Arc<RuntimeCounters>,
@@ -3145,9 +3253,17 @@ pub struct GuestObserver {
 
 impl GuestObserver {
     pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {
+        let actor_slot = Arc::clone(&self.actor_queue)
+            .try_acquire_owned()
+            .map_err(|_| {
+                let message = "guest observation actor queue is full".to_string();
+                self.mount_failure.report(message.clone());
+                message
+            })?;
         let instance = Arc::clone(&self.instance);
         let counters = Arc::clone(&self.counters);
         let outcome = tokio::task::spawn_blocking(move || {
+            let _actor_slot = actor_slot;
             let activation = instance
                 .lock()
                 .map_err(|_| "guest instance is unavailable".to_string())?
@@ -3281,26 +3397,13 @@ impl GuestLease {
 #[async_trait]
 impl Component for GuestComponent {
     fn spec(&self) -> mimir_runtime::ComponentSpec {
-        foundation_requirements(&self.capabilities)
+        requirements(&self.imports)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        let uses_foundation = self.capabilities.iter().any(|capability| {
-            matches!(
-                capability.as_str(),
-                CONFIGURATION_CAPABILITY
-                    | OPERATION_CONTEXT_CAPABILITY
-                    | DIAGNOSTICS_CAPABILITY
-                    | PRIVATE_STORAGE_CAPABILITY
-                    | PROMPT_CONTEXT_CAPABILITY
-                    | SESSION_OBSERVATION_CAPABILITY
-                    | AGENT_INTERCEPTION_CAPABILITY
-                    | TOOL_CATALOG_CAPABILITY
-                    | HUMAN_COMMANDS_CAPABILITY
-            )
-        });
-
-        let prompt_owner = uses_foundation.then(|| {
+        let uses_host_services = !self.imports.is_empty();
+        let imported = |import| self.imports.contains(&import);
+        let prompt_owner = uses_host_services.then(|| {
             mimir_tools::prompt_context::PromptOwner::guest(
                 self.plugin_id.clone(),
                 format!(
@@ -3315,106 +3418,92 @@ impl Component for GuestComponent {
         let deadline = self
             .activation_timeout
             .map(|timeout| tokio::time::Instant::now() + timeout);
-        let operation_context = if uses_foundation {
-            let service: mimir_runtime::ServiceBorrow<OperationContextService> =
-                scope.require(OPERATION_CONTEXT_SERVICE).await?;
-            Some(service.activation(
-                &self.plugin_id,
-                scope.owner(),
-                scope.generation(),
-                &self.capabilities,
-                gate.clone(),
-                deadline,
-            ))
+        let needs_plugin_runtime = imported(HostImport::Configuration)
+            || imported(HostImport::OperationContext)
+            || imported(HostImport::Diagnostics);
+        let plugin_runtime = if needs_plugin_runtime {
+            Some((*scope.require(PLUGIN_RUNTIME_SERVICE).await?).clone())
         } else {
             None
         };
-        if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == CONFIGURATION_CAPABILITY)
-        {
-            let _ = scope.require(CONFIGURATION_SERVICE).await?;
-        }
-        let diagnostics = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == DIAGNOSTICS_CAPABILITY)
-        {
-            Some((*scope.require(DIAGNOSTICS_SERVICE).await?).clone())
+        let operation_context = plugin_runtime.as_ref().map_or_else(
+            || {
+                OperationContext::activation_identity(
+                    &self.plugin_id,
+                    scope.owner(),
+                    scope.generation(),
+                    gate.clone(),
+                    deadline,
+                )
+            },
+            |service| {
+                service.activation(
+                    &self.plugin_id,
+                    scope.owner(),
+                    scope.generation(),
+                    gate.clone(),
+                    deadline,
+                )
+            },
+        );
+        let diagnostics = imported(HostImport::Diagnostics).then(|| {
+            plugin_runtime
+                .as_ref()
+                .expect("Plugin Runtime import has its semantic Service")
+                .diagnostics()
+        });
+        let storage = if imported(HostImport::PrivateStorage) {
+            Some((*scope.require(PLUGIN_STATE_SERVICE).await?).clone())
         } else {
             None
         };
-        let storage = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == PRIVATE_STORAGE_CAPABILITY)
-        {
-            Some((*scope.require(PRIVATE_STORAGE_SERVICE).await?).clone())
-        } else {
-            None
-        };
-
-        let prompt_context = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == PROMPT_CONTEXT_CAPABILITY)
-        {
+        let prompt_context = if imported(HostImport::PromptContext) {
             Some((*scope.require(PROMPT_CONTEXT_SERVICE).await?).clone())
         } else {
             None
         };
-
-        let human_commands = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == HUMAN_COMMANDS_CAPABILITY)
-        {
+        let human_commands = if imported(HostImport::HumanCommands) {
             Some((*scope.require(HUMAN_COMMANDS_SERVICE).await?).clone())
         } else {
             None
         };
-
-        let observation_service = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == SESSION_OBSERVATION_CAPABILITY)
-        {
-            Some((*scope.require(SESSION_OBSERVATION_SERVICE).await?).clone())
+        let needs_agent_runtime =
+            imported(HostImport::SessionObservation) || imported(HostImport::AgentInterception);
+        let agent_runtime = if needs_agent_runtime {
+            Some((*scope.require(AGENT_RUNTIME_SERVICE).await?).clone())
         } else {
             None
         };
-
-        let interception_service = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == AGENT_INTERCEPTION_CAPABILITY)
-        {
-            Some((*scope.require(AGENT_INTERCEPTION_SERVICE).await?).clone())
-        } else {
-            None
-        };
-
-        let tool_catalog = if self
-            .capabilities
-            .iter()
-            .any(|capability| capability == TOOL_CATALOG_CAPABILITY)
-        {
+        let observation_service = imported(HostImport::SessionObservation).then(|| {
+            agent_runtime
+                .as_ref()
+                .expect("Agent Runtime import has its semantic Service")
+                .observations
+                .clone()
+        });
+        let interception_service = imported(HostImport::AgentInterception).then(|| {
+            agent_runtime
+                .as_ref()
+                .expect("Agent Runtime import has its semantic Service")
+                .interception
+                .clone()
+        });
+        let tool_catalog = if imported(HostImport::ToolCatalog) {
             Some((*scope.require(TOOL_CATALOG_SERVICE).await?).clone())
         } else {
             None
         };
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
-        let registered_interception_handlers = Arc::new(Mutex::new(Vec::new()));
+        let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
         let current_model_response_stream_next = Arc::new(Mutex::new(None));
         let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
         let tool_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
-        let activation = operation_context.map(|context| GuestActivation {
+        let activation = uses_host_services.then(|| GuestActivation {
             prompt_owner: prompt_owner.expect("foundation activation has an owner"),
-            context,
+            context: operation_context,
             activation_id: activation_id.clone(),
             runtime: tokio::runtime::Handle::current(),
             gate: gate.clone(),
@@ -3428,8 +3517,12 @@ impl Component for GuestComponent {
             prompt_contributions,
 
             interception: interception_service,
-            interceptor_factory: self.factory.clone(),
-            interceptor_configuration: Arc::clone(&self.configuration),
+            instance: Arc::clone(&self.instance),
+            admission: Arc::new(tokio::sync::Mutex::new(())),
+
+            actor_queue: Arc::clone(&self.actor_queue),
+            next_operation: Arc::new(AtomicU64::new(1)),
+            interrupt: self.interrupt.clone(),
             #[cfg(test)]
             admitted_interceptions: Arc::clone(&self.admitted_interceptions),
             recovery_ledger: Arc::clone(&recovery_ledger),

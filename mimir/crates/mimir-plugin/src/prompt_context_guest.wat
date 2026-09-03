@@ -38,7 +38,7 @@
       (type $withdraw-result (result (error string)))
       (type $withdraw (func (param "generation" u64) (result $withdraw-result)))
       (export "withdraw" (func (type $withdraw)))))
-  (import "mimir:plugin/prompt-context@0.1.0"
+  (import "mimir:plugin-runtime/prompt-context@1.0.0"
     (instance $prompt-context-import (type $prompt-context)))
 
   (core module $memory-module
