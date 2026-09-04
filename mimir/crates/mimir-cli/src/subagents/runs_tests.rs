@@ -308,7 +308,7 @@ fn fresh_replacement_routes_launch_overrides_to_the_resolver() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cold_continuation_uses_current_definition_timing() {
+async fn cold_continuation_keeps_pinned_definition_timing() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
     runs.set_resolver(|request| {
@@ -337,7 +337,7 @@ async fn cold_continuation_uses_current_definition_timing() {
         .expect("continuation should resolve through the current catalog");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Some(Duration::from_mins(2))
+        Some(Duration::from_mins(5))
     );
 }
 
@@ -985,6 +985,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
     SubagentLaunch {
         agent: "general-purpose".to_string(),
         role: None,
+        _profile: None,
         report_sink: None,
         attempt: SubagentAttemptInput {
             brief: mimir_types::SubagentBrief {
@@ -3212,7 +3213,7 @@ async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_rec
     assert!(continued.snapshot.continued);
     assert_eq!(builds.load(Ordering::SeqCst), 10);
 
-    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 0);
     assert_eq!(runs.assignment(&handles[0]).unwrap().attempts.len(), 2);
     let warm = warm_handles(&runs);
     assert_eq!(warm.len(), 8);

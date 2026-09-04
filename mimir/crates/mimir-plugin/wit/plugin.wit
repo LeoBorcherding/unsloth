@@ -180,6 +180,40 @@ interface contributions {
 }
 
 
+/// Owner-scoped profile contribution inside the host-owned Agent Runtime.
+/// Profiles are immutable recipes; all effective capabilities are resolved by
+/// host policy before a run pins one generation.
+interface agent-runtime {
+    enum background-hint { either, prefer-foreground, prefer-background }
+    enum isolation { shared-workspace, isolated-workspace }
+
+    record requirements {
+        tools: list<string>,
+        skills: list<string>,
+        mcp-servers: list<string>,
+        trusted-project: bool,
+    }
+
+    record profile {
+        name: string,
+        description: string,
+        instructions: string,
+        allowed-tools: option<list<string>>,
+        denied-tools: list<string>,
+        mcp-servers: list<string>,
+        model-class: option<string>,
+        reasoning-level: option<string>,
+        timeout-seconds: option<u64>,
+        skills: list<string>,
+        background: background-hint,
+        isolation: isolation,
+        requirements: requirements,
+    }
+
+    contribute-profile: func(profile: profile) -> result<_, string>;
+}
+
+
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
     use agent-interceptor.{json-value, tool-result};
@@ -1150,6 +1184,8 @@ world component {
     import human-commands;
 
     import session-observation;
+
+    import agent-runtime;
 
     import agent-interception;
 

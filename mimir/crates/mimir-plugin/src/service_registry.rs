@@ -45,6 +45,8 @@ pub(crate) enum HostImport {
     PromptContext,
     HumanCommands,
     SessionObservation,
+
+    AgentRuntime,
     AgentInterception,
     ToolCatalog,
     ModelRuntime,
@@ -75,7 +77,7 @@ const HOST_SYSTEM_FIXTURE: &str = "src/host_system_imports.wat";
 /// Sole inventory of every exact Component import accepted by the carrier.
 /// Callback resources are structural rather than semantic Service requirements,
 /// but their exact import still owns its selective linker binding here.
-const IMPORT_REGISTRY: [ImportEntry; 32] = [
+const IMPORT_REGISTRY: [ImportEntry; 33] = [
     entry(
         "wasi:io/error@0.2.12",
         HostImport::WasiIoError,
@@ -207,6 +209,11 @@ const IMPORT_REGISTRY: [ImportEntry; 32] = [
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
+        "mimir:plugin-runtime/agent-runtime@1.0.0",
+        HostImport::AgentRuntime,
+        "src/agent_runtime_import.wat",
+    ),
+    entry(
         "mimir:plugin-runtime/agent-interception@1.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
@@ -273,7 +280,9 @@ impl HostImport {
             Self::PluginState => "Plugin State",
             Self::PromptContext => "Prompt and Context Registry",
             Self::HumanCommands => "Human Command Registry",
-            Self::SessionObservation | Self::AgentInterception => "Agent Runtime",
+            Self::SessionObservation | Self::AgentRuntime | Self::AgentInterception => {
+                "Agent Runtime"
+            }
             Self::ToolCatalog => "Tool Catalog",
             Self::ModelRuntime => "Model Runtime",
 
@@ -291,7 +300,7 @@ impl HostImport {
             Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
-            Self::SessionObservation | Self::AgentInterception => {
+            Self::SessionObservation | Self::AgentRuntime | Self::AgentInterception => {
                 spec.require(AGENT_RUNTIME_SERVICE)
             }
             Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
@@ -463,6 +472,11 @@ impl HostImport {
                     component::HasSelf<GuestStore>,
                 >(linker, |store| store)
             }
+            Self::AgentRuntime => bindings::mimir::plugin::agent_runtime::add_to_linker::<
+                _,
+                component::HasSelf<GuestStore>,
+            >(linker, |store| store),
+
             Self::AgentInterception => {
                 bindings::mimir::plugin::agent_interception::add_to_linker::<
                     _,
@@ -534,7 +548,7 @@ mod tests {
             .filter_map(|entry| entry.service)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 31);
+        assert_eq!(services.len(), 32);
         assert!(
             interfaces
                 .iter()

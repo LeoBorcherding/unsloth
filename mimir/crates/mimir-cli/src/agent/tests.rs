@@ -398,6 +398,7 @@ fn build_summary_parent_and_child(
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general".to_string(),
                 role: None,
+                _profile: None,
                 report_sink: None,
                 attempt: crate::subagents::runs::SubagentAttemptInput {
                     brief: mimir_types::SubagentBrief {

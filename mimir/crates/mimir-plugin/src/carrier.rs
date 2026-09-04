@@ -1653,9 +1653,88 @@ impl AgentInterceptionRegistration {
     }
 }
 
-/// Semantic Agent Runtime Service shared by observation and interception interfaces.
+/// Carrier-neutral Agent Profile contributed by one guest Activation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuestAgentProfile {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub allowed_tools: Option<Vec<String>>,
+    pub denied_tools: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    pub model_class: Option<String>,
+    pub reasoning_level: Option<String>,
+    pub timeout_seconds: Option<u64>,
+    pub skills: Vec<String>,
+    pub background: GuestAgentBackgroundHint,
+    pub isolation: GuestAgentIsolation,
+    pub required_tools: Vec<String>,
+    pub required_skills: Vec<String>,
+    pub required_mcp_servers: Vec<String>,
+    pub requires_trusted_project: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuestAgentBackgroundHint {
+    Either,
+    PreferForeground,
+    PreferBackground,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuestAgentIsolation {
+    SharedWorkspace,
+    IsolatedWorkspace,
+}
+
+type AgentProfileRegistrar = Arc<
+    dyn Fn(
+            String,
+            String,
+            GuestAgentProfile,
+            Arc<AtomicBool>,
+        ) -> Result<AgentProfileRegistration, String>
+        + Send
+        + Sync,
+>;
+
+/// Exact inverse retained by an Activation for one guest profile contribution.
+pub struct AgentProfileRegistration {
+    generation: String,
+    retire: Option<Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>>,
+}
+
+impl AgentProfileRegistration {
+    #[must_use]
+    pub fn new<F, Fut>(generation: impl Into<String>, retire: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self {
+            generation: generation.into(),
+            retire: Some(Box::new(move || Box::pin(retire()))),
+        }
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    async fn retire(mut self) -> Result<(), String> {
+        let retire = self
+            .retire
+            .take()
+            .expect("profile registration retires exactly once");
+        retire().await
+    }
+}
+
+/// Semantic Agent Runtime Service shared by profiles, observation, and interception.
 #[derive(Clone)]
 pub struct AgentRuntimeService {
+    profiles: AgentProfileRegistrar,
     observations: SessionObservationService,
     interception: AgentInterceptionService,
 }
@@ -1670,14 +1749,37 @@ impl std::fmt::Debug for AgentRuntimeService {
 
 impl AgentRuntimeService {
     #[must_use]
-    pub fn new(
+    pub fn new<F>(
+        profiles: F,
         observations: SessionObservationService,
         interception: AgentInterceptionService,
-    ) -> Self {
+    ) -> Self
+    where
+        F: Fn(
+                String,
+                String,
+                GuestAgentProfile,
+                Arc<AtomicBool>,
+            ) -> Result<AgentProfileRegistration, String>
+            + Send
+            + Sync
+            + 'static,
+    {
         Self {
+            profiles: Arc::new(profiles),
             observations,
             interception,
         }
+    }
+
+    fn contribute_profile(
+        &self,
+        plugin_id: String,
+        activation: String,
+        profile: GuestAgentProfile,
+        publication: Arc<AtomicBool>,
+    ) -> Result<AgentProfileRegistration, String> {
+        (self.profiles)(plugin_id, activation, profile, publication)
     }
 }
 
@@ -2247,6 +2349,8 @@ struct GuestActivation {
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
 
     contribution_handlers: Arc<Mutex<GuestContributionHandlers>>,
+
+    agent_runtime: Option<AgentRuntimeService>,
 
     interception: Option<AgentInterceptionService>,
     instance: Arc<Mutex<Option<GuestInstance>>>,
@@ -3561,6 +3665,75 @@ impl bindings::mimir::plugin::callback_handlers::HostAgentInterceptor for GuestS
             .remove(&callback.rep())
             .map(|_| ())
             .ok_or_else(|| wasmtime::Error::msg("unknown Agent Interceptor callback resource"))
+    }
+}
+
+impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
+    fn contribute_profile(
+        &mut self,
+        profile: bindings::mimir::plugin::agent_runtime::Profile,
+    ) -> Result<(), String> {
+        let activation = self.activation().clone();
+        if activation.publication.load(Ordering::Acquire) {
+            return Err(
+                "Agent Profile contributions are only available during Activation".to_string(),
+            );
+        }
+        let profile = GuestAgentProfile {
+            name: profile.name,
+            description: profile.description,
+            instructions: profile.instructions,
+            allowed_tools: profile.allowed_tools,
+            denied_tools: profile.denied_tools,
+            mcp_servers: profile.mcp_servers,
+            model_class: profile.model_class,
+            reasoning_level: profile.reasoning_level,
+            timeout_seconds: profile.timeout_seconds,
+            skills: profile.skills,
+            background: match profile.background {
+                bindings::mimir::plugin::agent_runtime::BackgroundHint::Either => {
+                    GuestAgentBackgroundHint::Either
+                }
+                bindings::mimir::plugin::agent_runtime::BackgroundHint::PreferForeground => {
+                    GuestAgentBackgroundHint::PreferForeground
+                }
+                bindings::mimir::plugin::agent_runtime::BackgroundHint::PreferBackground => {
+                    GuestAgentBackgroundHint::PreferBackground
+                }
+            },
+            isolation: match profile.isolation {
+                bindings::mimir::plugin::agent_runtime::Isolation::SharedWorkspace => {
+                    GuestAgentIsolation::SharedWorkspace
+                }
+                bindings::mimir::plugin::agent_runtime::Isolation::IsolatedWorkspace => {
+                    GuestAgentIsolation::IsolatedWorkspace
+                }
+            },
+            required_tools: profile.requirements.tools,
+            required_skills: profile.requirements.skills,
+            required_mcp_servers: profile.requirements.mcp_servers,
+            requires_trusted_project: profile.requirements.trusted_project,
+        };
+        let service = activation
+            .agent_runtime
+            .as_ref()
+            .ok_or_else(|| "Agent Runtime is unavailable".to_string())?;
+        let registration = service.contribute_profile(
+            self.plugin_id.clone(),
+            activation.activation_id.clone(),
+            profile,
+            Arc::clone(&activation.publication),
+        )?;
+        let generation = registration.generation().to_string();
+        activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
+            .push(
+                format!("guest Agent Profile generation {generation}"),
+                move || async move { registration.retire().await },
+            );
+        Ok(())
     }
 }
 
@@ -5719,8 +5892,9 @@ impl Component for GuestComponent {
         } else {
             None
         };
-        let needs_agent_runtime =
-            imported(HostImport::SessionObservation) || imported(HostImport::AgentInterception);
+        let needs_agent_runtime = imported(HostImport::AgentRuntime)
+            || imported(HostImport::SessionObservation)
+            || imported(HostImport::AgentInterception);
         let agent_runtime = if needs_agent_runtime {
             Some((*scope.require(AGENT_RUNTIME_SERVICE).await?).clone())
         } else {
@@ -5798,6 +5972,8 @@ impl Component for GuestComponent {
 
             prompt_context: prompt_context.clone(),
             prompt_contributions,
+
+            agent_runtime,
 
             interception: interception_service,
             instance: Arc::clone(&self.instance),
@@ -6576,6 +6752,8 @@ mod model_runtime_guest_contract_tests {
             prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),
 
             contribution_handlers: Arc::new(Mutex::new(GuestContributionHandlers::default())),
+            agent_runtime: None,
+
             interception: None,
             instance: Arc::new(Mutex::new(None)),
             admission: Arc::new(tokio::sync::Mutex::new(())),

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::{
-    agent_interceptor, callback_handlers, human_commands, plugin_runtime as runtime,
+    agent_interceptor, agent_runtime, callback_handlers, human_commands, plugin_runtime as runtime,
     prompt_context, tool_catalog,
 };
 
@@ -232,6 +232,28 @@ impl Guest for WorkspaceScout {
             },
         )
         .expect("workspace-scout tool should register");
+        agent_runtime::contribute_profile(&agent_runtime::Profile {
+            name: "workspace-scout".into(),
+            description: "Investigate repository evidence with the installed workspace workflow".into(),
+            instructions: "Use the workspace-scout skill and report evidence from the host tool catalog.".into(),
+            allowed_tools: Some(vec!["read_file".into(), "search_contents_by_grep".into()]),
+            denied_tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            model_class: None,
+            reasoning_level: None,
+            timeout_seconds: Some(120),
+            skills: vec!["dev.mimir.workspace-scout:workspace-scout".into()],
+            background: agent_runtime::BackgroundHint::Either,
+            isolation: agent_runtime::Isolation::SharedWorkspace,
+            requirements: agent_runtime::Requirements {
+                tools: vec!["read_file".into(), "search_contents_by_grep".into()],
+                skills: vec!["dev.mimir.workspace-scout:workspace-scout".into()],
+                mcp_servers: Vec::new(),
+                trusted_project: true,
+            },
+        })
+        .expect("workspace-scout agent profile should register");
+
         if config.contains("\"trapActivation\":true") {
             panic!("requested workspace-scout activation trap");
         }
@@ -328,8 +350,9 @@ impl ai::Guest for WorkspaceScout {
         }
         let query = string_field(&input.input, "query").ok_or("query must be a string")?;
         let path = string_field(&input.input, "read_path").unwrap_or_else(|| "Cargo.toml".into());
-        let read = tool_catalog::invoke("read_file", &read_input(&path))?;
-        let search = tool_catalog::invoke("search_contents_by_grep", &search_input(&query))?;
+        let catalog = tool_catalog::snapshot_current()?;
+        let read = catalog.invoke("read_file", &read_input(&path))?;
+        let search = catalog.invoke("search_contents_by_grep", &search_input(&query))?;
         Ok(ai::ToolResult {
             content: format!(
                 "workspace-scout variant={VARIANT}\nREAD {path}:\n{}\nSEARCH {query:?}:\n{}",

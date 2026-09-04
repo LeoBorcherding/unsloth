@@ -22,6 +22,8 @@ mod images;
 mod output;
 mod plan_guidance;
 pub mod plan_worker;
+
+pub mod profiles;
 mod run_input;
 mod runner;
 mod summary_runtime;

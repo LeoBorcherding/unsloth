@@ -20,14 +20,15 @@ mod carrier_tests;
 
 pub use carrier::{
     AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,
-    AgentRuntimeService, CarrierDiagnostic, CarrierStage, GuestAgentInterceptorCallback,
-    GuestComponent, GuestHumanCommandCallback, GuestInterceptor, GuestModelStreamNext,
-    GuestObservation, GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE,
-    HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration, HumanCommandsService,
-    InstanceFactory, MountedPlugin, PluginRuntime, SessionObservationRegistration,
-    SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation,
-    ToolCatalogRegistration, ToolCatalogService, agent_interception, human_command_handler,
-    human_commands, session_observation, tool_catalog,
+    AgentProfileRegistration, AgentRuntimeService, CarrierDiagnostic, CarrierStage,
+    GuestAgentBackgroundHint, GuestAgentInterceptorCallback, GuestAgentIsolation,
+    GuestAgentProfile, GuestComponent, GuestHumanCommandCallback, GuestInterceptor,
+    GuestModelStreamNext, GuestObservation, GuestObservationSource, GuestToolExecutionNext,
+    HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration,
+    HumanCommandsService, InstanceFactory, MountedPlugin, PluginRuntime,
+    SessionObservationRegistration, SessionObservationService, TOOL_CATALOG_SERVICE,
+    ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration, ToolCatalogService,
+    agent_interception, human_command_handler, human_commands, session_observation, tool_catalog,
 };
 
 pub use foundation::{

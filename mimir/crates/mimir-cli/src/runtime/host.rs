@@ -2250,9 +2250,36 @@ impl SessionHost {
             return Err(error.into());
         }
 
+        let agent_profiles = subagents.profiles();
+        let guest_profiles = agent_profiles.clone();
+        let contribute_profile =
+            move |plugin_id: String,
+                  activation: String,
+                  profile: mimir_plugin::GuestAgentProfile,
+                  publication: Arc<std::sync::atomic::AtomicBool>| {
+                let owner = mimir_agent::profiles::AgentProfileOwner::guest(plugin_id, activation);
+                let descriptor = crate::subagents::runtime::guest_profile_descriptor(profile)?;
+                let contribution = guest_profiles
+                    .add_guest_batch(owner.clone(), vec![descriptor], publication)
+                    .map_err(|error| error.to_string())?
+                    .remove(0);
+                let generation = contribution.generation().clone();
+                let generation_label = generation.to_string();
+                let catalog = guest_profiles.clone();
+                Ok(mimir_plugin::AgentProfileRegistration::new(
+                    generation_label,
+                    move || async move {
+                        catalog
+                            .withdraw(&owner, &generation)
+                            .map_err(|error| error.to_string())
+                    },
+                ))
+            };
+
         if let Err(error) = context
             .mount(Arc::new(AgentRuntimeAttachment(
                 mimir_plugin::AgentRuntimeService::new(
+                    contribute_profile,
                     observation_service,
                     guest_interception_service,
                 ),
@@ -2785,10 +2812,11 @@ impl SessionHost {
             resolve_default_connection(runtime.config_store(), &mut session_config, &credentials)
                 .await?;
         warnings.extend(connection_warnings);
-        let staged_subagents = SubagentRuns::new(
+        let staged_subagents = SubagentRuns::with_profiles(
             session_config.id.clone(),
             session_config.subagents.max_concurrent,
             |_| {},
+            self.subagents.profiles(),
         );
         let (agent, agent_warnings) = self.build_agent_generation_for_config(
             runtime,
@@ -3950,6 +3978,17 @@ mod shutdown_outcome_tests {
                 vec!["dev.mimir.policy-telemetry", "dev.mimir.workspace-scout"]
             );
 
+            let profile = host
+                .subagents
+                .types()
+                .into_iter()
+                .find(|profile| profile.name == "workspace-scout")
+                .expect("workspace-scout guest profile should join Agent Runtime");
+            assert_eq!(
+                profile.effective_tools,
+                vec!["read_file", "search_contents_by_grep"]
+            );
+
             let prompt_snapshot = host.prompt_context_snapshot();
             let workflow_section = prompt_snapshot
                 .sections(PromptStability::RequestLocal)
@@ -4002,6 +4041,14 @@ mod shutdown_outcome_tests {
             );
 
             assert!(runtime.close_session(&mut host).await.completed());
+
+            assert!(
+                host.subagents
+                    .types()
+                    .iter()
+                    .all(|profile| profile.name != "workspace-scout"),
+                "retired guest profile must leave the live projection"
+            );
             assert_eq!(
                 runtime
                     .plugin_runtime
@@ -4414,6 +4461,7 @@ mod shutdown_outcome_tests {
                 launch: crate::subagents::runs::SubagentLaunch {
                     agent: "general-purpose".to_string(),
                     role: None,
+                    _profile: None,
                     report_sink: None,
                     attempt: crate::subagents::runs::SubagentAttemptInput {
                         brief: mimir_types::SubagentBrief {
@@ -4909,9 +4957,9 @@ mod shutdown_outcome_tests {
     }
 
     #[test]
-    fn staged_subagent_runtime_is_inert_until_cutover() {
+    fn staged_subagent_bindings_share_the_live_profile_catalog_until_cutover() {
         let live = SubagentRuns::new("live", 1, |_| {});
-        let staged = SubagentRuns::new("staged", 1, |_| {});
+        let staged = SubagentRuns::with_profiles("staged", 1, |_| {}, live.profiles());
         let row = |name: &str| crate::subagents::runs::SubagentType {
             name: name.to_string(),
             description: name.to_string(),
@@ -4926,6 +4974,19 @@ mod shutdown_outcome_tests {
         staged.set_types(vec![row("candidate")]);
         staged.set_catalog_warnings(vec!["candidate warning".to_string()]);
 
+        let definition = crate::subagents::definition::AgentDefinition::builtins()
+            .into_iter()
+            .next()
+            .expect("built-in profile");
+        staged
+            .profiles()
+            .add(
+                mimir_agent::profiles::AgentProfileOwner::built_in("shared-profile"),
+                crate::subagents::runtime::descriptor_from_definition(&definition),
+            )
+            .expect("staged binding should contribute to the sole live catalog");
+
+        assert!(live.profiles().snapshot().find(&definition.name).is_some());
         assert_eq!(live.types()[0].name, "original");
         assert_eq!(live.catalog_warnings(), ["original warning"]);
 

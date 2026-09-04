@@ -80,6 +80,8 @@ fn resolve_execution_window(
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
 type AgentBuilder = dyn Fn(SubagentBuildRequest) -> AgentFuture + Send + Sync;
 type LaunchResolver = dyn Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync;
+
+type TypeProjector = dyn Fn() -> Vec<SubagentType> + Send + Sync;
 type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 
 /// Optional model configuration for a fresh launch or replacement.
@@ -155,6 +157,7 @@ pub(crate) struct SubagentAttemptInput {
 pub(crate) struct SubagentLaunch {
     pub agent: String,
     pub role: Option<mimir_types::SubagentRole>,
+    pub _profile: Option<mimir_agent::profiles::PinnedAgentProfile>,
 
     pub report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     pub attempt: SubagentAttemptInput,
@@ -381,7 +384,11 @@ struct SubagentRunsInner {
     builder: RwLock<Option<Arc<AgentBuilder>>>,
     resolver: RwLock<Option<Arc<LaunchResolver>>>,
     types: RwLock<Vec<SubagentType>>,
+
+    type_projector: RwLock<Option<Arc<TypeProjector>>>,
     catalog_warnings: RwLock<Vec<String>>,
+
+    profiles: mimir_agent::profiles::AgentProfileCatalog,
     completion_sink: Arc<CompletionSink>,
     journal: RwLock<Option<mimir_memory::DelegationStore>>,
 }
@@ -489,6 +496,20 @@ impl SubagentRuns {
         max_concurrent: usize,
         completion_sink: impl Fn(SubagentCompletion) + Send + Sync + 'static,
     ) -> Self {
+        Self::with_profiles(
+            session_id,
+            max_concurrent,
+            completion_sink,
+            mimir_agent::profiles::AgentProfileCatalog::new(),
+        )
+    }
+
+    pub(crate) fn with_profiles(
+        session_id: impl Into<String>,
+        max_concurrent: usize,
+        completion_sink: impl Fn(SubagentCompletion) + Send + Sync + 'static,
+        profiles: mimir_agent::profiles::AgentProfileCatalog,
+    ) -> Self {
         Self {
             inner: Arc::new(SubagentRunsInner {
                 state: Mutex::new(RunsState {
@@ -506,12 +527,20 @@ impl SubagentRuns {
                 builder: RwLock::new(None),
                 resolver: RwLock::new(None),
                 types: RwLock::new(Vec::new()),
+
+                type_projector: RwLock::new(None),
                 catalog_warnings: RwLock::new(Vec::new()),
+
+                profiles,
                 journal: RwLock::new(None),
 
                 completion_sink: Arc::new(completion_sink),
             }),
         }
+    }
+
+    pub(crate) fn profiles(&self) -> mimir_agent::profiles::AgentProfileCatalog {
+        self.inner.profiles.clone()
     }
 
     pub(crate) fn set_journal(&self, journal: mimir_memory::DelegationStore) {
@@ -658,6 +687,17 @@ impl SubagentRuns {
             .expect("subagent resolver lock poisoned") = Some(Arc::new(resolver));
     }
 
+    pub(crate) fn set_type_projector(
+        &self,
+        projector: impl Fn() -> Vec<SubagentType> + Send + Sync + 'static,
+    ) {
+        *self
+            .inner
+            .type_projector
+            .write()
+            .expect("subagent type projector lock poisoned") = Some(Arc::new(projector));
+    }
+
     pub(crate) fn set_types(&self, types: Vec<SubagentType>) {
         *self
             .inner
@@ -667,6 +707,16 @@ impl SubagentRuns {
     }
 
     pub(crate) fn types(&self) -> Vec<SubagentType> {
+        if let Some(projector) = self
+            .inner
+            .type_projector
+            .read()
+            .expect("subagent type projector lock poisoned")
+            .as_ref()
+            .cloned()
+        {
+            return projector();
+        }
         self.inner
             .types
             .read()
@@ -717,6 +767,13 @@ impl SubagentRuns {
             .read()
             .expect("staged subagent resolver lock poisoned")
             .clone();
+
+        let type_projector = staged
+            .inner
+            .type_projector
+            .read()
+            .expect("staged subagent type projector lock poisoned")
+            .clone();
         let types = staged
             .inner
             .types
@@ -740,6 +797,12 @@ impl SubagentRuns {
             .resolver
             .write()
             .expect("subagent resolver lock poisoned") = resolver;
+
+        *self
+            .inner
+            .type_projector
+            .write()
+            .expect("subagent type projector lock poisoned") = type_projector;
         *self
             .inner
             .types
@@ -1001,10 +1064,11 @@ impl SubagentRuns {
                         "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
                     ));
                 }
-                if let Some(retained) = record.retained.as_ref()
-                    && let Some(agent) = retained.agent.as_ref()
-                {
-                    (retained.launch.clone(), Some(Arc::clone(agent)))
+                if let Some(retained) = record.retained.as_ref() {
+                    (
+                        retained.launch.clone(),
+                        retained.agent.as_ref().map(Arc::clone),
+                    )
                 } else {
                     let resolver = resolver.as_ref().ok_or_else(|| {
                         "No subagent catalog is connected for cold continuation".to_string()

@@ -45,13 +45,14 @@ pub(crate) enum AgentOrigin {
     BuiltIn,
     User(PathBuf),
     Project(PathBuf),
+    Guest,
 }
 
 impl AgentOrigin {
     pub(crate) fn path(&self) -> Option<&std::path::Path> {
         match self {
-            Self::BuiltIn => None,
             Self::User(path) | Self::Project(path) => Some(path),
+            Self::BuiltIn | Self::Guest => None,
         }
     }
 }
@@ -87,6 +88,14 @@ impl ToolPolicy {
             allowed: Some(allowed.into_iter().map(Into::into).collect()),
             denied: denied.into_iter().map(Into::into).collect(),
         }
+    }
+
+    pub(crate) fn allowed(&self) -> Option<&BTreeSet<String>> {
+        self.allowed.as_ref()
+    }
+
+    pub(crate) fn denied(&self) -> &BTreeSet<String> {
+        &self.denied
     }
 
     pub(crate) fn allows(&self, tool_name: &str) -> bool {

@@ -198,7 +198,11 @@ impl Component for InterceptionAttachment {
         scope
             .provide(
                 AGENT_RUNTIME_SERVICE,
-                AgentRuntimeService::new(unused_observation_service(), self.0.clone()),
+                AgentRuntimeService::new(
+                    |_, _, _, _| Err("profile contribution is unused".to_string()),
+                    unused_observation_service(),
+                    self.0.clone(),
+                ),
             )
             .await?;
         Ok(())
@@ -216,7 +220,11 @@ impl Component for CombinedAgentRuntimeAttachment {
         scope
             .provide(
                 AGENT_RUNTIME_SERVICE,
-                AgentRuntimeService::new(self.0.clone(), self.1.clone()),
+                AgentRuntimeService::new(
+                    |_, _, _, _| Err("profile contribution is unused".to_string()),
+                    self.0.clone(),
+                    self.1.clone(),
+                ),
             )
             .await?;
         Ok(())
