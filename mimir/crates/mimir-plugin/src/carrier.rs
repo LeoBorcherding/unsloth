@@ -332,13 +332,16 @@ type GuestPre = component::InstancePre<GuestStore>;
 
 // Optional callbacks are checked before initialization and loaded from the sole instance.
 macro_rules! optional_exports {
-    ($($field:ident: $module:ident = $interface:literal {
+    ($($field:ident $(($point:ident))?: $module:ident = $interface:literal {
         $($function:literal: $params:ty => $result:ty),+ $(,)?
     }),+ $(,)?) => {
         struct OptionalExports {
             $($field: Option<bindings::exports::mimir::plugin::$module::Guest>,)+
         }
         impl OptionalExports {
+            fn interceptor_name(point: agent_types::Point) -> &'static str {
+                match point { $($(agent_types::Point::$point => $interface,)?)+ }
+            }
             fn validate(pre: &GuestPre) -> Result<(), String> {
                 $(if has_export(pre, $interface) {
                     $(check_export::<$params, $result>(pre, Some($interface), $function)?;)+
@@ -374,25 +377,25 @@ optional_exports! {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input: turn_input_handler = "mimir:plugin-runtime/turn-input-handler@1.0.0" {
+    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@1.0.0" {
         "intercept-turn-input": (AgentCallback, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request: model_request_handler = "mimir:plugin-runtime/model-request-handler@1.0.0" {
+    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@1.0.0" {
         "intercept-model-request": (AgentCallback, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream: model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@1.0.0" {
+    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@1.0.0" {
         "intercept-model-response-stream": (AgentCallback,) => (Result<agent_types::ModelStreamPoll, String>,),
     },
-    tool_pre_execution: tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0" {
+    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0" {
         "intercept-tool-pre-execution": (AgentCallback, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution: tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@1.0.0" {
+    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@1.0.0" {
         "intercept-tool-execution": (AgentCallback, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution: tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@1.0.0" {
+    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@1.0.0" {
         "intercept-tool-post-execution": (AgentCallback, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping: turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@1.0.0" {
+    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@1.0.0" {
         "intercept-turn-stopping": (AgentCallback, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
@@ -3829,18 +3832,7 @@ impl GuestStore {
     }
 
     fn require_interceptor_export(&self, point: agent_types::Point) -> Result<(), String> {
-        use agent_types::Point;
-        let name = match point {
-            Point::TurnInput => "mimir:plugin-runtime/turn-input-handler@1.0.0",
-            Point::ModelRequest => "mimir:plugin-runtime/model-request-handler@1.0.0",
-            Point::ModelResponseStream => {
-                "mimir:plugin-runtime/model-response-stream-handler@1.0.0"
-            }
-            Point::ToolPreExecution => "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0",
-            Point::ToolExecution => "mimir:plugin-runtime/tool-execution-handler@1.0.0",
-            Point::ToolPostExecution => "mimir:plugin-runtime/tool-post-execution-handler@1.0.0",
-            Point::TurnStopping => "mimir:plugin-runtime/turn-stopping-handler@1.0.0",
-        };
+        let name = OptionalExports::interceptor_name(point);
         if self.callback_exports.contains(name) {
             Ok(())
         } else {
