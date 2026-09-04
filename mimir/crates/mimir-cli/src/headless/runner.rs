@@ -31,7 +31,7 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     });
     let config_store = runtime.config_store();
     let (mut session_config, config_warnings) = SessionConfig::new_with_launch_options(
-        &config_store,
+        config_store,
         args.project_trust_override,
         crate::trust::ProjectTrustInteraction::Headless,
     );
@@ -78,32 +78,20 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     };
     tokio::pin!(preparation);
     let mut setup_interrupted = false;
-    let (mut host, warnings) = if let Some(window) = execution_window.as_ref() {
-        tokio::select! {
-            biased;
-            signal = &mut interrupt => {
-                signal.wrap_err("failed to listen for Ctrl+C")?;
-                setup_interrupted = true;
-                // Opening owns resources before it returns a SessionHost. Let
-                // that ownership transfer finish, then close it without a run.
-                preparation.await?
-            }
-            () = tokio::time::sleep_until(window.deadline()) => {
-                write_pre_run_deadline(args.output, &deadline_session, "setup")?;
-                return Err(eyre!("run deadline expired during headless setup"));
-            }
-            result = &mut preparation => result?,
+    let (mut host, warnings) = tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            signal.wrap_err("failed to listen for Ctrl+C")?;
+            setup_interrupted = true;
+            // Opening owns resources before it returns a SessionHost. Let
+            // that ownership transfer finish, then close it without a run.
+            preparation.await?
         }
-    } else {
-        tokio::select! {
-            biased;
-            signal = &mut interrupt => {
-                signal.wrap_err("failed to listen for Ctrl+C")?;
-                setup_interrupted = true;
-                preparation.await?
-            }
-            result = &mut preparation => result?,
+        () = wait_for_deadline(execution_window.as_ref()) => {
+            write_pre_run_deadline(args.output, &deadline_session, "setup")?;
+            return Err(eyre!("run deadline expired during headless setup"));
         }
+        result = &mut preparation => result?,
     };
     for warning in config_warnings.into_iter().chain(warnings) {
         eprintln!("Config warning: {warning}");
@@ -404,7 +392,7 @@ async fn finish_headless_run(
         }
         Ok(())
     } else {
-        validate_terminal_state(&state)
+        validate_terminal_state(state)
     }
 }
 fn write_headless_command_display(
@@ -899,6 +887,8 @@ mod cancellation_tests {
     #[cfg(unix)]
     #[test]
     fn ctrl_c_interrupts_open_stdin_without_holding_runtime_shutdown() {
+        use std::io::{BufRead, BufReader};
+
         const CHILD: &str = "MIMIR_HEADLESS_STDIN_CANCEL_CHILD";
         if std::env::var_os(CHILD).is_some() {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -916,7 +906,6 @@ mod cancellation_tests {
             });
             return;
         }
-        use std::io::{BufRead, BufReader};
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "headless::runner::cancellation_tests::ctrl_c_interrupts_open_stdin_without_holding_runtime_shutdown", "--nocapture"])
             .env(CHILD, "1").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
