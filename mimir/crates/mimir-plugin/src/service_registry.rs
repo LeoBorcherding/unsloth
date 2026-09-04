@@ -211,7 +211,7 @@ const IMPORT_REGISTRY: [ImportEntry; 33] = [
     entry(
         "mimir:plugin-runtime/agent-runtime@1.0.0",
         HostImport::AgentRuntime,
-        "src/agent_runtime_import.wat",
+        "src/agent_runtime_guest.wasm",
     ),
     entry(
         "mimir:plugin-runtime/agent-interception@1.0.0",

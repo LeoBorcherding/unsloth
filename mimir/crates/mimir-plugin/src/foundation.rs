@@ -34,6 +34,24 @@ pub struct OperationSnapshot {
 }
 
 impl OperationContext {
+    pub(crate) fn agent_run_call(
+        &self,
+        activation_id: &str,
+        sequence: u64,
+    ) -> crate::AgentRunCallContext {
+        crate::AgentRunCallContext {
+            plugin_id: self.plugin_id.to_string(),
+            activation_id: activation_id.to_string(),
+            operation_id: opaque_id(
+                "operation",
+                format!("{}:agent-run:{sequence}", self.operation_id).as_bytes(),
+            ),
+            deadline: self.deadline,
+            parent_cancelled: self.cancelled.clone(),
+            gate: Some(self.gate.clone()),
+        }
+    }
+
     pub(crate) fn mcp_call(
         &self,
         activation_id: &str,

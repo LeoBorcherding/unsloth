@@ -180,9 +180,9 @@ interface contributions {
 }
 
 
-/// Owner-scoped profile contribution inside the host-owned Agent Runtime.
-/// Profiles are immutable recipes; all effective capabilities are resolved by
-/// host policy before a run pins one generation.
+/// Owner-scoped access to profiles and runs inside the host-owned Agent Runtime.
+/// Mimir assigns run identity, resolves effective capabilities, persists work,
+/// and normalizes every terminal outcome.
 interface agent-runtime {
     enum background-hint { either, prefer-foreground, prefer-background }
     enum isolation { shared-workspace, isolated-workspace }
@@ -210,7 +210,73 @@ interface agent-runtime {
         requirements: requirements,
     }
 
+    record brief {
+        objective: string,
+        scope: option<string>,
+        known-findings: list<string>,
+        constraints: list<string>,
+        acceptance-criteria: list<string>,
+        verification: list<string>,
+    }
+
+    record start-request {
+        profile: string,
+        brief: brief,
+        description: string,
+        background: bool,
+        model: option<string>,
+        reasoning-level: option<string>,
+    }
+
+    record continuation {
+        brief: brief,
+        description: string,
+        background: bool,
+    }
+
+    enum run-status { queued, running, completed, failed, deadline, cancelled, interrupted }
+
+    record observation {
+        run-id: string,
+        profile: string,
+        description: string,
+        status: run-status,
+        background: bool,
+        turns: u32,
+        tool-uses: u32,
+        tokens: u64,
+        activity: string,
+    }
+
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        reasoning-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        total-tokens: u64,
+    }
+
+    record outcome {
+        run-id: string,
+        status: run-status,
+        output: option<string>,
+        error: option<string>,
+        changed-files: list<string>,
+        usage: usage,
+    }
+
+    resource run {
+        id: func() -> string;
+        observe: func() -> result<observation, string>;
+        continue-run: func(request: continuation) -> result<_, string>;
+        steer: func(message: string) -> result<_, string>;
+        cancel: func() -> result<_, string>;
+        collect: func() -> result<option<outcome>, string>;
+    }
+
     contribute-profile: func(profile: profile) -> result<_, string>;
+    start: func(request: start-request) -> result<run, string>;
 }
 
 
@@ -1234,5 +1300,12 @@ world model-runtime-test {
 /// Executable MCP Runtime fixture world used by isolated host/guest contract tests.
 world mcp-runtime-test {
     import mcp-runtime;
+    export run: func() -> result<string, string>;
+}
+
+
+/// Executable Agent Runtime fixture world used by isolated host/guest contract tests.
+world agent-runtime-test {
+    import agent-runtime;
     export run: func() -> result<string, string>;
 }

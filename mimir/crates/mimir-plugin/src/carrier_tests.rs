@@ -200,6 +200,7 @@ impl Component for InterceptionAttachment {
                 AGENT_RUNTIME_SERVICE,
                 AgentRuntimeService::new(
                     |_, _, _, _| Err("profile contribution is unused".to_string()),
+                    |_, _| Err("run start is unused".to_string()),
                     unused_observation_service(),
                     self.0.clone(),
                 ),
@@ -222,6 +223,7 @@ impl Component for CombinedAgentRuntimeAttachment {
                 AGENT_RUNTIME_SERVICE,
                 AgentRuntimeService::new(
                     |_, _, _, _| Err("profile contribution is unused".to_string()),
+                    |_, _| Err("run start is unused".to_string()),
                     self.0.clone(),
                     self.1.clone(),
                 ),

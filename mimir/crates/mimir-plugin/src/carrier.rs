@@ -28,6 +28,10 @@ use wasmtime::{
 
 use crate::{
     Package,
+    agent_runtime::{
+        AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
+        AgentRunOutcome, AgentRunRequest, AgentRunService, AgentRunStatus,
+    },
     foundation::{
         DiagnosticsService, OperationContext, PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE,
         PROMPT_CONTEXT_SERVICE,
@@ -104,7 +108,8 @@ pub mod agent_interception {
 
 use bindings::mimir::plugin::{
     agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
-    mcp_runtime as host_mcp_runtime, model_runtime as host_model_runtime, process as host_process,
+    agent_runtime as host_agent_runtime, mcp_runtime as host_mcp_runtime,
+    model_runtime as host_model_runtime, process as host_process,
 };
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
@@ -1735,6 +1740,7 @@ impl AgentProfileRegistration {
 #[derive(Clone)]
 pub struct AgentRuntimeService {
     profiles: AgentProfileRegistrar,
+    runs: AgentRunService,
     observations: SessionObservationService,
     interception: AgentInterceptionService,
 }
@@ -1749,8 +1755,9 @@ impl std::fmt::Debug for AgentRuntimeService {
 
 impl AgentRuntimeService {
     #[must_use]
-    pub fn new<F>(
+    pub fn new<F, R>(
         profiles: F,
+        start_run: R,
         observations: SessionObservationService,
         interception: AgentInterceptionService,
     ) -> Self
@@ -1764,9 +1771,14 @@ impl AgentRuntimeService {
             + Send
             + Sync
             + 'static,
+        R: Fn(AgentRunRequest, AgentRunCallContext) -> Result<AgentRun, String>
+            + Send
+            + Sync
+            + 'static,
     {
         Self {
             profiles: Arc::new(profiles),
+            runs: AgentRunService::new(start_run),
             observations,
             interception,
         }
@@ -2304,6 +2316,10 @@ pub(crate) struct GuestStore {
     next_mcp_operation_rep: u32,
     mcp_operations: HashMap<u32, McpOperation>,
     dropped_mcp_operations: Vec<McpOperation>,
+
+    next_agent_run_rep: u32,
+    agent_runs: HashMap<u32, AgentRun>,
+    dropped_agent_runs: Vec<AgentRun>,
 
     next_state_cursor_rep: u32,
     state_cursors: HashMap<u32, StateCursor>,
@@ -3735,6 +3751,182 @@ impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
             );
         Ok(())
     }
+
+    fn start(
+        &mut self,
+        request: host_agent_runtime::StartRequest,
+    ) -> Result<Resource<host_agent_runtime::Run>, String> {
+        self.dropped_agent_runs.retain(|run| {
+            !run.collect()
+                .ok()
+                .flatten()
+                .is_some_and(|outcome| outcome.status.terminal())
+        });
+        let operation = self.operation_context().clone();
+        let activation = self.activation().clone();
+        let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+        let context = operation.agent_run_call(&activation.activation_id, sequence);
+        let run = activation
+            .agent_runtime
+            .as_ref()
+            .ok_or_else(|| "Agent Runtime is unavailable".to_string())?
+            .runs
+            .start(
+                AgentRunRequest {
+                    profile: request.profile,
+                    brief: guest_agent_brief(request.brief),
+                    description: request.description,
+                    background: request.background,
+                    model: request.model,
+                    reasoning_level: request.reasoning_level,
+                },
+                context,
+            )?;
+        let rep = self.next_agent_run_rep;
+        self.next_agent_run_rep = self
+            .next_agent_run_rep
+            .checked_add(1)
+            .ok_or_else(|| "Agent Runtime resource identity exhausted".to_string())?;
+        self.agent_runs.insert(rep, run);
+        Ok(Resource::new_own(rep))
+    }
+}
+
+fn guest_agent_brief(brief: host_agent_runtime::Brief) -> AgentRunBrief {
+    AgentRunBrief {
+        objective: brief.objective,
+        scope: brief.scope,
+        known_findings: brief.known_findings,
+        constraints: brief.constraints,
+        acceptance_criteria: brief.acceptance_criteria,
+        verification: brief.verification,
+    }
+}
+
+fn host_agent_status(status: AgentRunStatus) -> host_agent_runtime::RunStatus {
+    match status {
+        AgentRunStatus::Queued => host_agent_runtime::RunStatus::Queued,
+        AgentRunStatus::Running => host_agent_runtime::RunStatus::Running,
+        AgentRunStatus::Completed => host_agent_runtime::RunStatus::Completed,
+        AgentRunStatus::Failed => host_agent_runtime::RunStatus::Failed,
+        AgentRunStatus::Deadline => host_agent_runtime::RunStatus::Deadline,
+        AgentRunStatus::Cancelled => host_agent_runtime::RunStatus::Cancelled,
+        AgentRunStatus::Interrupted => host_agent_runtime::RunStatus::Interrupted,
+    }
+}
+
+fn host_agent_observation(observation: AgentRunObservation) -> host_agent_runtime::Observation {
+    host_agent_runtime::Observation {
+        run_id: observation.run_id,
+        profile: observation.profile,
+        description: observation.description,
+        status: host_agent_status(observation.status),
+        background: observation.background,
+        turns: observation.turns,
+        tool_uses: observation.tool_uses,
+        tokens: observation.tokens,
+        activity: observation.activity,
+    }
+}
+
+fn host_agent_outcome(outcome: AgentRunOutcome) -> host_agent_runtime::Outcome {
+    host_agent_runtime::Outcome {
+        run_id: outcome.run_id,
+        status: host_agent_status(outcome.status),
+        output: outcome.result,
+        error: outcome.error,
+        changed_files: outcome.changed_files,
+        usage: host_agent_runtime::Usage {
+            input_tokens: outcome.usage.input_tokens,
+            output_tokens: outcome.usage.output_tokens,
+            reasoning_tokens: outcome.usage.reasoning_tokens,
+            cache_read_tokens: outcome.usage.cache_read_tokens,
+            cache_write_tokens: outcome.usage.cache_write_tokens,
+            total_tokens: outcome.usage.total_tokens,
+        },
+    }
+}
+
+impl host_agent_runtime::HostRun for GuestStore {
+    fn id(&mut self, run: Resource<host_agent_runtime::Run>) -> String {
+        self.agent_runs
+            .get(&run.rep())
+            .expect("live Agent Runtime run resource")
+            .id()
+            .to_string()
+    }
+
+    fn observe(
+        &mut self,
+        run: Resource<host_agent_runtime::Run>,
+    ) -> Result<host_agent_runtime::Observation, String> {
+        self.agent_runs
+            .get(&run.rep())
+            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
+            .observe()
+            .map(host_agent_observation)
+    }
+
+    fn continue_run(
+        &mut self,
+        run: Resource<host_agent_runtime::Run>,
+        request: host_agent_runtime::Continuation,
+    ) -> Result<(), String> {
+        let operation = self.operation_context().clone();
+        let activation = self.activation().clone();
+        let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+        let context = operation.agent_run_call(&activation.activation_id, sequence);
+        self.agent_runs
+            .get(&run.rep())
+            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
+            .continue_run(
+                AgentRunContinuation {
+                    brief: guest_agent_brief(request.brief),
+                    description: request.description,
+                    background: request.background,
+                },
+                context,
+            )
+    }
+
+    fn steer(
+        &mut self,
+        run: Resource<host_agent_runtime::Run>,
+        message: String,
+    ) -> Result<(), String> {
+        self.agent_runs
+            .get(&run.rep())
+            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
+            .steer(message)
+    }
+
+    fn cancel(&mut self, run: Resource<host_agent_runtime::Run>) -> Result<(), String> {
+        self.agent_runs
+            .get(&run.rep())
+            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
+            .cancel()
+    }
+
+    fn collect(
+        &mut self,
+        run: Resource<host_agent_runtime::Run>,
+    ) -> Result<Option<host_agent_runtime::Outcome>, String> {
+        self.agent_runs
+            .get(&run.rep())
+            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
+            .collect()
+            .map(|outcome| outcome.map(host_agent_outcome))
+    }
+
+    fn drop(&mut self, run: Resource<host_agent_runtime::Run>) -> wasmtime::Result<()> {
+        let run = self
+            .agent_runs
+            .remove(&run.rep())
+            .ok_or_else(|| wasmtime::Error::msg("unknown Agent Runtime run resource"))?;
+        let _ = run.cancel();
+        self.dropped_agent_runs.push(run);
+        Ok(())
+    }
 }
 
 impl bindings::mimir::plugin::human_commands::Host for GuestStore {
@@ -4230,6 +4422,10 @@ impl GuestStore {
             mcp_operations: HashMap::new(),
             dropped_mcp_operations: Vec::new(),
 
+            next_agent_run_rep: 0,
+            agent_runs: HashMap::new(),
+            dropped_agent_runs: Vec::new(),
+
             next_state_cursor_rep: 0,
             state_cursors: HashMap::new(),
 
@@ -4278,6 +4474,12 @@ impl GuestStore {
         let mut operations = std::mem::take(&mut self.dropped_mcp_operations);
         operations.extend(self.mcp_operations.drain().map(|(_, operation)| operation));
         operations
+    }
+
+    fn take_agent_runs(&mut self) -> Vec<AgentRun> {
+        let mut runs = std::mem::take(&mut self.dropped_agent_runs);
+        runs.extend(self.agent_runs.drain().map(|(_, run)| run));
+        runs
     }
 
     pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
@@ -5539,6 +5741,10 @@ impl GuestInstance {
     fn take_mcp_operations(&mut self) -> Vec<McpOperation> {
         self.store.data_mut().take_mcp_operations()
     }
+
+    fn take_agent_runs(&mut self) -> Vec<AgentRun> {
+        self.store.data_mut().take_agent_runs()
+    }
 }
 
 impl Drop for GuestInstance {
@@ -6050,6 +6256,22 @@ impl Component for GuestComponent {
                         }
                         drop(mcp_operations);
 
+                        let agent_runs = match instance_for_recovery.lock() {
+                            Ok(mut instance) => instance
+                                .as_mut()
+                                .map_or_else(Vec::new, GuestInstance::take_agent_runs),
+                            Err(_) => {
+                                errors.push("guest instance teardown is unavailable".to_string());
+                                Vec::new()
+                            }
+                        };
+                        for run in &agent_runs {
+                            if let Err(error) = run.shutdown().await {
+                                errors.push(error);
+                            }
+                        }
+                        drop(agent_runs);
+
                         let mut recoveries = match recovery_ledger.lock() {
                             Ok(mut ledger) => std::mem::take(&mut ledger.entries),
                             Err(_) => {
@@ -6352,6 +6574,164 @@ mod mount_revision_tests {
         assert_eq!(current.lock().unwrap().id(), original);
         assert_eq!(activations.load(Ordering::SeqCst), 1);
         context.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod agent_runtime_guest_contract_tests {
+    use super::*;
+
+    mod guest_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "agent-runtime-test",
+        });
+    }
+
+    use guest_bindings::mimir::plugin_runtime::agent_runtime as guest_agent;
+
+    #[derive(Default)]
+    struct ContractHost {
+        start_calls: usize,
+        observe_calls: usize,
+        continuation_calls: usize,
+        steer_calls: usize,
+        cancel_calls: usize,
+        collect_calls: usize,
+        drop_calls: usize,
+    }
+
+    fn assert_brief(brief: &guest_agent::Brief, objective: &str) {
+        assert_eq!(brief.objective, objective);
+        assert_eq!(brief.scope.as_deref(), Some("runtime scope"));
+        assert_eq!(brief.known_findings, ["known"]);
+        assert_eq!(brief.constraints, ["bounded"]);
+        assert_eq!(brief.acceptance_criteria, ["accepted"]);
+        assert_eq!(brief.verification, ["verified"]);
+    }
+
+    impl guest_agent::Host for ContractHost {
+        fn contribute_profile(&mut self, _profile: guest_agent::Profile) -> Result<(), String> {
+            Err("profile contribution is outside this fixture".to_string())
+        }
+
+        fn start(
+            &mut self,
+            request: guest_agent::StartRequest,
+        ) -> Result<Resource<guest_agent::Run>, String> {
+            self.start_calls += 1;
+            assert_eq!(request.profile, "fixture-profile");
+            assert_brief(&request.brief, "launch objective");
+            assert_eq!(request.description, "fixture launch");
+            assert!(request.background);
+            assert_eq!(request.model.as_deref(), Some("fixture-model"));
+            assert_eq!(request.reasoning_level.as_deref(), Some("high"));
+            Ok(Resource::new_own(1))
+        }
+    }
+
+    impl guest_agent::HostRun for ContractHost {
+        fn id(&mut self, _run: Resource<guest_agent::Run>) -> String {
+            "agent-host-1".to_string()
+        }
+
+        fn observe(
+            &mut self,
+            _run: Resource<guest_agent::Run>,
+        ) -> Result<guest_agent::Observation, String> {
+            self.observe_calls += 1;
+            Ok(guest_agent::Observation {
+                run_id: "agent-host-1".to_string(),
+                profile: "fixture-profile".to_string(),
+                description: "fixture launch".to_string(),
+                status: guest_agent::RunStatus::Running,
+                background: true,
+                turns: 2,
+                tool_uses: 3,
+                tokens: 5,
+                activity: "working".to_string(),
+            })
+        }
+
+        fn continue_run(
+            &mut self,
+            _run: Resource<guest_agent::Run>,
+            request: guest_agent::Continuation,
+        ) -> Result<(), String> {
+            self.continuation_calls += 1;
+            assert_brief(&request.brief, "continue objective");
+            assert_eq!(request.description, "fixture continuation");
+            assert!(!request.background);
+            Ok(())
+        }
+
+        fn steer(
+            &mut self,
+            _run: Resource<guest_agent::Run>,
+            message: String,
+        ) -> Result<(), String> {
+            self.steer_calls += 1;
+            assert_eq!(message, "fixture guidance");
+            Ok(())
+        }
+
+        fn cancel(&mut self, _run: Resource<guest_agent::Run>) -> Result<(), String> {
+            self.cancel_calls += 1;
+            Ok(())
+        }
+
+        fn collect(
+            &mut self,
+            _run: Resource<guest_agent::Run>,
+        ) -> Result<Option<guest_agent::Outcome>, String> {
+            self.collect_calls += 1;
+            Ok(Some(guest_agent::Outcome {
+                run_id: "agent-host-1".to_string(),
+                status: guest_agent::RunStatus::Completed,
+                output: Some("finished".to_string()),
+                error: None,
+                changed_files: vec!["src/lib.rs".to_string()],
+                usage: guest_agent::Usage {
+                    input_tokens: 11,
+                    output_tokens: 13,
+                    reasoning_tokens: 17,
+                    cache_read_tokens: 19,
+                    cache_write_tokens: 23,
+                    total_tokens: 41,
+                },
+            }))
+        }
+
+        fn drop(&mut self, _run: Resource<guest_agent::Run>) -> wasmtime::Result<()> {
+            self.drop_calls += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn executable_guest_round_trips_the_complete_run_resource_contract() {
+        let engine = Engine::default();
+        let component =
+            component::Component::new(&engine, include_bytes!("agent_runtime_guest.wasm")).unwrap();
+        let mut linker = component::Linker::<ContractHost>::new(&engine);
+        guest_agent::add_to_linker::<_, component::HasSelf<ContractHost>>(&mut linker, |host| host)
+            .unwrap();
+        let mut store = Store::new(&engine, ContractHost::default());
+        let bindings =
+            guest_bindings::AgentRuntimeTest::instantiate(&mut store, &component, &linker).unwrap();
+
+        assert_eq!(
+            bindings.call_run(&mut store).unwrap().unwrap(),
+            "agent-runtime:complete"
+        );
+        let host = store.data();
+        assert_eq!(host.start_calls, 1);
+        assert_eq!(host.observe_calls, 1);
+        assert_eq!(host.continuation_calls, 1);
+        assert_eq!(host.steer_calls, 1);
+        assert_eq!(host.cancel_calls, 1);
+        assert_eq!(host.collect_calls, 1);
+        assert_eq!(host.drop_calls, 1);
     }
 }
 

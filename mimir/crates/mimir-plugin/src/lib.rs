@@ -4,6 +4,8 @@
 //! trust, settings precedence, and frontend presentation remain application
 //! policy owned by `mimir-cli`.
 
+mod agent_runtime;
+
 mod carrier;
 mod foundation;
 mod host_system;
@@ -17,6 +19,11 @@ mod state;
 
 #[cfg(test)]
 mod carrier_tests;
+
+pub use agent_runtime::{
+    AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
+    AgentRunOutcome, AgentRunRequest, AgentRunStatus, AgentRunUsage,
+};
 
 pub use carrier::{
     AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,

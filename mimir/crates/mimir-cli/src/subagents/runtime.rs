@@ -446,6 +446,40 @@ fn unavailable_reason(
         .difference(&policy.mcp_servers)
         .cloned()
         .collect::<Vec<_>>();
+
+    let effective_tools = descriptor
+        .tools
+        .effective(policy.installed_tools.iter().map(String::as_str))
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let excluded_required_tools = descriptor
+        .requirements
+        .tools
+        .difference(&effective_tools)
+        .cloned()
+        .collect::<Vec<_>>();
+    let profile_skills = descriptor.skills.iter().cloned().collect::<BTreeSet<_>>();
+    let excluded_required_skills = descriptor
+        .requirements
+        .skills
+        .difference(&profile_skills)
+        .cloned()
+        .collect::<Vec<_>>();
+    let excluded_required_mcp = match &descriptor.mcp_servers {
+        AgentMcpScope::None => descriptor
+            .requirements
+            .mcp_servers
+            .iter()
+            .cloned()
+            .collect(),
+        AgentMcpScope::All => Vec::new(),
+        AgentMcpScope::Named(names) => descriptor
+            .requirements
+            .mcp_servers
+            .difference(names)
+            .cloned()
+            .collect(),
+    };
     if descriptor.requirements.trusted_project && !policy.project_trusted {
         return Some("requires a trusted project".to_string());
     }
@@ -455,10 +489,24 @@ fn unavailable_reason(
             missing_tools.join(", ")
         ));
     }
+
+    if !excluded_required_tools.is_empty() {
+        return Some(format!(
+            "required tools excluded by profile: {}",
+            excluded_required_tools.join(", ")
+        ));
+    }
     if !missing_skills.is_empty() {
         return Some(format!(
             "missing required skills: {}",
             missing_skills.join(", ")
+        ));
+    }
+
+    if !excluded_required_skills.is_empty() {
+        return Some(format!(
+            "required skills excluded by profile: {}",
+            excluded_required_skills.join(", ")
         ));
     }
     if !missing_profile_skills.is_empty() {
@@ -471,6 +519,13 @@ fn unavailable_reason(
         return Some(format!(
             "missing required MCP servers: {}",
             missing_mcp.join(", ")
+        ));
+    }
+
+    if !excluded_required_mcp.is_empty() {
+        return Some(format!(
+            "required MCP servers excluded by profile: {}",
+            excluded_required_mcp.join(", ")
         ));
     }
     if let AgentMcpScope::Named(names) = &descriptor.mcp_servers {
@@ -695,6 +750,39 @@ mod tests {
         assert_eq!(
             unavailable_reason(&descriptor, &policy).as_deref(),
             Some("missing required skills: review")
+        );
+    }
+
+    #[test]
+    fn requirements_must_be_in_the_effective_profile_capabilities() {
+        let mut descriptor = guest_profile_descriptor(guest_profile()).unwrap();
+        descriptor.isolation = AgentIsolation::SharedWorkspace;
+        let policy = ProfilePolicy {
+            installed_tools: vec![mimir_tools::tool_names::READ_FILE.to_string()],
+            skill_names: BTreeSet::from(["review".to_string()]),
+            mcp_servers: BTreeSet::from(["github".to_string()]),
+            project_trusted: true,
+            permission_levels: HashMap::new(),
+        };
+
+        descriptor.tools = AgentToolFilter::only(Vec::<String>::new(), Vec::<String>::new());
+        assert_eq!(
+            unavailable_reason(&descriptor, &policy).as_deref(),
+            Some("required tools excluded by profile: read_file")
+        );
+
+        descriptor.tools = AgentToolFilter::all_except(Vec::<String>::new());
+        descriptor.skills.clear();
+        assert_eq!(
+            unavailable_reason(&descriptor, &policy).as_deref(),
+            Some("required skills excluded by profile: review")
+        );
+
+        descriptor.skills.push("review".to_string());
+        descriptor.mcp_servers = AgentMcpScope::None;
+        assert_eq!(
+            unavailable_reason(&descriptor, &policy).as_deref(),
+            Some("required MCP servers excluded by profile: github")
         );
     }
 
