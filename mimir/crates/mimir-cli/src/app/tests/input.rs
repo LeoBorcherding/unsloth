@@ -1001,12 +1001,12 @@ async fn inline_argument_command_handoff_preserves_cursor() {
     assert_eq!(app.state.prompt.text(), "/plxan");
 }
 
-#[test]
-fn pasted_inline_argument_command_handoffs_to_prompt() {
+#[tokio::test]
+async fn pasted_inline_argument_command_handoffs_to_prompt() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.open_command_menu();
 
-    app.handle_paste("plan @src");
+    app.handle_paste("plan @src").await;
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.prompt.text(), "/plan @src");
@@ -1222,8 +1222,8 @@ async fn page_up_scrolls_chat_with_non_empty_prompt() {
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 5);
 }
 
-#[test]
-fn mouse_wheel_scrolls_chat() {
+#[tokio::test]
+async fn mouse_wheel_scrolls_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
 
@@ -1232,14 +1232,15 @@ fn mouse_wheel_scrolls_chat() {
         column: 0,
         row: 0,
         modifiers: KeyModifiers::NONE,
-    });
+    })
+    .await;
 
     assert!(!app.state.is_sticky_bottom());
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
 }
 
-#[test]
-fn mouse_wheel_does_not_scroll_behind_overlay() {
+#[tokio::test]
+async fn mouse_wheel_does_not_scroll_behind_overlay() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
     app.open_commands();
@@ -1249,7 +1250,8 @@ fn mouse_wheel_does_not_scroll_behind_overlay() {
         column: 0,
         row: 0,
         modifiers: KeyModifiers::NONE,
-    });
+    })
+    .await;
 
     assert!(app.state.is_sticky_bottom());
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 15);

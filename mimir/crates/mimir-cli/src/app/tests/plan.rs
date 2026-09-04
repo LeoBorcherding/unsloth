@@ -1857,8 +1857,8 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     );
 }
 
-#[test]
-fn mouse_click_selects_visible_plan_tab() {
+#[tokio::test]
+async fn mouse_click_selects_visible_plan_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.plan.start_session("session-a");
     app.state.plan.set_document(PlanDocument::new(
@@ -1876,7 +1876,8 @@ fn mouse_click_selects_visible_plan_tab() {
         column: 16,
         row: 1,
         modifiers: KeyModifiers::NONE,
-    });
+    })
+    .await;
 
     assert_eq!(app.state.plan.selected_tab(), 1);
 }

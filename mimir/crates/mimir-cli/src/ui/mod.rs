@@ -11,7 +11,7 @@ mod overlays;
 mod path;
 mod plan_view;
 mod prompt;
-mod scenes;
+pub(crate) mod scenes;
 mod splash;
 mod status;
 mod status_band;

@@ -145,39 +145,62 @@ impl ViewState {
         }
     }
 
+    pub(crate) fn host_input_state(
+        &self,
+        plan: &PlanState,
+        transcript: &TranscriptState,
+    ) -> mimir_plugin::HostInputState {
+        mimir_plugin::HostInputState {
+            overlay: self.overlay.is_open(),
+            user_request: transcript.active_user_request().is_some(),
+            plan_review: !self.is_streaming && plan.review_is_pending(),
+            plan_view: plan.is_view_open(),
+            transcript_expansion: transcript.transcript_expansion_is_open(),
+            goal: false,
+        }
+    }
+
+    pub(crate) fn native_input_surface(
+        &self,
+        target: mimir_plugin::HostFocus,
+        plan: &PlanState,
+        prompt_empty: bool,
+    ) -> InputSurface {
+        use mimir_plugin::HostFocus;
+        match target {
+            HostFocus::Overlay if matches!(self.overlay, Overlay::Tree(_)) => {
+                InputSurface::TreeOverlay
+            }
+            HostFocus::Overlay => InputSurface::Overlay,
+            HostFocus::UserRequest => InputSurface::UserRequest,
+            HostFocus::PlanReview => InputSurface::PlanReview {
+                plan_view_open: plan.is_view_open(),
+                prompt_empty,
+                focus: plan.control_focus(),
+            },
+            HostFocus::PlanView => InputSurface::PlanView {
+                prompt_empty,
+                focus: plan.control_focus(),
+                controls_visible: !self.is_streaming,
+            },
+            HostFocus::TranscriptExpansion => InputSurface::TranscriptExpansion,
+            HostFocus::Composer | HostFocus::Goal => InputSurface::Prompt,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn input_surface(
         &self,
         plan: &PlanState,
         transcript: &TranscriptState,
         prompt_empty: bool,
     ) -> InputSurface {
-        if matches!(self.overlay, Overlay::Tree(_)) {
-            return InputSurface::TreeOverlay;
-        }
-        if self.overlay.is_open() {
-            return InputSurface::Overlay;
-        }
-        if transcript.active_user_request().is_some() {
-            return InputSurface::UserRequest;
-        }
-        if !self.is_streaming && plan.review_is_pending() {
-            return InputSurface::PlanReview {
-                plan_view_open: plan.is_view_open(),
-                prompt_empty,
-                focus: plan.control_focus(),
-            };
-        }
-        if plan.is_view_open() {
-            return InputSurface::PlanView {
-                prompt_empty,
-                focus: plan.control_focus(),
-                controls_visible: !self.is_streaming,
-            };
-        }
-        if transcript.transcript_expansion_is_open() {
-            return InputSurface::TranscriptExpansion;
-        }
-        InputSurface::Prompt
+        let broker = mimir_plugin::TuiBrokerService::new();
+        broker.set_host_input(self.host_input_state(plan, transcript));
+        let Some(mimir_plugin::FocusTarget::Host(target)) = broker.focus_target() else {
+            panic!("native scene must have host focus");
+        };
+        self.native_input_surface(target, plan, prompt_empty)
     }
 }
 

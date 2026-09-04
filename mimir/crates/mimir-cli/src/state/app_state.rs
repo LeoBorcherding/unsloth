@@ -461,6 +461,7 @@ impl AppState {
         self.input.mode()
     }
 
+    #[cfg(test)]
     pub(crate) fn input_surface(&self) -> InputSurface {
         self.view
             .input_surface(&self.plan, &self.transcript, self.input_is_empty())

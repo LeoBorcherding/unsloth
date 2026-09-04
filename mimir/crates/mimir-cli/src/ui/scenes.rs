@@ -20,7 +20,7 @@ const NATIVE_SUBAGENTS_OWNER: &str = "mimir.subagents";
 
 const NATIVE_OVERLAY_OWNER: &str = "mimir.overlays";
 
-pub(super) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> PreparedScene {
+pub(crate) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> PreparedScene {
     let broker = app.tui_broker();
     let inline_menu_open = app.state.mentions.is_active()
         || matches!(
@@ -74,14 +74,17 @@ pub(super) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> P
         agents.into_iter().collect(),
     );
 
-    let overlay = overlay_contribution(app, area);
+    sync_overlay(app, area);
+
+    broker.prepare(area.width, area.height, theme::theme_revision(), host)
+}
+
+pub(crate) fn sync_overlay(app: &App, area: Rect) {
     sync_native(
         app,
         TuiOwner::native(NATIVE_OVERLAY_OWNER),
-        overlay.into_iter().collect(),
+        overlay_contribution(app, area).into_iter().collect(),
     );
-
-    broker.prepare(area.width, area.height, theme::theme_revision(), host)
 }
 
 fn sync_native(app: &App, owner: TuiOwner, contributions: Vec<SurfaceContribution>) {
@@ -120,7 +123,7 @@ fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
         bounds: SceneBounds {
             min_width: 1,
             preferred_width: area.width.min(mimir_plugin::MAX_SCENE_WIDTH).max(1),
-            min_height: 1,
+            min_height: area.height.min(mimir_plugin::MAX_SCENE_HEIGHT).max(1),
             max_height: area.height.min(mimir_plugin::MAX_SCENE_HEIGHT).max(1),
         },
         callbacks: Vec::new(),

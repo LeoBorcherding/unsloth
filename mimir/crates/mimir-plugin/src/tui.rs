@@ -1,3 +1,6 @@
+mod input;
+pub use input::*;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
@@ -88,7 +91,7 @@ impl SceneSpan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SceneLine {
     pub spans: Vec<SceneSpan>,
-    pub callback: Option<String>,
+    pub callback: Option<InputHandlerId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,7 +123,7 @@ pub struct SceneBounds {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SceneSnapshot {
     pub bounds: SceneBounds,
-    pub callbacks: Vec<String>,
+    pub callbacks: Vec<SceneCallback>,
     pub blocks: Vec<SceneBlock>,
 }
 
@@ -300,6 +303,8 @@ struct BrokerState {
     diagnostics: Vec<TuiDiagnostic>,
 
     selected_view: Option<ContributionGeneration>,
+    input: input::InteractionState,
+    preparation: Option<(u16, u16, u64, HostFrame)>,
 }
 
 #[derive(Clone)]
@@ -474,7 +479,15 @@ impl TuiBrokerService {
     }
 
     pub fn retire_owner(&self, owner: &TuiOwner) -> Result<(), TuiBrokerError> {
-        self.sync_owner(owner.clone(), Vec::new()).map(|_| ())
+        self.sync_owner(owner.clone(), Vec::new())?;
+        self.inner
+            .state
+            .lock()
+            .map_err(|_| TuiBrokerError::Unavailable)?
+            .input
+            .sources
+            .remove(owner);
+        Ok(())
     }
 
     pub fn replace(
@@ -624,7 +637,7 @@ impl TuiBrokerService {
         let mut visible = state
             .contributions
             .values()
-            .filter(|stored| stored.publication.load(Ordering::Acquire))
+            .filter(|stored| state.live(stored))
             .cloned()
             .collect::<Vec<_>>();
         visible.sort_by(|left, right| {
@@ -694,7 +707,7 @@ impl TuiBrokerService {
                 let mut visible = state
                     .contributions
                     .values()
-                    .filter(|stored| stored.publication.load(Ordering::Acquire))
+                    .filter(|stored| state.live(stored))
                     .cloned()
                     .collect::<Vec<_>>();
                 visible.sort_by(|left, right| {
@@ -943,6 +956,14 @@ impl TuiBrokerService {
         }
         surfaces.sort_by_key(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }));
 
+        if let Ok(mut state) = self.inner.state.lock()
+            && state.revision == source_revision
+        {
+            state.preparation = Some((width, height, theme_revision, host));
+            state.input.prepared = surfaces.clone();
+            state.reconcile_input();
+        }
+
         PreparedScene {
             class,
             host_view,
@@ -1093,10 +1114,12 @@ fn validate_scene(surface: &str, scene: &SceneSnapshot) -> Result<(), TuiBrokerE
     if scene.blocks.len() > MAX_BLOCKS_PER_SCENE {
         return invalid_scene(surface, "too many semantic blocks");
     }
-    let callback_set = scene.callbacks.iter().collect::<BTreeSet<_>>();
-    if callback_set.len() != scene.callbacks.len()
-        || scene.callbacks.iter().any(|callback| !valid_id(callback))
-    {
+    let callback_set = scene
+        .callbacks
+        .iter()
+        .map(|callback| &callback.handler)
+        .collect::<BTreeSet<_>>();
+    if callback_set.len() != scene.callbacks.len() {
         return invalid_scene(surface, "callback declarations are invalid or duplicated");
     }
     let mut spans = 0usize;
@@ -1154,8 +1177,8 @@ fn invalid_scene<T>(surface: &str, message: &str) -> Result<T, TuiBrokerError> {
 
 fn validate_callback(
     surface: &str,
-    callback: Option<&String>,
-    declarations: &BTreeSet<&String>,
+    callback: Option<&InputHandlerId>,
+    declarations: &BTreeSet<&InputHandlerId>,
 ) -> Result<(), TuiBrokerError> {
     if callback.is_some_and(|callback| !declarations.contains(callback)) {
         return invalid_scene(surface, "semantic block refers to an undeclared callback");
@@ -1787,7 +1810,7 @@ mod tests {
         );
         invalid.scenes.wide.blocks[0] = SceneBlock::Line(SceneLine {
             spans: vec![SceneSpan::plain("ok")],
-            callback: Some("missing".to_string()),
+            callback: Some(InputHandlerId(42)),
         });
         assert!(matches!(
             broker.commit(TuiOwner::guest("a.plugin", "1"), vec![invalid], visible),

@@ -54,8 +54,10 @@ use crate::{
 use crate::tui::{
     Emphasis, HostSlot, PanelRole, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
     SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE,
-    Tone, TuiBrokerService, TuiDiagnostic, TuiOwner,
+    Tone, TuiBrokerService, TuiOwner,
 };
+
+mod tui;
 
 mod generated {
     wasmtime::component::bindgen!({
@@ -489,17 +491,49 @@ impl InstanceFactory {
                     format!("cannot assign guest instantiation fuel: {error}"),
                 )
             })?;
-        let bindings = pre.instantiate(&mut store).map_err(|error| {
+        let raw = pre
+            .instance_pre()
+            .instantiate(&mut store)
+            .map_err(|error| {
+                CarrierDiagnostic::new(
+                    &self.package,
+                    CarrierStage::Instantiation,
+                    format!("component instantiation failed: {error:#}"),
+                )
+            })?;
+        let bindings = bindings::Plugin::new(&mut store, &raw).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Instantiation,
-                format!("component instantiation failed: {error:#}"),
+                error.to_string(),
             )
         })?;
+        let tui_bindings = if raw
+            .get_export(
+                &mut store,
+                None,
+                "mimir:plugin-runtime/tui-input-handler@1.0.0",
+            )
+            .is_some()
+        {
+            Some(
+                tui::callback::TuiCallback::new(&mut store, &raw).map_err(|error| {
+                    CarrierDiagnostic::new(
+                        &self.package,
+                        CarrierStage::Instantiation,
+                        error.to_string(),
+                    )
+                })?,
+            )
+        } else {
+            None
+        };
+        store.data_mut().tui_resources.has_handler_export = tui_bindings.is_some();
         self.counters.live_instances.fetch_add(1, Ordering::SeqCst);
         Ok(GuestInstance {
             store,
             bindings,
+            tui_bindings,
             counters: self.counters.clone(),
             activation_fuel: self.activation_fuel,
         })
@@ -2311,6 +2345,7 @@ pub(crate) struct GuestStore {
     processes: HashMap<u32, OwnedProcess>,
     next_callback_rep: u32,
     human_callbacks: HashSet<u32>,
+    tui_resources: tui::Resources,
     lazy_skill_callbacks: HashSet<u32>,
     agent_callbacks: HashMap<u32, String>,
 
@@ -3656,7 +3691,9 @@ fn host_tui_spans(spans: Vec<bindings::mimir::plugin::tui_broker::Span>) -> Vec<
 fn host_tui_line(line: bindings::mimir::plugin::tui_broker::Line) -> SceneLine {
     SceneLine {
         spans: host_tui_spans(line.spans),
-        callback: line.callback,
+        callback: line
+            .callback
+            .map(|handler| crate::tui::InputHandlerId(handler.rep())),
     }
 }
 
@@ -3669,7 +3706,15 @@ fn host_tui_scene(scene: bindings::mimir::plugin::tui_broker::Scene) -> SceneSna
             min_height: scene.bounds.min_height,
             max_height: scene.bounds.max_height,
         },
-        callbacks: scene.callbacks,
+        callbacks: scene
+            .callbacks
+            .into_iter()
+            .map(|callback| crate::tui::SceneCallback {
+                handler: crate::tui::InputHandlerId(callback.handler.rep()),
+                enabled: callback.enabled,
+                focusable: callback.focusable,
+            })
+            .collect(),
         blocks: scene
             .blocks
             .into_iter()
@@ -3728,109 +3773,6 @@ fn host_tui_contribution(
             narrow: contribution.scenes.narrow.map(host_tui_scene),
             tiny: contribution.scenes.tiny.map(host_tui_scene),
         },
-    }
-}
-
-impl bindings::mimir::plugin::tui_broker::Host for GuestStore {
-    fn commit(
-        &mut self,
-        contributions: Vec<bindings::mimir::plugin::tui_broker::Contribution>,
-    ) -> Result<Vec<u64>, String> {
-        let activation = self.activation().clone();
-        if activation.publication.load(Ordering::Acquire) {
-            return Err("TUI contributions are only available during Activation".to_string());
-        }
-        let broker = activation
-            .tui_broker
-            .as_ref()
-            .expect("declared TUI Broker service is available")
-            .clone();
-        let owner = TuiOwner::guest(self.plugin_id.clone(), activation.activation_id.clone());
-        let contributions = contributions
-            .into_iter()
-            .map(host_tui_contribution)
-            .collect();
-        let registrations = broker
-            .commit(
-                owner.clone(),
-                contributions,
-                Arc::clone(&activation.publication),
-            )
-            .map_err(|error| {
-                broker.note_diagnostic(TuiDiagnostic {
-                    owner,
-                    stable_id: "activation-commit".to_string(),
-                    message: error.to_string(),
-                });
-                error.to_string()
-            })?;
-        let generations = registrations
-            .iter()
-            .map(|registration| registration.generation().get())
-            .collect::<Vec<_>>();
-        let mut ledger = activation
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
-        for registration in registrations {
-            let generation = registration.generation().get();
-            ledger.push(
-                format!("TUI contribution generation {generation}"),
-                move || async move { registration.retire().map_err(|error| error.to_string()) },
-            );
-        }
-        Ok(generations)
-    }
-
-    fn refresh(
-        &mut self,
-        refreshes: Vec<bindings::mimir::plugin::tui_broker::SceneRefresh>,
-    ) -> Result<Vec<u64>, String> {
-        let activation = self.activation().clone();
-        if !activation.publication.load(Ordering::Acquire) {
-            return Err("TUI refresh is only available after Activation".to_string());
-        }
-        let broker = activation
-            .tui_broker
-            .as_ref()
-            .expect("declared TUI Broker service is available")
-            .clone();
-        let owner = TuiOwner::guest(self.plugin_id.clone(), activation.activation_id.clone());
-        let refreshes = refreshes
-            .into_iter()
-            .map(|refresh| {
-                let expected = crate::ContributionGeneration::from_raw(refresh.expected_generation)
-                    .ok_or_else(|| "TUI contribution generation must be non-zero".to_string())?;
-                Ok(SurfaceRefresh {
-                    expected,
-                    contribution: host_tui_contribution(refresh.contribution),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let registrations = broker.refresh(owner.clone(), refreshes).map_err(|error| {
-            broker.note_diagnostic(TuiDiagnostic {
-                owner,
-                stable_id: "scene-refresh".to_string(),
-                message: error.to_string(),
-            });
-            error.to_string()
-        })?;
-        let generations = registrations
-            .iter()
-            .map(|registration| registration.generation().get())
-            .collect::<Vec<_>>();
-        let mut ledger = activation
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
-        for registration in registrations {
-            let generation = registration.generation().get();
-            ledger.push(
-                format!("TUI contribution generation {generation}"),
-                move || async move { registration.retire().map_err(|error| error.to_string()) },
-            );
-        }
-        Ok(generations)
     }
 }
 
@@ -4622,6 +4564,7 @@ impl GuestStore {
             processes: HashMap::new(),
             next_callback_rep: 0,
             human_callbacks: HashSet::new(),
+            tui_resources: tui::Resources::default(),
             lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
 
@@ -5936,6 +5879,7 @@ type GuestBindings = bindings::Plugin;
 struct GuestInstance {
     store: Store<GuestStore>,
     bindings: GuestBindings,
+    tui_bindings: Option<tui::callback::TuiCallback>,
     counters: Arc<RuntimeCounters>,
 
     activation_fuel: u64,

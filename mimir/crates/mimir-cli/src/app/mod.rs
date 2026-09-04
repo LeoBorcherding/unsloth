@@ -914,10 +914,10 @@ impl App {
                     self.handle_key_events(key_event).await?;
                 }
                 ratatui::termina::Event::Paste(text) => {
-                    self.handle_paste(&text);
+                    self.handle_paste(&text).await;
                 }
                 ratatui::termina::Event::Mouse(mouse_event) => {
-                    self.handle_mouse_event(mouse_event);
+                    self.handle_mouse_event(mouse_event).await;
                 }
                 ratatui::termina::Event::WindowResized(_) => {
                     if self.resize_redraw.request(Instant::now()) {

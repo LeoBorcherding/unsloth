@@ -65,11 +65,13 @@ pub use state::{
 };
 
 pub use tui::{
-    ContributionGeneration, Emphasis, HostFrame, HostSlot, HostSlotHeights, LayoutClass,
-    MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PreparedScene, PreparedSurface, ResponsiveScenes,
-    SceneBlock, SceneBounds, SceneLine, SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution,
-    SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE, Tone, TuiBrokerError, TuiBrokerService,
-    TuiDiagnostic, TuiOwner, TuiRegistration,
+    ContributionGeneration, Emphasis, FocusTarget, HostFocus, HostFrame, HostInputState, HostSlot,
+    HostSlotHeights, InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome,
+    LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedScene,
+    PreparedSurface, ResponsiveScenes, SceneBlock, SceneBounds, SceneCallback, SceneLine,
+    SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, SurfaceRefresh,
+    TUI_BROKER_SERVICE, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic, TuiInput,
+    TuiInputHandler, TuiOwner, TuiRegistration,
 };
 
 use std::{

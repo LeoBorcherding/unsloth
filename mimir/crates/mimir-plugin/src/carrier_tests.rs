@@ -1,3 +1,5 @@
+mod tui;
+
 use std::{
     fs,
     path::Path,
