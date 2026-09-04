@@ -273,6 +273,7 @@ mod tests {
         recorder.record(&SessionEvent::Turn(
             mimir_agent::events::TurnEvent::ModelRequestStarted {
                 model: "test-model".to_string(),
+                reasoning_effort: Some(mimir_provider::registry::ReasoningEffort::High),
                 turn: 1,
                 message_count: 4,
                 token_estimate: 120,
@@ -475,6 +476,8 @@ mod tests {
         assert_eq!(records[6]["payload"]["compacted_bytes"], 1_200);
         assert_eq!(records[6]["payload"]["saved_bytes"], 10_800);
         assert_eq!(records[7]["event"], "model_request_start");
+        assert_eq!(records[7]["payload"]["model"], "test-model");
+        assert_eq!(records[7]["payload"]["reasoning_effort"], "high");
         assert_eq!(records[7]["payload"]["system_prompt_tokens"], 50);
         assert_eq!(records[7]["payload"]["tool_definitions_tokens"], 30);
         assert_eq!(records[7]["payload"]["conversation_history_tokens"], 25);

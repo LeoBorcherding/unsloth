@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use mimir_agent::{ToolExecution, ToolPostExecution, ToolPreExecution, TurnStopping};
-use mimir_plugin::agent_interception as wit;
+use mimir_plugin::agent_types as wit;
 use mimir_provider::{
     CacheAffinity, CompletionRequest, OpenAiOauthTransport, OpenAiProviderOptions,
     OpenAiReasoningSummary, OpenAiServiceTier, OpenAiTextVerbosity, ProviderOptions, ToolChoice,

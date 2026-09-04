@@ -1,11 +1,11 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component",
+    world: "component-contributions",
 });
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::{agent_interceptor as interceptor, contributions};
+use exports::mimir::plugin_runtime::contributions;
 use mimir::plugin_runtime::{callback_handlers, human_commands, plugin_runtime as runtime};
 
 struct HumanCommandGuest;
@@ -48,8 +48,6 @@ impl Guest for HumanCommandGuest {
         })
         .expect("operation command should register");
     }
-
-    fn observe() {}
 }
 
 impl contributions::Guest for HumanCommandGuest {
@@ -108,70 +106,6 @@ impl contributions::Guest for HumanCommandGuest {
         _request: contributions::PromptRequest,
     ) -> Result<String, String> {
         Err("fixture contributes no lazy skill".into())
-    }
-}
-
-
-
-impl interceptor::Guest for HumanCommandGuest {
-    fn intercept_turn_input(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: interceptor::TurnInput,
-    ) -> Result<interceptor::TurnInputOutcome, String> {
-        Ok(interceptor::TurnInputOutcome::Continue(input))
-    }
-
-    fn intercept_model_request(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: interceptor::ModelRequest,
-    ) -> Result<interceptor::ModelRequestOutcome, String> {
-        Ok(interceptor::ModelRequestOutcome::Continue(input))
-    }
-
-    fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<interceptor::ModelStreamPoll, String> {
-        Ok(interceptor::ModelStreamPoll::End)
-    }
-
-    fn intercept_tool_pre_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: interceptor::ToolPreExecution,
-    ) -> Result<interceptor::ToolPreExecutionOutcome, String> {
-        Ok(interceptor::ToolPreExecutionOutcome::Continue(input))
-    }
-
-    fn intercept_tool_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: interceptor::ToolExecution,
-    ) -> Result<interceptor::ToolResult, String> {
-        Ok(interceptor::ToolResult {
-            content: String::new(),
-            model_content: None,
-            is_error: false,
-            metadata: None,
-            output_profile: interceptor::JsonValue {
-                root: 0,
-                nodes: vec![interceptor::JsonNode::Null],
-            },
-            presentation: None,
-            retry_policy: interceptor::ToolRetryPolicy::Retryable,
-            model_guidance: None,
-        })
-    }
-
-    fn intercept_tool_post_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: interceptor::ToolPostExecution,
-    ) -> Result<interceptor::ToolPostExecution, String> {
-        Ok(input)
-    }
-
-    fn intercept_turn_stopping(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: interceptor::TurnStopping,
-    ) -> Result<interceptor::TurnStoppingOutcome, String> {
-        Ok(interceptor::TurnStoppingOutcome::Continue)
     }
 }
 

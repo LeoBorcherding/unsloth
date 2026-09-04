@@ -1279,6 +1279,7 @@ mod tests {
 
         let request = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
             model: "test-model".to_string(),
+            reasoning_effort: None,
             turn: 7,
             message_count: 0,
             token_estimate: 0,

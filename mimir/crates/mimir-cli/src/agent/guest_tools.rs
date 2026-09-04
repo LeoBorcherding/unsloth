@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use mimir_agent::ToolInvocationBroker;
 use mimir_plugin::{
     GuestAgentInterceptorCallback, GuestInterceptor, ToolCatalogDescriptor, ToolCatalogMutation,
-    ToolCatalogService, agent_interception as wit,
+    ToolCatalogService, agent_types as wit,
 };
 use mimir_runtime::UseGate;
 use mimir_tools::{

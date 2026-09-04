@@ -282,6 +282,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
     let events = vec![
         SessionEvent::Turn(TurnEvent::ModelRequestStarted {
             model: "test-model".to_string(),
+            reasoning_effort: None,
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,
@@ -522,6 +523,7 @@ fn event_records_include_context_breakdown_fields() {
     let request_record = event_record(
         &SessionEvent::Turn(TurnEvent::ModelRequestStarted {
             model: "test-model".to_string(),
+            reasoning_effort: Some(mimir_provider::registry::ReasoningEffort::High),
             turn: 1,
             message_count: 3,
             token_estimate: 1_100,
@@ -566,6 +568,8 @@ fn event_records_include_context_breakdown_fields() {
         &state,
     );
 
+    assert_eq!(request_record["model"], "test-model");
+    assert_eq!(request_record["reasoning_effort"], "high");
     assert_eq!(request_record["system_prompt_tokens"], 500);
     assert_eq!(request_record["tool_definitions_tokens"], 400);
     assert_eq!(request_record["conversation_history_tokens"], 200);

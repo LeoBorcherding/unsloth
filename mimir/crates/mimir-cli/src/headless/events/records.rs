@@ -161,6 +161,8 @@ pub(in crate::headless) fn event_record(
         }),
         EventOutcome::ModelRequestStarted(request) => json!({
             "event": "model_request_start",
+            "model": request.model,
+            "reasoning_effort": request.reasoning_effort,
             "turn": request.turn,
             "message_count": request.message_count,
             "token_estimate": request.token_estimate,

@@ -348,6 +348,7 @@ async fn persisted_plan_resume_thin_flow_replays_delivery_preview() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig {
         id: "session-a".to_string(),
+        agent_dir: tmp.path().join("agent"),
         dir: tmp.path().join("sessions"),
         cwd: tmp.path().join("workspace"),
         thinking_effort: crate::session::ThinkingEffort::default(),

@@ -270,6 +270,8 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
                         && message.display_text().contains("rewritten input")
                 }));
                 request.model = "effective-model".to_string();
+                request.options.reasoning_effort =
+                    Some(mimir_provider::registry::ReasoningEffort::High);
                 records.lock().unwrap().push("request");
                 Ok(crate::ModelRequestOutcome::Continue(request))
             }
@@ -323,13 +325,21 @@ async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
     let agent = Agent::builder()
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .model("configured-model")
+        .reasoning_effort(mimir_provider::registry::ReasoningEffort::Low)
         .agent_interception(interception)
         .build()
         .expect("agent should build");
 
-    run_agent(&agent, RunInput::new("original input"))
-        .await
-        .expect("agent should complete");
+    let agent = Arc::new(agent);
+    let events = collect_stream_events(Arc::clone(&agent), "original input").await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+            model,
+            reasoning_effort: Some(mimir_provider::registry::ReasoningEffort::High),
+            ..
+        }) if model == "effective-model"
+    )));
 
     assert_eq!(*records.lock().unwrap(), ["input", "request", "stream", "stop"]);
 

@@ -247,7 +247,7 @@ const IMPORT_REGISTRY: [ImportEntry; 34] = [
         "src/human_command_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/agent-interceptor@1.0.0",
+        interface: "mimir:plugin-runtime/agent-types@1.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },

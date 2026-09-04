@@ -7,7 +7,7 @@ use mimir_agent::{
 };
 use mimir_plugin::{
     AgentInterceptionRegistration, AgentInterceptionService, GuestAgentInterceptorCallback,
-    GuestInterceptor, GuestModelStreamNext, GuestToolExecutionNext, agent_interception as wit,
+    GuestInterceptor, GuestModelStreamNext, GuestToolExecutionNext, agent_types as wit,
 };
 
 use mimir_provider::CompletionStream;

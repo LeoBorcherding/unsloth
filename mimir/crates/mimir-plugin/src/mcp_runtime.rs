@@ -45,7 +45,7 @@ pub enum McpRequest {
     CallTool {
         server: String,
         name: String,
-        arguments: crate::agent_interception::JsonValue,
+        arguments: crate::agent_types::JsonValue,
     },
     ListResources {
         server: String,
@@ -74,12 +74,12 @@ pub enum McpRequest {
     GetPrompt {
         server: String,
         name: String,
-        arguments: crate::agent_interception::JsonValue,
+        arguments: crate::agent_types::JsonValue,
     },
     Direct {
         server: String,
         method: String,
-        parameters: crate::agent_interception::JsonValue,
+        parameters: crate::agent_types::JsonValue,
     },
 }
 
@@ -102,16 +102,16 @@ impl McpRequest {
 
 #[derive(Clone, Debug)]
 pub enum McpResponse {
-    Tools(crate::agent_interception::JsonValue),
-    Tool(crate::agent_interception::JsonValue),
-    Resources(crate::agent_interception::JsonValue),
-    ResourceTemplates(crate::agent_interception::JsonValue),
-    Resource(crate::agent_interception::JsonValue),
+    Tools(crate::agent_types::JsonValue),
+    Tool(crate::agent_types::JsonValue),
+    Resources(crate::agent_types::JsonValue),
+    ResourceTemplates(crate::agent_types::JsonValue),
+    Resource(crate::agent_types::JsonValue),
     Subscribed,
     Unsubscribed,
-    Prompts(crate::agent_interception::JsonValue),
-    Prompt(crate::agent_interception::JsonValue),
-    Direct(crate::agent_interception::JsonValue),
+    Prompts(crate::agent_types::JsonValue),
+    Prompt(crate::agent_types::JsonValue),
+    Direct(crate::agent_types::JsonValue),
 }
 
 #[derive(Clone, Debug)]
@@ -494,9 +494,9 @@ mod tests {
                 assert!(matches!(request, McpRequest::ListTools { .. }));
                 assert_eq!(context.plugin_id, "com.example.plugin");
                 assert_eq!(context.activation_id, "mount:1");
-                Ok(McpResponse::Tools(crate::agent_interception::JsonValue {
+                Ok(McpResponse::Tools(crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_interception::JsonNode::Object(Vec::new())],
+                    nodes: vec![crate::agent_types::JsonNode::Object(Vec::new())],
                 }))
             },
         );

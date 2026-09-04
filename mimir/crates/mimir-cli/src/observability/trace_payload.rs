@@ -247,6 +247,8 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             }),
         ),
         TurnEvent::ModelRequestStarted {
+            model,
+            reasoning_effort,
             turn,
             message_count,
             token_estimate,
@@ -268,6 +270,8 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
         } => (
             "model_request_start",
             json!({
+                "model": model,
+                "reasoning_effort": reasoning_effort,
                 "turn": turn,
                 "message_count": message_count,
                 "token_estimate": token_estimate,

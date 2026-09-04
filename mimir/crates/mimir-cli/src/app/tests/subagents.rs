@@ -1382,6 +1382,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
         id: "current-session".to_string(),
+        agent_dir: tempdir.path().join("agent"),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         thinking_effort: crate::session::ThinkingEffort::default(),

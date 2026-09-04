@@ -1,9 +1,7 @@
 wit_bindgen::generate!({ path: "../../wit", world: "tui-input-test" });
 
-use exports::mimir::plugin_runtime::{
-    agent_interceptor as interceptor, contributions, tui_input_handler,
-};
-use mimir::plugin_runtime::{callback_handlers, tui_broker as tui};
+use exports::mimir::plugin_runtime::tui_input_handler;
+use mimir::plugin_runtime::tui_broker as tui;
 use std::cell::RefCell;
 
 struct GuestUi;
@@ -59,7 +57,6 @@ impl Guest for GuestUi {
             })
         });
     }
-    fn observe() {}
 }
 
 impl tui_input_handler::Guest for GuestUi {
@@ -113,71 +110,6 @@ impl tui_input_handler::Guest for GuestUi {
             state.surface = updated;
             Ok(tui::Disposition::Consumed)
         })
-    }
-}
-
-impl contributions::Guest for GuestUi {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: None,
-            human_command: None,
-        }
-    }
-    fn execute_command(
-        _: &callback_handlers::HumanCommand,
-        _: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
-        unreachable!()
-    }
-    fn load_skill(
-        _: &callback_handlers::LazySkill,
-        _: contributions::PromptRequest,
-    ) -> Result<String, String> {
-        unreachable!()
-    }
-}
-
-impl interceptor::Guest for GuestUi {
-    fn intercept_turn_input(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::TurnInput,
-    ) -> Result<interceptor::TurnInputOutcome, String> {
-        unreachable!()
-    }
-    fn intercept_model_request(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::ModelRequest,
-    ) -> Result<interceptor::ModelRequestOutcome, String> {
-        unreachable!()
-    }
-    fn intercept_model_response_stream(
-        _: &callback_handlers::AgentInterceptor,
-    ) -> Result<interceptor::ModelStreamPoll, String> {
-        unreachable!()
-    }
-    fn intercept_tool_pre_execution(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::ToolPreExecution,
-    ) -> Result<interceptor::ToolPreExecutionOutcome, String> {
-        unreachable!()
-    }
-    fn intercept_tool_execution(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::ToolExecution,
-    ) -> Result<interceptor::ToolResult, String> {
-        unreachable!()
-    }
-    fn intercept_tool_post_execution(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::ToolPostExecution,
-    ) -> Result<interceptor::ToolPostExecution, String> {
-        unreachable!()
-    }
-    fn intercept_turn_stopping(
-        _: &callback_handlers::AgentInterceptor,
-        _: interceptor::TurnStopping,
-    ) -> Result<interceptor::TurnStoppingOutcome, String> {
-        unreachable!()
     }
 }
 

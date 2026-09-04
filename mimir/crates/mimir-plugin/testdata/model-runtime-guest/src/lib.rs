@@ -3,7 +3,7 @@ wit_bindgen::generate!({
     world: "model-runtime-test",
 });
 
-use mimir::plugin_runtime::{agent_interceptor as ai, model_runtime};
+use mimir::plugin_runtime::{agent_types as ai, model_runtime};
 
 struct ModelRuntimeGuest;
 

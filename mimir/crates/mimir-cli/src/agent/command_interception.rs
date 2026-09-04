@@ -580,6 +580,7 @@ mod tests {
         fn request_started(model: &str, message_count: usize) -> SessionEvent {
             SessionEvent::Turn(TurnEvent::ModelRequestStarted {
                 model: model.to_string(),
+                reasoning_effort: None,
                 turn: 1,
                 message_count,
                 token_estimate: 0,

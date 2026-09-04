@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(test)]
 use mimir_plugin::DiagnosticStage;
-use mimir_plugin::{CatalogScan, Frontend, Package};
+use mimir_plugin::{CatalogScan, DiagnosticSeverity, FoundationDiagnostic, Frontend, Package};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
@@ -28,6 +28,25 @@ impl PluginSelectionPlan {
 
     pub(crate) fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+}
+
+/// Keep lifecycle details available for debugging without turning informational
+/// service notes into user-facing startup warnings.
+pub(crate) fn startup_diagnostic(
+    diagnostic: FoundationDiagnostic,
+    frontend: Frontend,
+) -> Option<String> {
+    tracing::debug!(diagnostic = %diagnostic.attributed(frontend), "plugin startup diagnostic");
+    match diagnostic.severity {
+        DiagnosticSeverity::Info => None,
+        DiagnosticSeverity::Warning | DiagnosticSeverity::Error => Some(format!(
+            "{} {} ({}): {}",
+            diagnostic.plugin_id,
+            diagnostic.severity.as_str(),
+            diagnostic.code,
+            diagnostic.message,
+        )),
     }
 }
 
@@ -302,6 +321,59 @@ fn attributed(id: &str, path: &Path, frontend: Frontend, stage: &str, message: &
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn startup_diagnostics_hide_info_but_preserve_readable_warnings_and_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = mimir_runtime::Context::new();
+        let mount = context
+            .mount(std::sync::Arc::new(mimir_plugin::FoundationHost::new(
+                temp.path().to_path_buf(),
+                Frontend::Tui,
+                "session",
+                temp.path(),
+                mimir_tools::prompt_context::PromptContextRegistry::new(),
+            )))
+            .await
+            .unwrap();
+
+        for frontend in [Frontend::Tui, Frontend::Acp, Frontend::Headless] {
+            let warnings = [
+                (
+                    DiagnosticSeverity::Info,
+                    "host-system.recovery-boundary",
+                    "external effects are not rolled back",
+                ),
+                (DiagnosticSeverity::Warning, "quota", "cache is almost full"),
+                (DiagnosticSeverity::Error, "load", "cannot read source"),
+            ]
+            .into_iter()
+            .filter_map(|(severity, code, message)| {
+                startup_diagnostic(
+                    FoundationDiagnostic {
+                        plugin_id: "com.example.plugin".to_string(),
+                        owner: mount.id(),
+                        generation: 99,
+                        operation_id: "operation-opaque-id".to_string(),
+                        severity,
+                        code: code.to_string(),
+                        message: message.to_string(),
+                    },
+                    frontend,
+                )
+            })
+            .collect::<Vec<_>>();
+
+            assert_eq!(
+                warnings,
+                [
+                    "com.example.plugin warning (quota): cache is almost full",
+                    "com.example.plugin error (load): cannot read source",
+                ]
+            );
+        }
+        context.shutdown().await;
+    }
 
     fn install(agent: &Path, id: &str, frontends: Option<&str>) {
         let package = agent.join("plugins").join(id);

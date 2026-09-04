@@ -50,6 +50,7 @@ pub(super) async fn emit_model_request_start(
 
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
         model: request.model.clone(),
+        reasoning_effort: request.options.reasoning_effort,
         turn,
         message_count,
         token_estimate: analysis.total_tokens,

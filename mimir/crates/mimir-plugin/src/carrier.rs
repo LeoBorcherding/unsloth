@@ -62,13 +62,11 @@ mod tui;
 mod generated {
     wasmtime::component::bindgen!({
         path: "wit",
-        world: "component",
+        world: "component-full",
     });
 }
 
 pub(crate) mod bindings {
-    pub use super::generated::{Component as Plugin, ComponentPre as PluginPre};
-
     pub mod mimir {
         pub use super::super::generated::mimir::plugin_runtime as plugin;
     }
@@ -110,19 +108,16 @@ pub mod prompt_context_handler {
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
 
 /// Owned values from the exact Agent Interception WIT contract.
-pub mod agent_interception {
-    pub use super::bindings::exports::mimir::plugin::agent_interceptor::*;
+pub mod agent_types {
+    pub use super::bindings::mimir::plugin::agent_types::*;
 }
 
 use bindings::mimir::plugin::{
-    agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
     agent_runtime as host_agent_runtime, mcp_runtime as host_mcp_runtime,
     model_runtime as host_model_runtime, process as host_process,
 };
 
-const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
-
-const MIN_INSTANTIATION_FUEL: u64 = 1_000_000;
+const DEFAULT_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 const GUEST_ACTOR_QUEUE_CAPACITY: usize = 64;
 const MAX_LINEAR_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -214,7 +209,6 @@ pub struct PluginRuntime {
     cache: Mutex<HashMap<[u8; 32], Arc<component::Component>>>,
     counters: Arc<RuntimeCounters>,
 
-    activation_fuel: u64,
     activation_timeout: Option<Duration>,
 }
 
@@ -231,34 +225,18 @@ impl fmt::Debug for PluginRuntime {
 
 impl PluginRuntime {
     pub fn new() -> Result<Self, String> {
-        Self::with_activation_fuel(DEFAULT_ACTIVATION_FUEL)
+        Self::with_activation_timeout(DEFAULT_ACTIVATION_TIMEOUT)
     }
 
-    pub(crate) fn with_activation_fuel(activation_fuel: u64) -> Result<Self, String> {
-        Self::with_activation_limits(activation_fuel, None)
-    }
-
-    #[cfg(test)]
     pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
-        Self::with_activation_limits(u64::MAX, Some(activation_timeout))
-    }
-
-    fn with_activation_limits(
-        activation_fuel: u64,
-        activation_timeout: Option<Duration>,
-    ) -> Result<Self, String> {
         let mut config = Config::new();
-        config
-            .wasm_component_model(true)
-            .consume_fuel(true)
-            .epoch_interruption(true);
+        config.wasm_component_model(true).epoch_interruption(true);
         let engine = Engine::new(&config).map_err(|error| error.to_string())?;
         Ok(Self {
             engine,
             cache: Mutex::new(HashMap::new()),
             counters: Arc::new(RuntimeCounters::default()),
-            activation_fuel,
-            activation_timeout,
+            activation_timeout: Some(activation_timeout),
         })
     }
 
@@ -314,7 +292,6 @@ impl PluginRuntime {
             package: package.clone(),
             fingerprint,
             imports: imports.into(),
-            activation_fuel: self.activation_fuel,
             activation_timeout: self.activation_timeout,
         };
         factory.preinstantiate()?;
@@ -348,11 +325,143 @@ pub struct InstanceFactory {
     fingerprint: [u8; 32],
     imports: Arc<[HostImport]>,
 
-    activation_fuel: u64,
     activation_timeout: Option<Duration>,
 }
 
-type GuestPre = bindings::PluginPre<GuestStore>;
+type GuestPre = component::InstancePre<GuestStore>;
+
+const CONTRIBUTIONS_EXPORT: &str = "mimir:plugin-runtime/contributions@1.0.0";
+const INTERCEPTOR_EXPORT: &str = "mimir:plugin-runtime/agent-interceptor@1.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@1.0.0";
+
+fn has_export(pre: &GuestPre, name: &str) -> bool {
+    pre.component().get_export_index(None, name).is_some()
+}
+
+/// Generated export indices check names, but defer signature checks until
+/// after instantiation. Validate the typed callbacks before initializers run.
+fn check_export<Params, Return>(
+    pre: &GuestPre,
+    interface: Option<&str>,
+    name: &str,
+) -> Result<(), String>
+where
+    Params: component::ComponentNamedList + component::Lower,
+    Return: component::ComponentNamedList + component::Lift,
+{
+    let instance = interface
+        .map(|interface| {
+            pre.component()
+                .get_export_index(None, interface)
+                .ok_or_else(|| format!("missing export `{interface}`"))
+        })
+        .transpose()?;
+    let (item, _) = pre
+        .component()
+        .get_export(instance.as_ref(), name)
+        .ok_or_else(|| {
+            format!(
+                "missing export `{name}` in {}",
+                interface.unwrap_or("component")
+            )
+        })?;
+    let component::types::ComponentItem::ComponentFunc(function) = item else {
+        return Err(format!("export `{name}` must be a function"));
+    };
+    function
+        .typecheck::<Params, Return>(&pre.instance_type())
+        .map_err(|error| format!("invalid export `{name}`: {error:#}"))
+}
+
+fn validate_exports(pre: &GuestPre, imports: &[HostImport]) -> Result<(), String> {
+    use agent_types as ai;
+    use bindings::exports::mimir::plugin::contributions;
+    use bindings::mimir::plugin::callback_handlers;
+
+    check_export::<(), ()>(pre, None, "activate")?;
+    if has_export(pre, "observe") || imports.contains(&HostImport::SessionObservation) {
+        check_export::<(), ()>(pre, None, "observe")?;
+    }
+    if has_export(pre, CONTRIBUTIONS_EXPORT) {
+        check_export::<(), (contributions::Handlers,)>(
+            pre,
+            Some(CONTRIBUTIONS_EXPORT),
+            "get-handlers",
+        )?;
+        check_export::<
+            (
+                Resource<callback_handlers::LazySkill>,
+                contributions::PromptRequest,
+            ),
+            (Result<String, String>,),
+        >(pre, Some(CONTRIBUTIONS_EXPORT), "load-skill")?;
+        check_export::<
+            (
+                Resource<callback_handlers::HumanCommand>,
+                contributions::CommandRequest,
+            ),
+            (Result<contributions::CommandOutcome, String>,),
+        >(pre, Some(CONTRIBUTIONS_EXPORT), "execute-command")?;
+    }
+    if has_export(pre, INTERCEPTOR_EXPORT) {
+        type Callback = Resource<callback_handlers::AgentInterceptor>;
+        macro_rules! check {
+            ($name:literal, $params:ty, $result:ty) => {
+                check_export::<$params, (Result<$result, String>,)>(
+                    pre,
+                    Some(INTERCEPTOR_EXPORT),
+                    $name,
+                )?
+            };
+        }
+        check!(
+            "intercept-turn-input",
+            (Callback, ai::TurnInput),
+            ai::TurnInputOutcome
+        );
+        check!(
+            "intercept-model-request",
+            (Callback, ai::ModelRequest),
+            ai::ModelRequestOutcome
+        );
+        check!(
+            "intercept-model-response-stream",
+            (Callback,),
+            ai::ModelStreamPoll
+        );
+        check!(
+            "intercept-tool-pre-execution",
+            (Callback, ai::ToolPreExecution),
+            ai::ToolPreExecutionOutcome
+        );
+        check!(
+            "intercept-tool-execution",
+            (Callback, ai::ToolExecution),
+            ai::ToolResult
+        );
+        check!(
+            "intercept-tool-post-execution",
+            (Callback, ai::ToolPostExecution),
+            ai::ToolPostExecution
+        );
+        check!(
+            "intercept-turn-stopping",
+            (Callback, ai::TurnStopping),
+            ai::TurnStoppingOutcome
+        );
+    }
+    if has_export(pre, TUI_INPUT_EXPORT) {
+        check_export::<
+            (
+                Resource<tui::wit::InputHandler>,
+                Resource<tui::wit::SurfaceHandle>,
+                tui::wit::InputEvent,
+            ),
+            (Result<tui::wit::Disposition, String>,),
+        >(pre, Some(TUI_INPUT_EXPORT), "input")?;
+    }
+    Ok(())
+}
 
 impl fmt::Debug for InstanceFactory {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -390,6 +499,11 @@ impl InstanceFactory {
         let instance = Arc::new(Mutex::new(None));
 
         let actor_queue = Arc::new(tokio::sync::Semaphore::new(GUEST_ACTOR_QUEUE_CAPACITY));
+        let admission = Arc::new(tokio::sync::Mutex::new(()));
+        let interrupt = GuestInterrupt {
+            engine: self.engine.clone(),
+            interrupted,
+        };
 
         let mount_failure = MountFailure::default();
 
@@ -405,7 +519,8 @@ impl InstanceFactory {
             .contains(&HostImport::SessionObservation)
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
-
+                admission: Arc::clone(&admission),
+                interrupt: interrupt.clone(),
                 actor_queue: Arc::clone(&actor_queue),
                 mount_failure: mount_failure.clone(),
                 counters: Arc::clone(&self.counters),
@@ -417,7 +532,7 @@ impl InstanceFactory {
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
             instance,
-
+            admission,
             actor_queue,
             mount_failure,
             revision,
@@ -425,10 +540,7 @@ impl InstanceFactory {
             #[cfg(test)]
             admitted_interceptions,
             observer,
-            interrupt: GuestInterrupt {
-                engine: self.engine.clone(),
-                interrupted,
-            },
+            interrupt,
         })
     }
 
@@ -451,14 +563,14 @@ impl InstanceFactory {
                 format!("component imports do not match the exact Mimir world: {error}"),
             )
         })?;
-        let bindings = bindings::PluginPre::new(pre);
-        bindings.map_err(|error| {
+        validate_exports(&pre, &self.imports).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
                 format!("component exports do not match the exact Mimir world: {error}"),
             )
-        })
+        })?;
+        Ok(pre)
     }
 
     fn create_instance(
@@ -473,6 +585,7 @@ impl InstanceFactory {
             &self.engine,
             GuestStore::new(self.package.id.clone(), configuration, activation),
         );
+        store.data_mut().has_interceptor_export = has_export(&pre, INTERCEPTOR_EXPORT);
         store.limiter(|state| &mut state.limits);
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(move |_| {
@@ -482,26 +595,14 @@ impl InstanceFactory {
                 UpdateDeadline::Continue(1)
             })
         });
-        store
-            .set_fuel(self.activation_fuel.max(MIN_INSTANTIATION_FUEL))
-            .map_err(|error| {
-                CarrierDiagnostic::new(
-                    &self.package,
-                    CarrierStage::Instantiation,
-                    format!("cannot assign guest instantiation fuel: {error}"),
-                )
-            })?;
-        let raw = pre
-            .instance_pre()
-            .instantiate(&mut store)
-            .map_err(|error| {
-                CarrierDiagnostic::new(
-                    &self.package,
-                    CarrierStage::Instantiation,
-                    format!("component instantiation failed: {error:#}"),
-                )
-            })?;
-        let bindings = bindings::Plugin::new(&mut store, &raw).map_err(|error| {
+        let raw = pre.instantiate(&mut store).map_err(|error| {
+            CarrierDiagnostic::new(
+                &self.package,
+                CarrierStage::Instantiation,
+                format!("component instantiation failed: {error:#}"),
+            )
+        })?;
+        let bindings = GuestBindings::new(&pre, &mut store, &raw).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Instantiation,
@@ -535,7 +636,6 @@ impl InstanceFactory {
             bindings,
             tui_bindings,
             counters: self.counters.clone(),
-            activation_fuel: self.activation_fuel,
         })
     }
 }
@@ -613,13 +713,11 @@ impl SessionObservationRegistration {
 
 /// Synchronous downstream pull available only during one guest model-stream callback.
 pub type GuestModelStreamNext =
-    Arc<dyn Fn() -> Result<agent_interception::ModelStreamPoll, String> + Send + Sync>;
+    Arc<dyn Fn() -> Result<agent_types::ModelStreamPoll, String> + Send + Sync>;
 
 /// Synchronous downstream authority available only during a guest tool-execution callback.
 pub type GuestToolExecutionNext = Arc<
-    dyn Fn(agent_interception::ToolExecution) -> Result<agent_interception::ToolResult, String>
-        + Send
-        + Sync,
+    dyn Fn(agent_types::ToolExecution) -> Result<agent_types::ToolResult, String> + Send + Sync,
 >;
 
 #[derive(Clone, Default)]
@@ -975,10 +1073,6 @@ impl GuestInterceptor {
         let instance = instance
             .as_mut()
             .ok_or_else(|| "guest instance has retired".to_string())?;
-        instance
-            .store
-            .set_fuel(instance.activation_fuel)
-            .map_err(|error| format!("cannot assign guest interception fuel: {error}"))?;
         let activation = instance
             .store
             .data()
@@ -1020,7 +1114,7 @@ impl GuestInterceptor {
 
         instance.store.data_mut().call_context = Some(operation);
 
-        let guest = instance.bindings.mimir_plugin_runtime_agent_interceptor();
+        let guest = instance.bindings.interceptor()?;
         let (outcome, trap) = match call(guest, &mut instance.store) {
             Ok(outcome) => (
                 outcome.map_err(|error| format!("guest {point} failed: {error}")),
@@ -1261,21 +1355,14 @@ impl GuestInterceptor {
                 deadline,
             );
             instance.store.data_mut().call_context = Some(operation);
-            instance
-                .store
-                .set_fuel(instance.activation_fuel)
-                .map_err(|error| format!("cannot assign guest lazy-skill fuel: {error}"))?;
             let _callback = GuestCallbackGuard::new(
                 instance.store.data().activation().active_callbacks.clone(),
             );
-            let invocation = match instance
-                .bindings
-                .mimir_plugin_runtime_contributions()
-                .call_load_skill(
-                    &mut instance.store,
-                    Resource::new_borrow(callback.0),
-                    &request,
-                ) {
+            let invocation = match instance.bindings.contributions()?.call_load_skill(
+                &mut instance.store,
+                Resource::new_borrow(callback.0),
+                &request,
+            ) {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome.map_err(|error| format!("guest lazy-skill failed: {error}")),
                     trap: None,
@@ -1394,22 +1481,15 @@ impl GuestInterceptor {
                 deadline,
             );
             instance.store.data_mut().call_context = Some(operation);
-            instance
-                .store
-                .set_fuel(instance.activation_fuel)
-                .map_err(|error| format!("cannot assign guest human-command fuel: {error}"))?;
             let _callback = GuestCallbackGuard::new(
                 instance.store.data().activation().active_callbacks.clone(),
             );
             let request = human_command_handler::Request { name, tail };
-            let invocation = match instance
-                .bindings
-                .mimir_plugin_runtime_contributions()
-                .call_execute_command(
-                    &mut instance.store,
-                    Resource::new_borrow(callback.0),
-                    &request,
-                ) {
+            let invocation = match instance.bindings.contributions()?.call_execute_command(
+                &mut instance.store,
+                Resource::new_borrow(callback.0),
+                &request,
+            ) {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome
                         .map_err(|error| format!("guest human-command failed: {error}")),
@@ -1460,8 +1540,8 @@ impl GuestInterceptor {
     pub async fn intercept_turn_input(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::TurnInput,
-    ) -> Result<agent_interception::TurnInputOutcome, String> {
+        input: agent_types::TurnInput,
+    ) -> Result<agent_types::TurnInputOutcome, String> {
         self.invoke_async("turn-input", None, None, None, move |guest, store| {
             guest.call_intercept_turn_input(store, Resource::new_borrow(callback.0), &input)
         })
@@ -1471,8 +1551,8 @@ impl GuestInterceptor {
     pub async fn intercept_model_request(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::ModelRequest,
-    ) -> Result<agent_interception::ModelRequestOutcome, String> {
+        input: agent_types::ModelRequest,
+    ) -> Result<agent_types::ModelRequestOutcome, String> {
         self.invoke_async("model-request", None, None, None, move |guest, store| {
             guest.call_intercept_model_request(store, Resource::new_borrow(callback.0), &input)
         })
@@ -1483,7 +1563,7 @@ impl GuestInterceptor {
         &self,
         callback: GuestAgentInterceptorCallback,
         next: GuestModelStreamNext,
-    ) -> Result<agent_interception::ModelStreamPoll, String> {
+    ) -> Result<agent_types::ModelStreamPoll, String> {
         self.invoke_async(
             "model-response-stream",
             Some(next),
@@ -1499,8 +1579,8 @@ impl GuestInterceptor {
     pub async fn intercept_tool_pre_execution(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::ToolPreExecution,
-    ) -> Result<agent_interception::ToolPreExecutionOutcome, String> {
+        input: agent_types::ToolPreExecution,
+    ) -> Result<agent_types::ToolPreExecutionOutcome, String> {
         self.invoke_async(
             "tool-pre-execution",
             None,
@@ -1520,9 +1600,9 @@ impl GuestInterceptor {
     pub async fn intercept_tool_execution(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::ToolExecution,
+        input: agent_types::ToolExecution,
         next: GuestToolExecutionNext,
-    ) -> Result<agent_interception::ToolResult, String> {
+    ) -> Result<agent_types::ToolResult, String> {
         self.invoke_async(
             "tool-execution",
             None,
@@ -1540,9 +1620,9 @@ impl GuestInterceptor {
     pub async fn execute_contributed_tool(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::ToolExecution,
+        input: agent_types::ToolExecution,
         context: mimir_tools::ToolContext,
-    ) -> Result<agent_interception::ToolResult, String> {
+    ) -> Result<agent_types::ToolResult, String> {
         self.invoke_async(
             "contributed-tool",
             None,
@@ -1558,8 +1638,8 @@ impl GuestInterceptor {
     pub async fn intercept_tool_post_execution(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::ToolPostExecution,
-    ) -> Result<agent_interception::ToolPostExecution, String> {
+        input: agent_types::ToolPostExecution,
+    ) -> Result<agent_types::ToolPostExecution, String> {
         self.invoke_async(
             "tool-post-execution",
             None,
@@ -1579,8 +1659,8 @@ impl GuestInterceptor {
     pub async fn intercept_turn_stopping(
         &self,
         callback: GuestAgentInterceptorCallback,
-        input: agent_interception::TurnStopping,
-    ) -> Result<agent_interception::TurnStoppingOutcome, String> {
+        input: agent_types::TurnStopping,
+    ) -> Result<agent_types::TurnStoppingOutcome, String> {
         self.invoke_async("turn-stopping", None, None, None, move |guest, store| {
             guest.call_intercept_turn_stopping(store, Resource::new_borrow(callback.0), &input)
         })
@@ -1607,8 +1687,8 @@ type InterceptionRegistrar = Arc<
             String,
 
             GuestAgentInterceptorCallback,
-            agent_interception::Point,
-            agent_interception::Placement,
+            agent_types::Point,
+            agent_types::Placement,
             GuestInterceptor,
         ) -> Result<AgentInterceptionRegistration, String>
         + Send
@@ -1638,8 +1718,8 @@ impl AgentInterceptionService {
                 String,
 
                 GuestAgentInterceptorCallback,
-                agent_interception::Point,
-                agent_interception::Placement,
+                agent_types::Point,
+                agent_types::Placement,
                 GuestInterceptor,
             ) -> Result<AgentInterceptionRegistration, String>
             + Send
@@ -1657,8 +1737,8 @@ impl AgentInterceptionService {
         activation: String,
 
         callback: GuestAgentInterceptorCallback,
-        point: agent_interception::Point,
-        placement: agent_interception::Placement,
+        point: agent_types::Point,
+        placement: agent_types::Placement,
         interceptor: GuestInterceptor,
     ) -> Result<AgentInterceptionRegistration, String> {
         (self.register)(
@@ -1950,12 +2030,12 @@ pub struct ToolCatalogDescriptor {
     pub name: String,
     pub summary: String,
     pub usage: String,
-    pub input_schema: agent_interception::JsonValue,
+    pub input_schema: agent_types::JsonValue,
     pub examples: Vec<String>,
     pub recovery: String,
     pub permission_level: mimir_tools::PermissionLevel,
     pub use_scope: mimir_tools::ToolUseScope,
-    pub presentation: agent_interception::JsonValue,
+    pub presentation: agent_types::JsonValue,
 }
 
 pub struct ToolCatalogMutation {
@@ -1984,14 +2064,10 @@ type ToolBuilder = Arc<
 type ToolInvoker = Arc<
     dyn Fn(
             mimir_tools::PinnedTool,
-            agent_interception::JsonValue,
+            agent_types::JsonValue,
             mimir_tools::ToolContext,
         ) -> Pin<
-            Box<
-                dyn Future<Output = Result<agent_interception::ToolResult, String>>
-                    + Send
-                    + 'static,
-            >,
+            Box<dyn Future<Output = Result<agent_types::ToolResult, String>> + Send + 'static>,
         > + Send
         + Sync,
 >;
@@ -2029,15 +2105,11 @@ impl ToolCatalogService {
             > + Send
             + Sync
             + 'static,
-        I: Fn(
-                mimir_tools::PinnedTool,
-                agent_interception::JsonValue,
-                mimir_tools::ToolContext,
-            ) -> Fut
+        I: Fn(mimir_tools::PinnedTool, agent_types::JsonValue, mimir_tools::ToolContext) -> Fut
             + Send
             + Sync
             + 'static,
-        Fut: Future<Output = Result<agent_interception::ToolResult, String>> + Send + 'static,
+        Fut: Future<Output = Result<agent_types::ToolResult, String>> + Send + 'static,
     {
         Self {
             catalog,
@@ -2348,6 +2420,7 @@ pub(crate) struct GuestStore {
     tui_resources: tui::Resources,
     lazy_skill_callbacks: HashSet<u32>,
     agent_callbacks: HashMap<u32, String>,
+    has_interceptor_export: bool,
 
     next_model_inference_rep: u32,
     model_inferences: HashMap<u32, ModelInference>,
@@ -2457,895 +2530,20 @@ impl GuestActivation {
     }
 }
 
-fn guest_point(value: host_agent_interception::Point) -> agent_interception::Point {
-    match value {
-        host_agent_interception::Point::TurnInput => agent_interception::Point::TurnInput,
-        host_agent_interception::Point::ModelRequest => agent_interception::Point::ModelRequest,
-        host_agent_interception::Point::ModelResponseStream => {
-            agent_interception::Point::ModelResponseStream
-        }
-        host_agent_interception::Point::ToolPreExecution => {
-            agent_interception::Point::ToolPreExecution
-        }
-        host_agent_interception::Point::ToolExecution => agent_interception::Point::ToolExecution,
-        host_agent_interception::Point::ToolPostExecution => {
-            agent_interception::Point::ToolPostExecution
-        }
-        host_agent_interception::Point::TurnStopping => agent_interception::Point::TurnStopping,
-    }
-}
-
-fn guest_placement(value: host_agent_interception::Placement) -> agent_interception::Placement {
-    match value {
-        host_agent_interception::Placement::Normal => agent_interception::Placement::Normal,
-        host_agent_interception::Placement::Prepend => agent_interception::Placement::Prepend,
-    }
-}
-
-fn guest_json(value: host_agent_interception::JsonValue) -> agent_interception::JsonValue {
-    agent_interception::JsonValue {
-        root: value.root,
-        nodes: value
-            .nodes
-            .into_iter()
-            .map(|node| match node {
-                host_agent_interception::JsonNode::Null => agent_interception::JsonNode::Null,
-                host_agent_interception::JsonNode::Boolean(value) => {
-                    agent_interception::JsonNode::Boolean(value)
-                }
-                host_agent_interception::JsonNode::Signed(value) => {
-                    agent_interception::JsonNode::Signed(value)
-                }
-                host_agent_interception::JsonNode::Unsigned(value) => {
-                    agent_interception::JsonNode::Unsigned(value)
-                }
-                host_agent_interception::JsonNode::Float(value) => {
-                    agent_interception::JsonNode::Float(value)
-                }
-                host_agent_interception::JsonNode::StringValue(value) => {
-                    agent_interception::JsonNode::StringValue(value)
-                }
-                host_agent_interception::JsonNode::Array(value) => {
-                    agent_interception::JsonNode::Array(value)
-                }
-                host_agent_interception::JsonNode::Object(fields) => {
-                    agent_interception::JsonNode::Object(
-                        fields
-                            .into_iter()
-                            .map(|field| agent_interception::JsonField {
-                                key: field.key,
-                                value: field.value,
-                            })
-                            .collect(),
-                    )
-                }
-            })
-            .collect(),
-    }
-}
-
-fn host_json(value: agent_interception::JsonValue) -> host_agent_interception::JsonValue {
-    host_agent_interception::JsonValue {
-        root: value.root,
-        nodes: value
-            .nodes
-            .into_iter()
-            .map(|node| match node {
-                agent_interception::JsonNode::Null => host_agent_interception::JsonNode::Null,
-                agent_interception::JsonNode::Boolean(value) => {
-                    host_agent_interception::JsonNode::Boolean(value)
-                }
-                agent_interception::JsonNode::Signed(value) => {
-                    host_agent_interception::JsonNode::Signed(value)
-                }
-                agent_interception::JsonNode::Unsigned(value) => {
-                    host_agent_interception::JsonNode::Unsigned(value)
-                }
-                agent_interception::JsonNode::Float(value) => {
-                    host_agent_interception::JsonNode::Float(value)
-                }
-                agent_interception::JsonNode::StringValue(value) => {
-                    host_agent_interception::JsonNode::StringValue(value)
-                }
-                agent_interception::JsonNode::Array(value) => {
-                    host_agent_interception::JsonNode::Array(value)
-                }
-                agent_interception::JsonNode::Object(fields) => {
-                    host_agent_interception::JsonNode::Object(
-                        fields
-                            .into_iter()
-                            .map(|field| host_agent_interception::JsonField {
-                                key: field.key,
-                                value: field.value,
-                            })
-                            .collect(),
-                    )
-                }
-            })
-            .collect(),
-    }
-}
-
-fn guest_tool_execution(
-    input: host_agent_interception::ToolExecution,
-) -> agent_interception::ToolExecution {
-    agent_interception::ToolExecution {
-        tool_call_id: input.tool_call_id,
-        tool_name: input.tool_name,
-        input: guest_json(input.input),
-    }
-}
-
-fn guest_interceptor_json(
-    value: host_agent_interceptor::JsonValue,
-) -> agent_interception::JsonValue {
-    agent_interception::JsonValue {
-        root: value.root,
-        nodes: value
-            .nodes
-            .into_iter()
-            .map(|node| match node {
-                host_agent_interceptor::JsonNode::Null => agent_interception::JsonNode::Null,
-                host_agent_interceptor::JsonNode::Boolean(value) => {
-                    agent_interception::JsonNode::Boolean(value)
-                }
-                host_agent_interceptor::JsonNode::Signed(value) => {
-                    agent_interception::JsonNode::Signed(value)
-                }
-                host_agent_interceptor::JsonNode::Unsigned(value) => {
-                    agent_interception::JsonNode::Unsigned(value)
-                }
-                host_agent_interceptor::JsonNode::Float(value) => {
-                    agent_interception::JsonNode::Float(value)
-                }
-                host_agent_interceptor::JsonNode::StringValue(value) => {
-                    agent_interception::JsonNode::StringValue(value)
-                }
-                host_agent_interceptor::JsonNode::Array(value) => {
-                    agent_interception::JsonNode::Array(value)
-                }
-                host_agent_interceptor::JsonNode::Object(fields) => {
-                    agent_interception::JsonNode::Object(
-                        fields
-                            .into_iter()
-                            .map(|field| agent_interception::JsonField {
-                                key: field.key,
-                                value: field.value,
-                            })
-                            .collect(),
-                    )
-                }
-            })
-            .collect(),
-    }
-}
-
-fn host_interceptor_json(
-    value: agent_interception::JsonValue,
-) -> host_agent_interceptor::JsonValue {
-    host_agent_interceptor::JsonValue {
-        root: value.root,
-        nodes: value
-            .nodes
-            .into_iter()
-            .map(|node| match node {
-                agent_interception::JsonNode::Null => host_agent_interceptor::JsonNode::Null,
-                agent_interception::JsonNode::Boolean(value) => {
-                    host_agent_interceptor::JsonNode::Boolean(value)
-                }
-                agent_interception::JsonNode::Signed(value) => {
-                    host_agent_interceptor::JsonNode::Signed(value)
-                }
-                agent_interception::JsonNode::Unsigned(value) => {
-                    host_agent_interceptor::JsonNode::Unsigned(value)
-                }
-                agent_interception::JsonNode::Float(value) => {
-                    host_agent_interceptor::JsonNode::Float(value)
-                }
-                agent_interception::JsonNode::StringValue(value) => {
-                    host_agent_interceptor::JsonNode::StringValue(value)
-                }
-                agent_interception::JsonNode::Array(value) => {
-                    host_agent_interceptor::JsonNode::Array(value)
-                }
-                agent_interception::JsonNode::Object(fields) => {
-                    host_agent_interceptor::JsonNode::Object(
-                        fields
-                            .into_iter()
-                            .map(|field| host_agent_interceptor::JsonField {
-                                key: field.key,
-                                value: field.value,
-                            })
-                            .collect(),
-                    )
-                }
-            })
-            .collect(),
-    }
-}
-
-fn host_interceptor_metadata(
-    metadata: agent_interception::ProviderMetadata,
-) -> host_agent_interceptor::ProviderMetadata {
-    host_agent_interceptor::ProviderMetadata {
-        openai_responses: metadata.openai_responses.map(|metadata| {
-            host_agent_interceptor::OpenaiResponsesMetadata {
-                item_id: metadata.item_id,
-                phase: metadata.phase.map(|phase| match phase {
-                    agent_interception::OpenaiResponsesPhase::Commentary => {
-                        host_agent_interceptor::OpenaiResponsesPhase::Commentary
-                    }
-                    agent_interception::OpenaiResponsesPhase::FinalAnswer => {
-                        host_agent_interceptor::OpenaiResponsesPhase::FinalAnswer
-                    }
-                }),
-            }
-        }),
-    }
-}
-
-fn host_interceptor_content_block(
-    block: agent_interception::ContentBlock,
-) -> host_agent_interceptor::ContentBlock {
-    match block {
-        agent_interception::ContentBlock::Text(block) => {
-            host_agent_interceptor::ContentBlock::Text(host_agent_interceptor::TextBlock {
-                text: block.text,
-                provider_metadata: host_interceptor_metadata(block.provider_metadata),
-            })
-        }
-        agent_interception::ContentBlock::DisplayText(text) => {
-            host_agent_interceptor::ContentBlock::DisplayText(text)
-        }
-        agent_interception::ContentBlock::ModelContext(text) => {
-            host_agent_interceptor::ContentBlock::ModelContext(text)
-        }
-        agent_interception::ContentBlock::Image(source) => {
-            host_agent_interceptor::ContentBlock::Image(host_agent_interceptor::ImageSource {
-                source_type: source.source_type,
-                media_type: source.media_type,
-                data: source.data,
-                url: source.url,
-                detail: source.detail.map(|detail| match detail {
-                    agent_interception::ImageDetail::Auto => {
-                        host_agent_interceptor::ImageDetail::Auto
-                    }
-                    agent_interception::ImageDetail::Low => {
-                        host_agent_interceptor::ImageDetail::Low
-                    }
-                    agent_interception::ImageDetail::High => {
-                        host_agent_interceptor::ImageDetail::High
-                    }
-                }),
-            })
-        }
-        agent_interception::ContentBlock::ToolCall(block) => {
-            host_agent_interceptor::ContentBlock::ToolCall(host_agent_interceptor::ToolCallBlock {
-                id: block.id,
-                name: block.name,
-                arguments: host_interceptor_json(block.arguments),
-                provider_data: host_interceptor_json(block.provider_data),
-                provider_metadata: host_interceptor_metadata(block.provider_metadata),
-            })
-        }
-        agent_interception::ContentBlock::Thinking(block) => {
-            host_agent_interceptor::ContentBlock::Thinking(host_agent_interceptor::ThinkingBlock {
-                thinking: block.thinking,
-                signature: block.signature,
-                kind: match block.kind {
-                    agent_interception::ThinkingKind::Hidden => {
-                        host_agent_interceptor::ThinkingKind::Hidden
-                    }
-                    agent_interception::ThinkingKind::Summary => {
-                        host_agent_interceptor::ThinkingKind::Summary
-                    }
-                },
-                duration_ms: block.duration_ms,
-                provider_metadata: host_interceptor_metadata(block.provider_metadata),
-            })
-        }
-        agent_interception::ContentBlock::RedactedThinking(data) => {
-            host_agent_interceptor::ContentBlock::RedactedThinking(data)
-        }
-    }
-}
-
-fn host_model_stream_poll(
-    poll: agent_interception::ModelStreamPoll,
-) -> host_agent_interception::ModelStreamPoll {
-    match poll {
-        agent_interception::ModelStreamPoll::Events(events) => {
-            host_agent_interception::ModelStreamPoll::Events(
-                events.into_iter().map(host_model_stream_event).collect(),
-            )
-        }
-        agent_interception::ModelStreamPoll::End => host_agent_interception::ModelStreamPoll::End,
-    }
-}
-
-fn host_model_stream_event(
-    event: agent_interception::ModelStreamEvent,
-) -> host_agent_interceptor::ModelStreamEvent {
-    match event {
-        agent_interception::ModelStreamEvent::CacheDecision(value) => {
-            host_agent_interceptor::ModelStreamEvent::CacheDecision(
-                host_agent_interceptor::CacheDecision {
-                    transport: match value.transport {
-                        agent_interception::CacheTransport::Websocket => {
-                            host_agent_interceptor::CacheTransport::Websocket
-                        }
-                        agent_interception::CacheTransport::Sse => {
-                            host_agent_interceptor::CacheTransport::Sse
-                        }
-                    },
-                    websocket_reused: value.websocket_reused,
-                    continuation: match value.continuation {
-                        agent_interception::CacheContinuation::Full => {
-                            host_agent_interceptor::CacheContinuation::Full
-                        }
-                        agent_interception::CacheContinuation::Delta => {
-                            host_agent_interceptor::CacheContinuation::Delta
-                        }
-                    },
-                    reset_reason: value.reset_reason.map(|reason| match reason {
-                        agent_interception::CacheResetReason::RequestChangedOrHistoryNotAppendOnly => host_agent_interceptor::CacheResetReason::RequestChangedOrHistoryNotAppendOnly,
-                        agent_interception::CacheResetReason::PreviousResponseNotFound => host_agent_interceptor::CacheResetReason::PreviousResponseNotFound,
-                        agent_interception::CacheResetReason::WebsocketFallback => host_agent_interceptor::CacheResetReason::WebsocketFallback,
-                        agent_interception::CacheResetReason::WebsocketRetry => host_agent_interceptor::CacheResetReason::WebsocketRetry,
-                    }),
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::MessageStart(value) => {
-            host_agent_interceptor::ModelStreamEvent::MessageStart(
-                host_agent_interceptor::MessageStart { id: value.id, model: value.model },
-            )
-        }
-        agent_interception::ModelStreamEvent::ContentBlockStart(value) => {
-            host_agent_interceptor::ModelStreamEvent::ContentBlockStart(
-                host_agent_interceptor::ContentBlockStart {
-                    index: value.index,
-                    block_type: value.block_type,
-                    id: value.id,
-                    name: value.name,
-                    provider_data: host_interceptor_json(value.provider_data),
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::TextDelta(value) => {
-            host_agent_interceptor::ModelStreamEvent::TextDelta(
-                host_agent_interceptor::TextDelta { index: value.index, text: value.text },
-            )
-        }
-        agent_interception::ModelStreamEvent::InputJsonDelta(value) => {
-            host_agent_interceptor::ModelStreamEvent::InputJsonDelta(
-                host_agent_interceptor::InputJsonDelta {
-                    index: value.index,
-                    partial_json: value.partial_json,
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::ThinkingDelta(value) => {
-            host_agent_interceptor::ModelStreamEvent::ThinkingDelta(
-                host_agent_interceptor::ThinkingDelta {
-                    index: value.index,
-                    thinking: value.thinking,
-                    kind: match value.kind {
-                        agent_interception::ThinkingKind::Hidden => host_agent_interceptor::ThinkingKind::Hidden,
-                        agent_interception::ThinkingKind::Summary => host_agent_interceptor::ThinkingKind::Summary,
-                    },
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::ThinkingSignatureDelta(value) => {
-            host_agent_interceptor::ModelStreamEvent::ThinkingSignatureDelta(
-                host_agent_interceptor::ThinkingSignatureDelta {
-                    index: value.index,
-                    signature: value.signature,
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::ContentBlockStop(value) => {
-            host_agent_interceptor::ModelStreamEvent::ContentBlockStop(
-                host_agent_interceptor::ContentBlockStop { index: value.index },
-            )
-        }
-        agent_interception::ModelStreamEvent::MessageDelta(value) => {
-            host_agent_interceptor::ModelStreamEvent::MessageDelta(
-                host_agent_interceptor::MessageDelta {
-                    stop_reason: value.stop_reason.map(|reason| match reason {
-                        agent_interception::StopReason::EndTurn => host_agent_interceptor::StopReason::EndTurn,
-                        agent_interception::StopReason::MaxTokens => host_agent_interceptor::StopReason::MaxTokens,
-                        agent_interception::StopReason::ToolUse => host_agent_interceptor::StopReason::ToolUse,
-                        agent_interception::StopReason::StopSequence => host_agent_interceptor::StopReason::StopSequence,
-                        agent_interception::StopReason::ContentFilter => host_agent_interceptor::StopReason::ContentFilter,
-                        agent_interception::StopReason::Cancelled => host_agent_interceptor::StopReason::Cancelled,
-                        agent_interception::StopReason::Deadline => host_agent_interceptor::StopReason::Deadline,
-                        agent_interception::StopReason::Error => host_agent_interceptor::StopReason::Error,
-                    }),
-                    usage: value.usage.map(|usage| host_agent_interceptor::Usage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        reasoning_tokens: usage.reasoning_tokens,
-                        cache_read_tokens: usage.cache_read_tokens,
-                        cache_write_tokens: usage.cache_write_tokens,
-                        total_tokens: usage.total_tokens,
-                        provider_usage: host_interceptor_json(usage.provider_usage),
-                    }),
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::MessageStop => {
-            host_agent_interceptor::ModelStreamEvent::MessageStop
-        }
-        agent_interception::ModelStreamEvent::Error(value) => {
-            host_agent_interceptor::ModelStreamEvent::Error(
-                host_agent_interceptor::ProviderFailure {
-                    kind: match value.kind {
-                        agent_interception::ProviderFailureKind::Retryable => host_agent_interceptor::ProviderFailureKind::Retryable,
-                        agent_interception::ProviderFailureKind::ContextOverflow => host_agent_interceptor::ProviderFailureKind::ContextOverflow,
-                        agent_interception::ProviderFailureKind::Fatal => host_agent_interceptor::ProviderFailureKind::Fatal,
-                    },
-                    message: value.message,
-                    retry_after_ms: value.retry_after_ms,
-                },
-            )
-        }
-        agent_interception::ModelStreamEvent::Ping => {
-            host_agent_interceptor::ModelStreamEvent::Ping
-        }
-    }
-}
-
-fn host_tool_result(result: agent_interception::ToolResult) -> host_agent_interception::ToolResult {
-    host_agent_interception::ToolResult {
-        content: result.content,
-
-        model_content: result.model_content.map(|blocks| {
-            blocks
-                .into_iter()
-                .map(host_interceptor_content_block)
-                .collect()
-        }),
-        is_error: result.is_error,
-        metadata: result.metadata.map(host_json),
-
-        output_profile: host_json(result.output_profile),
-        presentation: result.presentation.map(host_json),
-        retry_policy: match result.retry_policy {
-            agent_interception::ToolRetryPolicy::Retryable => {
-                host_agent_interception::ToolRetryPolicy::Retryable
-            }
-            agent_interception::ToolRetryPolicy::ContractRejected => {
-                host_agent_interception::ToolRetryPolicy::ContractRejected
-            }
-            agent_interception::ToolRetryPolicy::PolicyDenied => {
-                host_agent_interception::ToolRetryPolicy::PolicyDenied
-            }
-        },
-        model_guidance: result.model_guidance,
-    }
-}
-
-fn host_catalog_tool_result(
-    result: agent_interception::ToolResult,
-) -> host_agent_interceptor::ToolResult {
-    host_agent_interceptor::ToolResult {
-        content: result.content,
-        model_content: result.model_content.map(|blocks| {
-            blocks
-                .into_iter()
-                .map(host_interceptor_content_block)
-                .collect()
-        }),
-        is_error: result.is_error,
-        metadata: result.metadata.map(host_interceptor_json),
-        output_profile: host_interceptor_json(result.output_profile),
-        presentation: result.presentation.map(host_interceptor_json),
-        retry_policy: match result.retry_policy {
-            agent_interception::ToolRetryPolicy::Retryable => {
-                host_agent_interceptor::ToolRetryPolicy::Retryable
-            }
-            agent_interception::ToolRetryPolicy::ContractRejected => {
-                host_agent_interceptor::ToolRetryPolicy::ContractRejected
-            }
-            agent_interception::ToolRetryPolicy::PolicyDenied => {
-                host_agent_interceptor::ToolRetryPolicy::PolicyDenied
-            }
-        },
-        model_guidance: result.model_guidance,
-    }
-}
-
-fn guest_model_request(
-    request: host_agent_interceptor::ModelRequest,
-) -> agent_interception::ModelRequest {
-    agent_interception::ModelRequest {
-        model: request.model,
-        messages: request
-            .messages
-            .into_iter()
-            .map(guest_model_message)
-            .collect(),
-        stable_instructions: request.stable_instructions,
-        request_local_instructions: request.request_local_instructions,
-        tools: request
-            .tools
-            .into_iter()
-            .map(|tool| agent_interception::ToolDefinition {
-                name: tool.name,
-                description: tool.description,
-                input_schema: guest_interceptor_json(tool.input_schema),
-            })
-            .collect(),
-        max_tokens: request.max_tokens,
-        temperature: request.temperature,
-        stop_sequences: request.stop_sequences,
-        options: guest_provider_options(request.options),
-    }
-}
-
-fn guest_model_message(message: host_agent_interceptor::Message) -> agent_interception::Message {
-    match message {
-        host_agent_interceptor::Message::User(message) => {
-            agent_interception::Message::User(agent_interception::UserMessage {
-                content: guest_message_content(message.content),
-                details: guest_interceptor_json(message.details),
-            })
-        }
-        host_agent_interceptor::Message::Assistant(message) => {
-            agent_interception::Message::Assistant(agent_interception::AssistantMessage {
-                content: guest_message_content(message.content),
-                model: message.model,
-                usage: message.usage.map(guest_model_usage),
-                request_token_anchor: message.request_token_anchor.map(|anchor| {
-                    agent_interception::RequestTokenAnchor {
-                        confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
-                        local_prompt_tokens: anchor.local_prompt_tokens,
-                        local_messages_tokens: anchor.local_messages_tokens,
-                    }
-                }),
-                stop_reason: message.stop_reason.map(guest_stop_reason),
-                provider_data: guest_interceptor_json(message.provider_data),
-            })
-        }
-        host_agent_interceptor::Message::System(message) => {
-            agent_interception::Message::System(agent_interception::SystemMessage {
-                content: guest_message_content(message.content),
-            })
-        }
-        host_agent_interceptor::Message::ToolResult(message) => {
-            agent_interception::Message::ToolResult(agent_interception::ToolResultMessage {
-                tool_call_id: message.tool_call_id,
-                tool_name: message.tool_name,
-                content: match message.content {
-                    host_agent_interceptor::ToolResultContent::Text(text) => {
-                        agent_interception::ToolResultContent::Text(text)
-                    }
-                    host_agent_interceptor::ToolResultContent::Blocks(blocks) => {
-                        agent_interception::ToolResultContent::Blocks(
-                            blocks.into_iter().map(guest_model_content_block).collect(),
-                        )
-                    }
-                },
-                is_error: message.is_error,
-                details: guest_interceptor_json(message.details),
-            })
-        }
-    }
-}
-
-fn guest_message_content(
-    content: host_agent_interceptor::MessageContent,
-) -> agent_interception::MessageContent {
-    match content {
-        host_agent_interceptor::MessageContent::Text(text) => {
-            agent_interception::MessageContent::Text(text)
-        }
-        host_agent_interceptor::MessageContent::Blocks(blocks) => {
-            agent_interception::MessageContent::Blocks(
-                blocks.into_iter().map(guest_model_content_block).collect(),
-            )
-        }
-    }
-}
-
-fn guest_model_content_block(
-    block: host_agent_interceptor::ContentBlock,
-) -> agent_interception::ContentBlock {
-    match block {
-        host_agent_interceptor::ContentBlock::Text(block) => {
-            agent_interception::ContentBlock::Text(agent_interception::TextBlock {
-                text: block.text,
-                provider_metadata: guest_provider_metadata(block.provider_metadata),
-            })
-        }
-        host_agent_interceptor::ContentBlock::DisplayText(text) => {
-            agent_interception::ContentBlock::DisplayText(text)
-        }
-        host_agent_interceptor::ContentBlock::ModelContext(text) => {
-            agent_interception::ContentBlock::ModelContext(text)
-        }
-        host_agent_interceptor::ContentBlock::Image(source) => {
-            agent_interception::ContentBlock::Image(agent_interception::ImageSource {
-                source_type: source.source_type,
-                media_type: source.media_type,
-                data: source.data,
-                url: source.url,
-                detail: source.detail.map(|detail| match detail {
-                    host_agent_interceptor::ImageDetail::Auto => {
-                        agent_interception::ImageDetail::Auto
-                    }
-                    host_agent_interceptor::ImageDetail::Low => {
-                        agent_interception::ImageDetail::Low
-                    }
-                    host_agent_interceptor::ImageDetail::High => {
-                        agent_interception::ImageDetail::High
-                    }
-                }),
-            })
-        }
-        host_agent_interceptor::ContentBlock::ToolCall(block) => {
-            agent_interception::ContentBlock::ToolCall(agent_interception::ToolCallBlock {
-                id: block.id,
-                name: block.name,
-                arguments: guest_interceptor_json(block.arguments),
-                provider_data: guest_interceptor_json(block.provider_data),
-                provider_metadata: guest_provider_metadata(block.provider_metadata),
-            })
-        }
-        host_agent_interceptor::ContentBlock::Thinking(block) => {
-            agent_interception::ContentBlock::Thinking(agent_interception::ThinkingBlock {
-                thinking: block.thinking,
-                signature: block.signature,
-                kind: match block.kind {
-                    host_agent_interceptor::ThinkingKind::Hidden => {
-                        agent_interception::ThinkingKind::Hidden
-                    }
-                    host_agent_interceptor::ThinkingKind::Summary => {
-                        agent_interception::ThinkingKind::Summary
-                    }
-                },
-                duration_ms: block.duration_ms,
-                provider_metadata: guest_provider_metadata(block.provider_metadata),
-            })
-        }
-        host_agent_interceptor::ContentBlock::RedactedThinking(data) => {
-            agent_interception::ContentBlock::RedactedThinking(data)
-        }
-    }
-}
-
-fn guest_provider_metadata(
-    metadata: host_agent_interceptor::ProviderMetadata,
-) -> agent_interception::ProviderMetadata {
-    agent_interception::ProviderMetadata {
-        openai_responses: metadata.openai_responses.map(|metadata| {
-            agent_interception::OpenaiResponsesMetadata {
-                item_id: metadata.item_id,
-                phase: metadata.phase.map(|phase| match phase {
-                    host_agent_interceptor::OpenaiResponsesPhase::Commentary => {
-                        agent_interception::OpenaiResponsesPhase::Commentary
-                    }
-                    host_agent_interceptor::OpenaiResponsesPhase::FinalAnswer => {
-                        agent_interception::OpenaiResponsesPhase::FinalAnswer
-                    }
-                }),
-            }
-        }),
-    }
-}
-
-fn guest_provider_options(
-    options: host_agent_interceptor::ProviderOptions,
-) -> agent_interception::ProviderOptions {
-    agent_interception::ProviderOptions {
-        provider_turn_id: options.provider_turn_id,
-        thinking_budget: options.thinking_budget,
-        reasoning_effort: options.reasoning_effort.map(|value| match value {
-            host_agent_interceptor::ReasoningEffort::Off => {
-                agent_interception::ReasoningEffort::Off
-            }
-            host_agent_interceptor::ReasoningEffort::Minimal => {
-                agent_interception::ReasoningEffort::Minimal
-            }
-            host_agent_interceptor::ReasoningEffort::Low => {
-                agent_interception::ReasoningEffort::Low
-            }
-            host_agent_interceptor::ReasoningEffort::Medium => {
-                agent_interception::ReasoningEffort::Medium
-            }
-            host_agent_interceptor::ReasoningEffort::High => {
-                agent_interception::ReasoningEffort::High
-            }
-            host_agent_interceptor::ReasoningEffort::XHigh => {
-                agent_interception::ReasoningEffort::XHigh
-            }
-            host_agent_interceptor::ReasoningEffort::Max => {
-                agent_interception::ReasoningEffort::Max
-            }
-        }),
-        cache_affinity: agent_interception::CacheAffinity {
-            prompt_cache_key: options.cache_affinity.prompt_cache_key,
-            provider_session_id: options.cache_affinity.provider_session_id,
-        },
-        prompt_cache_breakpoint: options.prompt_cache_breakpoint,
-        local_cache_prompt: options.local_cache_prompt,
-        tool_choice: match options.tool_choice {
-            host_agent_interceptor::ToolChoice::Auto => agent_interception::ToolChoice::Auto,
-            host_agent_interceptor::ToolChoice::None => agent_interception::ToolChoice::None,
-            host_agent_interceptor::ToolChoice::Required => {
-                agent_interception::ToolChoice::Required
-            }
-        },
-        openai: agent_interception::OpenaiOptions {
-            reasoning_summary: options.openai.reasoning_summary.map(|value| match value {
-                host_agent_interceptor::OpenaiReasoningSummary::Auto => {
-                    agent_interception::OpenaiReasoningSummary::Auto
-                }
-                host_agent_interceptor::OpenaiReasoningSummary::Concise => {
-                    agent_interception::OpenaiReasoningSummary::Concise
-                }
-                host_agent_interceptor::OpenaiReasoningSummary::Detailed => {
-                    agent_interception::OpenaiReasoningSummary::Detailed
-                }
-                host_agent_interceptor::OpenaiReasoningSummary::Off => {
-                    agent_interception::OpenaiReasoningSummary::Off
-                }
-                host_agent_interceptor::OpenaiReasoningSummary::On => {
-                    agent_interception::OpenaiReasoningSummary::On
-                }
-            }),
-            text_verbosity: options.openai.text_verbosity.map(|value| match value {
-                host_agent_interceptor::OpenaiTextVerbosity::Low => {
-                    agent_interception::OpenaiTextVerbosity::Low
-                }
-                host_agent_interceptor::OpenaiTextVerbosity::Medium => {
-                    agent_interception::OpenaiTextVerbosity::Medium
-                }
-                host_agent_interceptor::OpenaiTextVerbosity::High => {
-                    agent_interception::OpenaiTextVerbosity::High
-                }
-            }),
-            service_tier: options.openai.service_tier.map(|value| match value {
-                host_agent_interceptor::OpenaiServiceTier::Auto => {
-                    agent_interception::OpenaiServiceTier::Auto
-                }
-                host_agent_interceptor::OpenaiServiceTier::Default => {
-                    agent_interception::OpenaiServiceTier::Default
-                }
-                host_agent_interceptor::OpenaiServiceTier::Flex => {
-                    agent_interception::OpenaiServiceTier::Flex
-                }
-                host_agent_interceptor::OpenaiServiceTier::Priority => {
-                    agent_interception::OpenaiServiceTier::Priority
-                }
-            }),
-            oauth_transport: options.openai.oauth_transport.map(|value| match value {
-                host_agent_interceptor::OpenaiOauthTransport::Auto => {
-                    agent_interception::OpenaiOauthTransport::Auto
-                }
-                host_agent_interceptor::OpenaiOauthTransport::WebSocket => {
-                    agent_interception::OpenaiOauthTransport::WebSocket
-                }
-                host_agent_interceptor::OpenaiOauthTransport::WebSocketCached => {
-                    agent_interception::OpenaiOauthTransport::WebSocketCached
-                }
-                host_agent_interceptor::OpenaiOauthTransport::Sse => {
-                    agent_interception::OpenaiOauthTransport::Sse
-                }
-            }),
-        },
-    }
-}
-
-fn guest_stop_reason(reason: host_agent_interceptor::StopReason) -> agent_interception::StopReason {
-    match reason {
-        host_agent_interceptor::StopReason::EndTurn => agent_interception::StopReason::EndTurn,
-        host_agent_interceptor::StopReason::MaxTokens => agent_interception::StopReason::MaxTokens,
-        host_agent_interceptor::StopReason::ToolUse => agent_interception::StopReason::ToolUse,
-        host_agent_interceptor::StopReason::StopSequence => {
-            agent_interception::StopReason::StopSequence
-        }
-        host_agent_interceptor::StopReason::ContentFilter => {
-            agent_interception::StopReason::ContentFilter
-        }
-        host_agent_interceptor::StopReason::Cancelled => agent_interception::StopReason::Cancelled,
-        host_agent_interceptor::StopReason::Deadline => agent_interception::StopReason::Deadline,
-        host_agent_interceptor::StopReason::Error => agent_interception::StopReason::Error,
-    }
-}
-
-fn host_stop_reason(reason: agent_interception::StopReason) -> host_agent_interceptor::StopReason {
-    match reason {
-        agent_interception::StopReason::EndTurn => host_agent_interceptor::StopReason::EndTurn,
-        agent_interception::StopReason::MaxTokens => host_agent_interceptor::StopReason::MaxTokens,
-        agent_interception::StopReason::ToolUse => host_agent_interceptor::StopReason::ToolUse,
-        agent_interception::StopReason::StopSequence => {
-            host_agent_interceptor::StopReason::StopSequence
-        }
-        agent_interception::StopReason::ContentFilter => {
-            host_agent_interceptor::StopReason::ContentFilter
-        }
-        agent_interception::StopReason::Cancelled => host_agent_interceptor::StopReason::Cancelled,
-        agent_interception::StopReason::Deadline => host_agent_interceptor::StopReason::Deadline,
-        agent_interception::StopReason::Error => host_agent_interceptor::StopReason::Error,
-    }
-}
-
-fn guest_model_usage(usage: host_agent_interceptor::Usage) -> agent_interception::Usage {
-    agent_interception::Usage {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        reasoning_tokens: usage.reasoning_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-        total_tokens: usage.total_tokens,
-        provider_usage: guest_interceptor_json(usage.provider_usage),
-    }
-}
-
-fn host_model_usage(usage: agent_interception::Usage) -> host_agent_interceptor::Usage {
-    host_agent_interceptor::Usage {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        reasoning_tokens: usage.reasoning_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-        total_tokens: usage.total_tokens,
-        provider_usage: host_interceptor_json(agent_interception::JsonValue {
-            root: 0,
-            nodes: vec![agent_interception::JsonNode::Null],
-        }),
-    }
-}
-
-fn host_provider_failure(
-    failure: agent_interception::ProviderFailure,
-) -> host_agent_interceptor::ProviderFailure {
-    host_agent_interceptor::ProviderFailure {
-        kind: match failure.kind {
-            agent_interception::ProviderFailureKind::Retryable => {
-                host_agent_interceptor::ProviderFailureKind::Retryable
-            }
-            agent_interception::ProviderFailureKind::ContextOverflow => {
-                host_agent_interceptor::ProviderFailureKind::ContextOverflow
-            }
-            agent_interception::ProviderFailureKind::Fatal => {
-                host_agent_interceptor::ProviderFailureKind::Fatal
-            }
-        },
-        message: failure.message,
-        retry_after_ms: failure.retry_after_ms,
-    }
-}
-
 fn host_mcp_response(response: McpResponse) -> host_mcp_runtime::Response {
     match response {
-        McpResponse::Tools(value) => {
-            host_mcp_runtime::Response::Tools(host_interceptor_json(value))
-        }
-        McpResponse::Tool(value) => host_mcp_runtime::Response::Tool(host_interceptor_json(value)),
-        McpResponse::Resources(value) => {
-            host_mcp_runtime::Response::Resources(host_interceptor_json(value))
-        }
+        McpResponse::Tools(value) => host_mcp_runtime::Response::Tools(value),
+        McpResponse::Tool(value) => host_mcp_runtime::Response::Tool(value),
+        McpResponse::Resources(value) => host_mcp_runtime::Response::Resources(value),
         McpResponse::ResourceTemplates(value) => {
-            host_mcp_runtime::Response::ResourceTemplates(host_interceptor_json(value))
+            host_mcp_runtime::Response::ResourceTemplates(value)
         }
-        McpResponse::Resource(value) => {
-            host_mcp_runtime::Response::ResourceResult(host_interceptor_json(value))
-        }
+        McpResponse::Resource(value) => host_mcp_runtime::Response::ResourceResult(value),
         McpResponse::Subscribed => host_mcp_runtime::Response::Subscribed,
         McpResponse::Unsubscribed => host_mcp_runtime::Response::Unsubscribed,
-        McpResponse::Prompts(value) => {
-            host_mcp_runtime::Response::Prompts(host_interceptor_json(value))
-        }
-        McpResponse::Prompt(value) => {
-            host_mcp_runtime::Response::Prompt(host_interceptor_json(value))
-        }
-        McpResponse::Direct(value) => {
-            host_mcp_runtime::Response::Direct(host_interceptor_json(value))
-        }
+        McpResponse::Prompts(value) => host_mcp_runtime::Response::Prompts(value),
+        McpResponse::Prompt(value) => host_mcp_runtime::Response::Prompt(value),
+        McpResponse::Direct(value) => host_mcp_runtime::Response::Direct(value),
     }
 }
 
@@ -3442,12 +2640,12 @@ impl host_mcp_runtime::Host for GuestStore {
         &mut self,
         server: String,
         name: String,
-        arguments: host_agent_interceptor::JsonValue,
+        arguments: agent_types::JsonValue,
     ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
         self.start_mcp_operation(McpRequest::CallTool {
             server,
             name,
-            arguments: guest_interceptor_json(arguments),
+            arguments: arguments,
         })
     }
     fn list_resources(
@@ -3496,24 +2694,24 @@ impl host_mcp_runtime::Host for GuestStore {
         &mut self,
         server: String,
         name: String,
-        arguments: host_agent_interceptor::JsonValue,
+        arguments: agent_types::JsonValue,
     ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
         self.start_mcp_operation(McpRequest::GetPrompt {
             server,
             name,
-            arguments: guest_interceptor_json(arguments),
+            arguments: arguments,
         })
     }
     fn direct_call(
         &mut self,
         server: String,
         method: String,
-        parameters: host_agent_interceptor::JsonValue,
+        parameters: agent_types::JsonValue,
     ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
         self.start_mcp_operation(McpRequest::Direct {
             server,
             method,
-            parameters: guest_interceptor_json(parameters),
+            parameters: parameters,
         })
     }
 }
@@ -3575,7 +2773,7 @@ impl host_model_runtime::Host for GuestStore {
 
     fn infer(
         &mut self,
-        request: host_agent_interceptor::ModelRequest,
+        request: agent_types::ModelRequest,
     ) -> Result<Resource<host_model_runtime::Inference>, String> {
         self.dropped_model_inferences
             .retain(|inference| !inference.is_finished());
@@ -3592,8 +2790,7 @@ impl host_model_runtime::Host for GuestStore {
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let cancellation = crate::ModelCancellation::default();
         let context = operation.model_call(&activation.activation_id, sequence, cancellation);
-        let inference =
-            service.infer(guest_model_request(request), context, &activation.runtime)?;
+        let inference = service.infer(request, context, &activation.runtime)?;
         let rep = self.next_model_inference_rep;
         self.next_model_inference_rep = self
             .next_model_inference_rep
@@ -3626,11 +2823,10 @@ impl host_model_runtime::HostInference for GuestStore {
     fn usage(
         &mut self,
         inference: Resource<host_model_runtime::Inference>,
-    ) -> Option<host_agent_interceptor::Usage> {
+    ) -> Option<agent_types::Usage> {
         self.model_inferences
             .get(&inference.rep())
             .and_then(ModelInference::usage)
-            .map(host_model_usage)
     }
 
     fn drop(&mut self, inference: Resource<host_model_runtime::Inference>) -> wasmtime::Result<()> {
@@ -3647,19 +2843,13 @@ impl host_model_runtime::HostInference for GuestStore {
 fn host_model_pull(pull: ModelPull) -> host_model_runtime::StreamPoll {
     match pull {
         ModelPull::Pending => host_model_runtime::StreamPoll::Pending,
-        ModelPull::Events(events) => host_model_runtime::StreamPoll::Events(
-            events.into_iter().map(host_model_stream_event).collect(),
-        ),
+        ModelPull::Events(events) => host_model_runtime::StreamPoll::Events(events),
         ModelPull::Terminal(terminal) => host_model_runtime::StreamPoll::Terminal(match terminal {
-            ModelTerminal::End(reason) => {
-                host_model_runtime::Terminal::End(host_stop_reason(reason))
-            }
+            ModelTerminal::End(reason) => host_model_runtime::Terminal::End(reason),
             ModelTerminal::Cancelled => host_model_runtime::Terminal::Cancelled,
             ModelTerminal::Deadline => host_model_runtime::Terminal::Deadline,
             ModelTerminal::Lagged => host_model_runtime::Terminal::Lagged,
-            ModelTerminal::Failed(failure) => {
-                host_model_runtime::Terminal::Failed(host_provider_failure(failure))
-            }
+            ModelTerminal::Failed(failure) => host_model_runtime::Terminal::Failed(failure),
         }),
     }
 }
@@ -4253,8 +3443,8 @@ impl bindings::mimir::plugin::tool_catalog::HostSnapshot for GuestStore {
         &mut self,
         snapshot: Resource<bindings::mimir::plugin::tool_catalog::Snapshot>,
         name: String,
-        input: host_agent_interceptor::JsonValue,
-    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        input: agent_types::JsonValue,
+    ) -> Result<agent_types::ToolResult, String> {
         let tool = self
             .tool_snapshots
             .get(&snapshot.rep())
@@ -4277,8 +3467,8 @@ impl bindings::mimir::plugin::tool_catalog::HostPredecessor for GuestStore {
     fn invoke(
         &mut self,
         predecessor: Resource<bindings::mimir::plugin::tool_catalog::Predecessor>,
-        input: host_agent_interceptor::JsonValue,
-    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        input: agent_types::JsonValue,
+    ) -> Result<agent_types::ToolResult, String> {
         let tool = self
             .tool_predecessors
             .get(&predecessor.rep())
@@ -4386,7 +3576,7 @@ impl GuestStore {
             name: descriptor.name,
             summary: descriptor.summary,
             usage: descriptor.usage,
-            input_schema: guest_interceptor_json(descriptor.input_schema),
+            input_schema: descriptor.input_schema,
             examples: descriptor.examples,
             recovery: descriptor.recovery,
             permission_level: match descriptor.permission_level {
@@ -4400,7 +3590,7 @@ impl GuestStore {
                 tool_catalog::UseScope::PlanOnly => mimir_tools::ToolUseScope::PlanOnly,
                 tool_catalog::UseScope::GoalOnly => mimir_tools::ToolUseScope::GoalOnly,
             },
-            presentation: guest_interceptor_json(descriptor.presentation),
+            presentation: descriptor.presentation,
         };
         let mut mutations = activation
             .tool_mutations
@@ -4428,8 +3618,8 @@ impl GuestStore {
     fn invoke_pinned_tool(
         &self,
         tool: mimir_tools::PinnedTool,
-        input: host_agent_interceptor::JsonValue,
-    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        input: agent_types::JsonValue,
+    ) -> Result<agent_types::ToolResult, String> {
         let activation = self.activation().clone();
         let service = activation
             .tool_catalog
@@ -4444,12 +3634,7 @@ impl GuestStore {
             .ok_or_else(|| "Tool invocation requires an admitted callback".to_string())?;
         activation
             .runtime
-            .block_on((service.invoke)(
-                tool,
-                guest_interceptor_json(input),
-                context,
-            ))
-            .map(host_catalog_tool_result)
+            .block_on((service.invoke)(tool, input, context))
     }
 }
 
@@ -4457,8 +3642,8 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
     fn register(
         &mut self,
         callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
-        point: host_agent_interception::Point,
-        placement: host_agent_interception::Placement,
+        point: agent_types::Point,
+        placement: agent_types::Placement,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
         let callback = GuestAgentInterceptorCallback(callback.rep());
@@ -4485,8 +3670,8 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             self.plugin_id.clone(),
             activation.activation_id.clone(),
             callback,
-            guest_point(point),
-            guest_placement(placement),
+            point,
+            placement,
             interceptor,
         )?;
         let mut handlers = activation
@@ -4505,9 +3690,7 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
         Ok(())
     }
 
-    fn run_next_model_response_stream(
-        &mut self,
-    ) -> Result<host_agent_interception::ModelStreamPoll, String> {
+    fn run_next_model_response_stream(&mut self) -> Result<agent_types::ModelStreamPoll, String> {
         let activation = self.activation();
         let mut current = activation
             .current_model_response_stream_next
@@ -4521,13 +3704,13 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             return Err(message);
         };
         drop(current);
-        next().map(host_model_stream_poll)
+        next()
     }
 
     fn run_next_tool_execution(
         &mut self,
-        input: host_agent_interception::ToolExecution,
-    ) -> Result<host_agent_interception::ToolResult, String> {
+        input: agent_types::ToolExecution,
+    ) -> Result<agent_types::ToolResult, String> {
         let activation = self.activation();
         let mut current = activation
             .current_tool_execution_next
@@ -4541,7 +3724,7 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
             return Err(message);
         };
         drop(current);
-        next(guest_tool_execution(input)).map(host_tool_result)
+        next(input)
     }
 }
 
@@ -4567,6 +3750,7 @@ impl GuestStore {
             tui_resources: tui::Resources::default(),
             lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
+            has_interceptor_export: false,
 
             next_model_inference_rep: 0,
             model_inferences: HashMap::new(),
@@ -4676,6 +3860,11 @@ impl GuestStore {
         &self,
         callback: &Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
     ) -> Result<&str, String> {
+        if !self.has_interceptor_export {
+            return Err(
+                "Agent Interceptor callback requires the agent-interceptor export".to_string(),
+            );
+        }
         self.agent_callbacks
             .get(&callback.rep())
             .map(String::as_str)
@@ -5089,7 +4278,6 @@ impl host_process::Host for GuestStore {
         let mut command = Command::new(options.program);
         command
             .args(options.arguments)
-            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -5152,33 +4340,41 @@ impl host_process::HostChild for GuestStore {
         child: Resource<host_process::Child>,
         bytes: Vec<u8>,
     ) -> Result<u64, host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
-        }
-        if bytes.len() > MAX_PROCESS_IO_BYTES {
-            return Err(host_process::ProcessError::LimitExhausted);
-        }
-        let process = self
-            .processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?;
-        let stdin = process
-            .stdin
-            .as_mut()
-            .ok_or_else(|| process_error("process stdin is closed"))?;
         let byte_count = bytes.len() as u64;
-        match stdin.try_send(bytes) {
-            Ok(()) => Ok(byte_count),
-            Err(TrySendError::Full(bytes)) => {
-                if bytes.is_empty() {
-                    Ok(0)
-                } else {
-                    Err(host_process::ProcessError::LimitExhausted)
-                }
+        // The guest submits one logical frame. Queue bounds and admission belong
+        // to the host, not to author retry loops that can leave half a frame sent.
+        let mut chunks = bytes.chunks(PROCESS_IO_CHUNK_BYTES);
+        let mut pending = chunks.next().map(<[u8]>::to_vec);
+        loop {
+            if let Some(error) = self.process_interruption() {
+                self.processes
+                    .get_mut(&child.rep())
+                    .ok_or_else(|| process_error("unknown process resource"))?
+                    .cancel()
+                    .map_err(process_error)?;
+                return Err(error);
             }
-            Err(TrySendError::Disconnected(_)) => {
-                process.stdin.take();
-                Err(process_error("process stdin is closed"))
+            let process = self
+                .processes
+                .get_mut(&child.rep())
+                .ok_or_else(|| process_error("unknown process resource"))?;
+            let stdin = process
+                .stdin
+                .as_ref()
+                .ok_or_else(|| process_error("process stdin is closed"))?;
+            let Some(chunk) = pending.take() else {
+                return Ok(byte_count);
+            };
+            match stdin.try_send(chunk) {
+                Ok(()) => pending = chunks.next().map(<[u8]>::to_vec),
+                Err(TrySendError::Full(bytes)) => {
+                    pending = Some(bytes);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    process.stdin.take();
+                    return Err(process_error("process stdin is closed"));
+                }
             }
         }
     }
@@ -5874,15 +5070,68 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
     }
 }
 
-type GuestBindings = bindings::Plugin;
+/// Optional typed export domains loaded from the Activation's sole instance.
+struct GuestBindings {
+    activate: component::TypedFunc<(), ()>,
+    observe: Option<component::TypedFunc<(), ()>>,
+    contributions: Option<bindings::exports::mimir::plugin::contributions::Guest>,
+    interceptor: Option<bindings::exports::mimir::plugin::agent_interceptor::Guest>,
+}
+
+impl GuestBindings {
+    fn new(
+        pre: &GuestPre,
+        store: &mut Store<GuestStore>,
+        raw: &component::Instance,
+    ) -> wasmtime::Result<Self> {
+        use bindings::exports::mimir::plugin::{agent_interceptor, contributions};
+        Ok(Self {
+            activate: raw.get_typed_func(&mut *store, "activate")?,
+            observe: has_export(pre, "observe")
+                .then(|| raw.get_typed_func(&mut *store, "observe"))
+                .transpose()?,
+            contributions: has_export(pre, CONTRIBUTIONS_EXPORT)
+                .then(|| contributions::GuestIndices::new(pre)?.load(&mut *store, raw))
+                .transpose()?,
+            interceptor: has_export(pre, INTERCEPTOR_EXPORT)
+                .then(|| agent_interceptor::GuestIndices::new(pre)?.load(&mut *store, raw))
+                .transpose()?,
+        })
+    }
+
+    fn contributions(
+        &self,
+    ) -> Result<&bindings::exports::mimir::plugin::contributions::Guest, String> {
+        self.contributions
+            .as_ref()
+            .ok_or_else(|| "guest has no contributions export".to_string())
+    }
+
+    fn interceptor(
+        &self,
+    ) -> Result<&bindings::exports::mimir::plugin::agent_interceptor::Guest, String> {
+        self.interceptor
+            .as_ref()
+            .ok_or_else(|| "guest has no agent-interceptor export".to_string())
+    }
+
+    fn call_activate(&self, store: &mut Store<GuestStore>) -> wasmtime::Result<()> {
+        self.activate.call(store, ())
+    }
+
+    fn call_observe(&self, store: &mut Store<GuestStore>) -> wasmtime::Result<()> {
+        let observe = self.observe.as_ref().ok_or_else(|| {
+            wasmtime::format_err!("Session Observation import requires the observe export")
+        })?;
+        observe.call(store, ())
+    }
+}
 
 struct GuestInstance {
     store: Store<GuestStore>,
     bindings: GuestBindings,
     tui_bindings: Option<tui::callback::TuiCallback>,
     counters: Arc<RuntimeCounters>,
-
-    activation_fuel: u64,
 }
 
 impl GuestInstance {
@@ -5920,7 +5169,7 @@ pub struct GuestComponent {
     activation_timeout: Option<Duration>,
 
     instance: Arc<Mutex<Option<GuestInstance>>>,
-
+    admission: Arc<tokio::sync::Mutex<()>>,
     actor_queue: Arc<tokio::sync::Semaphore>,
     mount_failure: MountFailure,
     revision: Arc<MountRevision>,
@@ -5969,7 +5218,8 @@ impl GuestComponent {
 #[derive(Clone)]
 pub struct GuestObserver {
     instance: Arc<Mutex<Option<GuestInstance>>>,
-
+    admission: Arc<tokio::sync::Mutex<()>>,
+    interrupt: GuestInterrupt,
     actor_queue: Arc<tokio::sync::Semaphore>,
     mount_failure: MountFailure,
 
@@ -5991,9 +5241,15 @@ impl GuestObserver {
                 self.mount_failure.report(message.clone());
                 message
             })?;
+        let admission = Arc::clone(&self.admission).lock_owned().await;
+        self.interrupt.prepare();
+        let completion = Arc::new(GuestCallCompletion::new());
+        let worker_completion = Arc::clone(&completion);
         let instance = Arc::clone(&self.instance);
         let counters = Arc::clone(&self.counters);
-        let outcome = tokio::task::spawn_blocking(move || {
+        let task = tokio::task::spawn_blocking(move || {
+            let _worker = GuestCallWorkerGuard(worker_completion);
+            let _admission = admission;
             let _actor_slot = actor_slot;
             let activation = instance
                 .lock()
@@ -6023,10 +5279,6 @@ impl GuestObserver {
                 let instance = instance
                     .as_mut()
                     .ok_or_else(|| "guest instance has retired".to_string())?;
-                instance
-                    .store
-                    .set_fuel(instance.activation_fuel)
-                    .map_err(|error| error.to_string())?;
                 instance.store.data_mut().call_context = Some(operation);
 
                 let invocation = match instance.bindings.call_observe(&mut instance.store) {
@@ -6044,9 +5296,16 @@ impl GuestObserver {
                 .lock()
                 .map_err(|_| "guest observation state is unavailable".to_string())? = None;
             Ok::<_, String>(outcome)
-        })
-        .await
-        .map_err(|error| format!("guest observation task failed: {error}"))??;
+        });
+        let mut guard = GuestCallGuard {
+            interrupt: self.interrupt.clone(),
+            completion,
+            armed: true,
+        };
+        let outcome = task.await;
+        guard.disarm();
+        let outcome =
+            outcome.map_err(|error| format!("guest observation task failed: {error}"))??;
         let trapped = outcome.trap.is_some();
         if let Some(trap) = outcome.trap {
             self.mount_failure.report(trap);
@@ -6128,31 +5387,27 @@ impl GuestLease {
             Box::new(std::io::Error::other("guest instance has retired")) as BoxError
         })?;
 
-        instance
-            .store
-            .set_fuel(instance.activation_fuel)
-            .map_err(|error| {
-                Box::new(std::io::Error::other(format!(
-                    "cannot assign guest activation fuel: {error}"
-                ))) as BoxError
-            })?;
         let handlers = instance
             .bindings
-            .mimir_plugin_runtime_contributions()
-            .call_get_handlers(&mut instance.store)
+            .contributions
+            .as_ref()
+            .map(|contributions| contributions.call_get_handlers(&mut instance.store))
+            .transpose()
             .map_err(|error| {
                 Box::new(std::io::Error::other(format!(
                     "guest contribution discovery trapped: {error:#}"
                 ))) as BoxError
             })?;
-        let handlers = GuestContributionHandlers {
-            lazy_skill: handlers
-                .lazy_skill
-                .map(|handler| GuestLazySkillCallback(handler.rep())),
-            human_command: handlers
-                .human_command
-                .map(|handler| GuestHumanCommandCallback(handler.rep())),
-        };
+        let handlers = handlers.map_or_else(GuestContributionHandlers::default, |handlers| {
+            GuestContributionHandlers {
+                lazy_skill: handlers
+                    .lazy_skill
+                    .map(|handler| GuestLazySkillCallback(handler.rep())),
+                human_command: handlers
+                    .human_command
+                    .map(|handler| GuestHumanCommandCallback(handler.rep())),
+            }
+        });
         *instance
             .store
             .data()
@@ -6183,19 +5438,16 @@ impl Component for GuestComponent {
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         let revision_activation = self.revision.begin_activation();
-        let uses_host_services = !self.imports.is_empty();
         let imported = |import| self.imports.contains(&import);
-        let prompt_owner = uses_host_services.then(|| {
-            mimir_tools::prompt_context::PromptOwner::guest(
-                self.plugin_id.clone(),
-                format!(
-                    "{}:{}:{}",
-                    self.plugin_id,
-                    scope.owner(),
-                    scope.generation()
-                ),
-            )
-        });
+        let prompt_owner = mimir_tools::prompt_context::PromptOwner::guest(
+            self.plugin_id.clone(),
+            format!(
+                "{}:{}:{}",
+                self.plugin_id,
+                scope.owner(),
+                scope.generation()
+            ),
+        );
         let gate = scope.use_gate().await?;
         let deadline = self
             .activation_timeout
@@ -6302,8 +5554,8 @@ impl Component for GuestComponent {
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
         let publication = Arc::new(AtomicBool::new(false));
-        if let (Some(registry), Some(owner)) = (&prompt_context, &prompt_owner) {
-            registry.begin_activation(owner.clone(), Arc::clone(&publication));
+        if let Some(registry) = &prompt_context {
+            registry.begin_activation(prompt_owner.clone(), Arc::clone(&publication));
         }
         let current_model_response_stream_next = Arc::new(Mutex::new(None));
         let current_tool_execution_next = Arc::new(Mutex::new(None));
@@ -6316,10 +5568,8 @@ impl Component for GuestComponent {
             host_system.emit_recovery_boundary(&operation_context);
         }
 
-        let activation = uses_host_services.then(|| GuestActivation {
-            prompt_owner: prompt_owner
-                .clone()
-                .expect("foundation activation has an owner"),
+        let activation = Some(GuestActivation {
+            prompt_owner: prompt_owner.clone(),
             context: operation_context,
             activation_id: activation_id.clone(),
             runtime: tokio::runtime::Handle::current(),
@@ -6345,7 +5595,7 @@ impl Component for GuestComponent {
 
             interception: interception_service,
             instance: Arc::clone(&self.instance),
-            admission: Arc::new(tokio::sync::Mutex::new(())),
+            admission: Arc::clone(&self.admission),
 
             actor_queue: Arc::clone(&self.actor_queue),
             next_operation: Arc::new(AtomicU64::new(1)),
@@ -6511,8 +5761,8 @@ impl Component for GuestComponent {
                 "guest activation task failed: {error}"
             ))) as BoxError),
         };
-        if let (Some(registry), Some(owner)) = (&prompt_context, &prompt_owner) {
-            registry.end_activation(owner);
+        if let Some(registry) = &prompt_context {
+            registry.end_activation(&prompt_owner);
         }
 
         activation_outcome?;
@@ -6909,7 +6159,7 @@ mod mcp_runtime_guest_contract_tests {
     }
 
     use guest_bindings::mimir::plugin_runtime::{
-        agent_interceptor as guest_json, mcp_runtime as guest_mcp,
+        agent_types as guest_json, mcp_runtime as guest_mcp,
     };
 
     #[derive(Default)]
@@ -7130,7 +6380,7 @@ mod model_runtime_guest_contract_tests {
     }
 
     use model_runtime_guest_bindings::mimir::plugin_runtime::{
-        agent_interceptor as guest_agent_interceptor, model_runtime as guest_model_runtime,
+        agent_types as guest_agent_types, model_runtime as guest_model_runtime,
     };
 
     #[derive(Default)]
@@ -7164,7 +6414,7 @@ mod model_runtime_guest_contract_tests {
 
         fn infer(
             &mut self,
-            request: guest_agent_interceptor::ModelRequest,
+            request: guest_agent_types::ModelRequest,
         ) -> Result<Resource<guest_model_runtime::Inference>, String> {
             self.infer_calls += 1;
             assert_eq!(request.model, "fixture/model");
@@ -7190,7 +6440,7 @@ mod model_runtime_guest_contract_tests {
         fn usage(
             &mut self,
             _inference: Resource<guest_model_runtime::Inference>,
-        ) -> Option<guest_agent_interceptor::Usage> {
+        ) -> Option<guest_agent_types::Usage> {
             self.usage_calls += 1;
             None
         }
@@ -7525,6 +6775,37 @@ mod host_process_tests {
     }
 
     #[test]
+    fn process_inherits_launch_environment_and_applies_explicit_overrides() {
+        const INHERITED: &str = "MIMIR_PROCESS_TEST_INHERITED";
+        const OVERRIDE: &str = "MIMIR_PROCESS_TEST_OVERRIDE";
+        if std::env::var(INHERITED).as_deref() != Ok("inherited") {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "carrier::host_process_tests::process_inherits_launch_environment_and_applies_explicit_overrides"])
+                .env(INHERITED, "inherited")
+                .env(OVERRIDE, "parent")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let child = <GuestStore as host_process::Host>::start(&mut store, host_process::StartOptions {
+            program: "sh".into(),
+            arguments: vec!["-c".into(), "printf '%s:%s' \"$MIMIR_PROCESS_TEST_INHERITED\" \"$MIMIR_PROCESS_TEST_OVERRIDE\"".into()],
+            working_directory: None,
+            environment: vec![host_process::EnvironmentVariable { name: OVERRIDE.into(), value: "child".into() }],
+        }).unwrap();
+        let rep = child.rep();
+        assert!(
+            <GuestStore as host_process::HostChild>::wait(&mut store, Resource::new_borrow(rep))
+                .unwrap()
+                .success
+        );
+        assert_eq!(drain(&mut store, rep, true), b"inherited:child");
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
     fn process_wait_does_not_deadlock_when_output_exceeds_pipe_capacity() {
         let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
         let child = start(&mut store, "yes x | head -c 700000");
@@ -7562,23 +6843,59 @@ mod host_process_tests {
     }
 
     #[test]
-    fn process_stdin_backpressure_is_nonblocking_and_bounded() {
+    fn process_stdin_admits_large_frames_through_the_bounded_queue() {
         let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
-        let child = start(&mut store, "sleep 60");
+        let child = start(&mut store, "exec cat");
         let rep = child.rep();
-        let mut exhausted = false;
-        for _ in 0..64 {
-            let result = <GuestStore as host_process::HostChild>::write_stdin(
+        let bytes: Vec<u8> = (0..768 * 1024).map(|index| (index % 251) as u8).collect();
+        assert_eq!(
+            <GuestStore as host_process::HostChild>::write_stdin(
                 &mut store,
                 Resource::new_borrow(rep),
-                vec![0; MAX_PROCESS_IO_BYTES],
-            );
-            if matches!(result, Err(host_process::ProcessError::LimitExhausted)) {
-                exhausted = true;
-                break;
-            }
-        }
-        assert!(exhausted);
+                bytes.clone(),
+            )
+            .unwrap(),
+            bytes.len() as u64,
+        );
+        <GuestStore as host_process::HostChild>::close_stdin(&mut store, Resource::new_borrow(rep))
+            .unwrap();
+        assert!(
+            <GuestStore as host_process::HostChild>::wait(&mut store, Resource::new_borrow(rep))
+                .unwrap()
+                .success
+        );
+        assert_eq!(drain(&mut store, rep, true), bytes);
+        <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
+    }
+
+    #[test]
+    fn process_stdin_backpressure_observes_cancellation_and_reaps_partial_frame() {
+        let mut store = GuestStore::new("com.example.process".to_string(), String::new(), None);
+        let interrupted = Arc::new(AtomicBool::new(false));
+        store.interrupted = Some(Arc::clone(&interrupted));
+        let child = start(&mut store, "exec sleep 60");
+        let rep = child.rep();
+        let pid = store.processes[&rep].child.id();
+        let cancellation = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            interrupted.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            <GuestStore as host_process::HostChild>::write_stdin(
+                &mut store,
+                Resource::new_borrow(rep),
+                vec![0; 768 * 1024],
+            ),
+            Err(host_process::ProcessError::Cancelled)
+        ));
+        cancellation.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(store.processes[&rep].terminal.is_some());
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
         <GuestStore as host_process::HostChild>::drop(&mut store, child).unwrap();
     }
 

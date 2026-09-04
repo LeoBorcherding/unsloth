@@ -1,10 +1,11 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component",
+    world: "component-full",
 });
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
+use exports::mimir::plugin_runtime::contributions;
+use mimir::plugin_runtime::agent_types as ai;
 use mimir::plugin_runtime::{
     agent_interception, callback_handlers, plugin_runtime as runtime, plugin_state,
     session_observation,
@@ -48,7 +49,6 @@ fn latest_observation() -> Option<String> {
 
 impl Guest for PolicyTelemetry {
     fn activate() {
-
         if runtime::configuration().contains("__registry_diagnostic_probe") {
             runtime::emit_diagnostic(
                 runtime::Severity::Info,
@@ -124,7 +124,7 @@ impl Guest for PolicyTelemetry {
     }
 }
 
-impl ai::Guest for PolicyTelemetry {
+impl exports::mimir::plugin_runtime::agent_interceptor::Guest for PolicyTelemetry {
     fn intercept_turn_input(
         handler: &callback_handlers::AgentInterceptor,
         mut input: ai::TurnInput,
@@ -252,7 +252,5 @@ impl contributions::Guest for PolicyTelemetry {
         Err("policy-telemetry contributes no lazy skill".into())
     }
 }
-
-
 
 export!(PolicyTelemetry);

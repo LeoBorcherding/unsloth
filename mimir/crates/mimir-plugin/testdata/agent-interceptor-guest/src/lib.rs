@@ -1,23 +1,13 @@
-#[cfg(not(feature = "callback-stub"))]
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component",
+    world: "component-interceptor",
 });
 
-#[cfg(feature = "callback-stub")]
-wit_bindgen::generate!({
-    path: "../../wit",
-    world: "callback-stub",
-});
-
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
+use mimir::plugin_runtime::agent_types as ai;
 use mimir::plugin_runtime::callback_handlers;
-#[cfg(not(feature = "callback-stub"))]
 use mimir::plugin_runtime::{agent_interception, plugin_runtime as runtime};
 
 struct AgentInterceptorGuest;
-
-#[cfg(not(feature = "callback-stub"))]
 
 fn callback(id: &str) -> callback_handlers::AgentInterceptor {
     callback_handlers::AgentInterceptor::new(id)
@@ -30,11 +20,9 @@ fn null_json() -> ai::JsonValue {
     }
 }
 
-#[cfg(not(feature = "callback-stub"))]
-
 impl Guest for AgentInterceptorGuest {
     fn activate() {
-        use agent_interception::{Placement::Normal, Point};
+        use ai::{Placement::Normal, Point};
         for (id, point) in [
             ("turn-input", Point::TurnInput),
             ("model-request", Point::ModelRequest),
@@ -58,17 +46,13 @@ impl Guest for AgentInterceptorGuest {
             .expect("continuation misuse fixture should register");
         }
     }
-
-    fn observe() {}
 }
 
-impl ai::Guest for AgentInterceptorGuest {
+impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentInterceptorGuest {
     fn intercept_turn_input(
         _handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
-        #[cfg(not(feature = "callback-stub"))]
-
         if input.visible_text == "spin" {
             loop {
                 core::hint::spin_loop();
@@ -87,32 +71,27 @@ impl ai::Guest for AgentInterceptorGuest {
     fn intercept_model_response_stream(
         handler: &callback_handlers::AgentInterceptor,
     ) -> Result<ai::ModelStreamPoll, String> {
-        #[cfg(feature = "callback-stub")]
-        {
-            Ok(ai::ModelStreamPoll::End)
-        }
-        #[cfg(not(feature = "callback-stub"))]
         {
             let poll = agent_interception::run_next_model_response_stream()?;
             if handler.id() == "reused-continuation" {
                 let _caught = agent_interception::run_next_model_response_stream();
             }
             match poll {
-                mimir::plugin_runtime::agent_interceptor::ModelStreamPoll::End => {
+                mimir::plugin_runtime::agent_types::ModelStreamPoll::End => {
                     Ok(ai::ModelStreamPoll::End)
                 }
-                mimir::plugin_runtime::agent_interceptor::ModelStreamPoll::Events(events) => events
+                mimir::plugin_runtime::agent_types::ModelStreamPoll::Events(events) => events
                     .into_iter()
                     .map(|event| match event {
-                        mimir::plugin_runtime::agent_interceptor::ModelStreamEvent::MessageStop => {
+                        mimir::plugin_runtime::agent_types::ModelStreamEvent::MessageStop => {
                             Ok(ai::ModelStreamEvent::MessageStop)
                         }
-                        mimir::plugin_runtime::agent_interceptor::ModelStreamEvent::Ping => {
+                        mimir::plugin_runtime::agent_types::ModelStreamEvent::Ping => {
                             Ok(ai::ModelStreamEvent::Ping)
                         }
-                        _ => Err(
-                            "fixture only projects message-stop and ping stream events".into(),
-                        ),
+                        _ => {
+                            Err("fixture only projects message-stop and ping stream events".into())
+                        }
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(ai::ModelStreamPoll::Events),
@@ -177,30 +156,5 @@ impl ai::Guest for AgentInterceptorGuest {
         Ok(ai::TurnStoppingOutcome::Continue)
     }
 }
-
-impl contributions::Guest for AgentInterceptorGuest {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: None,
-            human_command: None,
-        }
-    }
-
-    fn execute_command(
-        _handler: &callback_handlers::HumanCommand,
-        _request: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
-        Err("fixture contributes no Human Command".into())
-    }
-
-    fn load_skill(
-        _handler: &callback_handlers::LazySkill,
-        _request: contributions::PromptRequest,
-    ) -> Result<String, String> {
-        Err("fixture contributes no lazy skill".into())
-    }
-}
-
-
 
 export!(AgentInterceptorGuest);

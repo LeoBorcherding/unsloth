@@ -11,9 +11,7 @@ use std::{
 use mimir_runtime::{ServiceKey, UseGate};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
-use crate::agent_interception::{
-    ModelRequest, ModelStreamEvent, ProviderFailure, StopReason, Usage,
-};
+use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason, Usage};
 
 pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
     ServiceKey::new("mimir.model-runtime");
@@ -419,17 +417,17 @@ fn sanitize_event(event: ModelStreamEvent) -> Option<ModelStreamEvent> {
     match event {
         ModelStreamEvent::MessageDelta(mut delta) => {
             if let Some(usage) = &mut delta.usage {
-                usage.provider_usage = crate::agent_interception::JsonValue {
+                usage.provider_usage = crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_interception::JsonNode::Null],
+                    nodes: vec![crate::agent_types::JsonNode::Null],
                 };
             }
             Some(ModelStreamEvent::MessageDelta(delta))
         }
         ModelStreamEvent::ContentBlockStart(mut block) => {
-            block.provider_data = crate::agent_interception::JsonValue {
+            block.provider_data = crate::agent_types::JsonValue {
                 root: 0,
-                nodes: vec![crate::agent_interception::JsonNode::Null],
+                nodes: vec![crate::agent_types::JsonNode::Null],
             };
             Some(ModelStreamEvent::ContentBlockStart(block))
         }
@@ -443,13 +441,9 @@ fn sanitize_event(event: ModelStreamEvent) -> Option<ModelStreamEvent> {
 
 fn sanitize_failure(mut failure: ProviderFailure) -> ProviderFailure {
     failure.message = match failure.kind {
-        crate::agent_interception::ProviderFailureKind::Retryable => {
-            "provider request temporarily failed"
-        }
-        crate::agent_interception::ProviderFailureKind::ContextOverflow => {
-            "model context window exceeded"
-        }
-        crate::agent_interception::ProviderFailureKind::Fatal => "provider request failed",
+        crate::agent_types::ProviderFailureKind::Retryable => "provider request temporarily failed",
+        crate::agent_types::ProviderFailureKind::ContextOverflow => "model context window exceeded",
+        crate::agent_types::ProviderFailureKind::Fatal => "provider request failed",
     }
     .to_string();
     failure
@@ -462,7 +456,7 @@ fn push_event(
 ) -> Result<(), ContextOutcome> {
     let mut state = state.lock().map_err(|_| {
         ContextOutcome::Failed(ProviderFailure {
-            kind: crate::agent_interception::ProviderFailureKind::Fatal,
+            kind: crate::agent_types::ProviderFailureKind::Fatal,
             message: "model inference state is unavailable".to_string(),
             retry_after_ms: None,
         })
@@ -478,7 +472,7 @@ fn push_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_interception::{CacheAffinity, OpenaiOptions, ProviderOptions, ToolChoice};
+    use crate::agent_types::{CacheAffinity, OpenaiOptions, ProviderOptions, ToolChoice};
 
     fn request(model: &str) -> ModelRequest {
         ModelRequest {
@@ -580,15 +574,15 @@ mod tests {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             total_tokens: 8,
-            provider_usage: crate::agent_interception::JsonValue {
+            provider_usage: crate::agent_types::JsonValue {
                 root: 0,
-                nodes: vec![crate::agent_interception::JsonNode::StringValue(
+                nodes: vec![crate::agent_types::JsonNode::StringValue(
                     "raw-provider-payload".to_string(),
                 )],
             },
         };
         let events = VecDeque::from([
-            ModelStreamEvent::MessageDelta(crate::agent_interception::MessageDelta {
+            ModelStreamEvent::MessageDelta(crate::agent_types::MessageDelta {
                 stop_reason: Some(StopReason::EndTurn),
                 usage: Some(usage.clone()),
             }),
@@ -623,21 +617,21 @@ mod tests {
 
         assert!(matches!(
             observed.provider_usage.nodes.as_slice(),
-            [crate::agent_interception::JsonNode::Null]
+            [crate::agent_types::JsonNode::Null]
         ));
     }
 
     #[test]
     fn provider_specific_content_block_data_is_sanitized() {
         let event = sanitize_event(ModelStreamEvent::ContentBlockStart(
-            crate::agent_interception::ContentBlockStart {
+            crate::agent_types::ContentBlockStart {
                 index: 0,
                 block_type: "redacted_thinking".to_string(),
                 id: None,
                 name: None,
-                provider_data: crate::agent_interception::JsonValue {
+                provider_data: crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_interception::JsonNode::StringValue(
+                    nodes: vec![crate::agent_types::JsonNode::StringValue(
                         "raw encrypted provider payload".to_string(),
                     )],
                 },
@@ -649,7 +643,7 @@ mod tests {
         };
         assert!(matches!(
             block.provider_data.nodes.as_slice(),
-            [crate::agent_interception::JsonNode::Null]
+            [crate::agent_types::JsonNode::Null]
         ));
     }
 
@@ -657,7 +651,7 @@ mod tests {
     fn provider_thinking_signatures_are_not_guest_events() {
         assert!(
             sanitize_event(ModelStreamEvent::ThinkingSignatureDelta(
-                crate::agent_interception::ThinkingSignatureDelta {
+                crate::agent_types::ThinkingSignatureDelta {
                     index: 0,
                     signature: "raw provider signature".to_string(),
                 },
@@ -670,7 +664,7 @@ mod tests {
     async fn provider_failures_are_sanitized_before_guest_observation() {
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], |_, _| async {
             Err(ProviderFailure {
-                kind: crate::agent_interception::ProviderFailureKind::Retryable,
+                kind: crate::agent_types::ProviderFailureKind::Retryable,
                 message: "raw provider body with secret".to_string(),
                 retry_after_ms: Some(50),
             })

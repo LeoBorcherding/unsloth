@@ -201,6 +201,7 @@ pub enum TurnEvent {
     },
     ModelRequestStarted {
         model: String,
+        reasoning_effort: Option<mimir_provider::registry::ReasoningEffort>,
         turn: u32,
         message_count: usize,
         token_estimate: u64,

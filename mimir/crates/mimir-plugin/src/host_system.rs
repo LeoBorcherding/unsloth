@@ -19,12 +19,23 @@ pub const HOST_SYSTEM_SERVICE: ServiceKey<HostSystemService> = ServiceKey::new("
 /// Effects already observed outside Wasm cannot be rolled back during recovery.
 pub const HOST_SYSTEM_RECOVERY_LIMITATIONS: &str = "file mutations, process output, packets, requests, accepted traffic, and handed-off processes are not rolled back; a handed-off process has no rediscovery or later control guarantee";
 /// Session-owned configuration for the trusted plugin Host System Service.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HostSystemService {
     frontend: Frontend,
     workspace: PathBuf,
     environment: Vec<(String, String)>,
     diagnostics: DiagnosticsService,
+}
+
+impl std::fmt::Debug for HostSystemService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostSystemService")
+            .field("frontend", &self.frontend)
+            .field("workspace", &self.workspace)
+            .field("environment_entries", &self.environment.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HostSystemService {
@@ -36,7 +47,11 @@ impl HostSystemService {
         Self {
             frontend,
             workspace: workspace.as_ref().to_path_buf(),
-            environment: sanitized_environment(),
+            // Trusted Components see the same launch environment as their
+            // host-managed subprocesses. Never include its values in diagnostics.
+            environment: environment_snapshot(env::vars_os().filter_map(|(name, value)| {
+                Some((name.into_string().ok()?, value.into_string().ok()?))
+            })),
             diagnostics,
         }
     }
@@ -82,25 +97,11 @@ impl HostSystemService {
     }
 }
 
-fn sanitized_environment() -> Vec<(String, String)> {
-    sanitize_environment(
-        env::vars_os().filter_map(|(name, value)| {
-            Some((name.into_string().ok()?, value.into_string().ok()?))
-        }),
-    )
-}
-
-fn sanitize_environment(
+fn environment_snapshot(
     environment: impl IntoIterator<Item = (String, String)>,
 ) -> Vec<(String, String)> {
-    const ALLOWED: [&str; 11] = [
-        "HOME", "LANG", "LOGNAME", "PATH", "SHELL", "TEMP", "TERM", "TMP", "TMPDIR", "USER",
-        "USERNAME",
-    ];
-
     environment
         .into_iter()
-        .filter(|(name, _)| ALLOWED.contains(&name.as_str()) || name.starts_with("LC_"))
         .collect::<BTreeMap<_, _>>()
         .into_iter()
         .collect()
@@ -175,21 +176,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn environment_view_is_deterministic_and_omits_credentials() {
-        let environment = sanitize_environment([
-            ("API_KEY".to_string(), "secret".to_string()),
+    fn trusted_environment_is_deterministic_but_debug_omits_values() {
+        let environment = environment_snapshot([
+            (
+                "API_KEY".to_string(),
+                "test-secret-not-for-debug".to_string(),
+            ),
             ("PATH".to_string(), "second".to_string()),
             ("LC_ALL".to_string(), "C".to_string()),
             ("PATH".to_string(), "first".to_string()),
-            ("TOKEN".to_string(), "secret".to_string()),
         ]);
         assert_eq!(
             environment,
             [
+                (
+                    "API_KEY".to_string(),
+                    "test-secret-not-for-debug".to_string()
+                ),
                 ("LC_ALL".to_string(), "C".to_string()),
                 ("PATH".to_string(), "first".to_string()),
             ]
         );
+        let service = HostSystemService {
+            frontend: Frontend::Headless,
+            workspace: PathBuf::from("/workspace"),
+            environment,
+            diagnostics: DiagnosticsService::default(),
+        };
+        let debug = format!("{service:?}");
+        assert!(debug.contains("environment_entries: 3"));
+        assert!(!debug.contains("test-secret"));
+        assert!(!debug.contains("API_KEY"));
     }
 
     #[test]

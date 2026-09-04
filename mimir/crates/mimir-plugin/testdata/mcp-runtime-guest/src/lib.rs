@@ -3,7 +3,7 @@ wit_bindgen::generate!({
     world: "mcp-runtime-test",
 });
 
-use mimir::plugin_runtime::{agent_interceptor as ai, mcp_runtime};
+use mimir::plugin_runtime::{agent_types as ai, mcp_runtime};
 
 struct McpRuntimeGuest;
 
@@ -37,7 +37,10 @@ impl Guest for McpRuntimeGuest {
         exercise(mcp_runtime::list_resources(&name, None)?)?;
         exercise(mcp_runtime::list_resource_templates(&name, None)?)?;
         exercise(mcp_runtime::read_resource(&name, "fixture://resource")?)?;
-        exercise(mcp_runtime::subscribe_resource(&name, "fixture://resource")?)?;
+        exercise(mcp_runtime::subscribe_resource(
+            &name,
+            "fixture://resource",
+        )?)?;
         exercise(mcp_runtime::unsubscribe_resource(
             &name,
             "fixture://resource",

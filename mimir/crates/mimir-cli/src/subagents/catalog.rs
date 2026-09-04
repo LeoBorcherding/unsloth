@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{config::ConfigStore, session::SessionConfig, trust::ProjectResource};
+use crate::{session::SessionConfig, trust::ProjectResource};
 
 use super::definition::{AgentDefinition, AgentOrigin, DefinitionValidation, parse_definition};
 
@@ -19,7 +19,7 @@ pub(crate) struct CatalogRoots {
 
 impl CatalogRoots {
     pub(crate) fn for_session(session: &SessionConfig) -> Self {
-        let user_agents_dir = ConfigStore::from_env().agent_dir().join("agents");
+        let user_agents_dir = session.agent_dir.join("agents");
         let project_agents_dir = session
             .project_trusted
             .then(|| ProjectResource::CustomAgents.path(&session.cwd));
@@ -367,6 +367,21 @@ mod tests {
         );
 
         assert!(catalog.find("project-only").is_none());
+    }
+
+    #[test]
+    fn discovery_uses_the_sessions_configured_agent_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(temp.path().join("project"), "isolated");
+        session.agent_dir = temp.path().join("isolated-agent");
+        write_definition(
+            &session.agent_dir.join("agents"),
+            "isolated-reviewer.md",
+            "---\ndescription: Reviews this isolated agent home\n---\nReview the project.\n",
+        );
+        let catalog = AgentDefinitionDiscovery::discover(&session, &known_tools(), &[], &[]);
+        assert!(catalog.find("isolated-reviewer").is_some());
+        assert!(catalog.warnings().is_empty());
     }
 
     #[test]

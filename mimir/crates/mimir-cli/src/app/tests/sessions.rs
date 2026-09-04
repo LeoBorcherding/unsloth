@@ -118,6 +118,7 @@ async fn inline_sessions_command_opens_sessions_overlay() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
+        agent_dir: tempdir.path().join("agent"),
         dir: tempdir.path().to_path_buf(),
         cwd: PathBuf::from("/workspace/app"),
         thinking_effort: crate::session::ThinkingEffort::default(),
@@ -205,6 +206,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     let cwd = std::env::current_dir().expect("current directory should be available");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
+        agent_dir: tempdir.path().join("agent"),
         dir: tempdir.path().to_path_buf(),
         cwd: cwd.clone(),
         thinking_effort: crate::session::ThinkingEffort::default(),
@@ -297,6 +299,7 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
     let cwd = std::env::current_dir().expect("current directory should be available");
     let session_config = SessionConfig {
         id: "fresh-session".to_string(),
+        agent_dir: tempdir.path().join("agent"),
         dir: tempdir.path().to_path_buf(),
         cwd,
         thinking_effort: crate::session::ThinkingEffort::default(),

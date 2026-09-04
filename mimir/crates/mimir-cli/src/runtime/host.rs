@@ -736,7 +736,7 @@ fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::Model
                         crate::agent::guest_interception_codec::stream_event_to_wit(&event)
                             .map(sanitize_model_runtime_event)
                             .unwrap_or_else(|_| {
-                                mimir_plugin::agent_interception::ModelStreamEvent::Error(
+                                mimir_plugin::agent_types::ModelStreamEvent::Error(
                                     model_runtime_failure("provider stream conversion failed"),
                                 )
                             })
@@ -747,11 +747,9 @@ fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::Model
     })
 }
 
-fn model_runtime_failure(
-    message: impl Into<String>,
-) -> mimir_plugin::agent_interception::ProviderFailure {
-    mimir_plugin::agent_interception::ProviderFailure {
-        kind: mimir_plugin::agent_interception::ProviderFailureKind::Fatal,
+fn model_runtime_failure(message: impl Into<String>) -> mimir_plugin::agent_types::ProviderFailure {
+    mimir_plugin::agent_types::ProviderFailure {
+        kind: mimir_plugin::agent_types::ProviderFailureKind::Fatal,
         message: message.into(),
         retry_after_ms: None,
     }
@@ -759,17 +757,17 @@ fn model_runtime_failure(
 
 fn model_runtime_provider_error(
     error: mimir_types::MimirError,
-) -> mimir_plugin::agent_interception::ProviderFailure {
+) -> mimir_plugin::agent_types::ProviderFailure {
     if error.is_context_limit() {
-        return mimir_plugin::agent_interception::ProviderFailure {
-            kind: mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow,
+        return mimir_plugin::agent_types::ProviderFailure {
+            kind: mimir_plugin::agent_types::ProviderFailureKind::ContextOverflow,
             message: "model context window exceeded".to_string(),
             retry_after_ms: None,
         };
     }
     if error.is_retryable() {
-        return mimir_plugin::agent_interception::ProviderFailure {
-            kind: mimir_plugin::agent_interception::ProviderFailureKind::Retryable,
+        return mimir_plugin::agent_types::ProviderFailure {
+            kind: mimir_plugin::agent_types::ProviderFailureKind::Retryable,
             message: "provider request temporarily failed".to_string(),
             retry_after_ms: error
                 .retry_after()
@@ -791,24 +789,24 @@ fn model_runtime_provider_error(
 
 fn model_runtime_classified_failure(
     failure: &mimir_types::ProviderFailure,
-) -> mimir_plugin::agent_interception::ProviderFailure {
+) -> mimir_plugin::agent_types::ProviderFailure {
     let (kind, message) = if failure.is_retryable() {
         (
-            mimir_plugin::agent_interception::ProviderFailureKind::Retryable,
+            mimir_plugin::agent_types::ProviderFailureKind::Retryable,
             "provider stream temporarily failed",
         )
     } else if failure.is_context_overflow() {
         (
-            mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow,
+            mimir_plugin::agent_types::ProviderFailureKind::ContextOverflow,
             "model context window exceeded",
         )
     } else {
         (
-            mimir_plugin::agent_interception::ProviderFailureKind::Fatal,
+            mimir_plugin::agent_types::ProviderFailureKind::Fatal,
             "provider stream failed",
         )
     };
-    mimir_plugin::agent_interception::ProviderFailure {
+    mimir_plugin::agent_types::ProviderFailure {
         kind,
         message: message.to_string(),
         retry_after_ms: failure
@@ -818,23 +816,21 @@ fn model_runtime_classified_failure(
 }
 
 fn sanitize_model_runtime_event(
-    event: mimir_plugin::agent_interception::ModelStreamEvent,
-) -> mimir_plugin::agent_interception::ModelStreamEvent {
+    event: mimir_plugin::agent_types::ModelStreamEvent,
+) -> mimir_plugin::agent_types::ModelStreamEvent {
     match event {
-        mimir_plugin::agent_interception::ModelStreamEvent::Error(mut failure) => {
+        mimir_plugin::agent_types::ModelStreamEvent::Error(mut failure) => {
             failure.message = match failure.kind {
-                mimir_plugin::agent_interception::ProviderFailureKind::Retryable => {
+                mimir_plugin::agent_types::ProviderFailureKind::Retryable => {
                     "provider stream temporarily failed"
                 }
-                mimir_plugin::agent_interception::ProviderFailureKind::ContextOverflow => {
+                mimir_plugin::agent_types::ProviderFailureKind::ContextOverflow => {
                     "model context window exceeded"
                 }
-                mimir_plugin::agent_interception::ProviderFailureKind::Fatal => {
-                    "provider stream failed"
-                }
+                mimir_plugin::agent_types::ProviderFailureKind::Fatal => "provider stream failed",
             }
             .to_string();
-            mimir_plugin::agent_interception::ModelStreamEvent::Error(failure)
+            mimir_plugin::agent_types::ModelStreamEvent::Error(failure)
         }
         event => event,
     }
@@ -843,7 +839,7 @@ fn sanitize_model_runtime_event(
 #[cfg(test)]
 mod model_runtime_adapter_tests {
     use super::model_runtime_provider_error;
-    use mimir_plugin::agent_interception::ProviderFailureKind;
+    use mimir_plugin::agent_types::ProviderFailureKind;
 
     #[test]
     fn startup_failures_use_body_aware_provider_classification_without_leaking_bodies() {
@@ -946,7 +942,7 @@ async fn mount_selected_plugins(
             foundation
                 .take_diagnostics(&plugin_id)
                 .into_iter()
-                .map(|diagnostic| diagnostic.attributed(frontend)),
+                .filter_map(|diagnostic| super::plugins::startup_diagnostic(diagnostic, frontend)),
         );
 
         mounted.push(MountedPlugin::new(plugin_id, mount, &component).await);
@@ -2333,6 +2329,7 @@ impl SessionHost {
         mut request: SessionHostOpen,
     ) -> Result<(Self, Vec<String>)> {
         let config_store = runtime.config_store();
+        request.session_config.agent_dir = config_store.agent_dir().to_path_buf();
         let (credentials, mut warnings) = config_store.load_auth();
 
         let plugin_selection = select_plugins(
@@ -3513,6 +3510,47 @@ mod shutdown_outcome_tests {
         started: Arc<tokio::sync::Notify>,
     }
 
+    struct CatalogProbe {
+        name: &'static str,
+        pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    }
+
+    #[async_trait]
+    impl mimir_tools::Tool for CatalogProbe {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+            mimir_tools::ToolDisplayKind::Generic
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+
+        fn permission_level(&self) -> mimir_tools::PermissionLevel {
+            mimir_tools::PermissionLevel::ReadOnly
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            context: &mimir_tools::ToolContext,
+        ) -> mimir_tools::ToolResult {
+            if let Some((started, resume)) = &self.pause {
+                started.notify_one();
+                tokio::select! {
+                    () = resume.notified() => {},
+                    () = context.cancel_token.cancelled() => {
+                        return mimir_tools::ToolResult::error("catalog probe cancelled");
+                    }
+                }
+            }
+            mimir_tools::ToolResult::success("replacement-source")
+        }
+    }
+
     #[async_trait]
     impl mimir_tools::Tool for HostTarget {
         fn name(&self) -> &str {
@@ -4072,35 +4110,7 @@ mod shutdown_outcome_tests {
     const HUMAN_COMMAND_GUEST: &[u8] =
         include_bytes!("../../../mimir-plugin/src/human_command_guest.wasm");
 
-    const CALLBACK_STUB: &str = include_str!("../../../mimir-plugin/src/callback_stub.wat");
-
     fn plugin_component(source: &str) -> Vec<u8> {
-        let end = source
-            .rfind(')')
-            .expect("component fixture should have a closing delimiter");
-        let mut source = source.to_string();
-        source.insert_str(
-            end,
-            &format!(
-                r#"
-  (type $callback-handlers-type (instance
-    (export "agent-interceptor" (type (sub resource)))
-    (export "human-command" (type (sub resource)))
-    (export "lazy-skill" (type (sub resource)))))
-  (import "mimir:plugin-runtime/callback-handlers@1.0.0"
-    (instance $callback-handlers (type $callback-handlers-type)))
-{CALLBACK_STUB}
-  (instance $callback-stub-instance (instantiate $callback-stub
-    (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $callback-handlers))))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
-    (instance $agent-interceptor-export))
-  (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/contributions@1.0.0"
-    (instance $contributions-export))
-  (export "mimir:plugin-runtime/contributions@1.0.0" (instance $contributions-export))
-"#,
-            ),
-        );
         wat::parse_str(source).expect("component fixture should parse")
     }
 
@@ -4653,6 +4663,240 @@ mod shutdown_outcome_tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losing_sender() {
+        let tempdir = tempfile::tempdir().unwrap();
+        for id in ["com.example.sender", "com.example.receiver"] {
+            install_tool_guest(tempdir.path(), id, TOOL_CATALOG_GUEST);
+        }
+        std::fs::write(
+            tempdir.path().join("settings.json"),
+            serde_json::json!({ "plugins": {
+                "com.example.sender": { "config": { "role": "sender" } },
+                "com.example.receiver": { "config": { "role": "receiver" } }
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+        let (mut host, warnings) = runtime
+            .open_session(SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "two-guest-catalog"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                completion_callback: None,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            })
+            .await
+            .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            runtime
+                .plugin_runtime
+                .as_ref()
+                .unwrap()
+                .live_instance_count(),
+            2
+        );
+        let receiver = host
+            .tool_catalog
+            .view()
+            .snapshot()
+            .get("SourceSave")
+            .unwrap()
+            .clone();
+        let receiver_generation = receiver.generation();
+        assert!(
+            receiver
+                .owner()
+                .as_str()
+                .starts_with("mimir.plugin.com.example.receiver.")
+        );
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("WebSaveSource")
+                .unwrap()
+                .owner()
+                .as_str()
+                .starts_with("mimir.plugin.com.example.sender.")
+        );
+        drop(receiver);
+        let agent = host.session.agent().unwrap();
+        let result = agent
+            .execute_tool_once("WebSaveSource", serde_json::json!({ "value": "source" }))
+            .await
+            .unwrap();
+        assert!(!result.is_error, "{}", result.result);
+        assert_eq!(result.result, "guest-source-saved");
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let _pause = host
+            .tool_catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.pause"),
+                Arc::new(CatalogProbe {
+                    name: "HostPause",
+                    pause: Some((started.clone(), resume.clone())),
+                }),
+            )
+            .unwrap();
+        let paused_agent = agent.clone();
+        let pinned_call = tokio::spawn(async move {
+            paused_agent
+                .execute_tool_once("WebSaveSource", serde_json::json!({ "value": "pause" }))
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        let replacement = host
+            .tool_catalog
+            .takeover(
+                mimir_tools::ToolOwner::new("test.replacement"),
+                receiver_generation,
+                Arc::new(CatalogProbe {
+                    name: "SourceSave",
+                    pause: None,
+                }),
+            )
+            .unwrap();
+        assert_ne!(replacement.generation(), receiver_generation);
+        assert_eq!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("SourceSave")
+                .unwrap()
+                .generation(),
+            replacement.generation()
+        );
+        resume.notify_one();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), pinned_call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.result, "guest-source-saved",
+            "guest snapshot must not retarget to the replacement"
+        );
+        assert!(!result.is_error);
+        host.tool_catalog
+            .withdraw(replacement.owner(), replacement.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("SourceSave")
+                .unwrap()
+                .generation(),
+            receiver_generation
+        );
+
+        let blocked = Arc::new(tokio::sync::Notify::new());
+        let _block = host
+            .tool_catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.block"),
+                Arc::new(HostBlock {
+                    started: blocked.clone(),
+                }),
+            )
+            .unwrap();
+        let blocked_agent = agent.clone();
+        let blocked_call = tokio::spawn(async move {
+            blocked_agent
+                .execute_tool_once("WebSaveSource", serde_json::json!({ "value": "block" }))
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), blocked.notified())
+            .await
+            .unwrap();
+        let receiver_mount = host
+            .plugin_mounts
+            .iter()
+            .find(|mount| mount.plugin_id() == "com.example.receiver")
+            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receiver_mount.carrier_failed("receiver lost during nested invocation"),
+        )
+        .await
+        .unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), blocked_call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            result.is_error,
+            "cancelled nested receiver must not report success"
+        );
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("SourceSave")
+                .is_none()
+        );
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("WebSaveSource")
+                .is_some()
+        );
+        assert_eq!(
+            runtime
+                .plugin_runtime
+                .as_ref()
+                .unwrap()
+                .live_instance_count(),
+            1
+        );
+
+        let missing = agent
+            .execute_tool_once("WebSaveSource", serde_json::json!({ "value": "absent" }))
+            .await
+            .unwrap();
+        assert!(missing.is_error);
+        assert!(
+            missing
+                .result
+                .contains("snapshot does not contain tool `SourceSave`"),
+            "{}",
+            missing.result
+        );
+        assert!(
+            host.tool_catalog
+                .view()
+                .snapshot()
+                .get("WebSaveSource")
+                .is_some(),
+            "optional catalog membership must not retire the sender"
+        );
+        drop(agent);
+        assert!(runtime.close_session(&mut host).await.completed());
+        assert_eq!(
+            runtime
+                .plugin_runtime
+                .as_ref()
+                .unwrap()
+                .live_instance_count(),
+            0
+        );
+    }
+
     #[tokio::test]
     async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -4781,6 +5025,99 @@ mod shutdown_outcome_tests {
 
         drop((parent, child));
         assert!(runtime.close_session(&mut host).await.completed());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires all five independently built packages and existing memory in MIMIR_LIVE_PLUGIN_AGENT_DIR"]
+    async fn installed_packages_keep_ponytail_exactly_once_and_preserve_memory() {
+        use mimir_tools::prompt_context::PromptStability::Stable;
+        let agent_dir = std::env::var_os("MIMIR_LIVE_PLUGIN_AGENT_DIR")
+            .map(std::path::PathBuf::from)
+            .expect("set MIMIR_LIVE_PLUGIN_AGENT_DIR to the isolated installed-package agent home");
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(&agent_dir));
+        let plugin_runtime = runtime.plugin_runtime.as_ref().unwrap();
+        let session = format!(
+            "installed-contract-{}",
+            temp.path().file_name().unwrap().to_string_lossy()
+        );
+        let mut host = open_test_host(&runtime, temp.path(), &session, SessionFrontend::Tui).await;
+        let mut ids: Vec<_> = host
+            .plugin_mounts
+            .iter()
+            .map(MountedPlugin::plugin_id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "dev.mimir.diagnostics",
+                "dev.mimir.memory",
+                "dev.mimir.ponytail",
+                "dev.mimir.question",
+                "dev.mimir.web"
+            ]
+        );
+        assert_eq!(plugin_runtime.live_instance_count(), 5);
+        let memory = |host: &SessionHost| {
+            let snapshot = host.prompt_context_snapshot();
+            let section = snapshot
+                .sections(Stable)
+                .find(|section| section.name() == "dev.mimir.memory:memory")
+                .expect("seed real memory before running the installed-package contract");
+            (
+                section.owner().id().to_string(),
+                section.generation(),
+                section.content().to_string(),
+            )
+        };
+        let before = memory(&host);
+        assert!(!before.2.is_empty());
+        for (command, expected) in [
+            ("full", 1),
+            ("full", 1),
+            ("status", 1),
+            ("off", 0),
+            ("off", 0),
+            ("status", 0),
+            ("full", 1),
+        ] {
+            let outcome = host
+                .command_snapshot()
+                .accept(&format!("/dev.mimir.ponytail:{command}"))
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap();
+            let crate::commands::CommandOutcome::Display(status) = outcome else {
+                panic!("Ponytail command should return status");
+            };
+            assert_eq!(
+                status,
+                format!(
+                    "Ponytail: {} (this session).",
+                    if expected == 1 { "full" } else { "off" }
+                )
+            );
+            assert_eq!(
+                host.prompt_context_snapshot()
+                    .sections(Stable)
+                    .filter(|section| section.name() == "dev.mimir.ponytail:guidance")
+                    .count(),
+                expected
+            );
+            assert_eq!(
+                memory(&host),
+                before,
+                "Ponytail {command} changed foreign memory"
+            );
+            eprintln!(
+                "installed Ponytail {command}: guidance={expected}, memory owner/generation/content unchanged"
+            );
+        }
+        assert!(runtime.close_session(&mut host).await.completed());
+        assert_eq!(plugin_runtime.live_instance_count(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

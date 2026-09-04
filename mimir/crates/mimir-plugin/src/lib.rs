@@ -37,7 +37,7 @@ pub use carrier::{
     HumanCommandsService, InstanceFactory, MountedPlugin, PluginRuntime,
     SessionObservationRegistration, SessionObservationService, TOOL_CATALOG_SERVICE,
     ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration, ToolCatalogService,
-    agent_interception, human_command_handler, human_commands, session_observation, tool_catalog,
+    agent_types, human_command_handler, human_commands, session_observation, tool_catalog,
 };
 
 pub use foundation::{
@@ -68,10 +68,10 @@ pub use tui::{
     ContributionGeneration, Emphasis, FocusTarget, HostFocus, HostFrame, HostInputState, HostSlot,
     HostSlotHeights, InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome,
     LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedScene,
-    PreparedSurface, ResponsiveScenes, SceneBlock, SceneBounds, SceneCallback, SceneLine,
-    SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, SurfaceRefresh,
-    TUI_BROKER_SERVICE, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic, TuiInput,
-    TuiInputHandler, TuiOwner, TuiRegistration,
+    PreparedSurface, Question, QuestionAnswer, QuestionChoice, QuestionHandle, ResponsiveScenes,
+    SceneBlock, SceneBounds, SceneCallback, SceneLine, SceneRect, SceneSnapshot, SceneSpan,
+    SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE, Tone, TuiBrokerError,
+    TuiBrokerService, TuiDiagnostic, TuiInput, TuiInputHandler, TuiOwner, TuiRegistration,
 };
 
 use std::{

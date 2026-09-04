@@ -371,8 +371,6 @@ fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     }
 }
 
-const CALLBACK_STUB: &str = include_str!("callback_stub.wat");
-
 const AGENT_INTERCEPTOR_GUEST: &[u8] = include_bytes!("agent_interceptor_guest.wasm");
 
 const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
@@ -380,51 +378,6 @@ const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
 const HUMAN_COMMAND_GUEST: &[u8] = include_bytes!("human_command_guest.wasm");
 
 fn component(source: &str) -> Vec<u8> {
-    component_with_observer(source, "")
-}
-
-fn component_with_observer(source: &str, observe_body: &str) -> Vec<u8> {
-    let mut source = source.to_string();
-    let end = source
-        .rfind(')')
-        .expect("component fixture should have a closing delimiter");
-
-    source.insert_str(
-        end,
-        &format!(
-            r#"
-  (type $callback-handlers-type (instance
-    (export "agent-interceptor" (type (sub resource)))
-    (export "human-command" (type (sub resource)))
-    (export "lazy-skill" (type (sub resource)))))
-  (import "mimir:plugin-runtime/callback-handlers@1.0.0"
-    (instance $callback-handlers (type $callback-handlers-type)))
-  (alias export $callback-handlers "agent-interceptor" (type $agent-callback))
-  (alias export $callback-handlers "human-command" (type $human-command-callback))
-  (alias export $callback-handlers "lazy-skill" (type $lazy-skill-callback))
-{CALLBACK_STUB}
-  (instance $callback-stub-instance (instantiate $callback-stub
-    (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $callback-handlers))))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
-    (instance $agent-interceptor-export))
-  (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/contributions@1.0.0"
-    (instance $contributions-export))
-  (export "mimir:plugin-runtime/contributions@1.0.0" (instance $contributions-export))
-"#,
-        ),
-    );
-    source.insert_str(
-        end,
-        &format!(
-            r#"
-  (core module $observation-module (func (export "observe") {observe_body}))
-  (core instance $observation-instance (instantiate $observation-module))
-  (func $observe (canon lift (core func $observation-instance "observe")))
-  (export "observe" (func $observe))
-"#,
-        ),
-    );
     wat::parse_str(source).unwrap()
 }
 
@@ -490,6 +443,96 @@ fn required_exports_are_linked_before_guest_initialization_runs() {
     assert_eq!(error.stage, CarrierStage::Linking);
     assert!(error.message.contains("activate"), "{}", error.message);
     assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn activation_only_component_needs_no_inert_callbacks_or_services() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let package = package(
+        temp.path(),
+        "com.example.activation-only",
+        &component(VALID_COMPONENT),
+    );
+    let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+    let context = Context::new();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+    assert_eq!(runtime.live_instance_count(), 1);
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[test]
+fn observation_import_requires_its_callback_before_initialization() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let source = r#"(component
+      (import "mimir:plugin-runtime/session-observation@1.0.0" (instance))
+      (core module $module
+        (func $start unreachable) (start $start)
+        (func (export "activate")))
+      (core instance $instance (instantiate $module))
+      (func (export "activate") (canon lift (core func $instance "activate"))))"#;
+    let package = package(
+        temp.path(),
+        "com.example.missing-observe",
+        &component(source),
+    );
+    let error = runtime.compile(&package).unwrap_err();
+    assert_eq!(error.stage, CarrierStage::Linking);
+    assert!(error.message.contains("observe"), "{error}");
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[test]
+fn malformed_optional_exports_reject_before_trapping_initializers_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    for (export, expected) in [
+        (
+            r#"(instance (export "mimir:plugin-runtime/contributions@1.0.0"))"#,
+            "get-handlers",
+        ),
+        (
+            r#"(instance (export "mimir:plugin-runtime/agent-interceptor@1.0.0"))"#,
+            "intercept-turn-input",
+        ),
+        (
+            r#"(instance (export "mimir:plugin-runtime/tui-input-handler@1.0.0"))"#,
+            "input",
+        ),
+        (
+            r#"(func (export "observe") (result u32) (canon lift (core func $instance "wrong")))"#,
+            "observe",
+        ),
+        (
+            r#"(func $wrong (canon lift (core func $instance "activate")))
+            (instance (export "mimir:plugin-runtime/contributions@1.0.0")
+              (export "get-handlers" (func $wrong)))"#,
+            "get-handlers",
+        ),
+    ] {
+        let source = format!(
+            r#"(component
+          (core module $module
+            (func $start unreachable) (start $start)
+            (func (export "activate"))
+            (func (export "wrong") (result i32) i32.const 0))
+          (core instance $instance (instantiate $module))
+          (func (export "activate") (canon lift (core func $instance "activate")))
+          {export})"#
+        );
+        let package = package(
+            temp.path(),
+            "com.example.invalid-callback",
+            &component(&source),
+        );
+        let error = runtime.compile(&package).unwrap_err();
+        assert_eq!(error.stage, CarrierStage::Linking);
+        assert!(error.message.contains(expected), "{error}");
+        assert_eq!(runtime.live_instance_count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -801,9 +844,10 @@ async fn activation_trap_is_sticky_and_does_not_disturb_a_sibling() {
 }
 
 #[tokio::test]
-async fn nonterminating_activation_is_budgeted_and_sibling_isolated() {
+async fn nonterminating_activation_deadline_is_sibling_isolated() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(10_000).unwrap();
+    let runtime =
+        PluginRuntime::with_activation_timeout(std::time::Duration::from_millis(20)).unwrap();
     let spinning = package(
         temp.path(),
         "com.example.spin",
@@ -823,13 +867,13 @@ async fn nonterminating_activation_is_budgeted_and_sibling_isolated() {
         context.mount(Arc::new(spinning)),
     )
     .await
-    .expect("fuel exhaustion must settle activation")
+    .expect("deadline must settle activation")
     .unwrap();
     let sibling = context.mount(Arc::new(sibling)).await.unwrap();
 
     let failure = failed.failure().await.unwrap();
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
-    assert!(failure[0].message().contains("fuel"));
+    assert!(failure[0].message().contains("deadline"));
     assert!(sibling.failure().await.is_none());
     assert_eq!(runtime.live_instance_count(), 1);
 
@@ -862,6 +906,79 @@ async fn activation_deadline_is_enforced_and_attributed_as_activation_failure() 
 
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let package = package(
+        temp.path(),
+        "com.example.spinning-observer",
+        &component(
+            r#"
+        (component
+          (import "mimir:plugin-runtime/session-observation@1.0.0" (instance))
+          (core module $module
+            (func (export "activate"))
+            (func (export "observe") (loop $spin br $spin)))
+          (core instance $instance (instantiate $module))
+          (func (export "activate") (canon lift (core func $instance "activate")))
+          (func (export "observe") (canon lift (core func $instance "observe"))))
+    "#,
+        ),
+    );
+    let captured = Arc::new(Mutex::new(None));
+    let registered = captured.clone();
+    let observations = SessionObservationService::new(move |_, _, observer| {
+        *registered.lock().unwrap() = Some(observer);
+        Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+    });
+    let context = Context::new();
+    context
+        .mount(Arc::new(CombinedAgentRuntimeAttachment(
+            observations,
+            unused_interception_service(),
+        )))
+        .await
+        .unwrap();
+    let guest = Arc::new(runtime.compile(&package).unwrap().instantiate().unwrap());
+    let mount = context.mount(guest.clone()).await.unwrap();
+    let mounted = MountedPlugin::new(package.id, mount, &guest).await;
+    let observer = captured.lock().unwrap().take().unwrap();
+    let observation = crate::GuestObservation {
+        sequence: 1,
+        source: crate::GuestObservationSource {
+            session_id: "session".into(),
+            run_id: "run".into(),
+            agent_id: "agent".into(),
+            parent_agent_id: None,
+            turn: None,
+            model_attempt: None,
+            tool_call_id: None,
+        },
+        event: crate::session_observation::Event::Status(crate::session_observation::Status {
+            text: "spin".into(),
+        }),
+    };
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            observer.observe(observation)
+        )
+        .await
+        .is_err()
+    );
+    // The production observation broker diagnoses dropped delivery as carrier loss.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        mounted.carrier_failed("observation delivery deadline elapsed"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.delivered_observation_count(), 0);
+    assert_eq!(runtime.live_instance_count(), 0);
+    context.shutdown().await;
 }
 
 #[tokio::test]
@@ -938,7 +1055,7 @@ async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let spinning = package(
         temp.path(),
         "com.example.cancelled",
@@ -1277,7 +1394,7 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
 
 #[tokio::test]
 async fn real_guest_registers_and_executes_every_agent_interception_point() {
-    use crate::agent_interception as ai;
+    use crate::agent_types as ai;
 
     fn null_json() -> ai::JsonValue {
         ai::JsonValue {
@@ -1287,7 +1404,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor",
@@ -1704,10 +1821,10 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
 
 #[tokio::test]
 async fn guest_interception_contract_violation_fails_the_activation() {
-    use crate::agent_interception as ai;
+    use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-failure",
@@ -1784,10 +1901,10 @@ async fn guest_interception_contract_violation_fails_the_activation() {
 
 #[tokio::test]
 async fn caught_reused_continuation_still_fails_the_activation() {
-    use crate::agent_interception as ai;
+    use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-reused-next",
@@ -1857,10 +1974,10 @@ async fn caught_reused_continuation_still_fails_the_activation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_through_wit() {
-    use crate::agent_interception as ai;
+    use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
     let guest = runtime
         .compile(&guest_package)
@@ -2126,7 +2243,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 #[tokio::test]
 async fn activation_trap_publishes_no_staged_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-trap",
@@ -2197,7 +2314,7 @@ async fn activation_trap_publishes_no_staged_tool_mutations() {
 #[tokio::test]
 async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-recovery",
@@ -2292,10 +2409,10 @@ async fn activation_recovery_excludes_uncommitted_tool_mutations() {
 
 #[tokio::test]
 async fn tool_mutations_after_activation_are_rejected() {
-    use crate::agent_interception as ai;
+    use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let runtime = PluginRuntime::new().unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.late-interceptor",

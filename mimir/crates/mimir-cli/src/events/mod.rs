@@ -239,6 +239,8 @@ impl<'a> EventOutcome<'a> {
                 usage,
             },
             TurnEvent::ModelRequestStarted {
+                model,
+                reasoning_effort,
                 turn,
                 message_count,
                 token_estimate,
@@ -258,6 +260,8 @@ impl<'a> EventOutcome<'a> {
                 provider_session_id_hash,
                 ..
             } => Self::ModelRequestStarted(ModelRequestStarted {
+                model,
+                reasoning_effort: *reasoning_effort,
                 turn: *turn,
                 message_count: *message_count,
                 token_estimate: *token_estimate,
@@ -397,6 +401,8 @@ pub(crate) struct PlanUpdate<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModelRequestStarted<'a> {
+    pub(crate) model: &'a str,
+    pub(crate) reasoning_effort: Option<mimir_provider::registry::ReasoningEffort>,
     pub(crate) turn: u32,
     pub(crate) message_count: usize,
     pub(crate) token_estimate: u64,

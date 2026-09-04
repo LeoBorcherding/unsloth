@@ -282,7 +282,7 @@ interface agent-runtime {
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
-    use agent-interceptor.{json-value, tool-result};
+    use agent-types.{json-value, tool-result};
     use callback-handlers.{agent-interceptor};
 
     enum permission-level { none, read-only, write, execute }
@@ -713,8 +713,9 @@ interface session-observation {
 }
 
 
-/// Typed registration and explicit downstream authority for mutable agent boundaries.
-interface agent-interceptor {
+/// Shared agent values used by callbacks and host operations. These types have
+/// one identity across both directions of the public contract.
+interface agent-types {
     enum point {
         turn-input,
         model-request,
@@ -999,6 +1000,13 @@ interface agent-interceptor {
     }
     variant turn-stopping-outcome { continue, stop, steer(string) }
 
+}
+
+/// Optional typed callbacks. Every callback runs on its owning Activation.
+interface agent-interceptor {
+    use agent-types.{turn-input, turn-input-outcome, model-request, model-request-outcome,
+        model-stream-poll, tool-pre-execution, tool-pre-execution-outcome, tool-execution,
+        tool-result, tool-post-execution, turn-stopping, turn-stopping-outcome};
     use callback-handlers.{agent-interceptor};
 
     intercept-turn-input: func(callback: borrow<agent-interceptor>, input: turn-input) -> result<turn-input-outcome, string>;
@@ -1012,51 +1020,8 @@ interface agent-interceptor {
 
 /// Typed registration and explicit downstream authority for mutable agent boundaries.
 interface agent-interception {
-
-    use agent-interceptor.{content-block, model-stream-poll};
+    use agent-types.{point, placement, model-stream-poll, tool-execution, tool-result};
     use callback-handlers.{agent-interceptor};
-    enum point {
-        turn-input,
-        model-request,
-        model-response-stream,
-        tool-pre-execution,
-        tool-execution,
-        tool-post-execution,
-        turn-stopping,
-    }
-    enum placement { normal, prepend }
-
-    record json-field { key: string, value: u32 }
-    variant json-node {
-        null,
-        boolean(bool),
-        signed(s64),
-        unsigned(u64),
-        float(f64),
-        string-value(string),
-        array(list<u32>),
-        object(list<json-field>),
-    }
-    record json-value { root: u32, nodes: list<json-node> }
-
-    record tool-execution {
-        tool-call-id: string,
-        tool-name: string,
-        input: json-value,
-    }
-    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
-    record tool-result {
-        content: string,
-
-        model-content: option<list<content-block>>,
-        is-error: bool,
-        metadata: option<json-value>,
-
-        output-profile: json-value,
-        presentation: option<json-value>,
-        retry-policy: tool-retry-policy,
-        model-guidance: option<string>,
-    }
 
     /// Declares one independently identified callback contribution during
     /// activation. Handler IDs are unique within one activation and allow any
@@ -1075,7 +1040,7 @@ interface agent-interception {
 /// Host-owned MCP discovery and typed cancellable operations. Connections,
 /// transports, OAuth, credentials, and provider registration remain host-owned.
 interface mcp-runtime {
-    use agent-interceptor.{json-value};
+    use agent-types.{json-value};
 
     record capabilities {
         tools: bool,
@@ -1125,6 +1090,7 @@ interface mcp-runtime {
     }
 
     resource operation {
+        /// Pull at most limit events; limit must be in 1..=64.
         pull: func(limit: u32) -> result<operation-poll, string>;
         cancel: func();
     }
@@ -1145,7 +1111,7 @@ interface mcp-runtime {
 /// Host-owned model discovery and cancellable inference. Provider credentials,
 /// configuration, registration, and raw response bodies never cross this boundary.
 interface model-runtime {
-    use agent-interceptor.{model-request, model-stream-event, provider-failure, stop-reason, usage};
+    use agent-types.{model-request, model-stream-event, provider-failure, stop-reason, usage};
 
     record capabilities {
         streaming: bool,
@@ -1179,6 +1145,7 @@ interface model-runtime {
     }
 
     resource inference {
+        /// Pull at most limit events; limit must be in 1..=32.
         pull: func(limit: u32) -> result<stream-poll, string>;
         cancel: func();
         usage: func() -> option<usage>;
@@ -1192,6 +1159,15 @@ interface model-runtime {
 /// Transport-neutral immutable scene contributions. The host alone chooses terminal
 /// geometry, clipping, responsive variants, and final rendering.
 interface tui-broker {
+    record question-choice { label: string, description: string }
+    record question { prompt: string, choices: list<question-choice> }
+    record selected-answer { index: u32, label: string }
+    variant question-answer { selected(selected-answer), custom(string), cancelled }
+
+    /// Waits for one broker-owned question. Native input completes the answer
+    /// without requiring another callback into the waiting guest Activation.
+    ask: func(question: question) -> result<question-answer, string>;
+
     resource input-handler { constructor(); }
     resource surface-handle;
     record callback { handler: borrow<input-handler>, enabled: bool, focusable: bool }
@@ -1294,6 +1270,7 @@ interface process {
         program: string,
         arguments: list<string>,
         working-directory: option<string>,
+        /// Overrides applied to the inherited host launch environment.
         environment: list<environment-variable>,
     }
 
@@ -1317,6 +1294,10 @@ interface process {
     }
 
     resource child {
+        /// Admits the entire buffer in order, waiting cancellably for bounded
+        /// host-side queue space. Success reports bytes queued, not delivery or
+        /// child acknowledgement. Cancellation/deadline kills and reaps the
+        /// process: a partially admitted frame is never left reusable.
         write-stdin: func(bytes: list<u8>) -> result<u64, process-error>;
         close-stdin: func() -> result<_, process-error>;
         read-stdout: func(max-bytes: u64) -> result<stream-read, process-error>;
@@ -1331,8 +1312,9 @@ interface process {
 }
 
 
-/// The one current Mimir plugin Component world. Its exact imports are the
-/// sole declarations of required host Services.
+/// The current Mimir plugin contract. Its executable imports are the sole
+/// declarations of required host Services. Only activate is a required export;
+/// plugins select the callback domains they actually implement below.
 world component {
 
     import callback-handlers;
@@ -1359,22 +1341,29 @@ world component {
     import process;
 
     export activate: func();
+}
 
+world component-observer {
+    include component;
     export observe: func();
+}
 
+world component-contributions {
+    include component;
     export contributions;
+}
 
+world component-interceptor {
+    include component;
     export agent-interceptor;
 }
 
-
-/// Test fixture world for generating inert callback exports used by focused
-/// components that exercise activation and import behavior.
-world callback-stub {
-    import callback-handlers;
-
+/// Convenience world for plugins implementing all callback domains. Every
+/// domain still dispatches to the same Activation instance.
+world component-full {
+    include component;
+    export observe: func();
     export contributions;
-
     export agent-interceptor;
 }
 

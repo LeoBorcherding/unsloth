@@ -1,9 +1,9 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component",
+    world: "component-contributions",
 });
 
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
+use exports::mimir::plugin_runtime::contributions;
 use mimir::plugin_runtime::{callback_handlers, prompt_context};
 
 struct PromptContextGuest;
@@ -34,13 +34,9 @@ impl Guest for PromptContextGuest {
         .unwrap();
         prompt_context::withdraw(temporary).unwrap();
 
-        let skill = prompt_context::add_skill("deploy", "guest deploy", 9)
-        .unwrap();
-        prompt_context::replace_skill(skill, "deploy", "guest deploy replaced", 9)
-        .unwrap();
+        let skill = prompt_context::add_skill("deploy", "guest deploy", 9).unwrap();
+        prompt_context::replace_skill(skill, "deploy", "guest deploy replaced", 9).unwrap();
     }
-
-    fn observe() {}
 }
 
 impl contributions::Guest for PromptContextGuest {
@@ -79,56 +75,6 @@ impl contributions::Guest for PromptContextGuest {
         _request: contributions::CommandRequest,
     ) -> Result<contributions::CommandOutcome, String> {
         Err("fixture contributes no Human Command".into())
-    }
-}
-
-impl ai::Guest for PromptContextGuest {
-    fn intercept_turn_input(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::TurnInput,
-    ) -> Result<ai::TurnInputOutcome, String> {
-        Ok(ai::TurnInputOutcome::Continue(input))
-    }
-
-    fn intercept_model_request(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ModelRequest,
-    ) -> Result<ai::ModelRequestOutcome, String> {
-        Ok(ai::ModelRequestOutcome::Continue(input))
-    }
-
-    fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<ai::ModelStreamPoll, String> {
-        Ok(ai::ModelStreamPoll::End)
-    }
-
-    fn intercept_tool_pre_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPreExecution,
-    ) -> Result<ai::ToolPreExecutionOutcome, String> {
-        Ok(ai::ToolPreExecutionOutcome::Continue(input))
-    }
-
-    fn intercept_tool_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::ToolExecution,
-    ) -> Result<ai::ToolResult, String> {
-        Err("fixture contributes no tool".into())
-    }
-
-    fn intercept_tool_post_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPostExecution,
-    ) -> Result<ai::ToolPostExecution, String> {
-        Ok(input)
-    }
-
-    fn intercept_turn_stopping(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::TurnStopping,
-    ) -> Result<ai::TurnStoppingOutcome, String> {
-        Ok(ai::TurnStoppingOutcome::Continue)
     }
 }
 

@@ -626,6 +626,9 @@ impl TuiBrokerService {
         {
             return Ok(InputOutcome::Reserved);
         }
+        if self.route_question(&input)? {
+            return Ok(InputOutcome::Consumed);
+        }
         let dismissal = {
             let mut state = self
                 .inner

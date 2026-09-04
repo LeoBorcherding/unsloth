@@ -1,13 +1,14 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component",
+    world: "component-full",
 });
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
+use exports::mimir::plugin_runtime::contributions;
+use mimir::plugin_runtime::agent_types as ai;
 use mimir::plugin_runtime::{
-    agent_interceptor, agent_runtime, callback_handlers, human_commands, plugin_runtime as runtime,
+    agent_runtime, agent_types, callback_handlers, human_commands, plugin_runtime as runtime,
     prompt_context, tool_catalog,
 };
 
@@ -33,146 +34,146 @@ fn generic_profile() -> ai::JsonValue {
     }
 }
 
-fn descriptor_schema() -> agent_interceptor::JsonValue {
-    agent_interceptor::JsonValue {
+fn descriptor_schema() -> agent_types::JsonValue {
+    agent_types::JsonValue {
         root: 0,
         nodes: vec![
-            agent_interceptor::JsonNode::Object(vec![
-                agent_interceptor::JsonField {
+            agent_types::JsonNode::Object(vec![
+                agent_types::JsonField {
                     key: "type".into(),
                     value: 1,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "properties".into(),
                     value: 2,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "required".into(),
                     value: 7,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "additionalProperties".into(),
                     value: 9,
                 },
             ]),
-            agent_interceptor::JsonNode::StringValue("object".into()),
-            agent_interceptor::JsonNode::Object(vec![
-                agent_interceptor::JsonField {
+            agent_types::JsonNode::StringValue("object".into()),
+            agent_types::JsonNode::Object(vec![
+                agent_types::JsonField {
                     key: "query".into(),
                     value: 3,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "read_path".into(),
                     value: 5,
                 },
             ]),
-            agent_interceptor::JsonNode::Object(vec![agent_interceptor::JsonField {
+            agent_types::JsonNode::Object(vec![agent_types::JsonField {
                 key: "type".into(),
                 value: 4,
             }]),
-            agent_interceptor::JsonNode::StringValue("string".into()),
-            agent_interceptor::JsonNode::Object(vec![agent_interceptor::JsonField {
+            agent_types::JsonNode::StringValue("string".into()),
+            agent_types::JsonNode::Object(vec![agent_types::JsonField {
                 key: "type".into(),
                 value: 6,
             }]),
-            agent_interceptor::JsonNode::StringValue("string".into()),
-            agent_interceptor::JsonNode::Array(vec![8]),
-            agent_interceptor::JsonNode::StringValue("query".into()),
-            agent_interceptor::JsonNode::Boolean(false),
+            agent_types::JsonNode::StringValue("string".into()),
+            agent_types::JsonNode::Array(vec![8]),
+            agent_types::JsonNode::StringValue("query".into()),
+            agent_types::JsonNode::Boolean(false),
         ],
     }
 }
 
-fn presentation() -> agent_interceptor::JsonValue {
-    agent_interceptor::JsonValue {
+fn presentation() -> agent_types::JsonValue {
+    agent_types::JsonValue {
         root: 0,
         nodes: vec![
-            agent_interceptor::JsonNode::Object(vec![agent_interceptor::JsonField {
+            agent_types::JsonNode::Object(vec![agent_types::JsonField {
                 key: "display_kind".into(),
                 value: 1,
             }]),
-            agent_interceptor::JsonNode::StringValue("generic".into()),
+            agent_types::JsonNode::StringValue("generic".into()),
         ],
     }
 }
 
-fn read_input(path: &str) -> agent_interceptor::JsonValue {
-    agent_interceptor::JsonValue {
+fn read_input(path: &str) -> agent_types::JsonValue {
+    agent_types::JsonValue {
         root: 0,
         nodes: vec![
-            agent_interceptor::JsonNode::Object(vec![
-                agent_interceptor::JsonField {
+            agent_types::JsonNode::Object(vec![
+                agent_types::JsonField {
                     key: "paths".into(),
                     value: 1,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "start_line".into(),
                     value: 3,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "end_line".into(),
                     value: 4,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "include_anchors".into(),
                     value: 5,
                 },
             ]),
-            agent_interceptor::JsonNode::Array(vec![2]),
-            agent_interceptor::JsonNode::StringValue(path.into()),
-            agent_interceptor::JsonNode::Unsigned(1),
-            agent_interceptor::JsonNode::Unsigned(80),
-            agent_interceptor::JsonNode::Boolean(false),
+            agent_types::JsonNode::Array(vec![2]),
+            agent_types::JsonNode::StringValue(path.into()),
+            agent_types::JsonNode::Unsigned(1),
+            agent_types::JsonNode::Unsigned(80),
+            agent_types::JsonNode::Boolean(false),
         ],
     }
 }
 
-fn search_input(query: &str) -> agent_interceptor::JsonValue {
-    agent_interceptor::JsonValue {
+fn search_input(query: &str) -> agent_types::JsonValue {
+    agent_types::JsonValue {
         root: 0,
         nodes: vec![
-            agent_interceptor::JsonNode::Object(vec![
-                agent_interceptor::JsonField {
+            agent_types::JsonNode::Object(vec![
+                agent_types::JsonField {
                     key: "pattern".into(),
                     value: 1,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "path".into(),
                     value: 2,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "glob".into(),
                     value: 3,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "limit".into(),
                     value: 4,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "skip".into(),
                     value: 5,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "case_sensitive".into(),
                     value: 6,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "context_lines".into(),
                     value: 7,
                 },
-                agent_interceptor::JsonField {
+                agent_types::JsonField {
                     key: "include_anchors".into(),
                     value: 8,
                 },
             ]),
-            agent_interceptor::JsonNode::StringValue(query.into()),
-            agent_interceptor::JsonNode::StringValue(".".into()),
-            agent_interceptor::JsonNode::StringValue("**/*".into()),
-            agent_interceptor::JsonNode::Unsigned(20),
-            agent_interceptor::JsonNode::Unsigned(0),
-            agent_interceptor::JsonNode::Boolean(false),
-            agent_interceptor::JsonNode::Unsigned(1),
-            agent_interceptor::JsonNode::Boolean(false),
+            agent_types::JsonNode::StringValue(query.into()),
+            agent_types::JsonNode::StringValue(".".into()),
+            agent_types::JsonNode::StringValue("**/*".into()),
+            agent_types::JsonNode::Unsigned(20),
+            agent_types::JsonNode::Unsigned(0),
+            agent_types::JsonNode::Boolean(false),
+            agent_types::JsonNode::Unsigned(1),
+            agent_types::JsonNode::Boolean(false),
         ],
     }
 }
@@ -234,8 +235,11 @@ impl Guest for WorkspaceScout {
         .expect("workspace-scout tool should register");
         agent_runtime::contribute_profile(&agent_runtime::Profile {
             name: "workspace-scout".into(),
-            description: "Investigate repository evidence with the installed workspace workflow".into(),
-            instructions: "Use the workspace-scout skill and report evidence from the host tool catalog.".into(),
+            description: "Investigate repository evidence with the installed workspace workflow"
+                .into(),
+            instructions:
+                "Use the workspace-scout skill and report evidence from the host tool catalog."
+                    .into(),
             allowed_tools: Some(vec!["read_file".into(), "search_contents_by_grep".into()]),
             denied_tools: Vec::new(),
             mcp_servers: Vec::new(),
@@ -306,7 +310,7 @@ impl contributions::Guest for WorkspaceScout {
     }
 }
 
-impl ai::Guest for WorkspaceScout {
+impl exports::mimir::plugin_runtime::agent_interceptor::Guest for WorkspaceScout {
     fn intercept_turn_input(
         _handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,

@@ -1,5 +1,7 @@
 mod input;
 pub use input::*;
+mod question;
+pub use question::{Question, QuestionAnswer, QuestionChoice, QuestionHandle};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -305,6 +307,7 @@ struct BrokerState {
     selected_view: Option<ContributionGeneration>,
     input: input::InteractionState,
     preparation: Option<(u16, u16, u64, HostFrame)>,
+    questions: BTreeMap<ContributionGeneration, question::QuestionState>,
 }
 
 #[derive(Clone)]
@@ -480,13 +483,18 @@ impl TuiBrokerService {
 
     pub fn retire_owner(&self, owner: &TuiOwner) -> Result<(), TuiBrokerError> {
         self.sync_owner(owner.clone(), Vec::new())?;
-        self.inner
+        let mut state = self
+            .inner
             .state
             .lock()
-            .map_err(|_| TuiBrokerError::Unavailable)?
-            .input
-            .sources
-            .remove(owner);
+            .map_err(|_| TuiBrokerError::Unavailable)?;
+        state.input.sources.remove(owner);
+        let BrokerState {
+            questions,
+            contributions,
+            ..
+        } = &mut *state;
+        questions.retain(|generation, _| contributions.contains_key(generation));
         Ok(())
     }
 
@@ -709,6 +717,17 @@ impl TuiBrokerService {
                     .values()
                     .filter(|stored| state.live(stored))
                     .cloned()
+                    .map(|mut stored| {
+                        if let Some(question) = state.questions.get(&stored.generation) {
+                            stored.contribution.scenes.wide = question.scene(
+                                width.min(76),
+                                height
+                                    .saturating_sub(host.header_height)
+                                    .saturating_sub(host.bottom_reserved),
+                            );
+                        }
+                        stored
+                    })
                     .collect::<Vec<_>>();
                 visible.sort_by(|left, right| {
                     left.owner
@@ -1018,6 +1037,7 @@ impl TuiBrokerService {
         }
         let stable_id = stored.contribution.stable_id.clone();
         state.contributions.remove(&generation);
+        state.questions.remove(&generation);
         if state
             .current
             .get(&(owner.clone(), stable_id.clone()))

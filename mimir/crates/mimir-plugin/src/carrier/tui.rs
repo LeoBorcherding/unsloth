@@ -156,6 +156,52 @@ impl wit::HostSurfaceHandle for GuestStore {
 }
 
 impl wit::Host for GuestStore {
+    fn ask(&mut self, question: wit::Question) -> Result<wit::QuestionAnswer, String> {
+        if !self.activation().publication.load(Ordering::Acquire) {
+            return Err("questions require an admitted post-Activation operation".into());
+        }
+        self.bind_tui()?;
+        let pending = self.tui_service()?.begin_question(
+            self.tui_owner(),
+            crate::tui::Question {
+                prompt: question.prompt,
+                choices: question
+                    .choices
+                    .into_iter()
+                    .map(|choice| crate::tui::QuestionChoice {
+                        label: choice.label,
+                        description: choice.description,
+                    })
+                    .collect(),
+            },
+        )?;
+        loop {
+            if let Some(error) = self.process_interruption() {
+                return Err(format!("question interrupted: {error:?}"));
+            }
+            if !self.activation().gate.is_accepting() {
+                return Err("question Activation is retiring".into());
+            }
+            match pending.receive_timeout(Duration::from_millis(20)) {
+                Ok(answer) => {
+                    return Ok(match answer {
+                        crate::tui::QuestionAnswer::Selected { index, label } => {
+                            wit::QuestionAnswer::Selected(wit::SelectedAnswer { index, label })
+                        }
+                        crate::tui::QuestionAnswer::Custom(text) => {
+                            wit::QuestionAnswer::Custom(text)
+                        }
+                        crate::tui::QuestionAnswer::Cancelled => wit::QuestionAnswer::Cancelled,
+                    });
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("question surface retired".into());
+                }
+            }
+        }
+    }
+
     fn commit(
         &mut self,
         contributions: Vec<wit::Contribution>,
@@ -334,10 +380,6 @@ impl TuiInputHandler for GuestInterceptor {
                 None,
             );
             instance.store.data_mut().call_context = Some(context);
-            instance
-                .store
-                .set_fuel(instance.activation_fuel)
-                .map_err(|error| error.to_string())?;
             let _callback = GuestCallbackGuard::new(activation.active_callbacks.clone());
             #[cfg(test)]
             actor.admitted_calls.fetch_add(1, Ordering::SeqCst);

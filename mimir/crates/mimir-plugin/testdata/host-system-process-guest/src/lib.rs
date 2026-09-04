@@ -11,10 +11,7 @@ impl Guest for ProcessGuest {
     fn run() -> String {
         let child = process::start(&process::StartOptions {
             program: "/bin/sh".into(),
-            arguments: vec![
-                "-c".into(),
-                "read line; printf 'guest:%s' \"$line\"".into(),
-            ],
+            arguments: vec!["-c".into(), "read line; printf 'guest:%s' \"$line\"".into()],
             working_directory: None,
             environment: Vec::new(),
         })
@@ -36,6 +33,29 @@ impl Guest for ProcessGuest {
                 process::StreamRead::Closed => break,
             }
         }
+        let large = process::start(&process::StartOptions {
+            program: "/bin/cat".into(),
+            arguments: Vec::new(),
+            working_directory: None,
+            environment: Vec::new(),
+        })
+        .expect("large-frame process should start");
+        let frame: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+        assert_eq!(large.write_stdin(&frame).unwrap(), frame.len() as u64);
+        large.close_stdin().unwrap();
+        assert!(large.wait().unwrap().success);
+        let mut received = Vec::new();
+        loop {
+            match large.read_stdout(64 * 1024).unwrap() {
+                process::StreamRead::Data(bytes) => received.extend(bytes),
+                process::StreamRead::Pending => continue,
+                process::StreamRead::Closed => break,
+            }
+        }
+        assert_eq!(
+            received, frame,
+            "one large public-WIT write preserves the frame"
+        );
         String::from_utf8(output).expect("process output should be UTF-8")
     }
 }
