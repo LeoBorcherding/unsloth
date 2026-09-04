@@ -10,6 +10,7 @@ const CHATGPT_FALLBACK_MODELS: &[(&str, &str, u64)] = &[
     ("gpt-5.6-luna", "GPT-5.6 Luna", 372_000),
     ("gpt-5.6-sol", "GPT-5.6 Sol", 372_000),
     ("gpt-5.6-terra", "GPT-5.6 Terra", 372_000),
+    ("gpt-6-astra", "GPT-6 Astra", 272_000),
 ];
 const CHATGPT_MAX_OUTPUT_TOKENS: u32 = 128_000;
 
@@ -62,8 +63,7 @@ fn fallback_models(provider_id: &str) -> Vec<ModelSpec> {
             model.max_output_tokens = Some(CHATGPT_MAX_OUTPUT_TOKENS);
             model.capabilities.vision = true;
             model.capabilities.thinking = true;
-            let max = id
-                .starts_with("gpt-5.6-")
+            let max = (id.starts_with("gpt-5.6-") || *id == "gpt-6-astra")
                 .then(|| ThinkingLevelValue::label("max"));
             model.thinking_level_map = Some(ThinkingLevelMap::new(
                 None,

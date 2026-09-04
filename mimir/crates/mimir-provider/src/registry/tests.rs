@@ -31,18 +31,23 @@ fn builtin_registry_keeps_catalog_providers_empty_and_chatgpt_usable_offline() {
     assert!(registry.provider("google").unwrap().models.is_empty());
     let chatgpt = registry.provider("chatgpt").unwrap();
     assert_eq!(chatgpt.default_model, "gpt-5.5");
-    assert_eq!(chatgpt.models.len(), 4);
+    assert_eq!(chatgpt.models.len(), 5);
+    let astra = chatgpt
+        .model("gpt-6-astra")
+        .expect("GPT-6 Astra should be available offline");
+    assert_eq!(astra.name.as_deref(), Some("GPT-6 Astra"));
+    assert_eq!(astra.context_window, Some(272_000));
+    assert_eq!(astra.max_output_tokens, Some(128_000));
+    assert!(astra.supports_image_input());
+    assert!(astra.capabilities.tool_use);
+    assert!(astra.capabilities.thinking);
     assert_eq!(
-        chatgpt
-            .model("gpt-5.6-sol")
-            .and_then(|model| model.name.as_deref()),
-        Some("GPT-5.6 Sol")
+        astra
+            .thinking_level_map
+            .as_ref()
+            .and_then(|map| map.map(ReasoningEffort::Max)),
+        Some("max".to_string())
     );
-    let sol = chatgpt.model("gpt-5.6-sol").unwrap();
-    assert_eq!(sol.context_window, Some(372_000));
-    assert_eq!(sol.max_output_tokens, Some(128_000));
-    assert!(sol.supports_image_input());
-    assert!(sol.capabilities.thinking);
 }
 
 #[test]
@@ -270,11 +275,11 @@ fn builtin_chatgpt_fallback_model_resolves_with_oauth() {
     );
 
     let resolved = registry
-        .resolve_model("chatgpt", "gpt-5.6-sol", &auth)
-        .expect("a fallback ChatGPT model should resolve offline");
+        .resolve_model("chatgpt", "gpt-6-astra", &auth)
+        .expect("GPT-6 Astra should resolve from the offline fallback");
 
     assert_eq!(resolved.api_format, ApiFormat::ChatGptResponses);
-    assert_eq!(resolved.model.name.as_deref(), Some("GPT-5.6 Sol"));
+    assert_eq!(resolved.model.name.as_deref(), Some("GPT-6 Astra"));
 }
 
 #[test]
