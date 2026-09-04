@@ -14,6 +14,7 @@ use crate::{
     host_system::HOST_SYSTEM_SERVICE,
     mcp_runtime::MCP_RUNTIME_SERVICE,
     model_runtime::MODEL_RUNTIME_SERVICE,
+    tui::TUI_BROKER_SERVICE,
 };
 
 /// One exact executable Service import accepted by the current Component carrier.
@@ -53,6 +54,8 @@ pub(crate) enum HostImport {
 
     McpRuntime,
 
+    TuiBroker,
+
     CallbackHandlers,
 }
 
@@ -77,7 +80,7 @@ const HOST_SYSTEM_FIXTURE: &str = "src/host_system_imports.wat";
 /// Sole inventory of every exact Component import accepted by the carrier.
 /// Callback resources are structural rather than semantic Service requirements,
 /// but their exact import still owns its selective linker binding here.
-const IMPORT_REGISTRY: [ImportEntry; 33] = [
+const IMPORT_REGISTRY: [ImportEntry; 34] = [
     entry(
         "wasi:io/error@0.2.12",
         HostImport::WasiIoError,
@@ -234,6 +237,11 @@ const IMPORT_REGISTRY: [ImportEntry; 33] = [
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
+        "mimir:plugin-runtime/tui-broker@1.0.0",
+        HostImport::TuiBroker,
+        "src/tui_broker_import.wat",
+    ),
+    entry(
         "mimir:plugin-runtime/callback-handlers@1.0.0",
         HostImport::CallbackHandlers,
         "src/human_command_guest.wasm",
@@ -288,6 +296,8 @@ impl HostImport {
 
             Self::McpRuntime => "MCP Runtime",
 
+            Self::TuiBroker => "TUI Broker",
+
             Self::CallbackHandlers => "Callback Handlers",
             _ => "Host System",
         }
@@ -307,6 +317,8 @@ impl HostImport {
             Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
 
             Self::McpRuntime => spec.require(MCP_RUNTIME_SERVICE),
+
+            Self::TuiBroker => spec.require(TUI_BROKER_SERVICE),
 
             Self::CallbackHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
@@ -497,6 +509,11 @@ impl HostImport {
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
 
+            Self::TuiBroker => bindings::mimir::plugin::tui_broker::add_to_linker::<
+                _,
+                component::HasSelf<GuestStore>,
+            >(linker, |store| store),
+
             Self::CallbackHandlers => bindings::mimir::plugin::callback_handlers::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
@@ -548,7 +565,7 @@ mod tests {
             .filter_map(|entry| entry.service)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 32);
+        assert_eq!(services.len(), 33);
         assert!(
             interfaces
                 .iter()

@@ -543,6 +543,12 @@ impl App {
         &self.host.subagents
     }
 
+    pub(crate) fn tui_broker(&self) -> &mimir_plugin::TuiBrokerService {
+        self.host
+            .tui_broker()
+            .expect("the TUI application has a TUI Broker")
+    }
+
     pub(crate) fn footer_model_name(&self) -> Option<&str> {
         self.host.connected_provider.as_ref().map(Connection::model)
     }
@@ -747,9 +753,11 @@ impl App {
 
     async fn run_loop(&mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut schedule = frame_schedule::FrameSchedule::default();
+        let mut tui_changes = self.tui_broker().subscribe();
         let mut last_render_at = None;
         self.refresh_git_branch_if_due();
         while !self.state.view.should_quit {
+            rebind_tui_changes(self.tui_broker(), &mut tui_changes);
             let now = Instant::now();
             if schedule.take_due(now) {
                 self.refresh_scheduled_state();
@@ -771,8 +779,12 @@ impl App {
             self.schedule_visual_deadline(&mut schedule);
 
             if self.host.session.is_streaming() {
-                match self.next_streaming_action(schedule.deadline()).await? {
+                match self
+                    .next_streaming_action(schedule.deadline(), &mut tui_changes)
+                    .await?
+                {
                     StreamingAction::Deadline => continue,
+                    StreamingAction::TuiChanged => self.state.request_redraw(),
                     StreamingAction::Event(event) => self.handle_event(*event).await?,
                     StreamingAction::Agent { kind, events } => {
                         for event in events {
@@ -785,6 +797,11 @@ impl App {
             } else {
                 tokio::select! {
                     event = self.events.next() => self.handle_event(event?).await?,
+                    changed = tui_changes.changed() => {
+                        if changed.is_ok() {
+                            self.state.request_redraw();
+                        }
+                    }
                     () = frame_schedule::wait_until(schedule.deadline()) => {}
                 }
             }
@@ -847,6 +864,7 @@ impl App {
     async fn next_streaming_action(
         &mut self,
         deadline: Option<Instant>,
+        tui_changes: &mut tokio::sync::watch::Receiver<u64>,
     ) -> color_eyre::Result<StreamingAction> {
         let stream_kind = self.host.session.active_stream_kind();
         let events = &mut self.events;
@@ -854,6 +872,11 @@ impl App {
         tokio::select! {
             biased;
             event = events.next() => Ok(StreamingAction::Event(Box::new(event?))),
+            changed = tui_changes.changed() => Ok(if changed.is_ok() {
+                StreamingAction::TuiChanged
+            } else {
+                StreamingAction::Deadline
+            }),
             () = frame_schedule::wait_until(deadline) => Ok(StreamingAction::Deadline),
             agent_event = session.next_event() => {
                 let mut events = vec![agent_event.map(Box::new)];
@@ -1391,6 +1414,15 @@ fn repeated_key_edits_text(key_event: KeyEvent) -> bool {
             | KeyCode::End
     )
 }
+fn rebind_tui_changes(
+    broker: &mimir_plugin::TuiBrokerService,
+    receiver: &mut tokio::sync::watch::Receiver<u64>,
+) {
+    let current = broker.subscribe();
+    if !receiver.same_channel(&current) {
+        *receiver = current;
+    }
+}
 
 #[cfg(test)]
 impl Default for App {
@@ -1401,6 +1433,8 @@ impl Default for App {
 
 enum StreamingAction {
     Deadline,
+
+    TuiChanged,
     Event(Box<Event>),
     Agent {
         kind: Option<crate::session::ActiveStreamKind>,

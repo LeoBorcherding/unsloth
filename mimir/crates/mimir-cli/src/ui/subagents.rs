@@ -3,10 +3,15 @@
 
 use mimir_types::SubagentRunPresentation;
 use ratatui::{
-    buffer::{Buffer, CellWidth},
+    buffer::CellWidth,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
+};
+
+#[cfg(test)]
+use ratatui::{
+    buffer::Buffer,
     widgets::{Paragraph, Widget},
 };
 
@@ -47,11 +52,8 @@ impl PreparedAgentsWidget {
         self.height
     }
 
-    pub(super) fn render(&self, area: Option<Rect>, buffer: &mut Buffer) {
-        let Some(area) = area.filter(|area| area.width > 0 && area.height > 0) else {
-            return;
-        };
-        render_snapshots(&self.snapshots, area, buffer);
+    pub(super) fn scene_lines(&self, width: u16) -> Vec<Line<'static>> {
+        snapshot_lines(&self.snapshots, width, self.height)
     }
 }
 
@@ -73,7 +75,7 @@ pub(crate) fn rendered_text_for_test(app: &App, width: u16, terminal_height: u16
     };
     let area = Rect::new(0, 0, width, widget.height());
     let mut buffer = Buffer::empty(area);
-    widget.render(Some(area), &mut buffer);
+    Paragraph::new(widget.scene_lines(area.width)).render(area, &mut buffer);
     let mut rendered = String::new();
     for row in area.top()..area.bottom() {
         for column in area.left()..area.right() {
@@ -83,9 +85,9 @@ pub(crate) fn rendered_text_for_test(app: &App, width: u16, terminal_height: u16
     rendered
 }
 
-fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buffer) {
+fn snapshot_lines(snapshots: &[SubagentSnapshot], width: u16, height: u16) -> Vec<Line<'static>> {
     let snapshots = snapshots.iter().collect::<Vec<_>>();
-    let visible = visible_snapshots(&snapshots, area.height);
+    let visible = visible_snapshots(&snapshots, height);
     let queued = snapshots
         .iter()
         .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
@@ -110,9 +112,9 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
         .saturating_sub(visible_terminal);
     let has_tail = queued > 0 || hidden_running > 0 || hidden_terminal > 0;
 
-    let title = truncate_to_width("● Agents", usize::from(area.width));
+    let width = usize::from(width);
     let mut lines = vec![Line::from(Span::styled(
-        title,
+        truncate_to_width("● Agents", width),
         Style::default()
             .fg(accent_color())
             .add_modifier(Modifier::BOLD),
@@ -126,24 +128,15 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
             "└─"
         };
         if snapshot.status == SubagentStatus::Running {
-            lines.push(run_summary_line(
-                snapshot,
-                connector,
-                usize::from(area.width),
-            ));
+            lines.push(run_summary_line(snapshot, connector, width));
         } else {
-            lines.push(terminal_summary_line(
-                snapshot,
-                connector,
-                usize::from(area.width),
-            ));
+            lines.push(terminal_summary_line(snapshot, connector, width));
         }
     }
-    if has_tail && lines.len() < usize::from(area.height) {
+    if has_tail && lines.len() < usize::from(height) {
         let summary = tail_summary(hidden_running, hidden_terminal, queued);
         let connector = "└─ ";
         let connector_width = usize::from(connector.cell_width());
-        let width = usize::from(area.width);
         if connector_width >= width {
             lines.push(Line::from(Span::styled(
                 truncate_to_width(connector, width),
@@ -162,7 +155,7 @@ fn render_snapshots(snapshots: &[SubagentSnapshot], area: Rect, buffer: &mut Buf
             ]));
         }
     }
-    Paragraph::new(lines).render(area, buffer);
+    lines
 }
 
 fn widget_height(snapshots: &[&SubagentSnapshot], terminal_height: u16) -> Option<u16> {
@@ -746,7 +739,7 @@ mod tests {
         let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
         if let Some(widget) = prepare(app, Rect::new(0, 0, width, terminal_height)) {
-            widget.render(Some(area), &mut buffer);
+            Paragraph::new(widget.scene_lines(area.width)).render(area, &mut buffer);
         }
         (area.top()..area.bottom())
             .map(|row| {
@@ -774,9 +767,8 @@ mod tests {
         fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
             let area = Rect::new(0, 0, width, height);
             let mut buffer = Buffer::empty(area);
-            prepare(app, Rect::new(0, 0, width, 24))
-                .expect("widget should render")
-                .render(Some(area), &mut buffer);
+            let widget = prepare(app, Rect::new(0, 0, width, 24)).expect("widget should render");
+            Paragraph::new(widget.scene_lines(area.width)).render(area, &mut buffer);
             buffer
         }
 
@@ -1144,10 +1136,16 @@ mod tests {
 
         let prepared =
             crate::ui::prepare_app_view(&mut app, area, &mut transcript_cache, &mut prompt_cache);
-        let agents = prepared.areas.agents.expect("agent widget area");
+        let agents = prepared
+            .scene
+            .surfaces
+            .iter()
+            .find(|surface| surface.stable_id == "active-subagents")
+            .expect("agent scene")
+            .area;
 
-        assert_eq!(agents.top(), prepared.areas.messages.bottom() + 1);
-        assert!(agents.bottom() <= prepared.areas.input.top());
+        assert_eq!(agents.y, prepared.areas.messages.bottom() + 1);
+        assert!(agents.y + agents.height <= prepared.areas.input.top());
         assert_eq!(agents.height, 2);
     }
 }

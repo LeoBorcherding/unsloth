@@ -20,6 +20,7 @@ use crate::state::Overlay;
 
 pub(super) use commands::command_menu_height;
 
+#[cfg(test)]
 pub(super) fn render_overlay(
     overlay: &Overlay,
     area: Rect,
@@ -30,7 +31,26 @@ pub(super) fn render_overlay(
     if !matches!(overlay, Overlay::None | Overlay::CommandMenu(_)) {
         render_dialog_backdrop(area, buf);
     }
+    render_dialog(overlay, area, inline_menu, cursor_visible, buf);
+}
 
+pub(super) fn render_inline_command_menu(
+    overlay: &Overlay,
+    inline_menu: Option<Rect>,
+    buf: &mut Buffer,
+) {
+    if let Overlay::CommandMenu(commands) = overlay {
+        commands::render_command_menu(commands, inline_menu, buf);
+    }
+}
+
+pub(super) fn render_dialog(
+    overlay: &Overlay,
+    area: Rect,
+    inline_menu: Option<Rect>,
+    cursor_visible: bool,
+    buf: &mut Buffer,
+) {
     match overlay {
         Overlay::None => {}
         Overlay::CommandMenu(commands) => {
@@ -53,7 +73,7 @@ pub(super) fn render_overlay(
     }
 }
 
-fn render_dialog_backdrop(area: Rect, buf: &mut Buffer) {
+pub(super) fn render_dialog_backdrop(area: Rect, buf: &mut Buffer) {
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             let cell = &mut buf[(x, y)];

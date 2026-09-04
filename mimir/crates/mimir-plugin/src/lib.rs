@@ -17,6 +17,8 @@ mod service_registry;
 
 mod state;
 
+mod tui;
+
 #[cfg(test)]
 mod carrier_tests;
 
@@ -60,6 +62,14 @@ pub use state::{
     PLUGIN_STATE_KEY_BYTES, PLUGIN_STATE_NAMESPACE_BYTES, PLUGIN_STATE_VALUE_BYTES,
     PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,
     StateScope,
+};
+
+pub use tui::{
+    ContributionGeneration, Emphasis, HostFrame, HostSlot, HostSlotHeights, LayoutClass,
+    MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PreparedScene, PreparedSurface, ResponsiveScenes,
+    SceneBlock, SceneBounds, SceneLine, SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution,
+    SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE, Tone, TuiBrokerError, TuiBrokerService,
+    TuiDiagnostic, TuiOwner, TuiRegistration,
 };
 
 use std::{

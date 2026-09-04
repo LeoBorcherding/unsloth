@@ -1189,6 +1189,67 @@ interface model-runtime {
 }
 
 
+/// Transport-neutral immutable scene contributions. The host alone chooses terminal
+/// geometry, clipping, responsive variants, and final rendering.
+interface tui-broker {
+    enum tone { normal, muted, accent, success, warning, error }
+    enum emphasis { plain, bold, dim }
+    record span { text: string, tone: tone, emphasis: emphasis }
+    record line { spans: list<span>, callback: option<string> }
+    record key-value { key: list<span>, value: list<span> }
+    record progress { label: list<span>, current: u64, total: u64 }
+    variant block {
+        line(line),
+        paragraph(list<span>),
+        item-list(list<line>),
+        key-value(key-value),
+        progress(progress),
+        divider,
+        spacer(u16),
+    }
+    record bounds {
+        min-width: u16,
+        preferred-width: u16,
+        min-height: u16,
+        max-height: u16,
+    }
+    record scene {
+        bounds: bounds,
+        callbacks: list<string>,
+        blocks: list<block>,
+    }
+    record responsive-scenes {
+        wide: scene,
+        narrow: option<scene>,
+        tiny: option<scene>,
+    }
+    enum panel-role { navigation, inspection, activity }
+    enum host-slot { above-transcript, below-transcript, above-composer }
+    record view { title: string }
+    record panel { role: panel-role }
+    record slot-child { slot: host-slot }
+    record overlay { modal: bool }
+    variant surface { view(view), panel(panel), host-slot(slot-child), overlay(overlay) }
+    record contribution {
+        stable-id: string,
+        author-order: s32,
+        surface: surface,
+        scenes: responsive-scenes,
+    }
+
+    record scene-refresh {
+        expected-generation: u64,
+        contribution: contribution,
+    }
+
+    /// One call is one all-or-none activation-owned scene commit.
+    commit: func(contributions: list<contribution>) -> result<list<u64>, string>;
+
+    /// Atomically replace current generations during an admitted post-Activation call.
+    refresh: func(refreshes: list<scene-refresh>) -> result<list<u64>, string>;
+}
+
+
 /// Host-owned local process execution. Process resources are Activation-owned;
 /// dropping one kills and reaps it unless handoff transferred real ownership.
 interface process {
@@ -1248,6 +1309,8 @@ world component {
 
     import prompt-context;
     import human-commands;
+
+    import tui-broker;
 
     import session-observation;
 

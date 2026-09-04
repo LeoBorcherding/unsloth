@@ -14,8 +14,11 @@ use mimir_plugin::{FoundationHost, MountedPlugin, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
 use mimir_runtime::{
     ActivationScope, Component, ComponentResult, ComponentSpec, Context,
-    DiagnosticStage as ContextDiagnosticStage, MountHandle, ServiceKey,
+    DiagnosticStage as ContextDiagnosticStage, MountHandle,
 };
+
+#[cfg(test)]
+use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -281,23 +284,20 @@ impl RuntimeHost {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TuiService;
-
-const TUI_SERVICE: ServiceKey<TuiService> = ServiceKey::new("mimir.frontend.tui");
-
 const GUEST_OBSERVATION_CAPACITY: usize = 64;
 
-struct TuiAttachment;
+struct TuiAttachment(mimir_plugin::TuiBrokerService);
 
 #[async_trait]
 impl Component for TuiAttachment {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(TUI_SERVICE)
+        ComponentSpec::new().provide(mimir_plugin::TUI_BROKER_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-        scope.provide(TUI_SERVICE, TuiService).await?;
+        scope
+            .provide(mimir_plugin::TUI_BROKER_SERVICE, self.0.clone())
+            .await?;
         Ok(())
     }
 }
@@ -2277,6 +2277,7 @@ pub(crate) struct SessionHost {
 
     web_search_tool: mimir_tools::ToolContribution,
     context: Context,
+    tui_broker: Option<mimir_plugin::TuiBrokerService>,
 
     model_runtime_service: mimir_plugin::ModelRuntimeService,
 
@@ -2312,6 +2313,10 @@ impl SessionHost {
         &self,
     ) -> mimir_tools::prompt_context::PromptContextSnapshot {
         self.prompt_context.snapshot()
+    }
+
+    pub(crate) fn tui_broker(&self) -> Option<&mimir_plugin::TuiBrokerService> {
+        self.tui_broker.as_ref()
     }
 
     pub(crate) fn command_snapshot(&self) -> crate::commands::CommandSnapshot {
@@ -2565,8 +2570,10 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(error.into());
         }
-        if request.frontend == SessionFrontend::Tui
-            && let Err(error) = context.mount(Arc::new(TuiAttachment)).await
+        let tui_broker =
+            (request.frontend == SessionFrontend::Tui).then(mimir_plugin::TuiBrokerService::new);
+        if let Some(broker) = &tui_broker
+            && let Err(error) = context.mount(Arc::new(TuiAttachment(broker.clone()))).await
         {
             context.shutdown().await;
             mcp.shutdown().await;
@@ -2704,6 +2711,7 @@ impl SessionHost {
                 retired_agent_generations: Vec::new(),
                 web_search_tool: session_tools.web_search,
                 context,
+                tui_broker,
 
                 model_runtime_service,
 
@@ -2807,6 +2815,7 @@ impl SessionHost {
             retired_agent_generations: Vec::new(),
             web_search_tool: session_tools.web_search,
             context: Context::new(),
+            tui_broker: Some(mimir_plugin::TuiBrokerService::new()),
 
             model_runtime_service: model_runtime_service(None),
 
@@ -2931,6 +2940,8 @@ impl SessionHost {
 
     fn preserve_mounted_context_from(&mut self, previous: &mut Self) {
         self.context = std::mem::take(&mut previous.context);
+
+        self.tui_broker = previous.tui_broker.take();
 
         self.model_runtime_service = previous.model_runtime_service.clone();
 
@@ -3838,11 +3849,11 @@ mod shutdown_outcome_tests {
     #[async_trait]
     impl Component for TuiConsumer {
         fn spec(&self) -> ComponentSpec {
-            ComponentSpec::new().require(TUI_SERVICE)
+            ComponentSpec::new().require(mimir_plugin::TUI_BROKER_SERVICE)
         }
 
         async fn activate(&self, scope: ActivationScope) -> ComponentResult {
-            let _service = scope.require(TUI_SERVICE).await?;
+            let _service = scope.require(mimir_plugin::TUI_BROKER_SERVICE).await?;
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }

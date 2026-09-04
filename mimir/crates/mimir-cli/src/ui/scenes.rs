@@ -1,0 +1,304 @@
+use mimir_plugin::{
+    Emphasis, HostSlot, PreparedScene, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
+    SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, Tone, TuiDiagnostic,
+    TuiOwner,
+};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph, Widget},
+};
+
+use crate::app::App;
+
+use super::{status_band, subagents, theme};
+
+const NATIVE_STATUS_OWNER: &str = "mimir.status";
+const NATIVE_SUBAGENTS_OWNER: &str = "mimir.subagents";
+
+const NATIVE_OVERLAY_OWNER: &str = "mimir.overlays";
+
+pub(super) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> PreparedScene {
+    let broker = app.tui_broker();
+    let inline_menu_open = app.state.mentions.is_active()
+        || matches!(
+            app.state.view.overlay,
+            crate::state::Overlay::CommandMenu(_)
+        );
+    let agents = (!inline_menu_open)
+        .then(|| subagents::prepare(app, area))
+        .flatten();
+
+    let status = if inline_menu_open || app.goal_view().is_some() || app.state.plan.is_view_open() {
+        None
+    } else {
+        let full_height = status_band::status_band_height(&app.state.status);
+        let height = if agents.is_some() && full_height > 0 {
+            1
+        } else {
+            full_height
+        };
+        (height > 0).then(|| {
+            let width = area.width.min(mimir_plugin::MAX_SCENE_WIDTH);
+            let metrics = app.state.active_task_metrics();
+            let lines = status_band::scene_lines(
+                &app.state.status,
+                metrics.as_ref(),
+                width,
+                height,
+                agents.is_some(),
+            );
+            contribution("work-status", 0, scene_from_lines(lines, width, height))
+        })
+    };
+    sync_native(
+        app,
+        TuiOwner::native(NATIVE_STATUS_OWNER),
+        status.into_iter().collect(),
+    );
+
+    let agents = agents.map(|agents| {
+        let width = area.width.min(mimir_plugin::MAX_SCENE_WIDTH);
+        let height = agents.height();
+        contribution(
+            "active-subagents",
+            1,
+            scene_from_lines(agents.scene_lines(width), width, height),
+        )
+    });
+    sync_native(
+        app,
+        TuiOwner::native(NATIVE_SUBAGENTS_OWNER),
+        agents.into_iter().collect(),
+    );
+
+    let overlay = overlay_contribution(app, area);
+    sync_native(
+        app,
+        TuiOwner::native(NATIVE_OVERLAY_OWNER),
+        overlay.into_iter().collect(),
+    );
+
+    broker.prepare(area.width, area.height, theme::theme_revision(), host)
+}
+
+fn sync_native(app: &App, owner: TuiOwner, contributions: Vec<SurfaceContribution>) {
+    if let Err(error) = app.tui_broker().sync_owner(owner.clone(), contributions) {
+        app.tui_broker().note_diagnostic(TuiDiagnostic {
+            owner,
+            stable_id: "native-scene".to_string(),
+            message: error.to_string(),
+        });
+    }
+}
+
+fn contribution(stable_id: &str, author_order: i32, scene: SceneSnapshot) -> SurfaceContribution {
+    SurfaceContribution {
+        stable_id: stable_id.to_string(),
+        author_order,
+        kind: SurfaceKind::HostSlot {
+            slot: HostSlot::AboveComposer,
+        },
+        scenes: ResponsiveScenes {
+            wide: scene,
+            narrow: None,
+            tiny: None,
+        },
+    }
+}
+
+fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
+    if matches!(
+        app.state.view.overlay,
+        crate::state::Overlay::None | crate::state::Overlay::CommandMenu(_)
+    ) {
+        return None;
+    }
+    let scene = SceneSnapshot {
+        bounds: SceneBounds {
+            min_width: 1,
+            preferred_width: area.width.min(mimir_plugin::MAX_SCENE_WIDTH).max(1),
+            min_height: 1,
+            max_height: area.height.min(mimir_plugin::MAX_SCENE_HEIGHT).max(1),
+        },
+        callbacks: Vec::new(),
+        blocks: Vec::new(),
+    };
+    Some(SurfaceContribution {
+        stable_id: "active-overlay".to_string(),
+        author_order: 0,
+        kind: SurfaceKind::Overlay { modal: true },
+        scenes: ResponsiveScenes {
+            wide: scene,
+            narrow: None,
+            tiny: None,
+        },
+    })
+}
+
+fn scene_from_lines(lines: Vec<Line<'static>>, width: u16, height: u16) -> SceneSnapshot {
+    SceneSnapshot {
+        bounds: SceneBounds {
+            min_width: 1,
+            preferred_width: width.max(1),
+            min_height: 1,
+            max_height: height.max(1),
+        },
+        callbacks: Vec::new(),
+        blocks: lines
+            .into_iter()
+            .map(|line| SceneBlock::Line(semantic_line(line)))
+            .collect(),
+    }
+}
+
+fn semantic_line(line: Line<'static>) -> SceneLine {
+    SceneLine {
+        spans: line
+            .spans
+            .into_iter()
+            .map(|span| SceneSpan {
+                text: span.content.into_owned(),
+                tone: style_tone(span.style),
+                emphasis: if span.style.add_modifier.contains(Modifier::BOLD) {
+                    Emphasis::Bold
+                } else if span.style.add_modifier.contains(Modifier::DIM) {
+                    Emphasis::Dim
+                } else {
+                    Emphasis::Plain
+                },
+            })
+            .collect(),
+        callback: None,
+    }
+}
+
+fn style_tone(style: Style) -> Tone {
+    match style.fg {
+        Some(color) if color == theme::accent_color() => Tone::Accent,
+        Some(color) if color == theme::muted_color() || color == theme::subtle_color() => {
+            Tone::Muted
+        }
+        Some(color) if color == theme::success_color() => Tone::Success,
+        Some(color) if color == theme::warning_color() => Tone::Warning,
+        _ => Tone::Normal,
+    }
+}
+
+pub(super) fn render(app: &App, scene: &PreparedScene, origin: Rect, buffer: &mut Buffer) {
+    for surface in scene
+        .surfaces
+        .iter()
+        .filter(|surface| !matches!(surface.kind, SurfaceKind::Overlay { .. }))
+    {
+        render_surface(surface, origin, buffer);
+    }
+    let overlays = scene
+        .surfaces
+        .iter()
+        .filter(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }))
+        .collect::<Vec<_>>();
+    if overlays
+        .iter()
+        .any(|surface| matches!(surface.kind, SurfaceKind::Overlay { modal: true }))
+    {
+        super::overlays::render_dialog_backdrop(origin, buffer);
+    }
+    for surface in overlays {
+        if matches!(&surface.owner, TuiOwner::Native(owner) if owner == NATIVE_OVERLAY_OWNER) {
+            super::overlays::render_dialog(&app.state.view.overlay, origin, None, true, buffer);
+        } else {
+            render_surface(surface, origin, buffer);
+        }
+    }
+}
+
+fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer: &mut Buffer) {
+    let area = absolute_rect(surface.area, origin);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    Clear.render(area, buffer);
+    let mut lines = Vec::new();
+    for block in &surface.scene.blocks {
+        match block {
+            SceneBlock::Line(line) => lines.push(scene_line(line)),
+            SceneBlock::Paragraph(spans) => lines.push(Line::from(scene_spans(spans))),
+            SceneBlock::List(items) => {
+                lines.extend(items.iter().map(|item| {
+                    let mut spans = vec![Span::raw("• ")];
+                    spans.extend(scene_spans(&item.spans));
+                    Line::from(spans)
+                }));
+            }
+            SceneBlock::KeyValue { key, value } => {
+                let mut spans = scene_spans(key);
+                spans.push(Span::raw(": "));
+                spans.extend(scene_spans(value));
+                lines.push(Line::from(spans));
+            }
+            SceneBlock::Progress {
+                label,
+                current,
+                total,
+            } => {
+                let mut spans = scene_spans(label);
+                spans.push(Span::styled(
+                    format!(" {current}/{total}"),
+                    Style::default().fg(theme::muted_color()),
+                ));
+                lines.push(Line::from(spans));
+            }
+            SceneBlock::Divider => lines.push(Line::from("─".repeat(usize::from(area.width)))),
+            SceneBlock::Spacer(rows) => {
+                lines.extend((0..*rows).map(|_| Line::default()));
+            }
+        }
+    }
+    Paragraph::new(lines)
+        .style(Style::default().fg(theme::text_color()).bg(theme::app_bg()))
+        .render(area, buffer);
+}
+
+fn scene_line(line: &SceneLine) -> Line<'static> {
+    Line::from(scene_spans(&line.spans))
+}
+
+fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
+    spans
+        .iter()
+        .map(|span| {
+            let color = match span.tone {
+                Tone::Normal => theme::text_color(),
+                Tone::Muted => theme::muted_color(),
+                Tone::Accent => theme::accent_color(),
+                Tone::Success => theme::success_color(),
+                Tone::Warning => theme::warning_color(),
+                Tone::Error => theme::error_color(),
+            };
+            let modifier = match span.emphasis {
+                Emphasis::Plain => Modifier::empty(),
+                Emphasis::Bold => Modifier::BOLD,
+                Emphasis::Dim => Modifier::DIM,
+            };
+            Span::styled(
+                span.text.clone(),
+                Style::default()
+                    .fg(color)
+                    .bg(theme::app_bg())
+                    .add_modifier(modifier),
+            )
+        })
+        .collect()
+}
+
+fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
+    Rect::new(
+        origin.x.saturating_add(rect.x),
+        origin.y.saturating_add(rect.y),
+        rect.width.min(origin.width.saturating_sub(rect.x)),
+        rect.height.min(origin.height.saturating_sub(rect.y)),
+    )
+}

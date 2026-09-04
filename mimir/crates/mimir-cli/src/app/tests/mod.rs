@@ -8,5 +8,7 @@ mod stats;
 
 mod startup;
 mod stream_control;
+
 mod subagents;
 mod support;
+mod tui_broker;

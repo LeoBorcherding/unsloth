@@ -51,6 +51,12 @@ use crate::{
     },
 };
 
+use crate::tui::{
+    Emphasis, HostSlot, PanelRole, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
+    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE,
+    Tone, TuiBrokerService, TuiDiagnostic, TuiOwner,
+};
+
 mod generated {
     wasmtime::component::bindgen!({
         path: "wit",
@@ -2359,6 +2365,7 @@ struct GuestActivation {
     model_runtime: Option<ModelRuntimeService>,
 
     mcp_runtime: Option<McpRuntimeService>,
+    tui_broker: Option<TuiBrokerService>,
 
     plugin_state: Option<PluginStateService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
@@ -3619,6 +3626,211 @@ fn host_model_pull(pull: ModelPull) -> host_model_runtime::StreamPoll {
                 host_model_runtime::Terminal::Failed(host_provider_failure(failure))
             }
         }),
+    }
+}
+
+fn host_tui_span(span: bindings::mimir::plugin::tui_broker::Span) -> SceneSpan {
+    use bindings::mimir::plugin::tui_broker as wit;
+    SceneSpan {
+        text: span.text,
+        tone: match span.tone {
+            wit::Tone::Normal => Tone::Normal,
+            wit::Tone::Muted => Tone::Muted,
+            wit::Tone::Accent => Tone::Accent,
+            wit::Tone::Success => Tone::Success,
+            wit::Tone::Warning => Tone::Warning,
+            wit::Tone::Error => Tone::Error,
+        },
+        emphasis: match span.emphasis {
+            wit::Emphasis::Plain => Emphasis::Plain,
+            wit::Emphasis::Bold => Emphasis::Bold,
+            wit::Emphasis::Dim => Emphasis::Dim,
+        },
+    }
+}
+
+fn host_tui_spans(spans: Vec<bindings::mimir::plugin::tui_broker::Span>) -> Vec<SceneSpan> {
+    spans.into_iter().map(host_tui_span).collect()
+}
+
+fn host_tui_line(line: bindings::mimir::plugin::tui_broker::Line) -> SceneLine {
+    SceneLine {
+        spans: host_tui_spans(line.spans),
+        callback: line.callback,
+    }
+}
+
+fn host_tui_scene(scene: bindings::mimir::plugin::tui_broker::Scene) -> SceneSnapshot {
+    use bindings::mimir::plugin::tui_broker as wit;
+    SceneSnapshot {
+        bounds: SceneBounds {
+            min_width: scene.bounds.min_width,
+            preferred_width: scene.bounds.preferred_width,
+            min_height: scene.bounds.min_height,
+            max_height: scene.bounds.max_height,
+        },
+        callbacks: scene.callbacks,
+        blocks: scene
+            .blocks
+            .into_iter()
+            .map(|block| match block {
+                wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
+                wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
+                wit::Block::ItemList(lines) => {
+                    SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
+                }
+                wit::Block::KeyValue(pair) => SceneBlock::KeyValue {
+                    key: host_tui_spans(pair.key),
+                    value: host_tui_spans(pair.value),
+                },
+                wit::Block::Progress(progress) => SceneBlock::Progress {
+                    label: host_tui_spans(progress.label),
+                    current: progress.current,
+                    total: progress.total,
+                },
+                wit::Block::Divider => SceneBlock::Divider,
+                wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
+            })
+            .collect(),
+    }
+}
+
+fn host_tui_contribution(
+    contribution: bindings::mimir::plugin::tui_broker::Contribution,
+) -> SurfaceContribution {
+    use bindings::mimir::plugin::tui_broker as wit;
+    let kind = match contribution.surface {
+        wit::Surface::View(view) => SurfaceKind::View { title: view.title },
+        wit::Surface::Panel(panel) => SurfaceKind::Panel {
+            role: match panel.role {
+                wit::PanelRole::Navigation => PanelRole::Navigation,
+                wit::PanelRole::Inspection => PanelRole::Inspection,
+                wit::PanelRole::Activity => PanelRole::Activity,
+            },
+        },
+        wit::Surface::HostSlot(child) => SurfaceKind::HostSlot {
+            slot: match child.slot {
+                wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
+                wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
+                wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
+            },
+        },
+        wit::Surface::Overlay(overlay) => SurfaceKind::Overlay {
+            modal: overlay.modal,
+        },
+    };
+    SurfaceContribution {
+        stable_id: contribution.stable_id,
+        author_order: contribution.author_order,
+        kind,
+        scenes: ResponsiveScenes {
+            wide: host_tui_scene(contribution.scenes.wide),
+            narrow: contribution.scenes.narrow.map(host_tui_scene),
+            tiny: contribution.scenes.tiny.map(host_tui_scene),
+        },
+    }
+}
+
+impl bindings::mimir::plugin::tui_broker::Host for GuestStore {
+    fn commit(
+        &mut self,
+        contributions: Vec<bindings::mimir::plugin::tui_broker::Contribution>,
+    ) -> Result<Vec<u64>, String> {
+        let activation = self.activation().clone();
+        if activation.publication.load(Ordering::Acquire) {
+            return Err("TUI contributions are only available during Activation".to_string());
+        }
+        let broker = activation
+            .tui_broker
+            .as_ref()
+            .expect("declared TUI Broker service is available")
+            .clone();
+        let owner = TuiOwner::guest(self.plugin_id.clone(), activation.activation_id.clone());
+        let contributions = contributions
+            .into_iter()
+            .map(host_tui_contribution)
+            .collect();
+        let registrations = broker
+            .commit(
+                owner.clone(),
+                contributions,
+                Arc::clone(&activation.publication),
+            )
+            .map_err(|error| {
+                broker.note_diagnostic(TuiDiagnostic {
+                    owner,
+                    stable_id: "activation-commit".to_string(),
+                    message: error.to_string(),
+                });
+                error.to_string()
+            })?;
+        let generations = registrations
+            .iter()
+            .map(|registration| registration.generation().get())
+            .collect::<Vec<_>>();
+        let mut ledger = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
+        for registration in registrations {
+            let generation = registration.generation().get();
+            ledger.push(
+                format!("TUI contribution generation {generation}"),
+                move || async move { registration.retire().map_err(|error| error.to_string()) },
+            );
+        }
+        Ok(generations)
+    }
+
+    fn refresh(
+        &mut self,
+        refreshes: Vec<bindings::mimir::plugin::tui_broker::SceneRefresh>,
+    ) -> Result<Vec<u64>, String> {
+        let activation = self.activation().clone();
+        if !activation.publication.load(Ordering::Acquire) {
+            return Err("TUI refresh is only available after Activation".to_string());
+        }
+        let broker = activation
+            .tui_broker
+            .as_ref()
+            .expect("declared TUI Broker service is available")
+            .clone();
+        let owner = TuiOwner::guest(self.plugin_id.clone(), activation.activation_id.clone());
+        let refreshes = refreshes
+            .into_iter()
+            .map(|refresh| {
+                let expected = crate::ContributionGeneration::from_raw(refresh.expected_generation)
+                    .ok_or_else(|| "TUI contribution generation must be non-zero".to_string())?;
+                Ok(SurfaceRefresh {
+                    expected,
+                    contribution: host_tui_contribution(refresh.contribution),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let registrations = broker.refresh(owner.clone(), refreshes).map_err(|error| {
+            broker.note_diagnostic(TuiDiagnostic {
+                owner,
+                stable_id: "scene-refresh".to_string(),
+                message: error.to_string(),
+            });
+            error.to_string()
+        })?;
+        let generations = registrations
+            .iter()
+            .map(|registration| registration.generation().get())
+            .collect::<Vec<_>>();
+        let mut ledger = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
+        for registration in registrations {
+            let generation = registration.generation().get();
+            ledger.push(
+                format!("TUI contribution generation {generation}"),
+                move || async move { registration.retire().map_err(|error| error.to_string()) },
+            );
+        }
+        Ok(generations)
     }
 }
 
@@ -6137,6 +6349,11 @@ impl Component for GuestComponent {
             None
         };
 
+        let tui_broker = if imported(HostImport::TuiBroker) {
+            Some((*scope.require(TUI_BROKER_SERVICE).await?).clone())
+        } else {
+            None
+        };
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
@@ -6176,6 +6393,7 @@ impl Component for GuestComponent {
 
             mcp_runtime,
 
+            tui_broker,
             prompt_context: prompt_context.clone(),
             prompt_contributions,
 
@@ -7127,6 +7345,8 @@ mod model_runtime_guest_contract_tests {
             model_runtime: Some(service),
 
             mcp_runtime: None,
+
+            tui_broker: None,
             plugin_state: None,
             prompt_context: None,
             prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),
