@@ -210,7 +210,7 @@ fn skill_loader(
     body: String,
     source_path: Option<String>,
 ) -> mimir_tools::prompt_context::SkillBodyLoader {
-    Arc::new(move |relative_path| match relative_path {
+    Arc::new(move |relative_path, _context| match relative_path {
         None => Ok(body.clone()),
         Some(relative_path) => read_skill_document(source_path.as_deref(), relative_path),
     })
@@ -312,7 +312,12 @@ mod tests {
                 .content()
                 .contains("guideline generation one")
         );
-        assert_eq!(first_alpha.load_body().unwrap(), "alpha generation one");
+        assert_eq!(
+            first_alpha
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .unwrap(),
+            "alpha generation one"
+        );
 
         std::fs::write(temp.path().join("AGENTS.md"), "guideline generation two")
             .expect("guideline should be replaced");
@@ -342,12 +347,17 @@ mod tests {
                 .content()
                 .contains("guideline generation two")
         );
-        assert_eq!(second_alpha.load_body().unwrap(), "alpha generation two");
+        assert_eq!(
+            second_alpha
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .unwrap(),
+            "alpha generation two"
+        );
         assert_eq!(
             second
                 .find_skill_named("issue-26-beta")
                 .expect("added skill should be present")
-                .load_body()
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
                 .unwrap(),
             "beta generation one"
         );
@@ -356,7 +366,12 @@ mod tests {
                 .content()
                 .contains("guideline generation one")
         );
-        assert_eq!(first_alpha.load_body().unwrap(), "alpha generation one");
+        assert_eq!(
+            first_alpha
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .unwrap(),
+            "alpha generation one"
+        );
 
         std::fs::remove_dir_all(temp.path().join(".mimir/skills/issue-26-alpha"))
             .expect("first skill should be removed");
@@ -368,7 +383,17 @@ mod tests {
                 .find_skill_named("issue-26-alpha")
                 .is_none()
         );
-        assert_eq!(first_alpha.load_body().unwrap(), "alpha generation one");
-        assert_eq!(second_alpha.load_body().unwrap(), "alpha generation two");
+        assert_eq!(
+            first_alpha
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .unwrap(),
+            "alpha generation one"
+        );
+        assert_eq!(
+            second_alpha
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .unwrap(),
+            "alpha generation two"
+        );
     }
 }

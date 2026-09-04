@@ -1506,7 +1506,7 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_| Ok("old body".to_string())),
+                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
             )
             .unwrap();
         let agent = Agent::builder()
@@ -1572,7 +1572,7 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_| Ok("new body".to_string())),
+                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
             )
             .unwrap();
 
@@ -1597,7 +1597,10 @@ mod tests {
                 .prompt_context
                 .find_skill_named("live-skill")
                 .unwrap()
-                .load_body()
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::new(
+                    tokio_util::sync::CancellationToken::new(),
+                    None,
+                ))
                 .unwrap(),
             "old body"
         );
@@ -1624,7 +1627,10 @@ mod tests {
                 .prompt_context
                 .find_skill_named("live-skill")
                 .unwrap()
-                .load_body()
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::new(
+                    tokio_util::sync::CancellationToken::new(),
+                    None,
+                ))
                 .unwrap(),
             "new body"
         );

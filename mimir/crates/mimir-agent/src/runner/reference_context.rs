@@ -409,20 +409,21 @@ fn resolve_skills_from_catalog(
             ));
             continue;
         };
-        let content = match loaded.load_body() {
-            Ok(content) => content,
-            Err(_) => {
-                if !rendered.is_empty() {
-                    rendered.push('\n');
+        let content =
+            match loaded.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded()) {
+                Ok(content) => content,
+                Err(_) => {
+                    if !rendered.is_empty() {
+                        rendered.push('\n');
+                    }
+                    rendered.push_str(&skill_error(
+                        skill,
+                        Some(&loaded),
+                        "selected skill could not be loaded",
+                    ));
+                    continue;
                 }
-                rendered.push_str(&skill_error(
-                    skill,
-                    Some(&loaded),
-                    "selected skill could not be loaded",
-                ));
-                continue;
-            }
-        };
+            };
 
         if !rendered.is_empty() {
             rendered.push('\n');
@@ -751,7 +752,7 @@ mod tests {
                     layer: mimir_tools::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(move |_| Ok(body.clone())),
+                std::sync::Arc::new(move |_, _| Ok(body.clone())),
             )
             .unwrap();
         registry.snapshot()
@@ -1299,7 +1300,7 @@ mod tests {
                     layer: PromptLayer::Plugin,
                     order: 0,
                 },
-                std::sync::Arc::new(|_| Ok("plugin body".to_string())),
+                std::sync::Arc::new(|_, _| Ok("plugin body".to_string())),
             )
             .unwrap();
         let selected = RunSkill::new(
@@ -1335,7 +1336,7 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_| Ok("old body".to_string())),
+                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
             )
             .unwrap();
         let request_snapshot = registry.snapshot();
@@ -1351,7 +1352,7 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_| Ok("new body".to_string())),
+                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
             )
             .unwrap();
 

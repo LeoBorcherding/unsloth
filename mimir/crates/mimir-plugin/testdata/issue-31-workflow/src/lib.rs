@@ -5,7 +5,7 @@ wit_bindgen::generate!({
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::{
     agent_interceptor, callback_handlers, human_commands, plugin_runtime as runtime,
     prompt_context, tool_catalog,
@@ -203,20 +203,16 @@ impl Guest for WorkspaceScout {
         prompt_context::add_skill(
             "workspace-scout",
             "Read and search the current workspace through the installed WorkspaceScout guest tool.",
-            "Call WorkspaceScout with a concrete search query and a useful repository-relative file to read. Base the answer on both returned read and search evidence, and identify the installed workflow variant.",
             30,
         )
         .expect("workspace-scout skill should register");
-        human_commands::add(
-            callback_handlers::HumanCommand::new("scout"),
-            &human_commands::Descriptor {
-                name: "scout".into(),
-                description: "Start an evidence-backed workspace scouting turn".into(),
-                aliases: vec!["ws".into()],
-                argument: human_commands::Argument::Optional("query".into()),
-                order: 30,
-            },
-        )
+        human_commands::add(&human_commands::Descriptor {
+            name: "scout".into(),
+            description: "Start an evidence-backed workspace scouting turn".into(),
+            aliases: vec!["ws".into()],
+            argument: human_commands::Argument::Optional("query".into()),
+            order: 30,
+        })
         .expect("workspace-scout command should register");
         tool_catalog::add(
             callback_handlers::AgentInterceptor::new("workspace-scout"),
@@ -244,28 +240,47 @@ impl Guest for WorkspaceScout {
     fn observe() {}
 }
 
-impl command::Guest for WorkspaceScout {
-    fn execute(
-        handler: &callback_handlers::HumanCommand,
-        tail: String,
-    ) -> Result<command::Outcome, String> {
-        let handler_id = handler.id();
-        if handler_id != "scout" {
-            return Err(format!("unknown command handler {handler_id}"));
+impl contributions::Guest for WorkspaceScout {
+    fn get_handlers() -> contributions::Handlers {
+        contributions::Handlers {
+            lazy_skill: Some(callback_handlers::LazySkill::new()),
+            human_command: Some(callback_handlers::HumanCommand::new()),
+        }
+    }
+
+    fn execute_command(
+        _handler: &callback_handlers::HumanCommand,
+        request: contributions::CommandRequest,
+    ) -> Result<contributions::CommandOutcome, String> {
+        if request.name != "scout" {
+            return Err(format!("unknown command {}", request.name));
         }
         let frontend = match runtime::current_operation().frontend {
             runtime::Frontend::Tui => "tui",
             runtime::Frontend::Headless => "headless",
             runtime::Frontend::Acp => "acp",
         };
-        let query = if tail.trim().is_empty() {
+        let query = if request.tail.trim().is_empty() {
             "RuntimeHost"
         } else {
-            tail.trim()
+            request.tail.trim()
         };
-        Ok(command::Outcome::Prompt(format!(
+        Ok(contributions::CommandOutcome::Prompt(format!(
             "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
         )))
+    }
+
+    fn load_skill(
+        _handler: &callback_handlers::LazySkill,
+        request: contributions::PromptRequest,
+    ) -> Result<String, String> {
+        if request.name != "workspace-scout" {
+            return Err(format!("unknown skill {}", request.name));
+        }
+        match request.path {
+            None => Ok("Call WorkspaceScout with a concrete search query and a useful repository-relative file to read. Base the answer on both returned read and search evidence, and identify the installed workflow variant.".into()),
+            Some(path) => Err(format!("workspace-scout has no related file {path}")),
+        }
     }
 }
 

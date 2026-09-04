@@ -109,11 +109,17 @@ impl Tool for SkillTool {
             return ToolResult::error(message);
         };
 
+        let load_context = crate::prompt_context::SkillLoadContext::new(
+            ctx.cancel_token.clone(),
+            ctx.invocation_deadline
+                .map(crate::InvocationDeadline::instant),
+        );
+
         if let Some(path) = input.path.as_deref().filter(|path| !path.trim().is_empty()) {
             if let Err(error) = validate_relative_skill_path(path) {
                 return ToolResult::error(error);
             }
-            return match skill.load_document(path) {
+            return match skill.load_document(path, load_context) {
                 Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
                     "skill_name": skill.name(),
                     "path": path,
@@ -122,7 +128,7 @@ impl Tool for SkillTool {
             };
         }
 
-        match skill.load_body() {
+        match skill.load_body(load_context) {
             Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
                 "skill_name": skill.name(),
                 "bundled": skill.bundled(),
@@ -181,7 +187,7 @@ mod tests {
                     layer: crate::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(move |relative_path| match relative_path {
+                std::sync::Arc::new(move |relative_path, _context| match relative_path {
                     None => Ok(body.clone()),
                     Some(relative_path) => {
                         let root = loader_path

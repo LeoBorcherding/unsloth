@@ -10,9 +10,7 @@ wit_bindgen::generate!({
     world: "callback-stub",
 });
 
-use exports::mimir::plugin_runtime::{
-    agent_interceptor as ai, human_command_handler as command,
-};
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::callback_handlers;
 #[cfg(not(feature = "callback-stub"))]
 use mimir::plugin_runtime::agent_interception;
@@ -168,13 +166,29 @@ impl ai::Guest for AgentInterceptorGuest {
     }
 }
 
-impl command::Guest for AgentInterceptorGuest {
-    fn execute(
+impl contributions::Guest for AgentInterceptorGuest {
+    fn get_handlers() -> contributions::Handlers {
+        contributions::Handlers {
+            lazy_skill: None,
+            human_command: None,
+        }
+    }
+
+    fn execute_command(
         _handler: &callback_handlers::HumanCommand,
-        _tail: String,
-    ) -> Result<command::Outcome, String> {
+        _request: contributions::CommandRequest,
+    ) -> Result<contributions::CommandOutcome, String> {
         Err("fixture contributes no Human Command".into())
     }
+
+    fn load_skill(
+        _handler: &callback_handlers::LazySkill,
+        _request: contributions::PromptRequest,
+    ) -> Result<String, String> {
+        Err("fixture contributes no lazy skill".into())
+    }
 }
+
+
 
 export!(AgentInterceptorGuest);

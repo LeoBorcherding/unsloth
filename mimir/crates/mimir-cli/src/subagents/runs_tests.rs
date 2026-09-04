@@ -73,7 +73,7 @@ fn skill_prompt_context(
                 layer: mimir_tools::prompt_context::PromptLayer::Project,
                 order: 0,
             },
-            Arc::new(move |_| Ok(body.clone())),
+            Arc::new(move |_, _| Ok(body.clone())),
         )
         .unwrap();
     registry

@@ -186,6 +186,8 @@ struct CommandEntry {
     gate: Arc<UseGate>,
 
     activation_gate: Option<mimir_runtime::UseGate>,
+    publication: Option<Arc<AtomicBool>>,
+
     predecessor: Option<CommandGeneration>,
 }
 
@@ -196,6 +198,10 @@ impl CommandEntry {
                 .activation_gate
                 .as_ref()
                 .is_none_or(mimir_runtime::UseGate::is_accepting)
+            && self
+                .publication
+                .as_ref()
+                .is_none_or(|gate| gate.load(Ordering::Acquire))
     }
 
     fn acquire(&self) -> Option<(Arc<UseLease>, Option<Arc<mimir_runtime::UseLease>>)> {
@@ -273,7 +279,14 @@ impl HumanCommandRegistry {
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
     {
-        self.register(owner, descriptor, None, move |tail, _| callback(tail), None)
+        self.register(
+            owner,
+            descriptor,
+            None,
+            move |tail, _| callback(tail),
+            None,
+            None,
+        )
     }
 
     pub(crate) fn register_guest<F, Fut>(
@@ -283,12 +296,20 @@ impl HumanCommandRegistry {
         expected: Option<CommandGeneration>,
         callback: F,
         activation_gate: mimir_runtime::UseGate,
+        publication: Arc<AtomicBool>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
         F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
     {
-        self.register(owner, descriptor, expected, callback, Some(activation_gate))
+        self.register(
+            owner,
+            descriptor,
+            expected,
+            callback,
+            Some(activation_gate),
+            Some(publication),
+        )
     }
 
     fn register<F, Fut>(
@@ -298,6 +319,7 @@ impl HumanCommandRegistry {
         expected: Option<CommandGeneration>,
         callback: F,
         activation_gate: Option<mimir_runtime::UseGate>,
+        publication: Option<Arc<AtomicBool>>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
         F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
@@ -358,6 +380,8 @@ impl HumanCommandRegistry {
             callback: Arc::new(move |tail, deadline| Box::pin(callback(tail, deadline))),
             gate: Arc::new(UseGate::new()),
             activation_gate,
+            publication,
+
             predecessor: expected,
         });
         state
@@ -756,6 +780,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guest_activation_contributions_publish_atomically() {
+        let registry = HumanCommandRegistry::new();
+        let publication = Arc::new(AtomicBool::new(false));
+        registry
+            .register(
+                CommandOwner::guest("com.example.staged", "activation-1"),
+                descriptor("staged"),
+                None,
+                |_, _| async { Ok(CommandOutcome::Display("committed".to_string())) },
+                None,
+                Some(Arc::clone(&publication)),
+            )
+            .unwrap();
+
+        assert!(
+            registry
+                .snapshot()
+                .accept("/com.example.staged:staged")
+                .is_none()
+        );
+        publication.store(true, Ordering::Release);
+        assert_eq!(
+            registry
+                .snapshot()
+                .accept("/com.example.staged:staged")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("committed".to_string())
+        );
+    }
+
+    #[tokio::test]
     async fn replacement_switches_current_generation_and_preserves_accepted_dispatch() {
         let registry = HumanCommandRegistry::new();
         let owner = CommandOwner::native("mimir.native");
@@ -772,6 +831,7 @@ mod tests {
                 descriptor("replace"),
                 Some(first.generation()),
                 |_, _| async { Ok(CommandOutcome::Display("new".to_string())) },
+                None,
                 None,
             )
             .unwrap();
@@ -857,6 +917,7 @@ mod tests {
                 Some(first.generation()),
                 |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
                 None,
+                None,
             )
             .unwrap();
         let third = registry
@@ -865,6 +926,7 @@ mod tests {
                 descriptor("layered"),
                 Some(second.generation()),
                 |_, _| async { Ok(CommandOutcome::Display("third".to_string())) },
+                None,
                 None,
             )
             .unwrap();
@@ -919,6 +981,7 @@ mod tests {
                 descriptor("live"),
                 Some(first.generation()),
                 |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                None,
                 None,
             )
             .unwrap();

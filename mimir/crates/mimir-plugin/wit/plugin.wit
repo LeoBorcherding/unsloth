@@ -102,17 +102,22 @@ interface prompt-context {
 
     add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
     replace-section: func(expected-generation: u64, name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
-    add-skill: func(name: string, description: string, body: string, order: s32) -> result<u64, string>;
-    replace-skill: func(expected-generation: u64, name: string, description: string, body: string, order: s32) -> result<u64, string>;
+    add-skill: func(name: string, description: string, order: s32) -> result<u64, string>;
+    replace-skill: func(expected-generation: u64, name: string, description: string, order: s32) -> result<u64, string>;
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
 
-/// Typed identities carried from guest registration into later callbacks.
+/// Typed handler resources retained by host registries and dispatched back to
+/// the owning Activation. Human Command and lazy-skill identity is carried by
+/// the resource itself rather than a string callback ID.
 interface callback-handlers {
     resource human-command {
-        constructor(id: string);
-        id: func() -> string;
+        constructor();
+    }
+
+    resource lazy-skill {
+        constructor();
     }
 
     resource agent-interceptor {
@@ -139,22 +144,39 @@ interface human-commands {
     }
 
 
-    use callback-handlers.{human-command};
-    add: func(callback: human-command, descriptor: descriptor) -> result<u64, string>;
-    replace: func(expected-generation: u64, callback: human-command, descriptor: descriptor) -> result<u64, string>;
+    add: func(descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, descriptor: descriptor) -> result<u64, string>;
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
-/// Typed callback surface for guest-contributed Human Commands.
-interface human-command-handler {
-    use callback-handlers.{human-command};
+/// Optional typed prompt and command handlers exported by one Activation.
+/// A missing resource means the plugin contributes nothing to that domain.
+interface contributions {
+    use callback-handlers.{human-command, lazy-skill};
 
-    variant outcome {
+    record handlers {
+        lazy-skill: option<lazy-skill>,
+        human-command: option<human-command>,
+    }
+
+    record prompt-request {
+        name: string,
+        path: option<string>,
+    }
+
+    record command-request {
+        name: string,
+        tail: string,
+    }
+
+    variant command-outcome {
         display(string),
         prompt(string),
     }
 
-    execute: func(callback: borrow<human-command>, tail: string) -> result<outcome, string>;
+    get-handlers: func() -> handlers;
+    load-skill: func(handler: borrow<lazy-skill>, request: prompt-request) -> result<string, string>;
+    execute-command: func(handler: borrow<human-command>, request: command-request) -> result<command-outcome, string>;
 }
 
 
@@ -1130,8 +1152,9 @@ world component {
 
     export observe: func();
 
+    export contributions;
+
     export agent-interceptor;
-    export human-command-handler;
 }
 
 
@@ -1140,8 +1163,9 @@ world component {
 world callback-stub {
     import callback-handlers;
 
+    export contributions;
+
     export agent-interceptor;
-    export human-command-handler;
 }
 
 

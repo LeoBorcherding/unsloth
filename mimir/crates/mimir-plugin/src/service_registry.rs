@@ -194,7 +194,7 @@ const IMPORT_REGISTRY: [ImportEntry; 32] = [
     entry(
         "mimir:plugin-runtime/prompt-context@1.0.0",
         HostImport::PromptContext,
-        "testdata/issue-31-workflow/plugin.wasm",
+        "src/prompt_context_guest.wasm",
     ),
     entry(
         "mimir:plugin-runtime/human-commands@1.0.0",

@@ -4,7 +4,7 @@ wit_bindgen::generate!({
 });
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use exports::mimir::plugin_runtime::{agent_interceptor as ai, human_command_handler as command};
+use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::{
     agent_interception, callback_handlers, plugin_runtime as runtime, plugin_state,
     session_observation,
@@ -230,13 +230,29 @@ impl ai::Guest for PolicyTelemetry {
     }
 }
 
-impl command::Guest for PolicyTelemetry {
-    fn execute(
+impl contributions::Guest for PolicyTelemetry {
+    fn get_handlers() -> contributions::Handlers {
+        contributions::Handlers {
+            lazy_skill: None,
+            human_command: None,
+        }
+    }
+
+    fn execute_command(
         _handler: &callback_handlers::HumanCommand,
-        _tail: String,
-    ) -> Result<command::Outcome, String> {
+        _request: contributions::CommandRequest,
+    ) -> Result<contributions::CommandOutcome, String> {
         Err("policy-telemetry contributes no Human Command".into())
     }
+
+    fn load_skill(
+        _handler: &callback_handlers::LazySkill,
+        _request: contributions::PromptRequest,
+    ) -> Result<String, String> {
+        Err("policy-telemetry contributes no lazy skill".into())
+    }
 }
+
+
 
 export!(PolicyTelemetry);

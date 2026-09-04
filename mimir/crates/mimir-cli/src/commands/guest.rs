@@ -12,9 +12,18 @@ use super::{
 /// Bridges guest descriptors and callbacks into the session's authoritative registry.
 pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
     HumanCommandsService::new(
-        move |plugin_id, activation, callback, descriptor, expected, guest, activation_gate| {
+        move |plugin_id,
+              activation,
+              callback,
+              descriptor,
+              expected,
+              guest,
+              activation_gate,
+              publication| {
             let owner = CommandOwner::guest(plugin_id, &activation);
             let descriptor = descriptor_from_guest(descriptor);
+
+            let command_name = descriptor.name.clone();
             let contribution = registry
                 .register_guest(
                     owner.clone(),
@@ -23,14 +32,17 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                     move |tail, deadline| {
                         let guest = guest.clone();
                         let callback: GuestHumanCommandCallback = callback;
+
+                        let command_name = command_name.clone();
                         async move {
                             guest
-                                .execute_accepted_command(callback, tail, deadline)
+                                .execute_accepted_command(callback, command_name, tail, deadline)
                                 .await
                                 .map(outcome_from_guest)
                         }
                     },
                     activation_gate,
+                    publication,
                 )
                 .map_err(|error| error.to_string())?;
             let generation = contribution.generation();

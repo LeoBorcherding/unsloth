@@ -143,7 +143,7 @@ const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
   (export "activate" (func $activate)))
 "#;
 
-const PROMPT_CONTEXT_COMPONENT: &str = include_str!("prompt_context_guest.wat");
+const PROMPT_CONTEXT_COMPONENT: &[u8] = include_bytes!("prompt_context_guest.wasm");
 
 struct PromptContextAttachment(mimir_tools::prompt_context::PromptContextRegistry);
 
@@ -292,20 +292,22 @@ fn component_with_observer(source: &str, observe_body: &str) -> Vec<u8> {
             r#"
   (type $callback-handlers-type (instance
     (export "agent-interceptor" (type (sub resource)))
-    (export "human-command" (type (sub resource)))))
+    (export "human-command" (type (sub resource)))
+    (export "lazy-skill" (type (sub resource)))))
   (import "mimir:plugin-runtime/callback-handlers@1.0.0"
     (instance $callback-handlers (type $callback-handlers-type)))
   (alias export $callback-handlers "agent-interceptor" (type $agent-callback))
   (alias export $callback-handlers "human-command" (type $human-command-callback))
+  (alias export $callback-handlers "lazy-skill" (type $lazy-skill-callback))
 {CALLBACK_STUB}
   (instance $callback-stub-instance (instantiate $callback-stub
     (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $callback-handlers))))
   (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
     (instance $agent-interceptor-export))
   (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/human-command-handler@1.0.0"
-    (instance $human-command-handler-export))
-  (export "mimir:plugin-runtime/human-command-handler@1.0.0" (instance $human-command-handler-export))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/contributions@1.0.0"
+    (instance $contributions-export))
+  (export "mimir:plugin-runtime/contributions@1.0.0" (instance $contributions-export))
 "#,
         ),
     );
@@ -473,7 +475,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     let package = package(
         temp.path(),
         "com.example.prompt-context",
-        &component(PROMPT_CONTEXT_COMPONENT),
+        PROMPT_CONTEXT_COMPONENT,
     );
     let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
 
@@ -537,7 +539,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
                 layer: PromptLayer::Plugin,
                 order: 9,
             },
-            Arc::new(|_| Ok("guest body".to_string())),
+            Arc::new(|_, _| Ok("guest body".to_string())),
         )
         .unwrap();
     native
@@ -552,7 +554,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
                 layer: PromptLayer::Plugin,
                 order: 9,
             },
-            Arc::new(|_| Ok("new guest body".to_string())),
+            Arc::new(|_, _| Ok("new guest body".to_string())),
         )
         .unwrap();
 
@@ -595,10 +597,61 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     );
     assert_eq!(actual_skill.generation(), expected_skill.generation());
     assert_eq!(
-        actual_skill.load_body().unwrap(),
-        expected_skill.load_body().unwrap()
+        actual_skill
+            .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+            .unwrap(),
+        expected_skill
+            .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+            .unwrap()
     );
+
+    assert_eq!(
+        actual_skill
+            .load_document(
+                "related.md",
+                mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+            )
+            .unwrap_err(),
+        "guest lazy-skill failed: deploy has no related file related.md"
+    );
+
+    let deadline_error = actual_skill
+        .load_document(
+            "spin",
+            mimir_tools::prompt_context::SkillLoadContext::unbounded()
+                .with_deadline(tokio::time::Instant::now()),
+        )
+        .unwrap_err();
+    assert!(deadline_error.contains("deadline"), "{deadline_error}");
+    assert!(mount.failure().await.is_none());
+
+    let cancellation_context = mimir_tools::prompt_context::SkillLoadContext::unbounded();
+    let canceller = cancellation_context.cancellation().clone();
+    let cancellation_thread = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        canceller.cancel();
+    });
+    let cancellation_error = actual_skill
+        .load_document("spin", cancellation_context)
+        .unwrap_err();
+    cancellation_thread.join().unwrap();
+    assert!(
+        cancellation_error.contains("cancelled"),
+        "{cancellation_error}"
+    );
+    assert!(mount.failure().await.is_none());
     assert_eq!(actual.cache_identity(), expected.cache_identity());
+
+    let trap_error = actual_skill
+        .load_document(
+            "trap",
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .unwrap_err();
+    assert!(
+        trap_error.contains("guest lazy-skill trapped"),
+        "{trap_error}"
+    );
 
     context.shutdown().await;
     let cleaned = registry.snapshot();
@@ -846,7 +899,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let next_generation = Arc::new(AtomicUsize::new(0));
     let generations = Arc::clone(&next_generation);
     let service = HumanCommandsService::new(
-        move |plugin_id, _, handler_id, descriptor, _, guest, gate| {
+        move |plugin_id, _, handler_id, descriptor, _, guest, gate, _| {
             let generation = generations.fetch_add(1, Ordering::SeqCst) as u64 + 1;
             let name = descriptor.name;
             captured_commands.lock().unwrap().push(CapturedCommand {
@@ -910,11 +963,30 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         .unwrap();
     let failed_guest = failed_command.guest.unwrap();
     let failed_gate = failed_command.gate.unwrap();
+    let deadline_error = {
+        let _use = failed_gate.acquire().unwrap();
+        failed_guest
+            .execute_accepted_command(
+                failed_command.callback.unwrap(),
+                "echo".to_string(),
+                "spin".to_string(),
+                Some(tokio::time::Instant::now() + std::time::Duration::from_millis(20)),
+            )
+            .await
+            .unwrap_err()
+    };
+    assert!(
+        deadline_error.contains("deadline exceeded"),
+        "{deadline_error}"
+    );
+    assert!(failed.mount().failure().await.is_none());
+
     let first = {
         let _use = failed_gate.acquire().unwrap();
         failed_guest
             .execute_accepted_command(
                 failed_command.callback.unwrap(),
+                "echo".to_string(),
                 "trap-once".to_string(),
                 None,
             )
@@ -926,6 +998,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         failed_guest
             .execute_accepted_command(
                 failed_command.callback.unwrap(),
+                "echo".to_string(),
                 "after-trap".to_string(),
                 None,
             )
@@ -984,6 +1057,7 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
         sibling_guest
             .execute_accepted_command(
                 sibling_command.callback.unwrap(),
+                "echo".to_string(),
                 "survives".to_string(),
                 None,
             )
@@ -1008,9 +1082,9 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
 
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    let bytes = component(PROMPT_CONTEXT_COMPONENT);
-    let failed_package = package(temp.path(), "com.example.failed", &bytes);
-    let sibling_package = package(temp.path(), "com.example.sibling", &bytes);
+    let bytes = PROMPT_CONTEXT_COMPONENT;
+    let failed_package = package(temp.path(), "com.example.failed", bytes);
+    let sibling_package = package(temp.path(), "com.example.sibling", bytes);
     let failed = runtime
         .compile(&failed_package)
         .unwrap()

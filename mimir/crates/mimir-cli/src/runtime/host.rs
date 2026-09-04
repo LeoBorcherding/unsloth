@@ -3801,7 +3801,8 @@ mod shutdown_outcome_tests {
                 r#"
   (type $callback-handlers-type (instance
     (export "agent-interceptor" (type (sub resource)))
-    (export "human-command" (type (sub resource)))))
+    (export "human-command" (type (sub resource)))
+    (export "lazy-skill" (type (sub resource)))))
   (import "mimir:plugin-runtime/callback-handlers@1.0.0"
     (instance $callback-handlers (type $callback-handlers-type)))
 {CALLBACK_STUB}
@@ -3810,10 +3811,9 @@ mod shutdown_outcome_tests {
   (alias export $callback-stub-instance "mimir:plugin-runtime/agent-interceptor@1.0.0"
     (instance $agent-interceptor-export))
   (export "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $agent-interceptor-export))
-  (alias export $callback-stub-instance "mimir:plugin-runtime/human-command-handler@1.0.0"
-    (instance $human-command-handler-export))
-  (export "mimir:plugin-runtime/human-command-handler@1.0.0"
-    (instance $human-command-handler-export))
+  (alias export $callback-stub-instance "mimir:plugin-runtime/contributions@1.0.0"
+    (instance $contributions-export))
+  (export "mimir:plugin-runtime/contributions@1.0.0" (instance $contributions-export))
 "#,
             ),
         );

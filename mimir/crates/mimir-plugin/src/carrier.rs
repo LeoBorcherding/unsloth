@@ -85,7 +85,14 @@ pub mod human_commands {
 
 /// Owned values returned by guest Human Command callbacks.
 pub mod human_command_handler {
-    pub use super::bindings::exports::mimir::plugin::human_command_handler::*;
+    pub use super::bindings::exports::mimir::plugin::contributions::{
+        CommandOutcome as Outcome, CommandRequest as Request,
+    };
+}
+
+/// Owned values passed to guest lazy-skill callbacks.
+pub mod prompt_context_handler {
+    pub use super::bindings::exports::mimir::plugin::contributions::PromptRequest as Request;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
@@ -110,13 +117,6 @@ const MAX_TABLE_ELEMENTS: usize = 100_000;
 const MAX_CORE_INSTANCES: usize = 100;
 const MAX_MEMORIES: usize = 4;
 const MAX_TABLES: usize = 4;
-
-const MAX_GUEST_PROMPT_SECTION_BYTES: usize = 64 * 1024;
-const MAX_GUEST_SKILL_DESCRIPTION_BYTES: usize = 4 * 1024;
-const MAX_GUEST_SKILL_BODY_BYTES: usize = 256 * 1024;
-const MAX_GUEST_PROMPT_ACTIVE_CONTRIBUTIONS: usize = 64;
-const MAX_GUEST_PROMPT_RETAINED_BYTES: usize = 1024 * 1024;
-const MAX_GUEST_PROMPT_GENERATIONS: usize = 256;
 
 /// The carrier stages that can reject a package before or during mounting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -795,6 +795,8 @@ pub struct GuestInterceptor {
 
     activation_id: String,
 
+    runtime: tokio::runtime::Handle,
+
     admission: Arc<tokio::sync::Mutex<()>>,
 
     actor_queue: Arc<tokio::sync::Semaphore>,
@@ -1090,11 +1092,194 @@ impl GuestInterceptor {
         invocation.outcome
     }
 
-    /// Executes a command whose registry acceptance already pins this
-    /// activation's UseGate.
+    /// Loads a lazy skill through the registry-pinned owning Activation.
+    fn load_lazy_skill(
+        &self,
+        callback: GuestLazySkillCallback,
+        request: prompt_context_handler::Request,
+        context: mimir_tools::prompt_context::SkillLoadContext,
+    ) -> Result<String, String> {
+        self.mount_failure.ensure_healthy()?;
+        if GuestActivationGuard::is_active(&self.activation_id) {
+            return Err("same-Activation synchronous re-entry is not allowed".to_string());
+        }
+
+        let guest = self.clone();
+        let runtime = self.runtime.clone();
+        std::thread::spawn(move || {
+            runtime.block_on(guest.load_lazy_skill_async(callback, request, context))
+        })
+        .join()
+        .map_err(|_| "guest lazy-skill dispatch thread panicked".to_string())?
+    }
+
+    async fn load_lazy_skill_async(
+        &self,
+        callback: GuestLazySkillCallback,
+        request: prompt_context_handler::Request,
+        context: mimir_tools::prompt_context::SkillLoadContext,
+    ) -> Result<String, String> {
+        self.mount_failure.ensure_healthy()?;
+        let cancellation = context.cancellation().clone();
+        let deadline = context.deadline();
+        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            return Err("guest lazy-skill deadline elapsed before actor admission".to_string());
+        }
+        if cancellation.is_cancelled() {
+            return Err("guest lazy-skill cancelled before actor admission".to_string());
+        }
+
+        let acquire = Arc::clone(&self.actor_queue).acquire_owned();
+        let queue_slot = if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                result = acquire => result,
+                () = cancellation.cancelled() => {
+                    return Err("guest lazy-skill cancelled while awaiting actor admission".to_string());
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err("guest lazy-skill deadline elapsed while awaiting actor admission".to_string());
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                result = acquire => result,
+                () = cancellation.cancelled() => {
+                    return Err("guest lazy-skill cancelled while awaiting actor admission".to_string());
+                }
+            }
+        }
+        .map_err(|_| "guest activation actor queue is closed".to_string())?;
+
+        let lock = Arc::clone(&self.admission).lock_owned();
+        let admission = if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                result = lock => result,
+                () = cancellation.cancelled() => {
+                    return Err("guest lazy-skill cancelled while awaiting execution".to_string());
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    return Err("guest lazy-skill deadline elapsed while awaiting execution".to_string());
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                result = lock => result,
+                () = cancellation.cancelled() => {
+                    return Err("guest lazy-skill cancelled while awaiting execution".to_string());
+                }
+            }
+        };
+
+        let use_lease = self.gate.acquire().map_err(|error| error.to_string())?;
+        self.interrupt.prepare();
+        let completion = Arc::new(GuestCallCompletion::new());
+        let worker_completion = Arc::clone(&completion);
+        let interceptor = self.clone();
+        let mut task = tokio::task::spawn_blocking(move || {
+            let _activation = GuestActivationGuard::enter(interceptor.activation_id.clone())?;
+            let _admission = admission;
+            let _queue_slot = queue_slot;
+            let _use_lease = use_lease;
+            #[cfg(test)]
+            interceptor.admitted_calls.fetch_add(1, Ordering::SeqCst);
+            let _worker = GuestCallWorkerGuard(worker_completion);
+            let mut instance = interceptor
+                .instance
+                .lock()
+                .map_err(|_| "guest lazy-skill instance is unavailable".to_string())?;
+            let instance = instance
+                .as_mut()
+                .ok_or_else(|| "guest lazy-skill instance has retired".to_string())?;
+            let operation = instance.store.data().activation().context.call(
+                "lazy-skill",
+                interceptor.next_operation.fetch_add(1, Ordering::Relaxed),
+                None,
+                Arc::clone(&interceptor.interrupt.interrupted),
+                deadline,
+            );
+            instance.store.data_mut().call_context = Some(operation);
+            instance
+                .store
+                .set_fuel(instance.activation_fuel)
+                .map_err(|error| format!("cannot assign guest lazy-skill fuel: {error}"))?;
+            let _callback = GuestCallbackGuard::new(
+                instance.store.data().activation().active_callbacks.clone(),
+            );
+            let invocation = match instance
+                .bindings
+                .mimir_plugin_runtime_contributions()
+                .call_load_skill(
+                    &mut instance.store,
+                    Resource::new_borrow(callback.0),
+                    &request,
+                ) {
+                Ok(outcome) => GuestInvocation {
+                    outcome: outcome.map_err(|error| format!("guest lazy-skill failed: {error}")),
+                    trap: None,
+                },
+                Err(error) => GuestInvocation::trapped("lazy-skill", error),
+            };
+            instance.store.data_mut().call_context = None;
+            Ok::<_, String>(invocation)
+        });
+        let mut guard = GuestCallGuard {
+            interrupt: self.interrupt.clone(),
+            completion,
+            armed: true,
+        };
+        let task_result = if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                result = &mut task => result,
+                () = cancellation.cancelled() => {
+                    drop(guard);
+                    return Err("guest lazy-skill cancelled".to_string());
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    drop(guard);
+                    return Err("guest lazy-skill deadline exceeded".to_string());
+                }
+            }
+        } else {
+            tokio::select! {
+                biased;
+                result = &mut task => result,
+                () = cancellation.cancelled() => {
+                    drop(guard);
+                    return Err("guest lazy-skill cancelled".to_string());
+                }
+            }
+        };
+        let invocation = match task_result {
+            Ok(Ok(invocation)) => invocation,
+            Ok(Err(error)) => {
+                guard.disarm();
+                self.mount_failure
+                    .report(format!("guest lazy-skill carrier failed: {error}"));
+                return Err(error);
+            }
+            Err(error) => {
+                guard.disarm();
+                let message = format!("guest lazy-skill task failed: {error}");
+                self.mount_failure.report(message.clone());
+                return Err(message);
+            }
+        };
+        guard.disarm();
+        if let Some(trap) = invocation.trap {
+            self.mount_failure.report(trap);
+        }
+        invocation.outcome
+    }
+
     pub async fn execute_accepted_command(
         &self,
         callback: GuestHumanCommandCallback,
+        name: String,
         tail: String,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<human_command_handler::Outcome, String> {
@@ -1126,7 +1311,7 @@ impl GuestInterceptor {
         let completion = Arc::new(GuestCallCompletion::new());
         let worker_completion = Arc::clone(&completion);
         let interceptor = self.clone();
-        let task = tokio::task::spawn_blocking(move || {
+        let mut task = tokio::task::spawn_blocking(move || {
             let _activation = GuestActivationGuard::enter(interceptor.activation_id.clone())?;
             let _admission = admission;
 
@@ -1157,11 +1342,15 @@ impl GuestInterceptor {
             let _callback = GuestCallbackGuard::new(
                 instance.store.data().activation().active_callbacks.clone(),
             );
+            let request = human_command_handler::Request { name, tail };
             let invocation = match instance
                 .bindings
-                .mimir_plugin_runtime_human_command_handler()
-                .call_execute(&mut instance.store, Resource::new_borrow(callback.0), &tail)
-            {
+                .mimir_plugin_runtime_contributions()
+                .call_execute_command(
+                    &mut instance.store,
+                    Resource::new_borrow(callback.0),
+                    &request,
+                ) {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome
                         .map_err(|error| format!("guest human-command failed: {error}")),
@@ -1177,7 +1366,17 @@ impl GuestInterceptor {
             completion,
             armed: true,
         };
-        let invocation = match task.await {
+        let task_result = match deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(result) => result,
+                Err(_) => {
+                    drop(guard);
+                    return Err("guest human-command deadline exceeded".to_string());
+                }
+            },
+            None => task.await,
+        };
+        let invocation = match task_result {
             Ok(Ok(invocation)) => invocation,
             Ok(Err(error)) => {
                 guard.disarm();
@@ -1333,6 +1532,10 @@ impl GuestInterceptor {
 /// Durable identity of a guest-owned Human Command handler resource.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct GuestHumanCommandCallback(u32);
+
+/// Durable identity of a guest-owned lazy-skill handler resource.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct GuestLazySkillCallback(u32);
 
 /// Durable identity of a guest-owned Agent Interceptor handler resource.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1496,6 +1699,7 @@ type CommandRegistrar = Arc<
             Option<u64>,
             GuestInterceptor,
             mimir_runtime::UseGate,
+            Arc<AtomicBool>,
         ) -> Result<HumanCommandRegistration, String>
         + Send
         + Sync,
@@ -1526,6 +1730,7 @@ impl HumanCommandsService {
                 Option<u64>,
                 GuestInterceptor,
                 mimir_runtime::UseGate,
+                Arc<AtomicBool>,
             ) -> Result<HumanCommandRegistration, String>
             + Send
             + Sync
@@ -1910,7 +2115,8 @@ pub(crate) struct GuestStore {
     next_process_rep: u32,
     processes: HashMap<u32, OwnedProcess>,
     next_callback_rep: u32,
-    human_callbacks: HashMap<u32, String>,
+    human_callbacks: HashSet<u32>,
+    lazy_skill_callbacks: HashSet<u32>,
     agent_callbacks: HashMap<u32, String>,
 
     next_model_inference_rep: u32,
@@ -1932,6 +2138,12 @@ pub(crate) struct GuestStore {
     interrupted: Option<Arc<AtomicBool>>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct GuestContributionHandlers {
+    lazy_skill: Option<GuestLazySkillCallback>,
+    human_command: Option<GuestHumanCommandCallback>,
+}
+
 #[derive(Clone)]
 struct GuestActivation {
     prompt_owner: mimir_tools::prompt_context::PromptOwner,
@@ -1939,6 +2151,7 @@ struct GuestActivation {
     activation_id: String,
     runtime: tokio::runtime::Handle,
     gate: mimir_runtime::UseGate,
+    publication: Arc<AtomicBool>,
     mount_failure: MountFailure,
     revision: Arc<MountRevision>,
 
@@ -1952,6 +2165,8 @@ struct GuestActivation {
     plugin_state: Option<PluginStateService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
     prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
+
+    contribution_handlers: Arc<Mutex<GuestContributionHandlers>>,
 
     interception: Option<AgentInterceptionService>,
     instance: Arc<Mutex<Option<GuestInstance>>>,
@@ -1987,6 +2202,8 @@ impl GuestActivation {
             actor_queue: Arc::clone(&self.actor_queue),
 
             activation_id: self.activation_id.clone(),
+
+            runtime: self.runtime.clone(),
             gate: self.gate.clone(),
             #[cfg(test)]
             admitted_calls: Arc::clone(&self.admitted_interceptions),
@@ -3206,20 +3423,8 @@ fn host_model_pull(pull: ModelPull) -> host_model_runtime::StreamPoll {
 impl bindings::mimir::plugin::callback_handlers::Host for GuestStore {}
 
 impl bindings::mimir::plugin::callback_handlers::HostHumanCommand for GuestStore {
-    fn new(
-        &mut self,
-        id: String,
-    ) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
-        self.new_human_callback(id)
-    }
-
-    fn id(
-        &mut self,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
-    ) -> String {
-        self.human_callback_id(&callback)
-            .expect("live Human Command callback resource")
-            .to_string()
+    fn new(&mut self) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
+        self.new_human_callback()
     }
 
     fn drop(
@@ -3228,8 +3433,24 @@ impl bindings::mimir::plugin::callback_handlers::HostHumanCommand for GuestStore
     ) -> wasmtime::Result<()> {
         self.human_callbacks
             .remove(&callback.rep())
-            .map(|_| ())
+            .then_some(())
             .ok_or_else(|| wasmtime::Error::msg("unknown Human Command callback resource"))
+    }
+}
+
+impl bindings::mimir::plugin::callback_handlers::HostLazySkill for GuestStore {
+    fn new(&mut self) -> Resource<bindings::mimir::plugin::callback_handlers::LazySkill> {
+        self.new_lazy_skill_callback()
+    }
+
+    fn drop(
+        &mut self,
+        callback: Resource<bindings::mimir::plugin::callback_handlers::LazySkill>,
+    ) -> wasmtime::Result<()> {
+        self.lazy_skill_callbacks
+            .remove(&callback.rep())
+            .then_some(())
+            .ok_or_else(|| wasmtime::Error::msg("unknown lazy-skill callback resource"))
     }
 }
 
@@ -3262,27 +3483,30 @@ impl bindings::mimir::plugin::callback_handlers::HostAgentInterceptor for GuestS
 }
 
 impl bindings::mimir::plugin::human_commands::Host for GuestStore {
-    fn add(
-        &mut self,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
-        descriptor: human_commands::Descriptor,
-    ) -> Result<u64, String> {
-        self.human_callback_id(&callback)?;
-        self.register_command(GuestHumanCommandCallback(callback.rep()), descriptor, None)
+    fn add(&mut self, descriptor: human_commands::Descriptor) -> Result<u64, String> {
+        let callback = self
+            .activation()
+            .contribution_handlers
+            .lock()
+            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .human_command
+            .ok_or_else(|| "guest did not export a Human Command handler".to_string())?;
+        self.register_command(callback, descriptor, None)
     }
 
     fn replace(
         &mut self,
         expected_generation: u64,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
         descriptor: human_commands::Descriptor,
     ) -> Result<u64, String> {
-        self.human_callback_id(&callback)?;
-        self.register_command(
-            GuestHumanCommandCallback(callback.rep()),
-            descriptor,
-            Some(expected_generation),
-        )
+        let callback = self
+            .activation()
+            .contribution_handlers
+            .lock()
+            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .human_command
+            .ok_or_else(|| "guest did not export a Human Command handler".to_string())?;
+        self.register_command(callback, descriptor, Some(expected_generation))
     }
 
     fn withdraw(&mut self, generation: u64) -> Result<(), String> {
@@ -3447,6 +3671,7 @@ impl GuestStore {
             expected_generation,
             callback,
             activation.gate.clone(),
+            Arc::clone(&activation.publication),
         )?;
         let generation = registration.generation();
         let recovery_id = activation
@@ -3651,7 +3876,8 @@ impl GuestStore {
             next_process_rep: 0,
             processes: HashMap::new(),
             next_callback_rep: 0,
-            human_callbacks: HashMap::new(),
+            human_callbacks: HashSet::new(),
+            lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
 
             next_model_inference_rep: 0,
@@ -3720,10 +3946,17 @@ impl GuestStore {
 
     fn new_human_callback(
         &mut self,
-        id: String,
     ) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
         let rep = self.next_callback_rep();
-        self.human_callbacks.insert(rep, id);
+        self.human_callbacks.insert(rep);
+        Resource::new_own(rep)
+    }
+
+    fn new_lazy_skill_callback(
+        &mut self,
+    ) -> Resource<bindings::mimir::plugin::callback_handlers::LazySkill> {
+        let rep = self.next_callback_rep();
+        self.lazy_skill_callbacks.insert(rep);
         Resource::new_own(rep)
     }
 
@@ -3734,16 +3967,6 @@ impl GuestStore {
         let rep = self.next_callback_rep();
         self.agent_callbacks.insert(rep, id);
         Resource::new_own(rep)
-    }
-
-    fn human_callback_id(
-        &self,
-        callback: &Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>,
-    ) -> Result<&str, String> {
-        self.human_callbacks
-            .get(&callback.rep())
-            .map(String::as_str)
-            .ok_or_else(|| "unknown Human Command callback resource".to_string())
     }
 
     fn agent_callback_id(
@@ -4681,81 +4904,50 @@ fn guest_skill(
     }
 }
 
-fn guest_skill_loader(body: String) -> mimir_tools::prompt_context::SkillBodyLoader {
-    let body: Arc<str> = body.into();
-    Arc::new(move |relative_path| match relative_path {
-        None => Ok(body.to_string()),
-        Some(_) => Err("guest skills do not expose additional documents".to_string()),
+fn guest_skill_loader(
+    callback: GuestLazySkillCallback,
+    name: String,
+    guest: GuestInterceptor,
+) -> mimir_tools::prompt_context::SkillBodyLoader {
+    Arc::new(move |relative_path, context| {
+        guest.load_lazy_skill(
+            callback,
+            prompt_context_handler::Request {
+                name: name.clone(),
+                path: relative_path.map(str::to_string),
+            },
+            context,
+        )
     })
 }
 
 struct TrackedPromptContribution {
     contribution: mimir_tools::prompt_context::PromptContribution,
-    retained_bytes: usize,
-
     recovery_id: u64,
 }
 
 #[derive(Default)]
 struct GuestPromptContributions {
     active: HashMap<u64, TrackedPromptContribution>,
-    retained_bytes: usize,
-    generations: usize,
 }
 
 impl GuestPromptContributions {
-    fn check_add(&self, retained_bytes: usize) -> Result<(), String> {
-        self.check_generation_budget()?;
-        if self.active.len() >= MAX_GUEST_PROMPT_ACTIVE_CONTRIBUTIONS {
-            return Err("prompt-context active contribution limit exceeded".to_string());
-        }
-        self.check_retained_bytes(self.retained_bytes, retained_bytes)
-    }
-
-    fn check_replace(&self, expected: u64, retained_bytes: usize) -> Result<(), String> {
-        self.check_generation_budget()?;
-        let current = self
-            .active
-            .get(&expected)
-            .ok_or_else(|| format!("prompt generation {expected} is not active"))?;
-        self.check_retained_bytes(
-            self.retained_bytes.saturating_sub(current.retained_bytes),
-            retained_bytes,
-        )
-    }
-
-    fn check_generation_budget(&self) -> Result<(), String> {
-        if self.generations >= MAX_GUEST_PROMPT_GENERATIONS {
-            Err("prompt-context generation limit exceeded".to_string())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn check_retained_bytes(&self, base: usize, added: usize) -> Result<(), String> {
-        if base.saturating_add(added) > MAX_GUEST_PROMPT_RETAINED_BYTES {
-            Err("prompt-context retained-byte limit exceeded".to_string())
-        } else {
-            Ok(())
-        }
+    fn expected(&self, generation: u64) -> Result<&TrackedPromptContribution, String> {
+        self.active
+            .get(&generation)
+            .ok_or_else(|| format!("prompt generation {generation} is not active"))
     }
 
     fn add(
         &mut self,
         generation: u64,
         contribution: mimir_tools::prompt_context::PromptContribution,
-
         recovery_id: u64,
-        retained_bytes: usize,
     ) {
-        self.generations += 1;
-        self.retained_bytes += retained_bytes;
         self.active.insert(
             generation,
             TrackedPromptContribution {
                 contribution,
-                retained_bytes,
-
                 recovery_id,
             },
         );
@@ -4766,34 +4958,16 @@ impl GuestPromptContributions {
         expected: u64,
         generation: u64,
         contribution: mimir_tools::prompt_context::PromptContribution,
-
         recovery_id: u64,
-        retained_bytes: usize,
     ) {
-        let previous = self
-            .active
+        self.active
             .remove(&expected)
             .expect("replacement was checked while holding the contribution lock");
-        self.retained_bytes = self
-            .retained_bytes
-            .saturating_sub(previous.retained_bytes)
-            .saturating_add(retained_bytes);
-        self.generations += 1;
-        self.active.insert(
-            generation,
-            TrackedPromptContribution {
-                contribution,
-                retained_bytes,
-
-                recovery_id,
-            },
-        );
+        self.add(generation, contribution, recovery_id);
     }
 
     fn remove(&mut self, generation: u64) -> Option<TrackedPromptContribution> {
-        let removed = self.active.remove(&generation)?;
-        self.retained_bytes = self.retained_bytes.saturating_sub(removed.retained_bytes);
-        Some(removed)
+        self.active.remove(&generation)
     }
 }
 
@@ -4828,26 +5002,6 @@ fn track_prompt_recovery(
     ))
 }
 
-fn guest_section_retained_bytes(name: &str, content: &str) -> Result<usize, String> {
-    if content.len() > MAX_GUEST_PROMPT_SECTION_BYTES {
-        return Err("prompt-context section content limit exceeded".to_string());
-    }
-    Ok(name.len().saturating_add(content.len()))
-}
-
-fn guest_skill_retained_bytes(name: &str, description: &str, body: &str) -> Result<usize, String> {
-    if description.len() > MAX_GUEST_SKILL_DESCRIPTION_BYTES {
-        return Err("prompt-context skill description limit exceeded".to_string());
-    }
-    if body.len() > MAX_GUEST_SKILL_BODY_BYTES {
-        return Err("prompt-context skill body limit exceeded".to_string());
-    }
-    Ok(name
-        .len()
-        .saturating_add(description.len())
-        .saturating_add(body.len()))
-}
-
 impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
     fn add_section(
         &mut self,
@@ -4856,14 +5010,12 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
         stability: bindings::mimir::plugin::prompt_context::SectionStability,
         order: i32,
     ) -> Result<u64, String> {
-        let retained_bytes = guest_section_retained_bytes(&name, &content)?;
         let owner = self.activation().prompt_owner.clone();
         let activation = self.activation();
         let mut tracked = activation
             .prompt_contributions
             .lock()
             .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.check_add(retained_bytes)?;
         let contribution = activation
             .prompt_context
             .as_ref()
@@ -4872,7 +5024,7 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
         let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
-        tracked.add(generation, contribution, recovery_id, retained_bytes);
+        tracked.add(generation, contribution, recovery_id);
         Ok(generation)
     }
 
@@ -4884,14 +5036,13 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
         stability: bindings::mimir::plugin::prompt_context::SectionStability,
         order: i32,
     ) -> Result<u64, String> {
-        let retained_bytes = guest_section_retained_bytes(&name, &content)?;
         let owner = self.activation().prompt_owner.clone();
         let activation = self.activation();
         let mut tracked = activation
             .prompt_contributions
             .lock()
             .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.check_replace(expected_generation, retained_bytes)?;
+        tracked.expected(expected_generation)?;
         let expected = tracked
             .active
             .get(&expected_generation)
@@ -4911,44 +5062,38 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
         let generation = contribution.generation().get();
         let recovery_id =
             track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
-        tracked.replace(
-            expected_generation,
-            generation,
-            contribution,
-            recovery_id,
-            retained_bytes,
-        );
+        tracked.replace(expected_generation, generation, contribution, recovery_id);
         Ok(generation)
     }
 
-    fn add_skill(
-        &mut self,
-        name: String,
-        description: String,
-        body: String,
-        order: i32,
-    ) -> Result<u64, String> {
-        let retained_bytes = guest_skill_retained_bytes(&name, &description, &body)?;
+    fn add_skill(&mut self, name: String, description: String, order: i32) -> Result<u64, String> {
+        let callback = self
+            .activation()
+            .contribution_handlers
+            .lock()
+            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .lazy_skill
+            .ok_or_else(|| "guest did not export a lazy-skill handler".to_string())?;
         let owner = self.activation().prompt_owner.clone();
+        let guest = self.activation().interceptor();
         let activation = self.activation();
         let mut tracked = activation
             .prompt_contributions
             .lock()
             .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.check_add(retained_bytes)?;
         let contribution = activation
             .prompt_context
             .as_ref()
             .expect("declared prompt context service is available")
             .add_skill(
                 owner,
-                guest_skill(name, description, order),
-                guest_skill_loader(body),
+                guest_skill(name.clone(), description, order),
+                guest_skill_loader(callback, name, guest),
             )
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
         let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
-        tracked.add(generation, contribution, recovery_id, retained_bytes);
+        tracked.add(generation, contribution, recovery_id);
         Ok(generation)
     }
 
@@ -4957,17 +5102,23 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
         expected_generation: u64,
         name: String,
         description: String,
-        body: String,
         order: i32,
     ) -> Result<u64, String> {
-        let retained_bytes = guest_skill_retained_bytes(&name, &description, &body)?;
+        let callback = self
+            .activation()
+            .contribution_handlers
+            .lock()
+            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .lazy_skill
+            .ok_or_else(|| "guest did not export a lazy-skill handler".to_string())?;
         let owner = self.activation().prompt_owner.clone();
+        let guest = self.activation().interceptor();
         let activation = self.activation();
         let mut tracked = activation
             .prompt_contributions
             .lock()
             .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.check_replace(expected_generation, retained_bytes)?;
+        tracked.expected(expected_generation)?;
         let expected = tracked
             .active
             .get(&expected_generation)
@@ -4981,20 +5132,14 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
             .replace_skill(
                 owner,
                 expected_contribution,
-                guest_skill(name, description, order),
-                guest_skill_loader(body),
+                guest_skill(name.clone(), description, order),
+                guest_skill_loader(callback, name, guest),
             )
             .map_err(|error| error.to_string())?;
         let generation = contribution.generation().get();
         let recovery_id =
             track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
-        tracked.replace(
-            expected_generation,
-            generation,
-            contribution,
-            recovery_id,
-            retained_bytes,
-        );
+        tracked.replace(expected_generation, generation, contribution, recovery_id);
         Ok(generation)
     }
 
@@ -5268,6 +5413,34 @@ impl GuestLease {
                     "cannot assign guest activation fuel: {error}"
                 ))) as BoxError
             })?;
+        let handlers = instance
+            .bindings
+            .mimir_plugin_runtime_contributions()
+            .call_get_handlers(&mut instance.store)
+            .map_err(|error| {
+                Box::new(std::io::Error::other(format!(
+                    "guest contribution discovery trapped: {error:#}"
+                ))) as BoxError
+            })?;
+        let handlers = GuestContributionHandlers {
+            lazy_skill: handlers
+                .lazy_skill
+                .map(|handler| GuestLazySkillCallback(handler.rep())),
+            human_command: handlers
+                .human_command
+                .map(|handler| GuestHumanCommandCallback(handler.rep())),
+        };
+        *instance
+            .store
+            .data()
+            .activation()
+            .contribution_handlers
+            .lock()
+            .map_err(|_| {
+                Box::new(std::io::Error::other(
+                    "guest contribution handlers are unavailable",
+                )) as BoxError
+            })? = handlers;
         instance
             .bindings
             .call_activate(&mut instance.store)
@@ -5399,6 +5572,10 @@ impl Component for GuestComponent {
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
+        let publication = Arc::new(AtomicBool::new(false));
+        if let (Some(registry), Some(owner)) = (&prompt_context, &prompt_owner) {
+            registry.begin_activation(owner.clone(), Arc::clone(&publication));
+        }
         let current_model_response_stream_next = Arc::new(Mutex::new(None));
         let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
@@ -5409,11 +5586,14 @@ impl Component for GuestComponent {
         }
 
         let activation = uses_host_services.then(|| GuestActivation {
-            prompt_owner: prompt_owner.expect("foundation activation has an owner"),
+            prompt_owner: prompt_owner
+                .clone()
+                .expect("foundation activation has an owner"),
             context: operation_context,
             activation_id: activation_id.clone(),
             runtime: tokio::runtime::Handle::current(),
             gate: gate.clone(),
+            publication: Arc::clone(&publication),
             mount_failure: self.mount_failure.clone(),
             revision: Arc::clone(&self.revision),
 
@@ -5426,7 +5606,7 @@ impl Component for GuestComponent {
 
             mcp_runtime,
 
-            prompt_context,
+            prompt_context: prompt_context.clone(),
             prompt_contributions,
 
             interception: interception_service,
@@ -5444,6 +5624,8 @@ impl Component for GuestComponent {
             current_tool_execution_next,
 
             human_commands,
+
+            contribution_handlers: Arc::new(Mutex::new(GuestContributionHandlers::default())),
             command_registrations: Arc::clone(&command_registrations),
 
             tool_catalog,
@@ -5554,9 +5736,9 @@ impl Component for GuestComponent {
                 () = tokio::time::sleep_until(deadline) => {
                     cancellation.interrupt();
                     let _ = execution.await;
-                    return Err(Box::new(std::io::Error::other(
+                    Ok(Err(Box::new(std::io::Error::other(
                         "guest activation deadline exceeded",
-                    )) as BoxError);
+                    )) as BoxError))
                 }
             }
         } else {
@@ -5575,6 +5757,10 @@ impl Component for GuestComponent {
                 "guest activation task failed: {error}"
             ))) as BoxError),
         };
+        if let (Some(registry), Some(owner)) = (&prompt_context, &prompt_owner) {
+            registry.end_activation(owner);
+        }
+
         activation_outcome?;
 
         if let Some(service) = observation_service {
@@ -5598,6 +5784,8 @@ impl Component for GuestComponent {
                 }))
                 .await?;
         }
+        publication.store(true, Ordering::Release);
+
         revision_activation.succeed();
 
         Ok(())
@@ -6134,6 +6322,7 @@ mod model_runtime_guest_contract_tests {
             activation_id: format!("{owner}:{generation}"),
             runtime: tokio::runtime::Handle::current(),
             gate,
+            publication: Arc::new(AtomicBool::new(true)),
             mount_failure: mount_failure.clone(),
             revision: Arc::new(MountRevision {
                 mount_failure,
@@ -6148,6 +6337,8 @@ mod model_runtime_guest_contract_tests {
             plugin_state: None,
             prompt_context: None,
             prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),
+
+            contribution_handlers: Arc::new(Mutex::new(GuestContributionHandlers::default())),
             interception: None,
             instance: Arc::new(Mutex::new(None)),
             admission: Arc::new(tokio::sync::Mutex::new(())),

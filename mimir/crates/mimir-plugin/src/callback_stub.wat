@@ -3,6 +3,7 @@
     (instance
       (export (;0;) "agent-interceptor" (type (sub resource)))
       (export (;1;) "human-command" (type (sub resource)))
+      (export (;2;) "lazy-skill" (type (sub resource)))
     )
   )
   (import "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $mimir:plugin-runtime/callback-handlers@1.0.0 (;0;) (type $ty-mimir:plugin-runtime/callback-handlers@1.0.0)))
@@ -19,9 +20,13 @@
     (type (;9;) (func (param i32 i32 i32 i32 i32)))
     (type (;10;) (func (param i32 i32 i32 i32 i32 i32)))
     (type (;11;) (func (param i32 i32 i32)))
-    (type (;12;) (func (param i32 i32 i32 i32) (result i32)))
-    (import "mimir:plugin-runtime/callback-handlers@1.0.0" "[resource-drop]agent-interceptor" (func $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop (;0;) (type 3)))
-    (import "mimir:plugin-runtime/callback-handlers@1.0.0" "[resource-drop]human-command" (func $_RNvNvXs_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB6_12HumanCommandNtNtBc_3__rt12WasmResource4drop4drop (;1;) (type 3)))
+    (type (;12;) (func (param i32 i32 i32 i32 i32) (result i32)))
+    (type (;13;) (func (result i32)))
+    (type (;14;) (func (param i32 i32 i32 i32 i32 i32) (result i32)))
+    (type (;15;) (func (param i32 i32 i32 i32) (result i32)))
+    (import "mimir:plugin-runtime/callback-handlers@1.0.0" "[resource-drop]agent-interceptor" (func $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop (;0;) (type 3)))
+    (import "mimir:plugin-runtime/callback-handlers@1.0.0" "[resource-drop]human-command" (func $_RNvNvXs_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB6_12HumanCommandNtNtBc_3__rt12WasmResource4drop4drop (;1;) (type 3)))
+    (import "mimir:plugin-runtime/callback-handlers@1.0.0" "[resource-drop]lazy-skill" (func $_RNvNvXs1_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_9LazySkillNtNtBd_3__rt12WasmResource4drop4drop (;2;) (type 3)))
     (table (;0;) 22 22 funcref)
     (memory (;0;) 17)
     (global $__stack_pointer (;0;) (mut i32) i32.const 1048576)
@@ -33,7 +38,8 @@
     (export "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution))
     (export "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input))
     (export "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping))
-    (export "cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute" (func $cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute))
+    (export "cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command" (func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command))
+    (export "cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill" (func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill))
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request))
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream))
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution))
@@ -41,19 +47,21 @@
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution))
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input))
     (export "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping))
-    (export "mimir:plugin-runtime/human-command-handler@1.0.0#execute" (func $mimir:plugin-runtime/human-command-handler@1.0.0#execute))
+    (export "mimir:plugin-runtime/contributions@1.0.0#execute-command" (func $mimir:plugin-runtime/contributions@1.0.0#execute-command))
+    (export "mimir:plugin-runtime/contributions@1.0.0#get-handlers" (func $mimir:plugin-runtime/contributions@1.0.0#get-handlers))
+    (export "mimir:plugin-runtime/contributions@1.0.0#load-skill" (func $mimir:plugin-runtime/contributions@1.0.0#load-skill))
     (export "cabi_realloc" (func $cabi_realloc))
-    (export "cabi_realloc_wit_bindgen_0_61_1" (func $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt12cabi_realloc))
-    (elem (;0;) (i32.const 1) func $_RNvCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest40___link_custom_section_describing_imports $_RNvXsd_NtNtCsdkdt1aaAg1T_4core5alloc6layoutNtB5_11LayoutErrorNtNtB9_3fmt5Debug3fmt $cabi_realloc $_RNvNtCsdl5sGgnNXvY_3std5alloc24default_alloc_error_hook $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtCsewWLk9TkM7w_5alloc6string6StringECsdl5sGgnNXvY_3std $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_str $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write10write_char $_RNvYNtNtCsewWLk9TkM7w_5alloc6string6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_fmtCsdl5sGgnNXvY_3std $_RNvXs2_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_str $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler19FormatStringPayloadEBH_ $_RNvXs0_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get $_RNvYINtNvNtCsdl5sGgnNXvY_3std9panicking11begin_panic7PayloadReENtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_strB9_ $_RNvXNtCsdkdt1aaAg1T_4core3anyReNtB2_3Any7type_idCsdl5sGgnNXvY_3std $_RNvXNtCsdkdt1aaAg1T_4core3anyNtNtCsewWLk9TkM7w_5alloc6string6StringNtB2_3Any7type_idCsdl5sGgnNXvY_3std $_RNvXs1i_NtCsdkdt1aaAg1T_4core3fmtReNtB6_7Display3fmtB8_ $_RNvXs1g_NtCsdkdt1aaAg1T_4core3fmtRDNtB6_5DebugEL_Bx_3fmtB8_)
-    (func $__wasm_call_ctors (;2;) (type 4))
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_model_request_cabiNtBa_21AgentInterceptorGuestEBa_ (;3;) (type 5) (param i32) (result i32)
+    (export "cabi_realloc_wit_bindgen_0_61_1" (func $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt12cabi_realloc))
+    (elem (;0;) (i32.const 1) func $_RNvCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest40___link_custom_section_describing_imports $_RNvXsd_NtNtCsdkdt1aaAg1T_4core5alloc6layoutNtB5_11LayoutErrorNtNtB9_3fmt5Debug3fmt $cabi_realloc $_RNvNtCsdl5sGgnNXvY_3std5alloc24default_alloc_error_hook $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtCsewWLk9TkM7w_5alloc6string6StringECsdl5sGgnNXvY_3std $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_str $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write10write_char $_RNvYNtNtCsewWLk9TkM7w_5alloc6string6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_fmtCsdl5sGgnNXvY_3std $_RNvXs2_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_str $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler19FormatStringPayloadEBH_ $_RNvXs0_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get $_RNvYINtNvNtCsdl5sGgnNXvY_3std9panicking11begin_panic7PayloadReENtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_strB9_ $_RNvXNtCsdkdt1aaAg1T_4core3anyReNtB2_3Any7type_idCsdl5sGgnNXvY_3std $_RNvXNtCsdkdt1aaAg1T_4core3anyNtNtCsewWLk9TkM7w_5alloc6string6StringNtB2_3Any7type_idCsdl5sGgnNXvY_3std $_RNvXs1i_NtCsdkdt1aaAg1T_4core3fmtReNtB6_7Display3fmtB8_ $_RNvXs1g_NtCsdkdt1aaAg1T_4core3fmtRDNtB6_5DebugEL_Bx_3fmtB8_)
+    (func $__wasm_call_ctors (;3;) (type 4))
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_model_request_cabiNtBa_21AgentInterceptorGuestEBa_ (;4;) (type 5) (param i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i64 i64 i32 i32 i64 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i32 i64 i64 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i64 i32 i64 i64 i32 i32 i32 i32 i32 i32 i32 i64 i64 i32 i64 i64 i32 i32 i32 i32 i32 i32 i64 i64 i32 i32 i32 i32 i32 i32 i64 i32 i64 i64 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i64 i32 i64 i64 i32 i64 i32 i32 i32 i32 i32 i32 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i64 i32 i64 i64 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i64 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 f32)
       global.get $__stack_pointer
       i32.const 112
       i32.sub
       local.tee 1
       global.set $__stack_pointer
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       local.get 0
       i32.load offset=16
       local.tee 2
@@ -869,7 +877,7 @@
                                               local.get 1
                                               i32.const 64
                                               i32.add
-                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                             end
                                             local.get 1
                                             i32.load offset=68
@@ -948,7 +956,7 @@
                                           local.get 1
                                           i32.const 48
                                           i32.add
-                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                         end
                                         local.get 1
                                         i32.load offset=52
@@ -1274,7 +1282,7 @@
                                               local.get 1
                                               i32.const 64
                                               i32.add
-                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                             end
                                             local.get 1
                                             i32.load offset=68
@@ -1353,7 +1361,7 @@
                                           local.get 1
                                           i32.const 88
                                           i32.add
-                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                         end
                                         local.get 1
                                         i32.load offset=92
@@ -1529,7 +1537,7 @@
                                 local.get 1
                                 i32.const 36
                                 i32.add
-                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
+                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
                               end
                               local.get 1
                               i32.load offset=40
@@ -2199,7 +2207,7 @@
                                                 local.get 1
                                                 i32.const 64
                                                 i32.add
-                                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                               end
                                               local.get 1
                                               i32.load offset=68
@@ -2278,7 +2286,7 @@
                                             local.get 1
                                             i32.const 48
                                             i32.add
-                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                           end
                                           local.get 1
                                           i32.load offset=52
@@ -2686,7 +2694,7 @@
                                           local.get 1
                                           i32.const 64
                                           i32.add
-                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                         end
                                         local.get 1
                                         i32.load offset=68
@@ -2765,7 +2773,7 @@
                                       local.get 1
                                       i32.const 88
                                       i32.add
-                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                     end
                                     local.get 1
                                     i32.load offset=92
@@ -2940,7 +2948,7 @@
                               local.get 1
                               i32.const 36
                               i32.add
-                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
+                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
                             end
                             local.get 1
                             i32.load offset=40
@@ -3623,7 +3631,7 @@
                                                   local.get 1
                                                   i32.const 64
                                                   i32.add
-                                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                                 end
                                                 local.get 1
                                                 i32.load offset=68
@@ -3702,7 +3710,7 @@
                                               local.get 1
                                               i32.const 48
                                               i32.add
-                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                             end
                                             local.get 1
                                             i32.load offset=52
@@ -4110,7 +4118,7 @@
                                             local.get 1
                                             i32.const 64
                                             i32.add
-                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                           end
                                           local.get 1
                                           i32.load offset=68
@@ -4189,7 +4197,7 @@
                                         local.get 1
                                         i32.const 88
                                         i32.add
-                                        call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                        call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                       end
                                       local.get 1
                                       i32.load offset=92
@@ -4364,7 +4372,7 @@
                                 local.get 1
                                 i32.const 36
                                 i32.add
-                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
+                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
                               end
                               local.get 1
                               i32.load offset=40
@@ -5079,7 +5087,7 @@
                                                 local.get 1
                                                 i32.const 64
                                                 i32.add
-                                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                               end
                                               local.get 1
                                               i32.load offset=68
@@ -5158,7 +5166,7 @@
                                             local.get 1
                                             i32.const 48
                                             i32.add
-                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                           end
                                           local.get 1
                                           i32.load offset=52
@@ -5566,7 +5574,7 @@
                                           local.get 1
                                           i32.const 64
                                           i32.add
-                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                         end
                                         local.get 1
                                         i32.load offset=68
@@ -5645,7 +5653,7 @@
                                       local.get 1
                                       i32.const 88
                                       i32.add
-                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                     end
                                     local.get 1
                                     i32.load offset=92
@@ -5820,7 +5828,7 @@
                               local.get 1
                               i32.const 36
                               i32.add
-                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
+                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
                             end
                             local.get 1
                             i32.load offset=40
@@ -6203,7 +6211,7 @@
                                 local.get 1
                                 i32.const 64
                                 i32.add
-                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                               end
                               local.get 1
                               i32.load offset=68
@@ -6282,7 +6290,7 @@
                             local.get 1
                             i32.const 48
                             i32.add
-                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                           end
                           local.get 1
                           i32.load offset=52
@@ -6653,7 +6661,7 @@
                                   local.get 1
                                   i32.const 64
                                   i32.add
-                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                 end
                                 local.get 1
                                 i32.load offset=68
@@ -6732,7 +6740,7 @@
                               local.get 1
                               i32.const 88
                               i32.add
-                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                             end
                             local.get 1
                             i32.load offset=92
@@ -7145,7 +7153,7 @@
                             local.get 1
                             i32.const 64
                             i32.add
-                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                           end
                           local.get 1
                           i32.load offset=68
@@ -7224,7 +7232,7 @@
                         local.get 1
                         i32.const 88
                         i32.add
-                        call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                        call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                       end
                       local.get 1
                       i32.load offset=92
@@ -7561,7 +7569,7 @@
                           local.get 1
                           i32.const 64
                           i32.add
-                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                         end
                         local.get 1
                         i32.load offset=68
@@ -7640,7 +7648,7 @@
                       local.get 1
                       i32.const 88
                       i32.add
-                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                     end
                     local.get 1
                     i32.load offset=92
@@ -7741,7 +7749,7 @@
                 local.get 1
                 i32.const 12
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageE8grow_oneBW_
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageE8grow_oneBW_
               end
               local.get 1
               i32.load offset=16
@@ -8200,7 +8208,7 @@
                           local.get 1
                           i32.const 64
                           i32.add
-                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                         end
                         local.get 1
                         i32.load offset=68
@@ -8279,7 +8287,7 @@
                       local.get 1
                       i32.const 88
                       i32.add
-                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                     end
                     local.get 1
                     i32.load offset=92
@@ -8352,7 +8360,7 @@
                   local.get 1
                   i32.const 36
                   i32.add
-                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionE8grow_oneBW_
+                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionE8grow_oneBW_
                 end
                 local.get 1
                 i32.load offset=40
@@ -8538,7 +8546,7 @@
                     local.get 1
                     i32.const 64
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
                     local.get 1
                     i32.load offset=68
                     local.set 11
@@ -8837,7 +8845,7 @@
           i32.eq
           br_if 0 (;@2;)
           local.get 8
-          call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+          call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
         end
         local.get 0
         i32.const 132
@@ -8845,16 +8853,16 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
         i32.const 0
         local.get 6
-        i32.store offset=1049452
+        i32.store offset=1049484
         i32.const 0
         local.get 7
-        i32.store offset=1049448
+        i32.store offset=1049480
         i32.const 0
         i32.const 0
-        i32.store8 offset=1049444
+        i32.store8 offset=1049476
         i32.const 0
         i32.const 0
-        i32.store8 offset=1049440
+        i32.store8 offset=1049472
         block ;; label = @2
           block ;; label = @3
             local.get 51
@@ -8868,7 +8876,7 @@
             local.get 51
             i32.const 152
             i32.mul
-            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
             local.get 1
             i32.load offset=64
             local.set 23
@@ -9128,7 +9136,7 @@
                                         local.get 179
                                         i32.const 6
                                         i32.shl
-                                        call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                        call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                         local.get 38
                                         local.get 179
                                         i32.const 72
@@ -9512,7 +9520,7 @@
                                                                                                     i32.const 4
                                                                                                     i32.shl
                                                                                                     local.tee 2
-                                                                                                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                                     local.get 117
                                                                                                     local.get 2
                                                                                                     i32.add
@@ -10000,7 +10008,7 @@
                                                                                             local.tee 78
                                                                                             i32.const 12
                                                                                             i32.mul
-                                                                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                             local.get 211
                                                                                             local.get 78
                                                                                             i32.const 4
@@ -10306,7 +10314,7 @@
                                                 local.set 2
                                                 loop ;; label = @22
                                                   local.get 0
-                                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                                   local.get 0
                                                   i32.const 16
                                                   i32.add
@@ -10346,7 +10354,7 @@
                                               i32.const 4
                                               i32.shl
                                               local.tee 2
-                                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                               local.get 139
                                               local.get 2
                                               i32.add
@@ -10533,7 +10541,7 @@
                                                             local.tee 209
                                                             i32.const 12
                                                             i32.mul
-                                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                             local.get 211
                                                             local.get 209
                                                             i32.const 4
@@ -10732,7 +10740,7 @@
                                                 local.set 2
                                                 loop ;; label = @22
                                                   local.get 0
-                                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                                   local.get 0
                                                   i32.const 16
                                                   i32.add
@@ -10884,7 +10892,7 @@
                                   br_if 0 (;@14;)
                                   loop ;; label = @15
                                     local.get 11
-                                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                                     local.get 11
                                     i32.const 72
                                     i32.add
@@ -10961,7 +10969,7 @@
                             i32.const 4
                             i32.shl
                             local.tee 2
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 180
                             local.get 2
                             i32.add
@@ -11146,7 +11154,7 @@
                                       local.tee 179
                                       i32.const 12
                                       i32.mul
-                                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                       local.get 176
                                       local.get 179
                                       i32.const 4
@@ -11350,7 +11358,7 @@
                         local.set 2
                         loop ;; label = @10
                           local.get 0
-                          call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                          call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                           local.get 0
                           i32.const 16
                           i32.add
@@ -11451,7 +11459,7 @@
                     local.get 179
                     i32.const 6
                     i32.shl
-                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                     local.get 38
                     local.get 179
                     i32.const 72
@@ -11837,7 +11845,7 @@
                                                                                     i32.const 4
                                                                                     i32.shl
                                                                                     local.tee 2
-                                                                                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                     local.get 205
                                                                                     local.get 2
                                                                                     i32.add
@@ -12325,7 +12333,7 @@
                                                                             local.tee 69
                                                                             i32.const 12
                                                                             i32.mul
-                                                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                             local.get 180
                                                                             local.get 69
                                                                             i32.const 4
@@ -12631,7 +12639,7 @@
                                 local.set 2
                                 loop ;; label = @14
                                   local.get 0
-                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                   local.get 0
                                   i32.const 16
                                   i32.add
@@ -12671,7 +12679,7 @@
                               i32.const 4
                               i32.shl
                               local.tee 2
-                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                               local.get 102
                               local.get 2
                               i32.add
@@ -12858,7 +12866,7 @@
                                             local.tee 155
                                             i32.const 12
                                             i32.mul
-                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                             local.get 180
                                             local.get 155
                                             i32.const 4
@@ -13057,7 +13065,7 @@
                                 local.set 2
                                 loop ;; label = @14
                                   local.get 0
-                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                   local.get 0
                                   i32.const 16
                                   i32.add
@@ -13199,7 +13207,7 @@
                       br_if 0 (;@8;)
                       loop ;; label = @9
                         local.get 5
-                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                         local.get 5
                         i32.const 72
                         i32.add
@@ -13293,7 +13301,7 @@
                     local.tee 205
                     i32.const 6
                     i32.shl
-                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                     local.get 67
                     i32.wrap_i64
                     local.tee 159
@@ -13685,7 +13693,7 @@
                                                                                     i32.const 4
                                                                                     i32.shl
                                                                                     local.tee 2
-                                                                                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                     local.get 41
                                                                                     local.get 2
                                                                                     i32.add
@@ -14173,7 +14181,7 @@
                                                                             local.tee 138
                                                                             i32.const 12
                                                                             i32.mul
-                                                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                             local.get 211
                                                                             local.get 138
                                                                             i32.const 4
@@ -14479,7 +14487,7 @@
                                 local.set 2
                                 loop ;; label = @14
                                   local.get 0
-                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                   local.get 0
                                   i32.const 16
                                   i32.add
@@ -14519,7 +14527,7 @@
                               i32.const 4
                               i32.shl
                               local.tee 2
-                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                               local.get 213
                               local.get 2
                               i32.add
@@ -14706,7 +14714,7 @@
                                             local.tee 102
                                             i32.const 12
                                             i32.mul
-                                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                             local.get 211
                                             local.get 102
                                             i32.const 4
@@ -14905,7 +14913,7 @@
                                 local.set 2
                                 loop ;; label = @14
                                   local.get 0
-                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                   local.get 0
                                   i32.const 16
                                   i32.add
@@ -15047,7 +15055,7 @@
                       br_if 0 (;@8;)
                       loop ;; label = @9
                         local.get 11
-                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                         local.get 11
                         i32.const 72
                         i32.add
@@ -15171,7 +15179,7 @@
                             i32.const 4
                             i32.shl
                             local.tee 2
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 140
                             local.get 2
                             i32.add
@@ -15356,7 +15364,7 @@
                                       local.tee 109
                                       i32.const 12
                                       i32.mul
-                                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                       local.get 20
                                       local.get 109
                                       i32.const 4
@@ -15560,7 +15568,7 @@
                         local.set 2
                         loop ;; label = @10
                           local.get 0
-                          call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                          call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                           local.get 0
                           i32.const 16
                           i32.add
@@ -15653,7 +15661,7 @@
                   i32.const 4
                   i32.shl
                   local.tee 2
-                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                   local.get 180
                   local.get 2
                   i32.add
@@ -15840,7 +15848,7 @@
                                 local.tee 179
                                 i32.const 12
                                 i32.mul
-                                call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                 local.get 176
                                 local.get 179
                                 i32.const 4
@@ -16039,7 +16047,7 @@
                     local.set 2
                     loop ;; label = @8
                       local.get 0
-                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                       local.get 0
                       i32.const 16
                       i32.add
@@ -16127,7 +16135,7 @@
                   local.get 179
                   i32.const 6
                   i32.shl
-                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                   local.get 38
                   local.get 179
                   i32.const 72
@@ -16513,7 +16521,7 @@
                                                                                   i32.const 4
                                                                                   i32.shl
                                                                                   local.tee 2
-                                                                                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                   local.get 205
                                                                                   local.get 2
                                                                                   i32.add
@@ -17001,7 +17009,7 @@
                                                                           local.tee 24
                                                                           i32.const 12
                                                                           i32.mul
-                                                                          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                           local.get 180
                                                                           local.get 24
                                                                           i32.const 4
@@ -17307,7 +17315,7 @@
                               local.set 2
                               loop ;; label = @13
                                 local.get 0
-                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                 local.get 0
                                 i32.const 16
                                 i32.add
@@ -17347,7 +17355,7 @@
                             i32.const 4
                             i32.shl
                             local.tee 2
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 102
                             local.get 2
                             i32.add
@@ -17534,7 +17542,7 @@
                                           local.tee 155
                                           i32.const 12
                                           i32.mul
-                                          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                           local.get 180
                                           local.get 155
                                           i32.const 4
@@ -17733,7 +17741,7 @@
                               local.set 2
                               loop ;; label = @13
                                 local.get 0
-                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                 local.get 0
                                 i32.const 16
                                 i32.add
@@ -17875,7 +17883,7 @@
                     br_if 0 (;@7;)
                     loop ;; label = @8
                       local.get 11
-                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                       local.get 11
                       i32.const 72
                       i32.add
@@ -17914,7 +17922,7 @@
                 i32.const 4
                 i32.shl
                 local.tee 2
-                call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                 local.get 139
                 local.get 2
                 i32.add
@@ -18101,7 +18109,7 @@
                               local.tee 180
                               i32.const 12
                               i32.mul
-                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                               local.get 176
                               local.get 180
                               i32.const 4
@@ -18300,7 +18308,7 @@
                   local.set 2
                   loop ;; label = @7
                     local.get 0
-                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                     local.get 0
                     i32.const 16
                     i32.add
@@ -18359,13 +18367,13 @@
         local.get 1
         i32.const 64
         i32.add
-        call $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_
+        call $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_
         i32.const 0
         local.get 51
-        i32.store offset=1049460
+        i32.store offset=1049492
         i32.const 0
         local.get 23
-        i32.store offset=1049456
+        i32.store offset=1049488
         block ;; label = @2
           block ;; label = @3
             block ;; label = @4
@@ -18376,7 +18384,7 @@
                 br_if 0 (;@5;)
                 i32.const 0
                 i32.const 1
-                i32.store8 offset=1049464
+                i32.store8 offset=1049496
                 local.get 34
                 i32.wrap_i64
                 local.set 0
@@ -18419,15 +18427,15 @@
                 end
                 i32.const 0
                 local.get 3
-                i32.store offset=1049468
+                i32.store offset=1049500
                 i32.const 0
                 local.get 2
-                i32.store offset=1049472
+                i32.store offset=1049504
                 br 1 (;@4;)
               end
               i32.const 0
               i32.const 0
-              i32.store8 offset=1049464
+              i32.store8 offset=1049496
             end
             block ;; label = @4
               block ;; label = @5
@@ -18438,7 +18446,7 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   i32.const 1
-                  i32.store8 offset=1049476
+                  i32.store8 offset=1049508
                   local.get 44
                   i32.wrap_i64
                   local.set 0
@@ -18481,15 +18489,15 @@
                   end
                   i32.const 0
                   local.get 3
-                  i32.store offset=1049480
+                  i32.store offset=1049512
                   i32.const 0
                   local.get 2
-                  i32.store offset=1049484
+                  i32.store offset=1049516
                   br 1 (;@5;)
                 end
                 i32.const 0
                 i32.const 0
-                i32.store8 offset=1049476
+                i32.store8 offset=1049508
               end
               local.get 1
               i32.const 64
@@ -18498,7 +18506,7 @@
               local.get 123
               i32.const 28
               i32.mul
-              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
               local.get 1
               i32.load offset=64
               local.set 147
@@ -18664,7 +18672,7 @@
                         i32.const 4
                         i32.shl
                         local.tee 2
-                        call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                        call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                         local.get 179
                         local.get 2
                         i32.add
@@ -18849,7 +18857,7 @@
                                   local.tee 211
                                   i32.const 12
                                   i32.mul
-                                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                   local.get 12
                                   local.get 211
                                   i32.const 4
@@ -19202,16 +19210,16 @@
         local.get 1
         i32.const 64
         i32.add
-        call $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_
+        call $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_
         i32.const 0
         local.get 123
-        i32.store offset=1049492
+        i32.store offset=1049524
         i32.const 0
         local.get 81
-        i32.store offset=1049496
+        i32.store offset=1049528
         i32.const 0
         local.get 147
-        i32.store offset=1049488
+        i32.store offset=1049520
         block ;; label = @2
           local.get 158
           i32.const 1
@@ -19220,13 +19228,13 @@
           br_if 0 (;@2;)
           i32.const 0
           local.get 215
-          f32.store offset=1049504
+          f32.store offset=1049536
           i32.const 1
           local.set 205
         end
         i32.const 0
         local.get 205
-        i32.store8 offset=1049500
+        i32.store8 offset=1049532
         local.get 1
         i32.const 64
         i32.add
@@ -19234,7 +19242,7 @@
         local.get 15
         i32.const 3
         i32.shl
-        call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+        call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
         local.get 65
         local.get 15
         i32.const 12
@@ -19382,10 +19390,10 @@
                 end
                 i32.const 0
                 local.get 11
-                i32.store offset=1049508
+                i32.store offset=1049540
                 i32.const 0
                 local.get 15
-                i32.store offset=1049512
+                i32.store offset=1049544
                 block ;; label = @6
                   block ;; label = @7
                     local.get 161
@@ -19394,7 +19402,7 @@
                     br_if 0 (;@7;)
                     i32.const 0
                     i32.const 1
-                    i32.store8 offset=1049516
+                    i32.store8 offset=1049548
                     local.get 76
                     i32.wrap_i64
                     local.set 0
@@ -19437,15 +19445,15 @@
                     end
                     i32.const 0
                     local.get 3
-                    i32.store offset=1049520
+                    i32.store offset=1049552
                     i32.const 0
                     local.get 2
-                    i32.store offset=1049524
+                    i32.store offset=1049556
                     br 1 (;@6;)
                   end
                   i32.const 0
                   i32.const 0
-                  i32.store8 offset=1049516
+                  i32.store8 offset=1049548
                 end
                 i32.const 0
                 local.set 2
@@ -19459,13 +19467,13 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   local.get 48
-                  i32.store offset=1049532
+                  i32.store offset=1049564
                   i32.const 1
                   local.set 0
                 end
                 i32.const 0
                 local.get 0
-                i32.store8 offset=1049528
+                i32.store8 offset=1049560
                 block ;; label = @6
                   local.get 85
                   i32.const 255
@@ -19475,13 +19483,13 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   local.get 85
-                  i32.store8 offset=1049537
+                  i32.store8 offset=1049569
                   i32.const 1
                   local.set 2
                 end
                 i32.const 0
                 local.get 2
-                i32.store8 offset=1049536
+                i32.store8 offset=1049568
                 block ;; label = @6
                   block ;; label = @7
                     local.get 141
@@ -19490,7 +19498,7 @@
                     br_if 0 (;@7;)
                     i32.const 0
                     i32.const 1
-                    i32.store8 offset=1049540
+                    i32.store8 offset=1049572
                     local.get 107
                     i32.wrap_i64
                     local.set 0
@@ -19533,15 +19541,15 @@
                     end
                     i32.const 0
                     local.get 3
-                    i32.store offset=1049544
+                    i32.store offset=1049576
                     i32.const 0
                     local.get 2
-                    i32.store offset=1049548
+                    i32.store offset=1049580
                     br 1 (;@6;)
                   end
                   i32.const 0
                   i32.const 0
-                  i32.store8 offset=1049540
+                  i32.store8 offset=1049572
                 end
                 block ;; label = @6
                   block ;; label = @7
@@ -19551,7 +19559,7 @@
                     br_if 0 (;@7;)
                     i32.const 0
                     i32.const 1
-                    i32.store8 offset=1049552
+                    i32.store8 offset=1049584
                     local.get 166
                     i32.wrap_i64
                     local.set 0
@@ -19594,15 +19602,15 @@
                     end
                     i32.const 0
                     local.get 3
-                    i32.store offset=1049556
+                    i32.store offset=1049588
                     i32.const 0
                     local.get 2
-                    i32.store offset=1049560
+                    i32.store offset=1049592
                     br 1 (;@6;)
                   end
                   i32.const 0
                   i32.const 0
-                  i32.store8 offset=1049552
+                  i32.store8 offset=1049584
                 end
                 local.get 182
                 local.get 62
@@ -19612,21 +19620,21 @@
                 local.set 3
                 i32.const 0
                 local.get 201
-                i32.store8 offset=1049566
+                i32.store8 offset=1049598
                 i32.const 0
                 local.get 175
                 i32.const 255
                 i32.and
                 i32.const 0
                 i32.ne
-                i32.store8 offset=1049565
+                i32.store8 offset=1049597
                 i32.const 0
                 local.get 86
                 i32.const 255
                 i32.and
                 i32.const 0
                 i32.ne
-                i32.store8 offset=1049564
+                i32.store8 offset=1049596
                 i32.const 0
                 local.set 2
                 block ;; label = @6
@@ -19638,7 +19646,7 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   local.get 120
-                  i32.store8 offset=1049568
+                  i32.store8 offset=1049600
                   i32.const 1
                   local.set 2
                 end
@@ -19648,7 +19656,7 @@
                 local.set 0
                 i32.const 0
                 local.get 2
-                i32.store8 offset=1049567
+                i32.store8 offset=1049599
                 block ;; label = @6
                   local.get 124
                   i32.const 65280
@@ -19658,7 +19666,7 @@
                   local.get 124
                   i32.const 8
                   i32.shr_u
-                  i32.store8 offset=1049570
+                  i32.store8 offset=1049602
                   i32.const 1
                   local.set 3
                 end
@@ -19670,7 +19678,7 @@
                 local.set 9
                 i32.const 0
                 local.get 3
-                i32.store8 offset=1049569
+                i32.store8 offset=1049601
                 i32.const 0
                 local.set 2
                 block ;; label = @6
@@ -19682,13 +19690,13 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   local.get 0
-                  i32.store8 offset=1049572
+                  i32.store8 offset=1049604
                   i32.const 1
                   local.set 2
                 end
                 i32.const 0
                 local.get 2
-                i32.store8 offset=1049571
+                i32.store8 offset=1049603
                 block ;; label = @6
                   local.get 4
                   i32.const 255
@@ -19696,18 +19704,18 @@
                   br_if 0 (;@6;)
                   i32.const 0
                   local.get 4
-                  i32.store8 offset=1049574
+                  i32.store8 offset=1049606
                   i32.const 1
                   local.set 9
                 end
                 i32.const 0
                 local.get 9
-                i32.store8 offset=1049573
+                i32.store8 offset=1049605
                 local.get 1
                 i32.const 112
                 i32.add
                 global.set $__stack_pointer
-                i32.const 1049440
+                i32.const 1049472
                 return
               end
               i32.const 1
@@ -19735,7 +19743,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_turn_stopping_cabiNtBa_21AgentInterceptorGuestEBa_ (;4;) (type 6) (param i32 i32 i64 i32 i32 i32 i32) (result i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_turn_stopping_cabiNtBa_21AgentInterceptorGuestEBa_ (;5;) (type 6) (param i32 i32 i64 i32 i32 i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32)
       global.get $__stack_pointer
       i32.const 80
@@ -19746,7 +19754,7 @@
       i32.const 44
       i32.mul
       local.set 8
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       i32.const 0
       local.set 9
       block ;; label = @1
@@ -20078,7 +20086,7 @@
                           local.get 7
                           i32.const 48
                           i32.add
-                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                          call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                         end
                         local.get 7
                         i32.load offset=52
@@ -20157,7 +20165,7 @@
                       local.get 7
                       i32.const 4
                       i32.add
-                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                     end
                     local.get 7
                     i32.load offset=8
@@ -20241,7 +20249,7 @@
                   local.get 7
                   i32.const 20
                   i32.add
-                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12FinishedToolE8grow_oneBW_
+                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12FinishedToolE8grow_oneBW_
                 end
                 local.get 7
                 i32.load offset=24
@@ -20377,7 +20385,7 @@
         local.get 7
         i32.const 48
         i32.add
-        call $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest23intercept_turn_stopping
+        call $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest23intercept_turn_stopping
         block ;; label = @2
           local.get 7
           i32.load offset=32
@@ -20386,7 +20394,7 @@
           i32.eq
           br_if 0 (;@2;)
           local.get 8
-          call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+          call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
         end
         local.get 7
         i32.load offset=16
@@ -20404,7 +20412,7 @@
                 br_if 0 (;@5;)
                 i32.const 0
                 i32.const 1
-                i32.store8 offset=1049440
+                i32.store8 offset=1049472
                 local.get 7
                 i32.load offset=12
                 local.set 10
@@ -20440,15 +20448,15 @@
                 end
                 i32.const 0
                 local.get 25
-                i32.store offset=1049444
+                i32.store offset=1049476
                 i32.const 0
                 local.get 9
-                i32.store offset=1049448
+                i32.store offset=1049480
                 br 1 (;@4;)
               end
               i32.const 0
               i32.const 0
-              i32.store8 offset=1049440
+              i32.store8 offset=1049472
               block ;; label = @5
                 block ;; label = @6
                   block ;; label = @7
@@ -20464,12 +20472,12 @@
                   end
                   i32.const 0
                   i32.const 0
-                  i32.store8 offset=1049444
+                  i32.store8 offset=1049476
                   br 2 (;@4;)
                 end
                 i32.const 0
                 i32.const 1
-                i32.store8 offset=1049444
+                i32.store8 offset=1049476
                 br 1 (;@4;)
               end
               local.get 7
@@ -20477,7 +20485,7 @@
               local.set 10
               i32.const 0
               i32.const 2
-              i32.store8 offset=1049444
+              i32.store8 offset=1049476
               block ;; label = @5
                 local.get 8
                 local.get 9
@@ -20505,16 +20513,16 @@
               end
               i32.const 0
               local.get 10
-              i32.store offset=1049448
+              i32.store offset=1049480
               i32.const 0
               local.get 9
-              i32.store offset=1049452
+              i32.store offset=1049484
             end
             local.get 7
             i32.const 80
             i32.add
             global.set $__stack_pointer
-            i32.const 1049440
+            i32.const 1049472
             return
           end
           i32.const 1
@@ -20532,7 +20540,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37___post_return_intercept_model_requestNtBa_21AgentInterceptorGuestEBa_ (;5;) (type 3) (param i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37___post_return_intercept_model_requestNtBa_21AgentInterceptorGuestEBa_ (;6;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -23131,7 +23139,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37__export_intercept_tool_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;6;) (type 7) (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37__export_intercept_tool_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;7;) (type 7) (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       global.get $__stack_pointer
       i32.const 144
@@ -23142,7 +23150,7 @@
       i32.const 4
       i32.shl
       local.set 9
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       i32.const 0
       local.set 10
       block ;; label = @1
@@ -23401,7 +23409,7 @@
                     i32.ne
                     br_if 0 (;@7;)
                     local.get 8
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                   end
                   local.get 8
                   i32.load offset=4
@@ -23480,7 +23488,7 @@
                 local.get 8
                 i32.const 92
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
               end
               local.get 8
               i32.load offset=96
@@ -23578,7 +23586,7 @@
       local.get 8
       i32.const 104
       i32.add
-      call $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest24intercept_tool_execution
+      call $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest24intercept_tool_execution
       block ;; label = @1
         local.get 8
         i32.load offset=88
@@ -23587,7 +23595,7 @@
         i32.eq
         br_if 0 (;@1;)
         local.get 10
-        call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+        call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
       end
       block ;; label = @1
         block ;; label = @2
@@ -23605,7 +23613,7 @@
                       br_if 0 (;@8;)
                       i32.const 0
                       i32.const 1
-                      i32.store8 offset=1049440
+                      i32.store8 offset=1049472
                       local.get 8
                       i32.load offset=8
                       local.set 11
@@ -23645,10 +23653,10 @@
                       end
                       i32.const 0
                       local.get 14
-                      i32.store offset=1049444
+                      i32.store offset=1049476
                       i32.const 0
                       local.get 10
-                      i32.store offset=1049448
+                      i32.store offset=1049480
                       br 6 (;@2;)
                     end
                     local.get 8
@@ -23719,7 +23727,7 @@
                     local.set 10
                     i32.const 0
                     i32.const 0
-                    i32.store8 offset=1049440
+                    i32.store8 offset=1049472
                     block ;; label = @8
                       block ;; label = @9
                         block ;; label = @10
@@ -23753,17 +23761,17 @@
                       end
                       i32.const 0
                       local.get 19
-                      i32.store offset=1049444
+                      i32.store offset=1049476
                       i32.const 0
                       local.get 10
-                      i32.store offset=1049448
+                      i32.store offset=1049480
                       local.get 43
                       i32.const -1
                       i32.eq
                       br_if 4 (;@4;)
                       i32.const 0
                       i32.const 1
-                      i32.store8 offset=1049452
+                      i32.store8 offset=1049484
                       local.get 8
                       i32.const 104
                       i32.add
@@ -23771,7 +23779,7 @@
                       local.get 41
                       i32.const 6
                       i32.shl
-                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                       local.get 42
                       local.get 41
                       i32.const 72
@@ -24155,7 +24163,7 @@
                                                                                   i32.const 4
                                                                                   i32.shl
                                                                                   local.tee 10
-                                                                                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                                   local.get 1
                                                                                   local.get 10
                                                                                   i32.add
@@ -24643,7 +24651,7 @@
                                                                           local.tee 55
                                                                           i32.const 12
                                                                           i32.mul
-                                                                          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                           local.get 2
                                                                           local.get 55
                                                                           i32.const 4
@@ -24949,7 +24957,7 @@
                               local.set 10
                               loop ;; label = @13
                                 local.get 11
-                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                 local.get 11
                                 i32.const 16
                                 i32.add
@@ -24989,7 +24997,7 @@
                             i32.const 4
                             i32.shl
                             local.tee 10
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 47
                             local.get 10
                             i32.add
@@ -25176,7 +25184,7 @@
                                           local.tee 16
                                           i32.const 12
                                           i32.mul
-                                          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                           local.get 2
                                           local.get 16
                                           i32.const 4
@@ -25375,7 +25383,7 @@
                               local.set 10
                               loop ;; label = @13
                                 local.get 11
-                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                                 local.get 11
                                 i32.const 16
                                 i32.add
@@ -25527,7 +25535,7 @@
                 br_if 0 (;@5;)
                 loop ;; label = @6
                   local.get 13
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                   local.get 13
                   i32.const 72
                   i32.add
@@ -25552,19 +25560,19 @@
               end
               i32.const 0
               local.get 45
-              i32.store offset=1049456
+              i32.store offset=1049488
               i32.const 0
               local.get 41
-              i32.store offset=1049460
+              i32.store offset=1049492
               br 1 (;@3;)
             end
             i32.const 0
             i32.const 0
-            i32.store8 offset=1049452
+            i32.store8 offset=1049484
           end
           i32.const 0
           local.get 40
-          i32.store8 offset=1049464
+          i32.store8 offset=1049496
           block ;; label = @3
             block ;; label = @4
               local.get 39
@@ -25573,10 +25581,10 @@
               br_if 0 (;@4;)
               i32.const 0
               local.get 36
-              i32.store offset=1049472
+              i32.store offset=1049504
               i32.const 0
               i32.const 1
-              i32.store8 offset=1049468
+              i32.store8 offset=1049500
               local.get 8
               i32.const 104
               i32.add
@@ -25585,7 +25593,7 @@
               i32.const 4
               i32.shl
               local.tee 10
-              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
               local.get 38
               local.get 10
               i32.add
@@ -25772,7 +25780,7 @@
                             local.tee 5
                             i32.const 12
                             i32.mul
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 6
                             local.get 5
                             i32.const 4
@@ -25971,7 +25979,7 @@
                 local.set 10
                 loop ;; label = @6
                   local.get 11
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                   local.get 11
                   i32.const 16
                   i32.add
@@ -25996,19 +26004,19 @@
               end
               i32.const 0
               local.get 2
-              i32.store offset=1049476
+              i32.store offset=1049508
               i32.const 0
               local.get 37
-              i32.store offset=1049480
+              i32.store offset=1049512
               br 1 (;@3;)
             end
             i32.const 0
             i32.const 0
-            i32.store8 offset=1049468
+            i32.store8 offset=1049500
           end
           i32.const 0
           local.get 35
-          i32.store offset=1049484
+          i32.store offset=1049516
           local.get 8
           i32.const 104
           i32.add
@@ -26017,7 +26025,7 @@
           i32.const 4
           i32.shl
           local.tee 10
-          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
           local.get 34
           local.get 10
           i32.add
@@ -26204,7 +26212,7 @@
                         local.tee 5
                         i32.const 12
                         i32.mul
-                        call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                        call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                         local.get 6
                         local.get 5
                         i32.const 4
@@ -26403,7 +26411,7 @@
             local.set 10
             loop ;; label = @4
               local.get 11
-              call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+              call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
               local.get 11
               i32.const 16
               i32.add
@@ -26428,10 +26436,10 @@
           end
           i32.const 0
           local.get 2
-          i32.store offset=1049488
+          i32.store offset=1049520
           i32.const 0
           local.get 32
-          i32.store offset=1049492
+          i32.store offset=1049524
           block ;; label = @3
             block ;; label = @4
               local.get 31
@@ -26440,10 +26448,10 @@
               br_if 0 (;@4;)
               i32.const 0
               local.get 28
-              i32.store offset=1049500
+              i32.store offset=1049532
               i32.const 0
               i32.const 1
-              i32.store8 offset=1049496
+              i32.store8 offset=1049528
               local.get 8
               i32.const 104
               i32.add
@@ -26452,7 +26460,7 @@
               i32.const 4
               i32.shl
               local.tee 10
-              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
               local.get 30
               local.get 10
               i32.add
@@ -26639,7 +26647,7 @@
                             local.tee 5
                             i32.const 12
                             i32.mul
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 6
                             local.get 5
                             i32.const 4
@@ -26838,7 +26846,7 @@
                 local.set 10
                 loop ;; label = @6
                   local.get 11
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                   local.get 11
                   i32.const 16
                   i32.add
@@ -26863,19 +26871,19 @@
               end
               i32.const 0
               local.get 2
-              i32.store offset=1049504
+              i32.store offset=1049536
               i32.const 0
               local.get 29
-              i32.store offset=1049508
+              i32.store offset=1049540
               br 1 (;@3;)
             end
             i32.const 0
             i32.const 0
-            i32.store8 offset=1049496
+            i32.store8 offset=1049528
           end
           i32.const 0
           local.get 27
-          i32.store8 offset=1049512
+          i32.store8 offset=1049544
           block ;; label = @3
             local.get 26
             i32.const -1
@@ -26883,7 +26891,7 @@
             br_if 0 (;@3;)
             i32.const 0
             i32.const 1
-            i32.store8 offset=1049516
+            i32.store8 offset=1049548
             block ;; label = @4
               local.get 26
               local.get 24
@@ -26911,21 +26919,21 @@
             end
             i32.const 0
             local.get 25
-            i32.store offset=1049520
+            i32.store offset=1049552
             i32.const 0
             local.get 24
-            i32.store offset=1049524
+            i32.store offset=1049556
             br 1 (;@2;)
           end
           i32.const 0
           i32.const 0
-          i32.store8 offset=1049516
+          i32.store8 offset=1049548
         end
         local.get 8
         i32.const 144
         i32.add
         global.set $__stack_pointer
-        i32.const 1049440
+        i32.const 1049472
         return
       end
       i32.const 1
@@ -26933,7 +26941,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor38___post_return_intercept_tool_executionNtBa_21AgentInterceptorGuestEBa_ (;7;) (type 3) (param i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor38___post_return_intercept_tool_executionNtBa_21AgentInterceptorGuestEBa_ (;8;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       local.get 0
       i32.load8_u
@@ -27745,7 +27753,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor41__export_intercept_tool_pre_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;8;) (type 8) (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor41__export_intercept_tool_pre_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;9;) (type 8) (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32)
       global.get $__stack_pointer
       i32.const 192
@@ -27756,7 +27764,7 @@
       i32.const 4
       i32.shl
       local.set 13
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       i32.const 0
       local.set 14
       block ;; label = @1
@@ -28019,7 +28027,7 @@
                     local.get 12
                     i32.const 8
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                   end
                   local.get 12
                   i32.load offset=12
@@ -28098,7 +28106,7 @@
                 local.get 12
                 i32.const 104
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
               end
               local.get 12
               i32.load offset=108
@@ -28234,7 +28242,7 @@
                             local.get 12
                             i32.const 116
                             i32.add
-                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
                             local.get 12
                             i32.load offset=120
                             local.set 24
@@ -28336,7 +28344,7 @@
                       local.get 12
                       i32.const 128
                       i32.add
-                      call $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest28intercept_tool_pre_execution
+                      call $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest28intercept_tool_pre_execution
                       block ;; label = @9
                         local.get 12
                         i32.load offset=100
@@ -28345,7 +28353,7 @@
                         i32.eq
                         br_if 0 (;@9;)
                         local.get 14
-                        call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+                        call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
                       end
                       local.get 12
                       i32.load offset=24
@@ -28366,7 +28374,7 @@
                           br_if 0 (;@10;)
                           i32.const 0
                           i32.const 1
-                          i32.store8 offset=1049440
+                          i32.store8 offset=1049472
                           block ;; label = @11
                             block ;; label = @12
                               local.get 8
@@ -28399,15 +28407,15 @@
                           end
                           i32.const 0
                           local.get 14
-                          i32.store offset=1049448
+                          i32.store offset=1049480
                           i32.const 0
                           local.get 6
-                          i32.store offset=1049452
+                          i32.store offset=1049484
                           br 7 (;@3;)
                         end
                         i32.const 0
                         i32.const 0
-                        i32.store8 offset=1049440
+                        i32.store8 offset=1049472
                         local.get 12
                         i32.load offset=60
                         local.set 15
@@ -28451,7 +28459,7 @@
                         end
                         i32.const 0
                         i32.const 0
-                        i32.store8 offset=1049448
+                        i32.store8 offset=1049480
                         block ;; label = @10
                           block ;; label = @11
                             block ;; label = @12
@@ -28485,10 +28493,10 @@
                           end
                           i32.const 0
                           local.get 27
-                          i32.store offset=1049456
+                          i32.store offset=1049488
                           i32.const 0
                           local.get 14
-                          i32.store offset=1049460
+                          i32.store offset=1049492
                           block ;; label = @11
                             block ;; label = @12
                               block ;; label = @13
@@ -28522,13 +28530,13 @@
                             end
                             i32.const 0
                             local.get 24
-                            i32.store offset=1049472
+                            i32.store offset=1049504
                             i32.const 0
                             local.get 14
-                            i32.store offset=1049464
+                            i32.store offset=1049496
                             i32.const 0
                             local.get 15
-                            i32.store offset=1049468
+                            i32.store offset=1049500
                             local.get 12
                             i32.const 128
                             i32.add
@@ -28537,7 +28545,7 @@
                             i32.const 4
                             i32.shl
                             local.tee 14
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 13
                             local.get 14
                             i32.add
@@ -28722,7 +28730,7 @@
                                       local.tee 0
                                       i32.const 12
                                       i32.mul
-                                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                       local.get 9
                                       local.get 0
                                       i32.const 4
@@ -28941,7 +28949,7 @@
                   local.set 14
                   loop ;; label = @7
                     local.get 15
-                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                     local.get 15
                     i32.const 16
                     i32.add
@@ -28966,10 +28974,10 @@
                 end
                 i32.const 0
                 local.get 5
-                i32.store offset=1049476
+                i32.store offset=1049508
                 i32.const 0
                 local.get 6
-                i32.store offset=1049480
+                i32.store offset=1049512
                 local.get 12
                 i32.const 128
                 i32.add
@@ -28977,7 +28985,7 @@
                 local.get 4
                 i32.const 3
                 i32.shl
-                call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                 local.get 22
                 local.get 4
                 i32.const 12
@@ -29122,16 +29130,16 @@
                   end
                   i32.const 0
                   local.get 25
-                  i64.store offset=1049496
+                  i64.store offset=1049528
                   i32.const 0
                   local.get 1
-                  i32.store offset=1049492
+                  i32.store offset=1049524
                   i32.const 0
                   local.get 27
-                  i32.store offset=1049484
+                  i32.store offset=1049516
                   i32.const 0
                   local.get 4
-                  i32.store offset=1049488
+                  i32.store offset=1049520
                   br 3 (;@3;)
                 end
                 i32.const 1
@@ -29141,7 +29149,7 @@
               end
               i32.const 0
               i32.const 2
-              i32.store8 offset=1049448
+              i32.store8 offset=1049480
               local.get 12
               i32.load offset=88
               local.set 20
@@ -29186,10 +29194,10 @@
                     end
                     i32.const 0
                     local.get 27
-                    i32.store offset=1049456
+                    i32.store offset=1049488
                     i32.const 0
                     local.get 14
-                    i32.store offset=1049460
+                    i32.store offset=1049492
                     block ;; label = @8
                       block ;; label = @9
                         block ;; label = @10
@@ -29223,13 +29231,13 @@
                       end
                       i32.const 0
                       local.get 24
-                      i32.store offset=1049472
+                      i32.store offset=1049504
                       i32.const 0
                       local.get 14
-                      i32.store offset=1049464
+                      i32.store offset=1049496
                       i32.const 0
                       local.get 15
-                      i32.store offset=1049468
+                      i32.store offset=1049500
                       local.get 12
                       i32.const 128
                       i32.add
@@ -29238,7 +29246,7 @@
                       i32.const 4
                       i32.shl
                       local.tee 14
-                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                       local.get 13
                       local.get 14
                       i32.add
@@ -29423,7 +29431,7 @@
                                 local.tee 0
                                 i32.const 12
                                 i32.mul
-                                call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                 local.get 9
                                 local.get 0
                                 i32.const 4
@@ -29632,7 +29640,7 @@
                 local.set 14
                 loop ;; label = @6
                   local.get 15
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                   local.get 15
                   i32.const 16
                   i32.add
@@ -29657,10 +29665,10 @@
               end
               i32.const 0
               local.get 5
-              i32.store offset=1049476
+              i32.store offset=1049508
               i32.const 0
               local.get 6
-              i32.store offset=1049480
+              i32.store offset=1049512
               local.get 12
               i32.const 128
               i32.add
@@ -29668,7 +29676,7 @@
               local.get 4
               i32.const 3
               i32.shl
-              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
               local.get 22
               local.get 4
               i32.const 12
@@ -29814,16 +29822,16 @@
                   end
                   i32.const 0
                   local.get 25
-                  i64.store offset=1049496
+                  i64.store offset=1049528
                   i32.const 0
                   local.get 1
-                  i32.store offset=1049492
+                  i32.store offset=1049524
                   i32.const 0
                   local.get 27
-                  i32.store offset=1049484
+                  i32.store offset=1049516
                   i32.const 0
                   local.get 4
-                  i32.store offset=1049488
+                  i32.store offset=1049520
                   block ;; label = @7
                     block ;; label = @8
                       local.get 16
@@ -29856,10 +29864,10 @@
                   end
                   i32.const 0
                   local.get 14
-                  i32.store offset=1049504
+                  i32.store offset=1049536
                   i32.const 0
                   local.get 20
-                  i32.store offset=1049508
+                  i32.store offset=1049540
                   br 3 (;@3;)
                 end
                 i32.const 1
@@ -29874,7 +29882,7 @@
             end
             i32.const 0
             i32.const 1
-            i32.store8 offset=1049448
+            i32.store8 offset=1049480
             local.get 12
             i32.load offset=88
             local.set 20
@@ -29919,10 +29927,10 @@
                   end
                   i32.const 0
                   local.get 27
-                  i32.store offset=1049456
+                  i32.store offset=1049488
                   i32.const 0
                   local.get 14
-                  i32.store offset=1049460
+                  i32.store offset=1049492
                   block ;; label = @7
                     block ;; label = @8
                       block ;; label = @9
@@ -29956,13 +29964,13 @@
                     end
                     i32.const 0
                     local.get 24
-                    i32.store offset=1049472
+                    i32.store offset=1049504
                     i32.const 0
                     local.get 14
-                    i32.store offset=1049464
+                    i32.store offset=1049496
                     i32.const 0
                     local.get 15
-                    i32.store offset=1049468
+                    i32.store offset=1049500
                     local.get 12
                     i32.const 128
                     i32.add
@@ -29971,7 +29979,7 @@
                     i32.const 4
                     i32.shl
                     local.tee 14
-                    call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                    call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                     local.get 13
                     local.get 14
                     i32.add
@@ -30156,7 +30164,7 @@
                               local.tee 0
                               i32.const 12
                               i32.mul
-                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                               local.get 9
                               local.get 0
                               i32.const 4
@@ -30365,7 +30373,7 @@
               local.set 14
               loop ;; label = @5
                 local.get 15
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                 local.get 15
                 i32.const 16
                 i32.add
@@ -30390,10 +30398,10 @@
             end
             i32.const 0
             local.get 5
-            i32.store offset=1049476
+            i32.store offset=1049508
             i32.const 0
             local.get 6
-            i32.store offset=1049480
+            i32.store offset=1049512
             local.get 12
             i32.const 128
             i32.add
@@ -30401,7 +30409,7 @@
             local.get 4
             i32.const 3
             i32.shl
-            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
             local.get 22
             local.get 4
             i32.const 12
@@ -30545,16 +30553,16 @@
             end
             i32.const 0
             local.get 25
-            i64.store offset=1049496
+            i64.store offset=1049528
             i32.const 0
             local.get 1
-            i32.store offset=1049492
+            i32.store offset=1049524
             i32.const 0
             local.get 27
-            i32.store offset=1049484
+            i32.store offset=1049516
             i32.const 0
             local.get 4
-            i32.store offset=1049488
+            i32.store offset=1049520
             block ;; label = @4
               block ;; label = @5
                 local.get 16
@@ -30587,16 +30595,16 @@
             end
             i32.const 0
             local.get 14
-            i32.store offset=1049504
+            i32.store offset=1049536
             i32.const 0
             local.get 20
-            i32.store offset=1049508
+            i32.store offset=1049540
           end
           local.get 12
           i32.const 192
           i32.add
           global.set $__stack_pointer
-          i32.const 1049440
+          i32.const 1049472
           return
         end
         i32.const 1
@@ -30609,7 +30617,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42___post_return_intercept_tool_pre_executionNtBa_21AgentInterceptorGuestEBa_ (;9;) (type 3) (param i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42___post_return_intercept_tool_pre_executionNtBa_21AgentInterceptorGuestEBa_ (;10;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -31178,14 +31186,14 @@
         return
       end
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42__export_intercept_tool_post_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;10;) (type 5) (param i32) (result i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42__export_intercept_tool_post_execution_cabiNtBa_21AgentInterceptorGuestEBa_ (;11;) (type 5) (param i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32 i64 i32 i32 i32 i64 i64 i64 i64 i32 i32 i32 i32 i32 i32 i64 i64 i32 i32 i32 i32 i32 i32 i32 i64 i32 i64 i64)
       global.get $__stack_pointer
       i32.const 96
       i32.sub
       local.tee 1
       global.set $__stack_pointer
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       local.get 0
       i32.load offset=32
       local.tee 2
@@ -31475,7 +31483,7 @@
                     local.get 1
                     i32.const 80
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                   end
                   local.get 1
                   i32.load offset=84
@@ -31554,7 +31562,7 @@
                 local.get 1
                 i32.const 8
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
               end
               local.get 1
               i32.load offset=12
@@ -31902,7 +31910,7 @@
                     local.get 1
                     i32.const 80
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                   end
                   local.get 1
                   i32.load offset=84
@@ -31981,7 +31989,7 @@
                 local.get 1
                 i32.const 20
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
               end
               local.get 1
               i32.load offset=24
@@ -32127,7 +32135,7 @@
                     local.get 1
                     i32.const 32
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
                     local.get 1
                     i32.load offset=36
                     local.set 24
@@ -32784,7 +32792,7 @@
                                       local.get 1
                                       i32.const 80
                                       i32.add
-                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                                     end
                                     local.get 1
                                     i32.load offset=84
@@ -32867,7 +32875,7 @@
                                   local.get 1
                                   i32.const 56
                                   i32.add
-                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                                 end
                                 local.get 1
                                 i32.load offset=60
@@ -33275,7 +33283,7 @@
                                 local.get 1
                                 i32.const 80
                                 i32.add
-                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                               end
                               local.get 1
                               i32.load offset=84
@@ -33358,7 +33366,7 @@
                             local.get 1
                             i32.const 68
                             i32.add
-                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                            call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                           end
                           local.get 1
                           i32.load offset=72
@@ -33529,7 +33537,7 @@
                     local.get 1
                     i32.const 44
                     i32.add
-                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
+                    call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_
                   end
                   local.get 1
                   i32.load offset=48
@@ -33918,7 +33926,7 @@
                       local.get 1
                       i32.const 80
                       i32.add
-                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                     end
                     local.get 1
                     i32.load offset=84
@@ -33997,7 +34005,7 @@
                   local.get 1
                   i32.const 68
                   i32.add
-                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                 end
                 local.get 1
                 i32.load offset=72
@@ -34358,7 +34366,7 @@
                       local.get 1
                       i32.const 80
                       i32.add
-                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
+                      call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_
                     end
                     local.get 1
                     i32.load offset=84
@@ -34437,7 +34445,7 @@
                   local.get 1
                   i32.const 68
                   i32.add
-                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
+                  call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_
                 end
                 local.get 1
                 i32.load offset=72
@@ -34532,7 +34540,7 @@
         i32.eq
         br_if 0 (;@1;)
         local.get 11
-        call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+        call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
       end
       local.get 0
       i32.const 144
@@ -34551,7 +34559,7 @@
                     br_if 0 (;@7;)
                     i32.const 0
                     i32.const 1
-                    i32.store8 offset=1049440
+                    i32.store8 offset=1049472
                     block ;; label = @8
                       local.get 6
                       local.get 29
@@ -34579,30 +34587,30 @@
                     end
                     i32.const 0
                     local.get 30
-                    i32.store offset=1049448
+                    i32.store offset=1049480
                     i32.const 0
                     local.get 6
-                    i32.store offset=1049452
+                    i32.store offset=1049484
                     br 4 (;@3;)
                   end
                   i32.const 0
                   local.get 9
-                  i32.store offset=1049452
+                  i32.store offset=1049484
                   i32.const 0
                   local.get 7
-                  i32.store offset=1049460
+                  i32.store offset=1049492
                   i32.const 0
                   local.get 10
-                  i32.store offset=1049448
+                  i32.store offset=1049480
                   i32.const 0
                   local.get 6
-                  i32.store offset=1049464
+                  i32.store offset=1049496
                   i32.const 0
                   local.get 8
-                  i32.store offset=1049456
+                  i32.store offset=1049488
                   i32.const 0
                   i32.const 0
-                  i32.store8 offset=1049440
+                  i32.store8 offset=1049472
                   local.get 1
                   i32.const 80
                   i32.add
@@ -34611,7 +34619,7 @@
                   i32.const 4
                   i32.shl
                   local.tee 4
-                  call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                  call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                   local.get 29
                   local.get 4
                   i32.add
@@ -34796,7 +34804,7 @@
                             local.tee 11
                             i32.const 12
                             i32.mul
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 5
                             local.get 11
                             i32.const 4
@@ -35000,7 +35008,7 @@
               local.set 4
               loop ;; label = @5
                 local.get 12
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                 local.get 12
                 i32.const 16
                 i32.add
@@ -35025,16 +35033,16 @@
             end
             i32.const 0
             local.get 27
-            i32.store offset=1049480
+            i32.store offset=1049512
             i32.const 0
             local.get 6
-            i32.store offset=1049468
+            i32.store offset=1049500
             i32.const 0
             local.get 30
-            i32.store offset=1049472
+            i32.store offset=1049504
             i32.const 0
             local.get 28
-            i32.store offset=1049476
+            i32.store offset=1049508
             block ;; label = @4
               block ;; label = @5
                 block ;; label = @6
@@ -35046,7 +35054,7 @@
                       br_if 0 (;@8;)
                       i32.const 0
                       i32.const 1
-                      i32.store8 offset=1049484
+                      i32.store8 offset=1049516
                       local.get 1
                       i32.const 80
                       i32.add
@@ -35059,7 +35067,7 @@
                       local.tee 45
                       i32.const 6
                       i32.shl
-                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                       local.get 44
                       i32.wrap_i64
                       local.tee 42
@@ -35081,7 +35089,7 @@
                     end
                     i32.const 0
                     i32.const 0
-                    i32.store8 offset=1049484
+                    i32.store8 offset=1049516
                     br 3 (;@4;)
                   end
                   i32.const 0
@@ -35453,7 +35461,7 @@
                                                                               i32.const 4
                                                                               i32.shl
                                                                               local.tee 4
-                                                                              call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                              call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                               local.get 8
                                                                               local.get 4
                                                                               i32.add
@@ -35941,7 +35949,7 @@
                                                                       local.tee 41
                                                                       i32.const 12
                                                                       i32.mul
-                                                                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                                                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                                                       local.get 6
                                                                       local.get 41
                                                                       i32.const 4
@@ -36247,7 +36255,7 @@
                           local.set 4
                           loop ;; label = @11
                             local.get 12
-                            call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                            call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                             local.get 12
                             i32.const 16
                             i32.add
@@ -36287,7 +36295,7 @@
                         i32.const 4
                         i32.shl
                         local.tee 4
-                        call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                        call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                         local.get 27
                         local.get 4
                         i32.add
@@ -36474,7 +36482,7 @@
                                       local.tee 17
                                       i32.const 12
                                       i32.mul
-                                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                                       local.get 6
                                       local.get 17
                                       i32.const 4
@@ -36673,7 +36681,7 @@
                           local.set 4
                           loop ;; label = @11
                             local.get 12
-                            call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                            call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                             local.get 12
                             i32.const 16
                             i32.add
@@ -36815,7 +36823,7 @@
                 br_if 0 (;@5;)
                 loop ;; label = @6
                   local.get 14
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                   local.get 14
                   i32.const 72
                   i32.add
@@ -36840,10 +36848,10 @@
               end
               i32.const 0
               local.get 33
-              i32.store offset=1049488
+              i32.store offset=1049520
               i32.const 0
               local.get 45
-              i32.store offset=1049492
+              i32.store offset=1049524
             end
             i32.const 0
             local.get 26
@@ -36851,7 +36859,7 @@
             i32.and
             i32.const 0
             i32.ne
-            i32.store8 offset=1049496
+            i32.store8 offset=1049528
             block ;; label = @4
               block ;; label = @5
                 block ;; label = @6
@@ -36863,10 +36871,10 @@
                       br_if 0 (;@8;)
                       i32.const 0
                       local.get 64
-                      i32.store offset=1049504
+                      i32.store offset=1049536
                       i32.const 0
                       i32.const 1
-                      i32.store8 offset=1049500
+                      i32.store8 offset=1049532
                       local.get 1
                       i32.const 80
                       i32.add
@@ -36880,7 +36888,7 @@
                       i32.const 4
                       i32.shl
                       local.tee 4
-                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                       local.get 60
                       i32.wrap_i64
                       local.tee 7
@@ -36900,7 +36908,7 @@
                     end
                     i32.const 0
                     i32.const 0
-                    i32.store8 offset=1049500
+                    i32.store8 offset=1049532
                     br 3 (;@4;)
                   end
                   i32.const 0
@@ -37075,7 +37083,7 @@
                             local.tee 11
                             i32.const 12
                             i32.mul
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 5
                             local.get 11
                             i32.const 4
@@ -37274,7 +37282,7 @@
                 local.set 4
                 loop ;; label = @6
                   local.get 12
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                   local.get 12
                   i32.const 16
                   i32.add
@@ -37299,14 +37307,14 @@
               end
               i32.const 0
               local.get 6
-              i32.store offset=1049508
+              i32.store offset=1049540
               i32.const 0
               local.get 9
-              i32.store offset=1049512
+              i32.store offset=1049544
             end
             i32.const 0
             local.get 25
-            i32.store offset=1049516
+            i32.store offset=1049548
             local.get 1
             i32.const 80
             i32.add
@@ -37315,7 +37323,7 @@
             i32.const 4
             i32.shl
             local.tee 4
-            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
             local.get 39
             local.get 4
             i32.add
@@ -37502,7 +37510,7 @@
                           local.tee 11
                           i32.const 12
                           i32.mul
-                          call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                          call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                           local.get 5
                           local.get 11
                           i32.const 4
@@ -37701,7 +37709,7 @@
               local.set 4
               loop ;; label = @5
                 local.get 12
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                 local.get 12
                 i32.const 16
                 i32.add
@@ -37726,10 +37734,10 @@
             end
             i32.const 0
             local.get 6
-            i32.store offset=1049520
+            i32.store offset=1049552
             i32.const 0
             local.get 56
-            i32.store offset=1049524
+            i32.store offset=1049556
             block ;; label = @4
               block ;; label = @5
                 block ;; label = @6
@@ -37741,10 +37749,10 @@
                       br_if 0 (;@8;)
                       i32.const 0
                       local.get 66
-                      i32.store offset=1049532
+                      i32.store offset=1049564
                       i32.const 0
                       i32.const 1
-                      i32.store8 offset=1049528
+                      i32.store8 offset=1049560
                       local.get 1
                       i32.const 80
                       i32.add
@@ -37758,7 +37766,7 @@
                       i32.const 4
                       i32.shl
                       local.tee 4
-                      call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                      call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                       local.get 72
                       i32.wrap_i64
                       local.tee 7
@@ -37778,7 +37786,7 @@
                     end
                     i32.const 0
                     i32.const 0
-                    i32.store8 offset=1049528
+                    i32.store8 offset=1049560
                     br 3 (;@4;)
                   end
                   i32.const 0
@@ -37953,7 +37961,7 @@
                             local.tee 11
                             i32.const 12
                             i32.mul
-                            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+                            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
                             local.get 5
                             local.get 11
                             i32.const 4
@@ -38152,7 +38160,7 @@
                 local.set 4
                 loop ;; label = @6
                   local.get 12
-                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                  call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                   local.get 12
                   i32.const 16
                   i32.add
@@ -38177,14 +38185,14 @@
               end
               i32.const 0
               local.get 6
-              i32.store offset=1049536
+              i32.store offset=1049568
               i32.const 0
               local.get 9
-              i32.store offset=1049540
+              i32.store offset=1049572
             end
             i32.const 0
             local.get 32
-            i32.store8 offset=1049544
+            i32.store8 offset=1049576
             block ;; label = @4
               block ;; label = @5
                 local.get 54
@@ -38193,7 +38201,7 @@
                 br_if 0 (;@5;)
                 i32.const 0
                 i32.const 1
-                i32.store8 offset=1049548
+                i32.store8 offset=1049580
                 local.get 46
                 i32.wrap_i64
                 local.set 12
@@ -38236,15 +38244,15 @@
                 end
                 i32.const 0
                 local.get 15
-                i32.store offset=1049552
+                i32.store offset=1049584
                 i32.const 0
                 local.get 4
-                i32.store offset=1049556
+                i32.store offset=1049588
                 br 1 (;@4;)
               end
               i32.const 0
               i32.const 0
-              i32.store8 offset=1049548
+              i32.store8 offset=1049580
             end
             local.get 1
             i32.const 80
@@ -38253,7 +38261,7 @@
             local.get 21
             i32.const 3
             i32.shl
-            call $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new
+            call $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new
             local.get 31
             local.get 21
             i32.const 12
@@ -38397,22 +38405,22 @@
             end
             i32.const 0
             local.get 34
-            i64.store offset=1049576
+            i64.store offset=1049608
             i32.const 0
             local.get 35
-            i32.store offset=1049568
+            i32.store offset=1049600
             i32.const 0
             local.get 0
-            i32.store offset=1049560
+            i32.store offset=1049592
             i32.const 0
             local.get 21
-            i32.store offset=1049564
+            i32.store offset=1049596
           end
           local.get 1
           i32.const 96
           i32.add
           global.set $__stack_pointer
-          i32.const 1049440
+          i32.const 1049472
           return
         end
         i32.const 1
@@ -38425,7 +38433,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor43___post_return_intercept_tool_post_executionNtBa_21AgentInterceptorGuestEBa_ (;11;) (type 3) (param i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor43___post_return_intercept_tool_post_executionNtBa_21AgentInterceptorGuestEBa_ (;12;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       local.get 0
       i32.load8_u
@@ -39428,7 +39436,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor45___post_return_intercept_model_response_streamNtBa_21AgentInterceptorGuestEBa_ (;12;) (type 3) (param i32)
+    (func $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor45___post_return_intercept_model_response_streamNtBa_21AgentInterceptorGuestEBa_ (;13;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -39873,13 +39881,13 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RNvXsd_NtNtCsdkdt1aaAg1T_4core5alloc6layoutNtB5_11LayoutErrorNtNtB9_3fmt5Debug3fmt (;13;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXsd_NtNtCsdkdt1aaAg1T_4core5alloc6layoutNtB5_11LayoutErrorNtNtB9_3fmt5Debug3fmt (;14;) (type 2) (param i32 i32) (result i32)
       local.get 1
       i32.const 1048892
       i32.const 11
       call $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter9write_str
     )
-    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752 (;14;) (type 3) (param i32)
+    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011 (;15;) (type 3) (param i32)
       (local i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -40034,7 +40042,7 @@
               local.set 1
               loop ;; label = @5
                 local.get 1
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                 local.get 1
                 i32.const 16
                 i32.add
@@ -40072,7 +40080,7 @@
               local.set 1
               loop ;; label = @5
                 local.get 1
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
                 local.get 1
                 i32.const 16
                 i32.add
@@ -40149,7 +40157,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752 (;15;) (type 3) (param i32)
+    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011 (;16;) (type 3) (param i32)
       (local i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -40242,8 +40250,8 @@
         return
       end
     )
-    (func $_RNvCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest40___link_custom_section_describing_imports (;16;) (type 4))
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest (;17;) (type 3) (param i32)
+    (func $_RNvCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest40___link_custom_section_describing_imports (;17;) (type 4))
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest (;18;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40258,7 +40266,7 @@
       i32.load
       i32.const 4
       i32.const 12
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40277,7 +40285,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest (;18;) (type 9) (param i32 i32 i32 i32 i32)
+    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest (;19;) (type 9) (param i32 i32 i32 i32 i32)
       (local i32 i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40313,7 +40321,7 @@
       local.tee 2
       local.get 3
       local.get 4
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         block ;; label = @2
           local.get 5
@@ -40351,7 +40359,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_ (;19;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockE8grow_oneBW_ (;20;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40366,7 +40374,7 @@
       i32.load
       i32.const 8
       i32.const 72
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40385,7 +40393,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12FinishedToolE8grow_oneBW_ (;20;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12FinishedToolE8grow_oneBW_ (;21;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40400,7 +40408,7 @@
       i32.load
       i32.const 4
       i32.const 44
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40419,7 +40427,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionE8grow_oneBW_ (;21;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionE8grow_oneBW_ (;22;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40434,7 +40442,7 @@
       i32.load
       i32.const 4
       i32.const 40
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40453,7 +40461,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageE8grow_oneBW_ (;22;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageE8grow_oneBW_ (;23;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40468,7 +40476,7 @@
       i32.load
       i32.const 8
       i32.const 144
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40487,7 +40495,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_ (;23;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeE8grow_oneBW_ (;24;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40502,7 +40510,7 @@
       i32.load
       i32.const 8
       i32.const 16
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40521,7 +40529,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_ (;24;) (type 3) (param i32)
+    (func $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor9JsonFieldE8grow_oneBW_ (;25;) (type 3) (param i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -40536,7 +40544,7 @@
       i32.load
       i32.const 4
       i32.const 16
-      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+      call $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner14grow_amortizedCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
       block ;; label = @1
         local.get 1
         i32.load offset=8
@@ -40555,7 +40563,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest (;25;) (type 10) (param i32 i32 i32 i32 i32 i32)
+    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest (;26;) (type 10) (param i32 i32 i32 i32 i32 i32)
       (local i32 i32 i64)
       i32.const 1
       local.set 6
@@ -40646,7 +40654,7 @@
       local.get 6
       i32.store
     )
-    (func $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest23intercept_turn_stopping (;26;) (type 11) (param i32 i32 i32)
+    (func $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest23intercept_turn_stopping (;27;) (type 11) (param i32 i32 i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       local.get 0
       i64.const -9223372036854775808
@@ -40843,7 +40851,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest24intercept_tool_execution (;27;) (type 11) (param i32 i32 i32)
+    (func $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest24intercept_tool_execution (;28;) (type 11) (param i32 i32 i32)
       (local i32 i32)
       call $_RNvCs9wFQrvczXsK_7___rustc35___rust_no_alloc_shim_is_unstable_v2
       block ;; label = @1
@@ -40943,7 +40951,7 @@
             local.set 0
             loop ;; label = @4
               local.get 0
-              call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.5487218037883280752
+              call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor8JsonNodeEBL_.llvm.18354341360961874011
               local.get 0
               i32.const 16
               i32.add
@@ -40980,7 +40988,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc5alloc18handle_alloc_error
       unreachable
     )
-    (func $_RNvXCsb7JXFpML6EE_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest28intercept_tool_pre_execution (;28;) (type 11) (param i32 i32 i32)
+    (func $_RNvXCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guestNtB2_21AgentInterceptorGuestNtNtNtNtNtB2_7exports5mimir14plugin_runtime17agent_interceptor5Guest28intercept_tool_pre_execution (;29;) (type 11) (param i32 i32 i32)
       (local i32 i32)
       local.get 2
       i32.load offset=40
@@ -41097,7 +41105,7 @@
                 local.get 2
                 i32.const 48
                 i32.add
-                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+                call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
               end
               local.get 2
               local.get 4
@@ -41203,7 +41211,7 @@
               local.get 2
               i32.const 48
               i32.add
-              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest
+              call $_RNvMs3_NtCsewWLk9TkM7w_5alloc7raw_vecINtB5_6RawVecNtNtB7_6string6StringE8grow_oneCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest
             end
             local.get 2
             local.get 4
@@ -41301,7 +41309,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_ (;29;) (type 3) (param i32)
+    (func $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor14ToolDefinitionENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_ (;30;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
       local.get 0
       i32.load offset=12
@@ -41502,7 +41510,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_ (;30;) (type 3) (param i32)
+    (func $_RNvXse_NtNtCsewWLk9TkM7w_5alloc3vec9into_iterINtB5_8IntoIterNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor7MessageENtNtNtCsdkdt1aaAg1T_4core3ops4drop4Drop4dropB16_ (;31;) (type 3) (param i32)
       (local i32 i32 i32 i32 i32 i64 i32 i32 i32 i32 i32 i32 i32 i32)
       local.get 0
       i32.load offset=12
@@ -41599,7 +41607,7 @@
                       local.set 1
                       loop ;; label = @9
                         local.get 1
-                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                        call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                         local.get 1
                         i32.const 72
                         i32.add
@@ -41781,7 +41789,7 @@
                     local.set 1
                     loop ;; label = @8
                       local.get 1
-                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                      call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                       local.get 1
                       i32.const 72
                       i32.add
@@ -41963,7 +41971,7 @@
                   local.set 1
                   loop ;; label = @7
                     local.get 1
-                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                    call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                     local.get 1
                     i32.const 72
                     i32.add
@@ -42289,7 +42297,7 @@
               local.set 1
               loop ;; label = @5
                 local.get 1
-                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.5487218037883280752
+                call $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor12ContentBlockEBL_.llvm.18354341360961874011
                 local.get 1
                 i32.const 72
                 i32.add
@@ -42337,27 +42345,27 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;31;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;32;) (type 3) (param i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37___post_return_intercept_model_requestNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37___post_return_intercept_model_requestNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;32;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;33;) (type 3) (param i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor45___post_return_intercept_model_response_streamNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor45___post_return_intercept_model_response_streamNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;33;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;34;) (type 3) (param i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor38___post_return_intercept_tool_executionNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor38___post_return_intercept_tool_executionNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;34;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;35;) (type 3) (param i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor43___post_return_intercept_tool_post_executionNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor43___post_return_intercept_tool_post_executionNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;35;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;36;) (type 3) (param i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42___post_return_intercept_tool_pre_executionNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42___post_return_intercept_tool_pre_executionNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;36;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;37;) (type 3) (param i32)
       (local i32 i32)
       block ;; label = @1
         local.get 0
@@ -42384,7 +42392,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;37;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;38;) (type 3) (param i32)
       (local i32 i32)
       local.get 0
       i32.const 4
@@ -42423,7 +42431,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute (;38;) (type 3) (param i32)
+    (func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command (;39;) (type 3) (param i32)
       (local i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -42457,29 +42465,44 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;39;) (type 5) (param i32) (result i32)
-      local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_model_request_cabiNtBa_21AgentInterceptorGuestEBa_
+    (func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill (;40;) (type 3) (param i32)
+      (local i32)
+      block ;; label = @1
+        local.get 0
+        i32.load offset=8
+        local.tee 1
+        i32.eqz
+        br_if 0 (;@1;)
+        local.get 0
+        i32.load offset=4
+        local.get 1
+        i32.const 1
+        call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
+      end
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;40;) (type 5) (param i32) (result i32)
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;41;) (type 5) (param i32) (result i32)
+      local.get 0
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_model_request_cabiNtBa_21AgentInterceptorGuestEBa_
+    )
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;42;) (type 5) (param i32) (result i32)
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       block ;; label = @1
         local.get 0
         i32.const -1
         i32.eq
         br_if 0 (;@1;)
         local.get 0
-        call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+        call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
       end
       i32.const 0
       i32.const 1
-      i32.store8 offset=1049444
+      i32.store8 offset=1049476
       i32.const 0
       i32.const 0
-      i32.store8 offset=1049440
-      i32.const 1049440
+      i32.store8 offset=1049472
+      i32.const 1049472
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;41;) (type 7) (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;43;) (type 7) (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
       local.get 0
       local.get 1
       local.get 2
@@ -42488,13 +42511,13 @@
       local.get 5
       local.get 6
       local.get 7
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37__export_intercept_tool_execution_cabiNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor37__export_intercept_tool_execution_cabiNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;42;) (type 5) (param i32) (result i32)
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;44;) (type 5) (param i32) (result i32)
       local.get 0
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42__export_intercept_tool_post_execution_cabiNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor42__export_intercept_tool_post_execution_cabiNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;43;) (type 8) (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i32)
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;45;) (type 8) (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64) (result i32)
       local.get 0
       local.get 1
       local.get 2
@@ -42507,33 +42530,33 @@
       local.get 9
       local.get 10
       local.get 11
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor41__export_intercept_tool_pre_execution_cabiNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor41__export_intercept_tool_pre_execution_cabiNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;44;) (type 1) (param i32 i32 i32) (result i32)
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;46;) (type 1) (param i32 i32 i32) (result i32)
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       block ;; label = @1
         local.get 0
         i32.const -1
         i32.eq
         br_if 0 (;@1;)
         local.get 0
-        call $_RNvNvXs1_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
+        call $_RNvNvXs3_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_16AgentInterceptorNtNtBd_3__rt12WasmResource4drop4drop
       end
       i32.const 0
       local.get 2
-      i32.store offset=1049452
+      i32.store offset=1049484
       i32.const 0
       local.get 1
-      i32.store offset=1049448
+      i32.store offset=1049480
       i32.const 0
       i32.const 0
-      i32.store8 offset=1049444
+      i32.store8 offset=1049476
       i32.const 0
       i32.const 0
-      i32.store8 offset=1049440
-      i32.const 1049440
+      i32.store8 offset=1049472
+      i32.const 1049472
     )
-    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;45;) (type 6) (param i32 i32 i64 i32 i32 i32 i32) (result i32)
+    (func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;47;) (type 6) (param i32 i32 i64 i32 i32 i32 i32) (result i32)
       local.get 0
       local.get 1
       local.get 2
@@ -42541,36 +42564,127 @@
       local.get 4
       local.get 5
       local.get 6
-      call $_RINvNtNtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_turn_stopping_cabiNtBa_21AgentInterceptorGuestEBa_
+      call $_RINvNtNtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest7exports5mimir14plugin_runtime17agent_interceptor36__export_intercept_turn_stopping_cabiNtBa_21AgentInterceptorGuestEBa_
     )
-    (func $mimir:plugin-runtime/human-command-handler@1.0.0#execute (;46;) (type 1) (param i32 i32 i32) (result i32)
+    (func $mimir:plugin-runtime/contributions@1.0.0#execute-command (;48;) (type 12) (param i32 i32 i32 i32 i32) (result i32)
       (local i32)
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
       call $_RNvCs9wFQrvczXsK_7___rustc35___rust_no_alloc_shim_is_unstable_v2
       block ;; label = @1
         i32.const 36
         i32.const 1
         call $_RNvCs9wFQrvczXsK_7___rustc12___rust_alloc
-        local.tee 3
+        local.tee 5
         i32.eqz
         br_if 0 (;@1;)
-        local.get 3
+        local.get 5
         i32.const 0
-        i32.load offset=1049021 align=1
+        i32.load offset=1049054 align=1
         i32.store offset=32 align=1
+        local.get 5
+        i32.const 0
+        i64.load offset=1049046 align=1
+        i64.store offset=24 align=1
+        local.get 5
+        i32.const 0
+        i64.load offset=1049038 align=1
+        i64.store offset=16 align=1
+        local.get 5
+        i32.const 0
+        i64.load offset=1049030 align=1
+        i64.store offset=8 align=1
+        local.get 5
+        i32.const 0
+        i64.load offset=1049022 align=1
+        i64.store align=1
+        block ;; label = @2
+          local.get 2
+          i32.eqz
+          br_if 0 (;@2;)
+          local.get 1
+          local.get 2
+          i32.const 1
+          call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
+        end
+        block ;; label = @2
+          local.get 4
+          i32.eqz
+          br_if 0 (;@2;)
+          local.get 3
+          local.get 4
+          i32.const 1
+          call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
+        end
+        block ;; label = @2
+          local.get 0
+          i32.const -1
+          i32.eq
+          br_if 0 (;@2;)
+          local.get 0
+          call $_RNvNvXs_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB6_12HumanCommandNtNtBc_3__rt12WasmResource4drop4drop
+        end
+        i32.const 0
+        i32.const 36
+        i32.store offset=1049624
+        i32.const 0
+        i32.const 1
+        i32.store8 offset=1049616
+        i32.const 0
+        local.get 5
+        i32.store offset=1049620
+        i32.const 1049616
+        return
+      end
+      i32.const 1
+      i32.const 36
+      call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
+      unreachable
+    )
+    (func $mimir:plugin-runtime/contributions@1.0.0#get-handlers (;49;) (type 13) (result i32)
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
+      i32.const 0
+      i32.const 0
+      i32.store8 offset=1049624
+      i32.const 0
+      i32.const 0
+      i32.store8 offset=1049616
+      i32.const 1049616
+    )
+    (func $mimir:plugin-runtime/contributions@1.0.0#load-skill (;50;) (type 14) (param i32 i32 i32 i32 i32 i32) (result i32)
+      (local i32)
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once
+      call $_RNvCs9wFQrvczXsK_7___rustc35___rust_no_alloc_shim_is_unstable_v2
+      block ;; label = @1
+        i32.const 33
+        i32.const 1
+        call $_RNvCs9wFQrvczXsK_7___rustc12___rust_alloc
+        local.tee 6
+        i32.eqz
+        br_if 0 (;@1;)
+        local.get 5
+        i32.const -1
         local.get 3
+        i32.const 1
+        i32.and
+        select
+        local.set 3
+        local.get 6
+        i32.const 0
+        i32.load8_u offset=1049021
+        i32.store8 offset=32
+        local.get 6
         i32.const 0
         i64.load offset=1049013 align=1
         i64.store offset=24 align=1
-        local.get 3
+        local.get 6
         i32.const 0
         i64.load offset=1049005 align=1
         i64.store offset=16 align=1
-        local.get 3
+        local.get 6
         i32.const 0
         i64.load offset=1048997 align=1
         i64.store offset=8 align=1
-        local.get 3
+        local.get 6
         i32.const 0
         i64.load offset=1048989 align=1
         i64.store align=1
@@ -42584,44 +42698,54 @@
           call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
         end
         block ;; label = @2
+          local.get 3
+          i32.const 1
+          i32.lt_s
+          br_if 0 (;@2;)
+          local.get 4
+          local.get 3
+          i32.const 1
+          call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
+        end
+        block ;; label = @2
           local.get 0
           i32.const -1
           i32.eq
           br_if 0 (;@2;)
           local.get 0
-          call $_RNvNvXs_NtNtNtCsb7JXFpML6EE_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB6_12HumanCommandNtNtBc_3__rt12WasmResource4drop4drop
+          call $_RNvNvXs1_NtNtNtCsfp6oRw8rs3r_34mimir_agent_interceptor_test_guest5mimir14plugin_runtime17callback_handlersNtB7_9LazySkillNtNtBd_3__rt12WasmResource4drop4drop
         end
         i32.const 0
-        i32.const 36
-        i32.store offset=1049592
+        i32.const 33
+        i32.store offset=1049624
         i32.const 0
         i32.const 1
-        i32.store8 offset=1049584
+        i32.store8 offset=1049616
         i32.const 0
-        local.get 3
-        i32.store offset=1049588
-        i32.const 1049584
+        local.get 6
+        i32.store offset=1049620
+        i32.const 1049616
         return
       end
       i32.const 1
-      i32.const 36
+      i32.const 33
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error
       unreachable
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc12___rust_alloc (;47;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc12___rust_alloc (;51;) (type 2) (param i32 i32) (result i32)
       local.get 0
       local.get 1
       call $_RNvCs9wFQrvczXsK_7___rustc11___rdl_alloc
       return
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc (;48;) (type 11) (param i32 i32 i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc (;52;) (type 11) (param i32 i32 i32)
       local.get 0
       local.get 1
       local.get 2
       call $_RNvCs9wFQrvczXsK_7___rustc13___rdl_dealloc
       return
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc14___rust_realloc (;49;) (type 12) (param i32 i32 i32 i32) (result i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc14___rust_realloc (;53;) (type 15) (param i32 i32 i32 i32) (result i32)
       local.get 0
       local.get 1
       local.get 2
@@ -42629,10 +42753,10 @@
       call $_RNvCs9wFQrvczXsK_7___rustc13___rdl_realloc
       return
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc35___rust_no_alloc_shim_is_unstable_v2 (;50;) (type 4)
+    (func $_RNvCs9wFQrvczXsK_7___rustc35___rust_no_alloc_shim_is_unstable_v2 (;54;) (type 4)
       return
     )
-    (func $_RNvMs2_NtCsjOZzrw1fjq2_11wit_bindgen2rtNtB5_7Cleanup3new (;51;) (type 11) (param i32 i32 i32)
+    (func $_RNvMs2_NtCshUeuWd5WdPA_11wit_bindgen2rtNtB5_7Cleanup3new (;55;) (type 11) (param i32 i32 i32)
       (local i32)
       block ;; label = @1
         local.get 2
@@ -42669,7 +42793,7 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc5alloc18handle_alloc_error
       unreachable
     )
-    (func $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt12cabi_realloc (;52;) (type 12) (param i32 i32 i32 i32) (result i32)
+    (func $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt12cabi_realloc (;56;) (type 15) (param i32 i32 i32 i32) (result i32)
       block ;; label = @1
         block ;; label = @2
           block ;; label = @3
@@ -42698,29 +42822,29 @@
       end
       local.get 2
     )
-    (func $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt14run_ctors_once (;53;) (type 4)
+    (func $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt14run_ctors_once (;57;) (type 4)
       block ;; label = @1
         i32.const 0
-        i32.load8_u offset=1049600
+        i32.load8_u offset=1049632
         br_if 0 (;@1;)
         call $__wasm_call_ctors
         i32.const 0
         i32.const 1
-        i32.store8 offset=1049600
+        i32.store8 offset=1049632
       end
     )
-    (func $cabi_realloc (;54;) (type 12) (param i32 i32 i32 i32) (result i32)
+    (func $cabi_realloc (;58;) (type 15) (param i32 i32 i32 i32) (result i32)
       local.get 0
       local.get 1
       local.get 2
       local.get 3
-      call $_RNvNtCsjOZzrw1fjq2_11wit_bindgen2rt12cabi_realloc
+      call $_RNvNtCshUeuWd5WdPA_11wit_bindgen2rt12cabi_realloc
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc18___rust_start_panic (;55;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc18___rust_start_panic (;59;) (type 2) (param i32 i32) (result i32)
       call $_RNvCs9wFQrvczXsK_7___rustc12___rust_abort
       unreachable
     )
-    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueINtNtB4_6option6OptionINtNtCsewWLk9TkM7w_5alloc3vec3VechEEECsdl5sGgnNXvY_3std (;56;) (type 0) (param i32 i32)
+    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueINtNtB4_6option6OptionINtNtCsewWLk9TkM7w_5alloc3vec3VechEEECsdl5sGgnNXvY_3std (;60;) (type 0) (param i32 i32)
       block ;; label = @1
         local.get 0
         i32.const -1
@@ -42734,7 +42858,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtCsewWLk9TkM7w_5alloc6string6StringECsdl5sGgnNXvY_3std (;57;) (type 3) (param i32)
+    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNtCsewWLk9TkM7w_5alloc6string6StringECsdl5sGgnNXvY_3std (;61;) (type 3) (param i32)
       (local i32)
       block ;; label = @1
         local.get 0
@@ -42749,7 +42873,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler19FormatStringPayloadEBH_ (;58;) (type 3) (param i32)
+    (func $_RINvNtCsdkdt1aaAg1T_4core3ptr9drop_glueNtNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler19FormatStringPayloadEBH_ (;62;) (type 3) (param i32)
       (local i32)
       block ;; label = @1
         local.get 0
@@ -42765,7 +42889,7 @@
         call $_RNvCs9wFQrvczXsK_7___rustc14___rust_dealloc
       end
     )
-    (func $_RINvNvMs2_NtCsewWLk9TkM7w_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECsdl5sGgnNXvY_3std (;59;) (type 9) (param i32 i32 i32 i32 i32)
+    (func $_RINvNvMs2_NtCsewWLk9TkM7w_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECsdl5sGgnNXvY_3std (;63;) (type 9) (param i32 i32 i32 i32 i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -42845,18 +42969,18 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_5alloc8rust_oom0zEB6_ (;60;) (type 3) (param i32)
+    (func $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_5alloc8rust_oom0zEB6_ (;64;) (type 3) (param i32)
       local.get 0
       call $_RNCNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom0B5_
       unreachable
     )
-    (func $_RNCNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom0B5_ (;61;) (type 3) (param i32)
+    (func $_RNCNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom0B5_ (;65;) (type 3) (param i32)
       local.get 0
       i32.load
       local.get 0
       i32.load offset=4
       i32.const 0
-      i32.load offset=1049612
+      i32.load offset=1049644
       local.tee 0
       i32.const 4
       local.get 0
@@ -42864,12 +42988,12 @@
       call_indirect (type 0)
       unreachable
     )
-    (func $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_9panicking13panic_handler0zEB6_ (;62;) (type 3) (param i32)
+    (func $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_9panicking13panic_handler0zEB6_ (;66;) (type 3) (param i32)
       local.get 0
       call $_RNCNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler0B5_
       unreachable
     )
-    (func $_RNCNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler0B5_ (;63;) (type 3) (param i32)
+    (func $_RNCNvNtCsdl5sGgnNXvY_3std9panicking13panic_handler0B5_ (;67;) (type 3) (param i32)
       (local i32 i32 i32)
       global.get $__stack_pointer
       i32.const 16
@@ -42898,7 +43022,7 @@
         local.get 2
         i32.store
         local.get 1
-        i32.const 1049056
+        i32.const 1049088
         local.get 0
         i32.load offset=4
         local.get 0
@@ -42917,7 +43041,7 @@
       local.get 0
       i32.store offset=12
       local.get 1
-      i32.const 1049084
+      i32.const 1049116
       local.get 0
       i32.load offset=4
       local.get 0
@@ -42929,7 +43053,7 @@
       call $_RNvNtCsdl5sGgnNXvY_3std9panicking15panic_with_hook
       unreachable
     )
-    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsdl5sGgnNXvY_3std (;64;) (type 10) (param i32 i32 i32 i32 i32 i32)
+    (func $_RNvMs4_NtCsewWLk9TkM7w_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsdl5sGgnNXvY_3std (;68;) (type 10) (param i32 i32 i32 i32 i32 i32)
       (local i32 i32 i64)
       i32.const 1
       local.set 6
@@ -43020,7 +43144,7 @@
       local.get 6
       i32.store
     )
-    (func $_RNvNtCsdl5sGgnNXvY_3std9panicking15panic_with_hook (;65;) (type 9) (param i32 i32 i32 i32 i32)
+    (func $_RNvNtCsdl5sGgnNXvY_3std9panicking15panic_with_hook (;69;) (type 9) (param i32 i32 i32 i32 i32)
       (local i32 i32 i32)
       global.get $__stack_pointer
       i32.const 32
@@ -43042,7 +43166,7 @@
                       br_table 4 (;@4;) 1 (;@7;) 0 (;@8;) 1 (;@7;)
                     end
                     i32.const 0
-                    i32.load offset=1049616
+                    i32.load offset=1049648
                     local.tee 6
                     i32.const -1
                     i32.le_s
@@ -43056,9 +43180,9 @@
                     br_if 4 (;@3;)
                     i32.const 0
                     local.get 7
-                    i32.store offset=1049616
+                    i32.store offset=1049648
                     i32.const 0
-                    i32.load offset=1049620
+                    i32.load offset=1049652
                     i32.eqz
                     br_if 1 (;@6;)
                     local.get 5
@@ -43082,12 +43206,12 @@
                     i64.load offset=8
                     i64.store offset=16 align=4
                     i32.const 0
-                    i32.load offset=1049620
+                    i32.load offset=1049652
                     local.get 5
                     i32.const 16
                     i32.add
                     i32.const 0
-                    i32.load offset=1049624
+                    i32.load offset=1049656
                     i32.load offset=20
                     call_indirect (type 0)
                     br 2 (;@5;)
@@ -43105,32 +43229,32 @@
               end
               i32.const 0
               i32.const 0
-              i32.load offset=1049616
+              i32.load offset=1049648
               local.tee 5
               i32.const -1
               i32.add
-              i32.store offset=1049616
+              i32.store offset=1049648
               local.get 5
               i32.const 0
               i32.le_s
               br_if 2 (;@2;)
               i32.const 0
               i32.const 0
-              i32.store8 offset=1049608
+              i32.store8 offset=1049640
               local.get 3
               br_if 3 (;@1;)
             end
             unreachable
           end
-          i32.const 1049272
+          i32.const 1049304
           i32.const 28
-          i32.const 1049300
+          i32.const 1049332
           call $_RNvNtCsdkdt1aaAg1T_4core6option13expect_failed
           unreachable
         end
-        i32.const 1049348
+        i32.const 1049380
         i32.const 77
-        i32.const 1049388
+        i32.const 1049420
         call $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt
         unreachable
       end
@@ -43139,19 +43263,19 @@
       call $_RNvCs9wFQrvczXsK_7___rustc10rust_panic
       unreachable
     )
-    (func $_RNvNtCsdl5sGgnNXvY_3std5alloc24default_alloc_error_hook (;66;) (type 0) (param i32 i32)
+    (func $_RNvNtCsdl5sGgnNXvY_3std5alloc24default_alloc_error_hook (;70;) (type 0) (param i32 i32)
       i32.const 0
       i32.const 1
-      i32.store8 offset=1050084
+      i32.store8 offset=1050116
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc10rust_panic (;67;) (type 0) (param i32 i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc10rust_panic (;71;) (type 0) (param i32 i32)
       local.get 0
       local.get 1
       call $_RNvCs9wFQrvczXsK_7___rustc18___rust_start_panic
       drop
       unreachable
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc11___rdl_alloc (;68;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc11___rdl_alloc (;72;) (type 2) (param i32 i32) (result i32)
       block ;; label = @1
         local.get 1
         i32.const 9
@@ -43165,7 +43289,7 @@
       local.get 0
       call $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE6mallocCsdl5sGgnNXvY_3std
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE8memalignCsdl5sGgnNXvY_3std (;69;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE8memalignCsdl5sGgnNXvY_3std (;73;) (type 2) (param i32 i32) (result i32)
       (local i32 i32 i32 i32 i32)
       i32.const 0
       local.set 2
@@ -43369,7 +43493,7 @@
       end
       local.get 2
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE6mallocCsdl5sGgnNXvY_3std (;70;) (type 5) (param i32) (result i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE6mallocCsdl5sGgnNXvY_3std (;74;) (type 5) (param i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32 i32 i64)
       global.get $__stack_pointer
       i32.const 16
@@ -43401,7 +43525,7 @@
               i32.and
               local.set 3
               i32.const 0
-              i32.load offset=1050044
+              i32.load offset=1050076
               local.tee 4
               i32.eqz
               br_if 2 (;@2;)
@@ -43438,7 +43562,7 @@
                     block ;; label = @8
                       block ;; label = @9
                         i32.const 0
-                        i32.load offset=1050040
+                        i32.load offset=1050072
                         local.tee 6
                         i32.const 16
                         local.get 0
@@ -43471,11 +43595,11 @@
                         i32.const 3
                         i32.shl
                         local.tee 3
-                        i32.const 1049776
+                        i32.const 1049808
                         i32.add
                         local.tee 0
                         local.get 3
-                        i32.const 1049784
+                        i32.const 1049816
                         i32.add
                         i32.load
                         local.tee 2
@@ -43493,13 +43617,13 @@
                       end
                       local.get 3
                       i32.const 0
-                      i32.load offset=1050048
+                      i32.load offset=1050080
                       i32.le_u
                       br_if 6 (;@2;)
                       local.get 0
                       br_if 2 (;@6;)
                       i32.const 0
-                      i32.load offset=1050044
+                      i32.load offset=1050076
                       local.tee 0
                       i32.eqz
                       br_if 6 (;@2;)
@@ -43507,7 +43631,7 @@
                       i32.ctz
                       i32.const 2
                       i32.shl
-                      i32.const 1049632
+                      i32.const 1049664
                       i32.add
                       i32.load
                       local.tee 8
@@ -43614,7 +43738,7 @@
                               i32.load offset=28
                               i32.const 2
                               i32.shl
-                              i32.const 1049632
+                              i32.const 1049664
                               i32.add
                               local.tee 8
                               i32.load
@@ -43706,7 +43830,7 @@
                     local.get 7
                     i32.rotl
                     i32.and
-                    i32.store offset=1050040
+                    i32.store offset=1050072
                   end
                   local.get 2
                   i32.const 8
@@ -43747,11 +43871,11 @@
                     i32.const 3
                     i32.shl
                     local.tee 2
-                    i32.const 1049776
+                    i32.const 1049808
                     i32.add
                     local.tee 8
                     local.get 2
-                    i32.const 1049784
+                    i32.const 1049816
                     i32.add
                     i32.load
                     local.tee 0
@@ -43773,7 +43897,7 @@
                   local.get 9
                   i32.rotl
                   i32.and
-                  i32.store offset=1050040
+                  i32.store offset=1050072
                 end
                 local.get 0
                 local.get 3
@@ -43798,17 +43922,17 @@
                 i32.store
                 block ;; label = @6
                   i32.const 0
-                  i32.load offset=1050048
+                  i32.load offset=1050080
                   local.tee 2
                   i32.eqz
                   br_if 0 (;@6;)
                   i32.const 0
-                  i32.load offset=1050056
+                  i32.load offset=1050088
                   local.set 3
                   block ;; label = @7
                     block ;; label = @8
                       i32.const 0
-                      i32.load offset=1050040
+                      i32.load offset=1050072
                       local.tee 7
                       i32.const 1
                       local.get 2
@@ -43822,11 +43946,11 @@
                       local.get 7
                       local.get 9
                       i32.or
-                      i32.store offset=1050040
+                      i32.store offset=1050072
                       local.get 2
                       i32.const -8
                       i32.and
-                      i32.const 1049776
+                      i32.const 1049808
                       i32.add
                       local.tee 2
                       local.set 7
@@ -43836,11 +43960,11 @@
                     i32.const -8
                     i32.and
                     local.tee 2
-                    i32.const 1049776
+                    i32.const 1049808
                     i32.add
                     local.set 7
                     local.get 2
-                    i32.const 1049784
+                    i32.const 1049816
                     i32.add
                     i32.load
                     local.set 2
@@ -43864,21 +43988,21 @@
                 local.set 0
                 i32.const 0
                 local.get 6
-                i32.store offset=1050056
+                i32.store offset=1050088
                 i32.const 0
                 local.get 8
-                i32.store offset=1050048
+                i32.store offset=1050080
                 br 4 (;@1;)
               end
               i32.const 0
               i32.const 0
-              i32.load offset=1050044
+              i32.load offset=1050076
               i32.const -2
               local.get 6
               i32.load offset=28
               i32.rotl
               i32.and
-              i32.store offset=1050044
+              i32.store offset=1050076
             end
             block ;; label = @4
               block ;; label = @5
@@ -43906,17 +44030,17 @@
                   local.get 2
                   i32.store
                   i32.const 0
-                  i32.load offset=1050048
+                  i32.load offset=1050080
                   local.tee 7
                   i32.eqz
                   br_if 1 (;@5;)
                   i32.const 0
-                  i32.load offset=1050056
+                  i32.load offset=1050088
                   local.set 0
                   block ;; label = @7
                     block ;; label = @8
                       i32.const 0
-                      i32.load offset=1050040
+                      i32.load offset=1050072
                       local.tee 9
                       i32.const 1
                       local.get 7
@@ -43930,11 +44054,11 @@
                       local.get 9
                       local.get 5
                       i32.or
-                      i32.store offset=1050040
+                      i32.store offset=1050072
                       local.get 7
                       i32.const -8
                       i32.and
-                      i32.const 1049776
+                      i32.const 1049808
                       i32.add
                       local.tee 7
                       local.set 9
@@ -43944,11 +44068,11 @@
                     i32.const -8
                     i32.and
                     local.tee 7
-                    i32.const 1049776
+                    i32.const 1049808
                     i32.add
                     local.set 9
                     local.get 7
-                    i32.const 1049784
+                    i32.const 1049816
                     i32.add
                     i32.load
                     local.set 7
@@ -43988,10 +44112,10 @@
               end
               i32.const 0
               local.get 8
-              i32.store offset=1050056
+              i32.store offset=1050088
               i32.const 0
               local.get 2
-              i32.store offset=1050048
+              i32.store offset=1050080
             end
             local.get 6
             i32.const 8
@@ -44012,7 +44136,7 @@
                   local.get 5
                   i32.const 2
                   i32.shl
-                  i32.const 1049632
+                  i32.const 1049664
                   i32.add
                   i32.load
                   local.tee 6
@@ -44124,7 +44248,7 @@
                 i32.ctz
                 i32.const 2
                 i32.shl
-                i32.const 1049632
+                i32.const 1049664
                 i32.add
                 i32.load
                 local.set 0
@@ -44188,7 +44312,7 @@
           br_if 0 (;@2;)
           block ;; label = @3
             i32.const 0
-            i32.load offset=1050048
+            i32.load offset=1050080
             local.tee 0
             local.get 3
             i32.lt_u
@@ -44287,7 +44411,7 @@
                   i32.load offset=28
                   i32.const 2
                   i32.shl
-                  i32.const 1049632
+                  i32.const 1049664
                   i32.add
                   local.tee 6
                   i32.load
@@ -44351,13 +44475,13 @@
             end
             i32.const 0
             i32.const 0
-            i32.load offset=1050044
+            i32.load offset=1050076
             i32.const -2
             local.get 8
             i32.load offset=28
             i32.rotl
             i32.and
-            i32.store offset=1050044
+            i32.store offset=1050076
           end
           block ;; label = @3
             block ;; label = @4
@@ -44396,7 +44520,7 @@
               block ;; label = @5
                 block ;; label = @6
                   i32.const 0
-                  i32.load offset=1050040
+                  i32.load offset=1050072
                   local.tee 6
                   i32.const 1
                   local.get 2
@@ -44410,11 +44534,11 @@
                   local.get 6
                   local.get 7
                   i32.or
-                  i32.store offset=1050040
+                  i32.store offset=1050072
                   local.get 2
                   i32.const 248
                   i32.and
-                  i32.const 1049776
+                  i32.const 1049808
                   i32.add
                   local.tee 2
                   local.set 6
@@ -44424,11 +44548,11 @@
                 i32.const 248
                 i32.and
                 local.tee 2
-                i32.const 1049776
+                i32.const 1049808
                 i32.add
                 local.set 6
                 local.get 2
-                i32.const 1049784
+                i32.const 1049816
                 i32.add
                 i32.load
                 local.set 2
@@ -44478,14 +44602,14 @@
                 block ;; label = @6
                   block ;; label = @7
                     i32.const 0
-                    i32.load offset=1050048
+                    i32.load offset=1050080
                     local.tee 0
                     local.get 3
                     i32.ge_u
                     br_if 0 (;@7;)
                     block ;; label = @8
                       i32.const 0
-                      i32.load offset=1050052
+                      i32.load offset=1050084
                       local.tee 0
                       local.get 3
                       i32.gt_u
@@ -44493,7 +44617,7 @@
                       local.get 1
                       i32.const 4
                       i32.add
-                      i32.const 1050084
+                      i32.const 1050116
                       local.get 3
                       i32.const 65583
                       i32.add
@@ -44514,32 +44638,32 @@
                       local.set 5
                       i32.const 0
                       i32.const 0
-                      i32.load offset=1050064
+                      i32.load offset=1050096
                       local.get 1
                       i32.load offset=8
                       local.tee 9
                       i32.add
                       local.tee 0
-                      i32.store offset=1050064
+                      i32.store offset=1050096
                       i32.const 0
                       local.get 0
                       i32.const 0
-                      i32.load offset=1050068
+                      i32.load offset=1050100
                       local.tee 2
                       local.get 0
                       local.get 2
                       i32.gt_u
                       select
-                      i32.store offset=1050068
+                      i32.store offset=1050100
                       block ;; label = @9
                         block ;; label = @10
                           block ;; label = @11
                             i32.const 0
-                            i32.load offset=1050060
+                            i32.load offset=1050092
                             local.tee 2
                             i32.eqz
                             br_if 0 (;@11;)
-                            i32.const 1049760
+                            i32.const 1049792
                             local.set 0
                             loop ;; label = @12
                               local.get 6
@@ -44562,7 +44686,7 @@
                           block ;; label = @11
                             block ;; label = @12
                               i32.const 0
-                              i32.load offset=1050076
+                              i32.load offset=1050108
                               local.tee 0
                               i32.eqz
                               br_if 0 (;@12;)
@@ -44573,47 +44697,23 @@
                             end
                             i32.const 0
                             local.get 6
-                            i32.store offset=1050076
+                            i32.store offset=1050108
                           end
                           i32.const 0
                           i32.const 4095
-                          i32.store offset=1050080
+                          i32.store offset=1050112
                           i32.const 0
                           local.get 5
-                          i32.store offset=1049772
-                          i32.const 0
-                          local.get 9
-                          i32.store offset=1049764
-                          i32.const 0
-                          local.get 6
-                          i32.store offset=1049760
-                          i32.const 0
-                          i32.const 1049776
-                          i32.store offset=1049788
-                          i32.const 0
-                          i32.const 1049784
-                          i32.store offset=1049796
-                          i32.const 0
-                          i32.const 1049776
-                          i32.store offset=1049784
-                          i32.const 0
-                          i32.const 1049792
                           i32.store offset=1049804
                           i32.const 0
-                          i32.const 1049784
+                          local.get 9
+                          i32.store offset=1049796
+                          i32.const 0
+                          local.get 6
                           i32.store offset=1049792
-                          i32.const 0
-                          i32.const 1049800
-                          i32.store offset=1049812
-                          i32.const 0
-                          i32.const 1049792
-                          i32.store offset=1049800
                           i32.const 0
                           i32.const 1049808
                           i32.store offset=1049820
-                          i32.const 0
-                          i32.const 1049800
-                          i32.store offset=1049808
                           i32.const 0
                           i32.const 1049816
                           i32.store offset=1049828
@@ -44639,29 +44739,29 @@
                           i32.const 1049832
                           i32.store offset=1049840
                           i32.const 0
-                          i32.const 1049840
-                          i32.store offset=1049848
-                          i32.const 0
                           i32.const 1049848
                           i32.store offset=1049860
                           i32.const 0
-                          i32.const 1049848
-                          i32.store offset=1049856
+                          i32.const 1049840
+                          i32.store offset=1049848
                           i32.const 0
                           i32.const 1049856
                           i32.store offset=1049868
                           i32.const 0
-                          i32.const 1049856
-                          i32.store offset=1049864
+                          i32.const 1049848
+                          i32.store offset=1049856
                           i32.const 0
                           i32.const 1049864
                           i32.store offset=1049876
                           i32.const 0
-                          i32.const 1049864
-                          i32.store offset=1049872
+                          i32.const 1049856
+                          i32.store offset=1049864
                           i32.const 0
                           i32.const 1049872
                           i32.store offset=1049884
+                          i32.const 0
+                          i32.const 1049864
+                          i32.store offset=1049872
                           i32.const 0
                           i32.const 1049872
                           i32.store offset=1049880
@@ -44687,29 +44787,29 @@
                           i32.const 1049904
                           i32.store offset=1049916
                           i32.const 0
-                          i32.const 1049912
-                          i32.store offset=1049924
-                          i32.const 0
                           i32.const 1049904
                           i32.store offset=1049912
                           i32.const 0
-                          i32.const 1049920
-                          i32.store offset=1049932
+                          i32.const 1049912
+                          i32.store offset=1049924
                           i32.const 0
                           i32.const 1049912
                           i32.store offset=1049920
                           i32.const 0
-                          i32.const 1049928
-                          i32.store offset=1049940
+                          i32.const 1049920
+                          i32.store offset=1049932
                           i32.const 0
                           i32.const 1049920
                           i32.store offset=1049928
                           i32.const 0
-                          i32.const 1049936
-                          i32.store offset=1049948
+                          i32.const 1049928
+                          i32.store offset=1049940
                           i32.const 0
                           i32.const 1049928
                           i32.store offset=1049936
+                          i32.const 0
+                          i32.const 1049936
+                          i32.store offset=1049948
                           i32.const 0
                           i32.const 1049944
                           i32.store offset=1049956
@@ -44777,6 +44877,30 @@
                           i32.const 1050016
                           i32.store offset=1050024
                           i32.const 0
+                          i32.const 1050032
+                          i32.store offset=1050044
+                          i32.const 0
+                          i32.const 1050024
+                          i32.store offset=1050032
+                          i32.const 0
+                          i32.const 1050040
+                          i32.store offset=1050052
+                          i32.const 0
+                          i32.const 1050032
+                          i32.store offset=1050040
+                          i32.const 0
+                          i32.const 1050048
+                          i32.store offset=1050060
+                          i32.const 0
+                          i32.const 1050040
+                          i32.store offset=1050048
+                          i32.const 0
+                          i32.const 1050056
+                          i32.store offset=1050068
+                          i32.const 0
+                          i32.const 1050048
+                          i32.store offset=1050056
+                          i32.const 0
                           local.get 6
                           i32.const 15
                           i32.add
@@ -44786,10 +44910,10 @@
                           i32.const -8
                           i32.add
                           local.tee 2
-                          i32.store offset=1050060
+                          i32.store offset=1050092
                           i32.const 0
-                          i32.const 1050024
-                          i32.store offset=1050032
+                          i32.const 1050056
+                          i32.store offset=1050064
                           i32.const 0
                           local.get 6
                           local.get 0
@@ -44802,7 +44926,7 @@
                           i32.const 8
                           i32.add
                           local.tee 8
-                          i32.store offset=1050052
+                          i32.store offset=1050084
                           local.get 2
                           local.get 8
                           i32.const 1
@@ -44815,7 +44939,7 @@
                           i32.store offset=4
                           i32.const 0
                           i32.const 2097152
-                          i32.store offset=1050072
+                          i32.store offset=1050104
                           br 8 (;@2;)
                         end
                         local.get 2
@@ -44841,19 +44965,19 @@
                       end
                       i32.const 0
                       i32.const 0
-                      i32.load offset=1050076
+                      i32.load offset=1050108
                       local.tee 0
                       local.get 6
                       local.get 0
                       local.get 6
                       i32.lt_u
                       select
-                      i32.store offset=1050076
+                      i32.store offset=1050108
                       local.get 6
                       local.get 9
                       i32.add
                       local.set 8
-                      i32.const 1049760
+                      i32.const 1049792
                       local.set 0
                       block ;; label = @9
                         block ;; label = @10
@@ -44885,7 +45009,7 @@
                           i32.eq
                           br_if 1 (;@9;)
                         end
-                        i32.const 1049760
+                        i32.const 1049792
                         local.set 0
                         block ;; label = @10
                           loop ;; label = @11
@@ -44921,7 +45045,7 @@
                         i32.const -8
                         i32.add
                         local.tee 7
-                        i32.store offset=1050060
+                        i32.store offset=1050092
                         i32.const 0
                         local.get 6
                         local.get 0
@@ -44934,7 +45058,7 @@
                         i32.const 8
                         i32.add
                         local.tee 4
-                        i32.store offset=1050052
+                        i32.store offset=1050084
                         local.get 7
                         local.get 4
                         i32.const 1
@@ -44947,7 +45071,7 @@
                         i32.store offset=4
                         i32.const 0
                         i32.const 2097152
-                        i32.store offset=1050072
+                        i32.store offset=1050104
                         local.get 2
                         local.get 8
                         i32.const -32
@@ -44967,13 +45091,13 @@
                         i32.const 27
                         i32.store offset=4
                         i32.const 0
-                        i64.load offset=1049760 align=4
+                        i64.load offset=1049792 align=4
                         local.set 10
                         local.get 7
                         i32.const 16
                         i32.add
                         i32.const 0
-                        i64.load offset=1049768 align=4
+                        i64.load offset=1049800 align=4
                         i64.store align=4
                         local.get 7
                         i32.const 8
@@ -44983,16 +45107,16 @@
                         i64.store align=4
                         i32.const 0
                         local.get 5
-                        i32.store offset=1049772
+                        i32.store offset=1049804
                         i32.const 0
                         local.get 9
-                        i32.store offset=1049764
+                        i32.store offset=1049796
                         i32.const 0
                         local.get 6
-                        i32.store offset=1049760
+                        i32.store offset=1049792
                         i32.const 0
                         local.get 0
-                        i32.store offset=1049768
+                        i32.store offset=1049800
                         local.get 7
                         i32.const 28
                         i32.add
@@ -45043,7 +45167,7 @@
                         block ;; label = @10
                           block ;; label = @11
                             i32.const 0
-                            i32.load offset=1050040
+                            i32.load offset=1050072
                             local.tee 8
                             i32.const 1
                             local.get 0
@@ -45057,11 +45181,11 @@
                             local.get 8
                             local.get 6
                             i32.or
-                            i32.store offset=1050040
+                            i32.store offset=1050072
                             local.get 0
                             i32.const 248
                             i32.and
-                            i32.const 1049776
+                            i32.const 1049808
                             i32.add
                             local.tee 0
                             local.set 8
@@ -45071,11 +45195,11 @@
                           i32.const 248
                           i32.and
                           local.tee 0
-                          i32.const 1049776
+                          i32.const 1049808
                           i32.add
                           local.set 8
                           local.get 0
-                          i32.const 1049784
+                          i32.const 1049816
                           i32.add
                           i32.load
                           local.set 0
@@ -45131,12 +45255,12 @@
                       local.set 3
                       local.get 2
                       i32.const 0
-                      i32.load offset=1050060
+                      i32.load offset=1050092
                       i32.eq
                       br_if 3 (;@5;)
                       local.get 2
                       i32.const 0
-                      i32.load offset=1050056
+                      i32.load offset=1050088
                       i32.eq
                       br_if 4 (;@4;)
                       block ;; label = @9
@@ -45193,7 +45317,7 @@
                       block ;; label = @9
                         block ;; label = @10
                           i32.const 0
-                          i32.load offset=1050040
+                          i32.load offset=1050072
                           local.tee 2
                           i32.const 1
                           local.get 3
@@ -45207,11 +45331,11 @@
                           local.get 2
                           local.get 6
                           i32.or
-                          i32.store offset=1050040
+                          i32.store offset=1050072
                           local.get 3
                           i32.const 248
                           i32.and
-                          i32.const 1049776
+                          i32.const 1049808
                           i32.add
                           local.tee 3
                           local.set 2
@@ -45221,11 +45345,11 @@
                         i32.const 248
                         i32.and
                         local.tee 3
-                        i32.const 1049776
+                        i32.const 1049808
                         i32.add
                         local.set 2
                         local.get 3
-                        i32.const 1049784
+                        i32.const 1049816
                         i32.add
                         i32.load
                         local.set 3
@@ -45249,15 +45373,15 @@
                     local.get 3
                     i32.sub
                     local.tee 2
-                    i32.store offset=1050052
+                    i32.store offset=1050084
                     i32.const 0
                     i32.const 0
-                    i32.load offset=1050060
+                    i32.load offset=1050092
                     local.tee 0
                     local.get 3
                     i32.add
                     local.tee 8
-                    i32.store offset=1050060
+                    i32.store offset=1050092
                     local.get 8
                     local.get 2
                     i32.const 1
@@ -45275,7 +45399,7 @@
                     br 6 (;@1;)
                   end
                   i32.const 0
-                  i32.load offset=1050056
+                  i32.load offset=1050088
                   local.set 2
                   block ;; label = @7
                     block ;; label = @8
@@ -45288,10 +45412,10 @@
                       br_if 0 (;@8;)
                       i32.const 0
                       i32.const 0
-                      i32.store offset=1050056
+                      i32.store offset=1050088
                       i32.const 0
                       i32.const 0
-                      i32.store offset=1050048
+                      i32.store offset=1050080
                       local.get 2
                       local.get 0
                       i32.const 3
@@ -45310,13 +45434,13 @@
                     end
                     i32.const 0
                     local.get 8
-                    i32.store offset=1050048
+                    i32.store offset=1050080
                     i32.const 0
                     local.get 2
                     local.get 3
                     i32.add
                     local.tee 6
-                    i32.store offset=1050056
+                    i32.store offset=1050088
                     local.get 6
                     local.get 8
                     i32.const 1
@@ -45346,7 +45470,7 @@
                 i32.store offset=4
                 i32.const 0
                 i32.const 0
-                i32.load offset=1050060
+                i32.load offset=1050092
                 local.tee 0
                 i32.const 15
                 i32.add
@@ -45356,13 +45480,13 @@
                 i32.const -8
                 i32.add
                 local.tee 8
-                i32.store offset=1050060
+                i32.store offset=1050092
                 i32.const 0
                 local.get 0
                 local.get 2
                 i32.sub
                 i32.const 0
-                i32.load offset=1050052
+                i32.load offset=1050084
                 local.get 9
                 i32.add
                 local.tee 2
@@ -45370,7 +45494,7 @@
                 i32.const 8
                 i32.add
                 local.tee 6
-                i32.store offset=1050052
+                i32.store offset=1050084
                 local.get 8
                 local.get 6
                 i32.const 1
@@ -45383,19 +45507,19 @@
                 i32.store offset=4
                 i32.const 0
                 i32.const 2097152
-                i32.store offset=1050072
+                i32.store offset=1050104
                 br 3 (;@2;)
               end
               i32.const 0
               local.get 0
-              i32.store offset=1050060
+              i32.store offset=1050092
               i32.const 0
               i32.const 0
-              i32.load offset=1050052
+              i32.load offset=1050084
               local.get 3
               i32.add
               local.tee 3
-              i32.store offset=1050052
+              i32.store offset=1050084
               local.get 0
               local.get 3
               i32.const 1
@@ -45405,14 +45529,14 @@
             end
             i32.const 0
             local.get 0
-            i32.store offset=1050056
+            i32.store offset=1050088
             i32.const 0
             i32.const 0
-            i32.load offset=1050048
+            i32.load offset=1050080
             local.get 3
             i32.add
             local.tee 3
-            i32.store offset=1050048
+            i32.store offset=1050080
             local.get 0
             local.get 3
             i32.const 1
@@ -45433,7 +45557,7 @@
         i32.const 0
         local.set 0
         i32.const 0
-        i32.load offset=1050052
+        i32.load offset=1050084
         local.tee 2
         local.get 3
         i32.le_u
@@ -45443,15 +45567,15 @@
         local.get 3
         i32.sub
         local.tee 2
-        i32.store offset=1050052
+        i32.store offset=1050084
         i32.const 0
         i32.const 0
-        i32.load offset=1050060
+        i32.load offset=1050092
         local.tee 0
         local.get 3
         i32.add
         local.tee 8
-        i32.store offset=1050060
+        i32.store offset=1050092
         local.get 8
         local.get 2
         i32.const 1
@@ -45473,10 +45597,10 @@
       global.set $__stack_pointer
       local.get 0
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc12___rust_abort (;71;) (type 4)
+    (func $_RNvCs9wFQrvczXsK_7___rustc12___rust_abort (;75;) (type 4)
       unreachable
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc13___rdl_dealloc (;72;) (type 11) (param i32 i32 i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc13___rdl_dealloc (;76;) (type 11) (param i32 i32 i32)
       (local i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -45514,19 +45638,19 @@
           call $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE4freeCsdl5sGgnNXvY_3std
           return
         end
-        i32.const 1049144
+        i32.const 1049176
         i32.const 46
-        i32.const 1049192
+        i32.const 1049224
         call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
         unreachable
       end
-      i32.const 1049208
+      i32.const 1049240
       i32.const 46
-      i32.const 1049256
+      i32.const 1049288
       call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
       unreachable
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE4freeCsdl5sGgnNXvY_3std (;73;) (type 3) (param i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE4freeCsdl5sGgnNXvY_3std (;77;) (type 3) (param i32)
       (local i32 i32 i32 i32)
       local.get 0
       i32.const -8
@@ -45565,7 +45689,7 @@
             i32.sub
             local.tee 1
             i32.const 0
-            i32.load offset=1050056
+            i32.load offset=1050088
             i32.ne
             br_if 0 (;@3;)
             local.get 3
@@ -45577,7 +45701,7 @@
             br_if 1 (;@2;)
             i32.const 0
             local.get 0
-            i32.store offset=1050048
+            i32.store offset=1050080
             local.get 3
             local.get 3
             i32.load offset=4
@@ -45614,12 +45738,12 @@
                         br_if 0 (;@9;)
                         local.get 3
                         i32.const 0
-                        i32.load offset=1050060
+                        i32.load offset=1050092
                         i32.eq
                         br_if 2 (;@7;)
                         local.get 3
                         i32.const 0
-                        i32.load offset=1050056
+                        i32.load offset=1050088
                         i32.eq
                         br_if 3 (;@6;)
                         local.get 3
@@ -45643,12 +45767,12 @@
                         i32.store
                         local.get 1
                         i32.const 0
-                        i32.load offset=1050056
+                        i32.load offset=1050088
                         i32.ne
                         br_if 1 (;@8;)
                         i32.const 0
                         local.get 0
-                        i32.store offset=1050048
+                        i32.store offset=1050080
                         return
                       end
                       local.get 3
@@ -45676,15 +45800,15 @@
                     call $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE18insert_large_chunkCsdl5sGgnNXvY_3std
                     i32.const 0
                     i32.const 0
-                    i32.load offset=1050080
+                    i32.load offset=1050112
                     i32.const -1
                     i32.add
                     local.tee 1
-                    i32.store offset=1050080
+                    i32.store offset=1050112
                     local.get 1
                     br_if 6 (;@1;)
                     i32.const 0
-                    i32.load offset=1049768
+                    i32.load offset=1049800
                     local.tee 0
                     br_if 2 (;@5;)
                     i32.const 4095
@@ -45693,14 +45817,14 @@
                   end
                   i32.const 0
                   local.get 1
-                  i32.store offset=1050060
+                  i32.store offset=1050092
                   i32.const 0
                   i32.const 0
-                  i32.load offset=1050052
+                  i32.load offset=1050084
                   local.get 0
                   i32.add
                   local.tee 0
-                  i32.store offset=1050052
+                  i32.store offset=1050084
                   local.get 1
                   local.get 0
                   i32.const 1
@@ -45709,34 +45833,34 @@
                   block ;; label = @7
                     local.get 1
                     i32.const 0
-                    i32.load offset=1050056
+                    i32.load offset=1050088
                     i32.ne
                     br_if 0 (;@7;)
                     i32.const 0
                     i32.const 0
-                    i32.store offset=1050048
+                    i32.store offset=1050080
                     i32.const 0
                     i32.const 0
-                    i32.store offset=1050056
+                    i32.store offset=1050088
                   end
                   local.get 0
                   i32.const 0
-                  i32.load offset=1050072
+                  i32.load offset=1050104
                   local.tee 2
                   i32.le_u
                   br_if 5 (;@1;)
                   i32.const 0
-                  i32.load offset=1050060
+                  i32.load offset=1050092
                   local.tee 0
                   i32.eqz
                   br_if 5 (;@1;)
                   i32.const 0
-                  i32.load offset=1050052
+                  i32.load offset=1050084
                   local.tee 4
                   i32.const 41
                   i32.lt_u
                   br_if 4 (;@2;)
-                  i32.const 1049760
+                  i32.const 1049792
                   local.set 1
                   loop ;; label = @7
                     block ;; label = @8
@@ -45762,14 +45886,14 @@
                 end
                 i32.const 0
                 local.get 1
-                i32.store offset=1050056
+                i32.store offset=1050088
                 i32.const 0
                 i32.const 0
-                i32.load offset=1050048
+                i32.load offset=1050080
                 local.get 0
                 i32.add
                 local.tee 0
-                i32.store offset=1050048
+                i32.store offset=1050080
                 local.get 1
                 local.get 0
                 i32.const 1
@@ -45804,13 +45928,13 @@
             end
             i32.const 0
             local.get 1
-            i32.store offset=1050080
+            i32.store offset=1050112
             return
           end
           block ;; label = @3
             block ;; label = @4
               i32.const 0
-              i32.load offset=1050040
+              i32.load offset=1050072
               local.tee 3
               i32.const 1
               local.get 0
@@ -45824,11 +45948,11 @@
               local.get 3
               local.get 2
               i32.or
-              i32.store offset=1050040
+              i32.store offset=1050072
               local.get 0
               i32.const 248
               i32.and
-              i32.const 1049776
+              i32.const 1049808
               i32.add
               local.tee 0
               local.set 3
@@ -45838,11 +45962,11 @@
             i32.const 248
             i32.and
             local.tee 0
-            i32.const 1049776
+            i32.const 1049808
             i32.add
             local.set 3
             local.get 0
-            i32.const 1049784
+            i32.const 1049816
             i32.add
             i32.load
             local.set 0
@@ -45864,7 +45988,7 @@
         block ;; label = @2
           block ;; label = @3
             i32.const 0
-            i32.load offset=1049768
+            i32.load offset=1049800
             local.tee 0
             br_if 0 (;@3;)
             i32.const 4095
@@ -45893,17 +46017,17 @@
         end
         i32.const 0
         local.get 1
-        i32.store offset=1050080
+        i32.store offset=1050112
         local.get 4
         local.get 2
         i32.le_u
         br_if 0 (;@1;)
         i32.const 0
         i32.const -1
-        i32.store offset=1050072
+        i32.store offset=1050104
       end
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc13___rdl_realloc (;74;) (type 12) (param i32 i32 i32 i32) (result i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc13___rdl_realloc (;78;) (type 15) (param i32 i32 i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -46016,13 +46140,13 @@
                             br_if 0 (;@11;)
                             local.get 7
                             i32.const 0
-                            i32.load offset=1050060
+                            i32.load offset=1050092
                             i32.eq
                             br_if 1 (;@10;)
                             block ;; label = @12
                               local.get 7
                               i32.const 0
-                              i32.load offset=1050056
+                              i32.load offset=1050088
                               i32.eq
                               br_if 0 (;@12;)
                               local.get 7
@@ -46106,7 +46230,7 @@
                               br 8 (;@4;)
                             end
                             i32.const 0
-                            i32.load offset=1050048
+                            i32.load offset=1050080
                             local.get 6
                             i32.add
                             local.tee 7
@@ -46178,10 +46302,10 @@
                             end
                             i32.const 0
                             local.get 1
-                            i32.store offset=1050056
+                            i32.store offset=1050088
                             i32.const 0
                             local.get 6
-                            i32.store offset=1050048
+                            i32.store offset=1050080
                             br 7 (;@4;)
                           end
                           local.get 6
@@ -46220,7 +46344,7 @@
                           br 6 (;@4;)
                         end
                         i32.const 0
-                        i32.load offset=1050052
+                        i32.load offset=1050084
                         local.get 6
                         i32.add
                         local.tee 7
@@ -46268,27 +46392,27 @@
                       local.get 8
                       i32.le_u
                       br_if 6 (;@2;)
-                      i32.const 1049208
+                      i32.const 1049240
                       i32.const 46
-                      i32.const 1049256
+                      i32.const 1049288
                       call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
                       unreachable
                     end
-                    i32.const 1049144
+                    i32.const 1049176
                     i32.const 46
-                    i32.const 1049192
+                    i32.const 1049224
                     call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
                     unreachable
                   end
-                  i32.const 1049208
+                  i32.const 1049240
                   i32.const 46
-                  i32.const 1049256
+                  i32.const 1049288
                   call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
                   unreachable
                 end
-                i32.const 1049144
+                i32.const 1049176
                 i32.const 46
-                i32.const 1049192
+                i32.const 1049224
                 call $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic
                 unreachable
               end
@@ -46314,10 +46438,10 @@
               i32.store offset=4
               i32.const 0
               local.get 1
-              i32.store offset=1050052
+              i32.store offset=1050084
               i32.const 0
               local.get 5
-              i32.store offset=1050060
+              i32.store offset=1050092
             end
             local.get 8
             i32.eqz
@@ -46365,7 +46489,7 @@
       end
       local.get 2
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE12unlink_chunkCsdl5sGgnNXvY_3std (;75;) (type 0) (param i32 i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE12unlink_chunkCsdl5sGgnNXvY_3std (;79;) (type 0) (param i32 i32)
       (local i32 i32 i32 i32)
       local.get 0
       i32.load offset=12
@@ -46461,7 +46585,7 @@
                   i32.load offset=28
                   i32.const 2
                   i32.shl
-                  i32.const 1049632
+                  i32.const 1049664
                   i32.add
                   local.tee 1
                   i32.load
@@ -46511,14 +46635,14 @@
             end
             i32.const 0
             i32.const 0
-            i32.load offset=1050040
+            i32.load offset=1050072
             i32.const -2
             local.get 1
             i32.const 3
             i32.shr_u
             i32.rotl
             i32.and
-            i32.store offset=1050040
+            i32.store offset=1050072
             return
           end
           local.get 2
@@ -46554,15 +46678,15 @@
       end
       i32.const 0
       i32.const 0
-      i32.load offset=1050044
+      i32.load offset=1050076
       i32.const -2
       local.get 0
       i32.load offset=28
       i32.rotl
       i32.and
-      i32.store offset=1050044
+      i32.store offset=1050076
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE13dispose_chunkCsdl5sGgnNXvY_3std (;76;) (type 0) (param i32 i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE13dispose_chunkCsdl5sGgnNXvY_3std (;80;) (type 0) (param i32 i32)
       (local i32 i32)
       local.get 0
       local.get 1
@@ -46594,7 +46718,7 @@
               i32.sub
               local.tee 0
               i32.const 0
-              i32.load offset=1050056
+              i32.load offset=1050088
               i32.ne
               br_if 0 (;@4;)
               local.get 2
@@ -46606,7 +46730,7 @@
               br_if 1 (;@3;)
               i32.const 0
               local.get 1
-              i32.store offset=1050048
+              i32.store offset=1050080
               local.get 2
               local.get 2
               i32.load offset=4
@@ -46638,12 +46762,12 @@
                 br_if 0 (;@5;)
                 local.get 2
                 i32.const 0
-                i32.load offset=1050060
+                i32.load offset=1050092
                 i32.eq
                 br_if 2 (;@3;)
                 local.get 2
                 i32.const 0
-                i32.load offset=1050056
+                i32.load offset=1050088
                 i32.eq
                 br_if 4 (;@1;)
                 local.get 2
@@ -46667,12 +46791,12 @@
                 i32.store
                 local.get 0
                 i32.const 0
-                i32.load offset=1050056
+                i32.load offset=1050088
                 i32.ne
                 br_if 1 (;@4;)
                 i32.const 0
                 local.get 1
-                i32.store offset=1050048
+                i32.store offset=1050080
                 return
               end
               local.get 2
@@ -46704,7 +46828,7 @@
             block ;; label = @4
               block ;; label = @5
                 i32.const 0
-                i32.load offset=1050040
+                i32.load offset=1050072
                 local.tee 2
                 i32.const 1
                 local.get 1
@@ -46718,11 +46842,11 @@
                 local.get 2
                 local.get 3
                 i32.or
-                i32.store offset=1050040
+                i32.store offset=1050072
                 local.get 1
                 i32.const 248
                 i32.and
-                i32.const 1049776
+                i32.const 1049808
                 i32.add
                 local.tee 1
                 local.set 2
@@ -46732,11 +46856,11 @@
               i32.const 248
               i32.and
               local.tee 1
-              i32.const 1049776
+              i32.const 1049808
               i32.add
               local.set 2
               local.get 1
-              i32.const 1049784
+              i32.const 1049816
               i32.add
               i32.load
               local.set 1
@@ -46757,14 +46881,14 @@
           end
           i32.const 0
           local.get 0
-          i32.store offset=1050060
+          i32.store offset=1050092
           i32.const 0
           i32.const 0
-          i32.load offset=1050052
+          i32.load offset=1050084
           local.get 1
           i32.add
           local.tee 1
-          i32.store offset=1050052
+          i32.store offset=1050084
           local.get 0
           local.get 1
           i32.const 1
@@ -46772,28 +46896,28 @@
           i32.store offset=4
           local.get 0
           i32.const 0
-          i32.load offset=1050056
+          i32.load offset=1050088
           i32.ne
           br_if 0 (;@2;)
           i32.const 0
           i32.const 0
-          i32.store offset=1050048
+          i32.store offset=1050080
           i32.const 0
           i32.const 0
-          i32.store offset=1050056
+          i32.store offset=1050088
         end
         return
       end
       i32.const 0
       local.get 0
-      i32.store offset=1050056
+      i32.store offset=1050088
       i32.const 0
       i32.const 0
-      i32.load offset=1050048
+      i32.load offset=1050080
       local.get 1
       i32.add
       local.tee 1
-      i32.store offset=1050048
+      i32.store offset=1050080
       local.get 0
       local.get 1
       i32.const 1
@@ -46805,7 +46929,7 @@
       local.get 1
       i32.store
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc17rust_begin_unwind (;77;) (type 3) (param i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc17rust_begin_unwind (;81;) (type 3) (param i32)
       (local i32 i64)
       global.get $__stack_pointer
       i32.const 16
@@ -46827,13 +46951,13 @@
       call $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_9panicking13panic_handler0zEB6_
       unreachable
     )
-    (func $_RNvCs9wFQrvczXsK_7___rustc26___rust_alloc_error_handler (;78;) (type 0) (param i32 i32)
+    (func $_RNvCs9wFQrvczXsK_7___rustc26___rust_alloc_error_handler (;82;) (type 0) (param i32 i32)
       local.get 1
       local.get 0
       call $_RNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom
       unreachable
     )
-    (func $_RNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom (;79;) (type 0) (param i32 i32)
+    (func $_RNvNtCsdl5sGgnNXvY_3std5alloc8rust_oom (;83;) (type 0) (param i32 i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -46852,7 +46976,7 @@
       call $_RINvNtNtCsdl5sGgnNXvY_3std3sys9backtrace26___rust_end_short_backtraceNCNvNtB6_5alloc8rust_oom0zEB6_
       unreachable
     )
-    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE18insert_large_chunkCsdl5sGgnNXvY_3std (;80;) (type 0) (param i32 i32)
+    (func $_RNvMs0_NtCsgis5MWNmFLl_8dlmalloc8dlmallocINtB5_8DlmallocNtNtB7_3sys6SystemE18insert_large_chunkCsdl5sGgnNXvY_3std (;84;) (type 0) (param i32 i32)
       (local i32 i32 i32 i32)
       i32.const 0
       local.set 2
@@ -46895,12 +47019,12 @@
       local.get 2
       i32.const 2
       i32.shl
-      i32.const 1049632
+      i32.const 1049664
       i32.add
       local.set 3
       block ;; label = @1
         i32.const 0
-        i32.load offset=1050044
+        i32.load offset=1050076
         i32.const 1
         local.get 2
         i32.shl
@@ -46921,10 +47045,10 @@
         i32.store offset=8
         i32.const 0
         i32.const 0
-        i32.load offset=1050044
+        i32.load offset=1050076
         local.get 4
         i32.or
-        i32.store offset=1050044
+        i32.store offset=1050076
         return
       end
       block ;; label = @1
@@ -47018,17 +47142,17 @@
       local.get 0
       i32.store offset=8
     )
-    (func $_RNvNtNtCsdl5sGgnNXvY_3std9panicking11panic_count8increase (;81;) (type 5) (param i32) (result i32)
+    (func $_RNvNtNtCsdl5sGgnNXvY_3std9panicking11panic_count8increase (;85;) (type 5) (param i32) (result i32)
       (local i32 i32)
       i32.const 0
       local.set 1
       i32.const 0
       i32.const 0
-      i32.load offset=1049628
+      i32.load offset=1049660
       local.tee 2
       i32.const 1
       i32.add
-      i32.store offset=1049628
+      i32.store offset=1049660
       block ;; label = @1
         local.get 2
         i32.const 0
@@ -47037,43 +47161,43 @@
         i32.const 1
         local.set 1
         i32.const 0
-        i32.load8_u offset=1049608
+        i32.load8_u offset=1049640
         br_if 0 (;@1;)
         i32.const 0
         local.get 0
-        i32.store8 offset=1049608
+        i32.store8 offset=1049640
         i32.const 0
         i32.const 0
-        i32.load offset=1049604
+        i32.load offset=1049636
         i32.const 1
         i32.add
-        i32.store offset=1049604
+        i32.store offset=1049636
         i32.const 2
         local.set 1
       end
       local.get 1
     )
-    (func $_RNvXNtCsdkdt1aaAg1T_4core3anyNtNtCsewWLk9TkM7w_5alloc6string6StringNtB2_3Any7type_idCsdl5sGgnNXvY_3std (;82;) (type 0) (param i32 i32)
+    (func $_RNvXNtCsdkdt1aaAg1T_4core3anyNtNtCsewWLk9TkM7w_5alloc6string6StringNtB2_3Any7type_idCsdl5sGgnNXvY_3std (;86;) (type 0) (param i32 i32)
       local.get 0
       i32.const 0
-      i64.load offset=1049136 align=4
+      i64.load offset=1049168 align=4
       i64.store offset=8 align=4
       local.get 0
       i32.const 0
-      i64.load offset=1049128 align=4
+      i64.load offset=1049160 align=4
       i64.store align=4
     )
-    (func $_RNvXNtCsdkdt1aaAg1T_4core3anyReNtB2_3Any7type_idCsdl5sGgnNXvY_3std (;83;) (type 0) (param i32 i32)
+    (func $_RNvXNtCsdkdt1aaAg1T_4core3anyReNtB2_3Any7type_idCsdl5sGgnNXvY_3std (;87;) (type 0) (param i32 i32)
       local.get 0
       i32.const 0
-      i64.load offset=1049120 align=4
+      i64.load offset=1049152 align=4
       i64.store offset=8 align=4
       local.get 0
       i32.const 0
-      i64.load offset=1049112 align=4
+      i64.load offset=1049144 align=4
       i64.store align=4
     )
-    (func $_RNvXs0_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt (;84;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXs0_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt (;88;) (type 2) (param i32 i32) (result i32)
       block ;; label = @1
         local.get 0
         i32.load
@@ -47101,21 +47225,21 @@
       i32.load offset=4
       call $_RNvNtCsdkdt1aaAg1T_4core3fmt5write
     )
-    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get (;85;) (type 0) (param i32 i32)
+    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get (;89;) (type 0) (param i32 i32)
       local.get 0
-      i32.const 1049316
+      i32.const 1049348
       i32.store offset=4
       local.get 0
       local.get 1
       i32.store
     )
-    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_str (;86;) (type 0) (param i32 i32)
+    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_str (;90;) (type 0) (param i32 i32)
       local.get 0
       local.get 1
       i64.load align=4
       i64.store
     )
-    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box (;87;) (type 0) (param i32 i32)
+    (func $_RNvXs1_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box (;91;) (type 0) (param i32 i32)
       (local i32 i32)
       local.get 1
       i32.load offset=4
@@ -47142,13 +47266,13 @@
       local.get 3
       i32.store
       local.get 0
-      i32.const 1049316
+      i32.const 1049348
       i32.store offset=4
       local.get 0
       local.get 1
       i32.store
     )
-    (func $_RNvXs2_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt (;88;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXs2_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB5_16StaticStrPayloadNtNtCsdkdt1aaAg1T_4core3fmt7Display3fmt (;92;) (type 2) (param i32 i32) (result i32)
       local.get 1
       local.get 0
       i32.load
@@ -47156,7 +47280,7 @@
       i32.load offset=4
       call $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter9write_str
     )
-    (func $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write10write_char (;89;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write10write_char (;93;) (type 2) (param i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32)
       local.get 0
       i32.load offset=8
@@ -47300,7 +47424,7 @@
       i32.store offset=8
       i32.const 0
     )
-    (func $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_str (;90;) (type 1) (param i32 i32 i32) (result i32)
+    (func $_RNvXsZ_NtCsewWLk9TkM7w_5alloc6stringNtB5_6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_str (;94;) (type 1) (param i32 i32 i32) (result i32)
       (local i32)
       block ;; label = @1
         block ;; label = @2
@@ -47347,7 +47471,7 @@
       i32.store offset=8
       i32.const 0
     )
-    (func $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get (;91;) (type 0) (param i32 i32)
+    (func $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload3get (;95;) (type 0) (param i32 i32)
       (local i32 i32 i64)
       global.get $__stack_pointer
       i32.const 32
@@ -47372,7 +47496,7 @@
         local.get 2
         i32.const 20
         i32.add
-        i32.const 1049032
+        i32.const 1049064
         local.get 3
         i32.load
         local.tee 3
@@ -47399,7 +47523,7 @@
         i64.store align=4
       end
       local.get 0
-      i32.const 1049332
+      i32.const 1049364
       i32.store offset=4
       local.get 0
       local.get 1
@@ -47409,7 +47533,7 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box (;92;) (type 0) (param i32 i32)
+    (func $_RNvXs_NvNtCsdl5sGgnNXvY_3std9panicking13panic_handlerNtB4_19FormatStringPayloadNtNtCsdkdt1aaAg1T_4core5panic12PanicPayload8take_box (;96;) (type 0) (param i32 i32)
       (local i32 i32 i64)
       global.get $__stack_pointer
       i32.const 32
@@ -47434,7 +47558,7 @@
         local.get 2
         i32.const 16
         i32.add
-        i32.const 1049032
+        i32.const 1049064
         local.get 3
         i32.load
         local.tee 3
@@ -47499,7 +47623,7 @@
       i64.load offset=16
       i64.store align=4
       local.get 0
-      i32.const 1049332
+      i32.const 1049364
       i32.store offset=4
       local.get 0
       local.get 1
@@ -47509,19 +47633,19 @@
       i32.add
       global.set $__stack_pointer
     )
-    (func $_RNvYINtNvNtCsdl5sGgnNXvY_3std9panicking11begin_panic7PayloadReENtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_strB9_ (;93;) (type 0) (param i32 i32)
+    (func $_RNvYINtNvNtCsdl5sGgnNXvY_3std9panicking11begin_panic7PayloadReENtNtCsdkdt1aaAg1T_4core5panic12PanicPayload6as_strB9_ (;97;) (type 0) (param i32 i32)
       local.get 0
       i32.const 0
       i32.store
     )
-    (func $_RNvYNtNtCsewWLk9TkM7w_5alloc6string6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_fmtCsdl5sGgnNXvY_3std (;94;) (type 1) (param i32 i32 i32) (result i32)
+    (func $_RNvYNtNtCsewWLk9TkM7w_5alloc6string6StringNtNtCsdkdt1aaAg1T_4core3fmt5Write9write_fmtCsdl5sGgnNXvY_3std (;98;) (type 1) (param i32 i32 i32) (result i32)
       local.get 0
-      i32.const 1049032
+      i32.const 1049064
       local.get 1
       local.get 2
       call $_RNvNtCsdkdt1aaAg1T_4core3fmt5write
     )
-    (func $_RNvXs_NtCsgis5MWNmFLl_8dlmalloc3sysNtB4_6SystemNtB6_9Allocator5alloc (;95;) (type 11) (param i32 i32 i32)
+    (func $_RNvXs_NtCsgis5MWNmFLl_8dlmalloc3sysNtB4_6SystemNtB6_9Allocator5alloc (;99;) (type 11) (param i32 i32 i32)
       (local i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -47529,20 +47653,20 @@
           i32.eqz
           br_if 0 (;@2;)
           i32.const 0
-          i32.load8_u offset=1050085
+          i32.load8_u offset=1050117
           local.set 3
           i32.const 0
           i32.const 1
-          i32.store8 offset=1050085
-          i32.const 1050096
+          i32.store8 offset=1050117
+          i32.const 1050128
           local.set 4
           i32.const 1114112
-          i32.const 1050096
+          i32.const 1050128
           i32.le_u
           br_if 0 (;@2;)
           local.get 2
           i32.const 1114112
-          i32.const 1050096
+          i32.const 1050128
           i32.sub
           i32.gt_u
           br_if 0 (;@2;)
@@ -47551,7 +47675,7 @@
           i32.and
           br_if 0 (;@2;)
           i32.const 1114112
-          i32.const 1050096
+          i32.const 1050128
           i32.sub
           local.set 2
           br 1 (;@1;)
@@ -47606,7 +47730,7 @@
       local.get 4
       i32.store
     )
-    (func $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error (;96;) (type 0) (param i32 i32)
+    (func $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec12handle_error (;100;) (type 0) (param i32 i32)
       block ;; label = @1
         local.get 0
         i32.eqz
@@ -47619,20 +47743,20 @@
       call $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec17capacity_overflow
       unreachable
     )
-    (func $_RNvNtCsewWLk9TkM7w_5alloc5alloc18handle_alloc_error (;97;) (type 0) (param i32 i32)
+    (func $_RNvNtCsewWLk9TkM7w_5alloc5alloc18handle_alloc_error (;101;) (type 0) (param i32 i32)
       local.get 1
       local.get 0
       call $_RNvCs9wFQrvczXsK_7___rustc26___rust_alloc_error_handler
       unreachable
     )
-    (func $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec17capacity_overflow (;98;) (type 4)
-      i32.const 1049404
+    (func $_RNvNtCsewWLk9TkM7w_5alloc7raw_vec17capacity_overflow (;102;) (type 4)
+      i32.const 1049436
       i32.const 35
-      i32.const 1049424
+      i32.const 1049456
       call $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt
       unreachable
     )
-    (func $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic (;99;) (type 11) (param i32 i32 i32)
+    (func $_RNvNtCsdkdt1aaAg1T_4core9panicking5panic (;103;) (type 11) (param i32 i32 i32)
       local.get 0
       local.get 1
       i32.const 1
@@ -47643,7 +47767,7 @@
       call $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt
       unreachable
     )
-    (func $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt (;100;) (type 11) (param i32 i32 i32)
+    (func $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt (;104;) (type 11) (param i32 i32 i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 32
@@ -47673,7 +47797,7 @@
       call $_RNvCs9wFQrvczXsK_7___rustc17rust_begin_unwind
       unreachable
     )
-    (func $_RNvXs1i_NtCsdkdt1aaAg1T_4core3fmtReNtB6_7Display3fmtB8_ (;101;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXs1i_NtCsdkdt1aaAg1T_4core3fmtReNtB6_7Display3fmtB8_ (;105;) (type 2) (param i32 i32) (result i32)
       local.get 1
       local.get 0
       i32.load
@@ -47681,7 +47805,7 @@
       i32.load offset=4
       call $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter3pad
     )
-    (func $_RNvNtCsdkdt1aaAg1T_4core3fmt5write (;102;) (type 12) (param i32 i32 i32 i32) (result i32)
+    (func $_RNvNtCsdkdt1aaAg1T_4core3fmt5write (;106;) (type 15) (param i32 i32 i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32)
       global.get $__stack_pointer
       i32.const 16
@@ -47979,7 +48103,7 @@
       global.set $__stack_pointer
       local.get 5
     )
-    (func $_RNvNtNtCsdkdt1aaAg1T_4core3str5count14do_count_chars (;103;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvNtNtCsdkdt1aaAg1T_4core3str5count14do_count_chars (;107;) (type 2) (param i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -48457,7 +48581,7 @@
       end
       local.get 8
     )
-    (func $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter3pad (;104;) (type 1) (param i32 i32 i32) (result i32)
+    (func $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter3pad (;108;) (type 1) (param i32 i32 i32) (result i32)
       (local i32 i32 i32 i32 i32 i32 i32)
       block ;; label = @1
         block ;; label = @2
@@ -48789,7 +48913,7 @@
       end
       local.get 8
     )
-    (func $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter9write_str (;105;) (type 1) (param i32 i32 i32) (result i32)
+    (func $_RNvMsa_NtCsdkdt1aaAg1T_4core3fmtNtB5_9Formatter9write_str (;109;) (type 1) (param i32 i32 i32) (result i32)
       local.get 0
       i32.load
       local.get 1
@@ -48799,7 +48923,7 @@
       i32.load offset=12
       call_indirect (type 1)
     )
-    (func $_RNvNtCsdkdt1aaAg1T_4core6option13expect_failed (;106;) (type 11) (param i32 i32 i32)
+    (func $_RNvNtCsdkdt1aaAg1T_4core6option13expect_failed (;110;) (type 11) (param i32 i32 i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 16
@@ -48829,7 +48953,7 @@
       call $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt
       unreachable
     )
-    (func $_RNvNtCsdkdt1aaAg1T_4core6result13unwrap_failed (;107;) (type 9) (param i32 i32 i32 i32 i32)
+    (func $_RNvNtCsdkdt1aaAg1T_4core6result13unwrap_failed (;111;) (type 9) (param i32 i32 i32 i32 i32)
       (local i32)
       global.get $__stack_pointer
       i32.const 32
@@ -48876,7 +49000,7 @@
       call $_RNvNtCsdkdt1aaAg1T_4core9panicking9panic_fmt
       unreachable
     )
-    (func $_RNvXs1g_NtCsdkdt1aaAg1T_4core3fmtRDNtB6_5DebugEL_Bx_3fmtB8_ (;108;) (type 2) (param i32 i32) (result i32)
+    (func $_RNvXs1g_NtCsdkdt1aaAg1T_4core3fmtRDNtB6_5DebugEL_Bx_3fmtB8_ (;112;) (type 2) (param i32 i32) (result i32)
       local.get 0
       i32.load
       local.get 1
@@ -48885,7 +49009,7 @@
       i32.load offset=12
       call_indirect (type 2)
     )
-    (data $.rodata (;0;) (i32.const 1048576) "\01\00\00\00\00\00\00\00\00\00\00\00\01\00\00\00\02\00\00\00called `Result::unwrap()` on an `Err` value\c0\02: \c0\00/rustc/8bab26f4f68e0e26f0bb7960be334d5b520ea452/library/std/src/sys/sync/rwlock/no_threads.rs\00/rustc/8bab26f4f68e0e26f0bb7960be334d5b520ea452/library/alloc/src/raw_vec/mod.rs\00/rust/deps/dlmalloc-0.2.13/src/dlmalloc.rs\00src/lib.rs\00\00\00\1f\01\10\00\0a\00\00\00\08\00\00\00\01\00\00\00LayoutError\00\01\00\00\00\01\00\00\00guest-tool-executionguest-deny-contextguest deniesguest-ask-contextguest asksfixture contributes no Human Command\00\00\00\03\00\00\00\05\00\00\00\0c\00\00\00\04\00\00\00\06\00\00\00\07\00\00\00\08\00\00\00\00\00\00\00\08\00\00\00\04\00\00\00\09\00\00\00\0a\00\00\00\0b\00\00\00\0c\00\00\00\0d\00\00\00\10\00\00\00\04\00\00\00\0e\00\00\00\0f\00\00\00\10\00\00\00\11\00\00\00\5c\f6\e9_\dc\02\f6\b9\f1\c1pl\f2a\c1$\da\07\8cIxeL\d3\c2}\8fM\96\9f&\cfassertion failed: psize >= size + min_overhead\00\00\f4\00\10\00*\00\00\00\b1\04\00\00\09\00\00\00assertion failed: psize <= size + max_overhead\00\00\f4\00\10\00*\00\00\00\b7\04\00\00\0d\00\00\00rwlock overflowed read locksE\00\10\00]\00\00\00\15\00\00\00,\00\00\00\00\00\00\00\08\00\00\00\04\00\00\00\12\00\00\00\05\00\00\00\0c\00\00\00\04\00\00\00\13\00\00\00rwlock has not been locked for reading\00\00E\00\10\00]\00\00\00>\00\00\00\09\00\00\00capacity overflow\00\00\00\a3\00\10\00P\00\00\00\1c\00\00\00\05\00\00\00")
+    (data $.rodata (;0;) (i32.const 1048576) "\01\00\00\00\00\00\00\00\00\00\00\00\01\00\00\00\02\00\00\00called `Result::unwrap()` on an `Err` value\c0\02: \c0\00/rustc/8bab26f4f68e0e26f0bb7960be334d5b520ea452/library/std/src/sys/sync/rwlock/no_threads.rs\00/rustc/8bab26f4f68e0e26f0bb7960be334d5b520ea452/library/alloc/src/raw_vec/mod.rs\00/rust/deps/dlmalloc-0.2.13/src/dlmalloc.rs\00src/lib.rs\00\00\00\1f\01\10\00\0a\00\00\00\08\00\00\00\01\00\00\00LayoutError\00\01\00\00\00\01\00\00\00guest-tool-executionguest-deny-contextguest deniesguest-ask-contextguest asksfixture contributes no lazy skillfixture contributes no Human Command\00\00\03\00\00\00\05\00\00\00\0c\00\00\00\04\00\00\00\06\00\00\00\07\00\00\00\08\00\00\00\00\00\00\00\08\00\00\00\04\00\00\00\09\00\00\00\0a\00\00\00\0b\00\00\00\0c\00\00\00\0d\00\00\00\10\00\00\00\04\00\00\00\0e\00\00\00\0f\00\00\00\10\00\00\00\11\00\00\00\5c\f6\e9_\dc\02\f6\b9\f1\c1pl\f2a\c1$\da\07\8cIxeL\d3\c2}\8fM\96\9f&\cfassertion failed: psize >= size + min_overhead\00\00\f4\00\10\00*\00\00\00\b1\04\00\00\09\00\00\00assertion failed: psize <= size + max_overhead\00\00\f4\00\10\00*\00\00\00\b7\04\00\00\0d\00\00\00rwlock overflowed read locksE\00\10\00]\00\00\00\15\00\00\00,\00\00\00\00\00\00\00\08\00\00\00\04\00\00\00\12\00\00\00\05\00\00\00\0c\00\00\00\04\00\00\00\13\00\00\00rwlock has not been locked for reading\00\00E\00\10\00]\00\00\00>\00\00\00\09\00\00\00capacity overflow\00\00\00\a3\00\10\00P\00\00\00\1c\00\00\00\05\00\00\00")
     (@producers
       (language "Rust" "")
       (processed-by "rustc" "1.97.1 (8bab26f4f 2026-07-14)")
@@ -48894,152 +49018,247 @@
     )
     (@custom "target_features" (after data) "\08+\0bbulk-memory+\0fbulk-memory-opt+\16call-indirect-overlong+\0amultivalue+\0fmutable-globals+\13nontrapping-fptoint+\0freference-types+\08sign-ext")
   )
-  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "agent-interceptor" (type $agent-interceptor (;1;)))
-  (type (;2;) (enum "turn-input" "model-request" "model-response-stream" "tool-pre-execution" "tool-execution" "tool-post-execution" "turn-stopping"))
-  (type (;3;) (enum "normal" "prepend"))
-  (type (;4;) (record (field "key" string) (field "value" u32)))
-  (type (;5;) (list u32))
-  (type (;6;) (list 4))
-  (type (;7;) (variant (case "null") (case "boolean" bool) (case "signed" s64) (case "unsigned" u64) (case "float" f64) (case "string-value" string) (case "array" 5) (case "object" 6)))
-  (type (;8;) (list 7))
-  (type (;9;) (record (field "root" u32) (field "nodes" 8)))
-  (type (;10;) (enum "end-turn" "max-tokens" "tool-use" "stop-sequence" "content-filter" "cancelled" "deadline" "error"))
-  (type (;11;) (enum "hidden" "summary"))
-  (type (;12;) (enum "auto" "low" "high"))
-  (type (;13;) (enum "commentary" "final-answer"))
-  (type (;14;) (option 13))
-  (type (;15;) (record (field "item-id" string) (field "phase" 14)))
-  (type (;16;) (option 15))
-  (type (;17;) (record (field "openai-responses" 16)))
-  (type (;18;) (record (field "text" string) (field "provider-metadata" 17)))
-  (type (;19;) (option string))
-  (type (;20;) (option 12))
-  (type (;21;) (record (field "source-type" string) (field "media-type" 19) (field "data" 19) (field "url" 19) (field "detail" 20)))
-  (type (;22;) (record (field "id" string) (field "name" string) (field "arguments" 9) (field "provider-data" 9) (field "provider-metadata" 17)))
-  (type (;23;) (record (field "thinking" string) (field "signature" string) (field "kind" 11) (field "duration-ms" u64) (field "provider-metadata" 17)))
-  (type (;24;) (variant (case "text" 18) (case "display-text" string) (case "model-context" string) (case "image" 21) (case "tool-call" 22) (case "thinking" 23) (case "redacted-thinking" string)))
-  (type (;25;) (list 24))
-  (type (;26;) (variant (case "text" string) (case "blocks" 25)))
-  (type (;27;) (variant (case "text" string) (case "blocks" 25)))
-  (type (;28;) (record (field "input-tokens" u64) (field "output-tokens" u64) (field "reasoning-tokens" u64) (field "cache-read-tokens" u64) (field "cache-write-tokens" u64) (field "total-tokens" u64) (field "provider-usage" 9)))
-  (type (;29;) (record (field "confirmed-prompt-tokens" u64) (field "local-prompt-tokens" u64) (field "local-messages-tokens" u64)))
-  (type (;30;) (record (field "content" 26) (field "details" 9)))
-  (type (;31;) (option 28))
-  (type (;32;) (option 29))
-  (type (;33;) (option 10))
-  (type (;34;) (record (field "content" 26) (field "model" 19) (field "usage" 31) (field "request-token-anchor" 32) (field "stop-reason" 33) (field "provider-data" 9)))
-  (type (;35;) (record (field "content" 26)))
-  (type (;36;) (record (field "tool-call-id" string) (field "tool-name" string) (field "content" 27) (field "is-error" bool) (field "details" 9)))
-  (type (;37;) (variant (case "user" 30) (case "assistant" 34) (case "system" 35) (case "tool-result" 36)))
-  (type (;38;) (record (field "name" string) (field "description" string) (field "input-schema" 9)))
-  (type (;39;) (enum "off" "minimal" "low" "medium" "high" "x-high" "max"))
-  (type (;40;) (enum "auto" "none" "required"))
-  (type (;41;) (enum "auto" "concise" "detailed" "off" "on"))
-  (type (;42;) (enum "low" "medium" "high"))
-  (type (;43;) (enum "auto" "default" "flex" "priority"))
-  (type (;44;) (enum "auto" "web-socket" "web-socket-cached" "sse"))
-  (type (;45;) (record (field "prompt-cache-key" 19) (field "provider-session-id" 19)))
-  (type (;46;) (option 41))
-  (type (;47;) (option 42))
-  (type (;48;) (option 43))
-  (type (;49;) (option 44))
-  (type (;50;) (record (field "reasoning-summary" 46) (field "text-verbosity" 47) (field "service-tier" 48) (field "oauth-transport" 49)))
-  (type (;51;) (option u32))
-  (type (;52;) (option 39))
-  (type (;53;) (record (field "provider-turn-id" 19) (field "thinking-budget" 51) (field "reasoning-effort" 52) (field "cache-affinity" 45) (field "prompt-cache-breakpoint" bool) (field "local-cache-prompt" bool) (field "tool-choice" 40) (field "openai" 50)))
-  (type (;54;) (record (field "visible-text" string)))
-  (type (;55;) (variant (case "continue" 54) (case "reject" string)))
-  (type (;56;) (list 37))
-  (type (;57;) (list 38))
-  (type (;58;) (option f32))
-  (type (;59;) (list string))
-  (type (;60;) (record (field "model" string) (field "messages" 56) (field "stable-instructions" 19) (field "request-local-instructions" 19) (field "tools" 57) (field "max-tokens" u32) (field "temperature" 58) (field "stop-sequences" 59) (field "options" 53)))
-  (type (;61;) (variant (case "continue" 60) (case "reject" string)))
-  (type (;62;) (enum "websocket" "sse"))
-  (type (;63;) (enum "full" "delta"))
-  (type (;64;) (enum "request-changed-or-history-not-append-only" "previous-response-not-found" "websocket-fallback" "websocket-retry"))
-  (type (;65;) (option 64))
-  (type (;66;) (record (field "transport" 62) (field "websocket-reused" bool) (field "continuation" 63) (field "reset-reason" 65)))
-  (type (;67;) (record (field "id" string) (field "model" string)))
-  (type (;68;) (record (field "index" u64) (field "block-type" string) (field "id" 19) (field "name" 19) (field "provider-data" 9)))
-  (type (;69;) (record (field "index" u64) (field "text" string)))
-  (type (;70;) (record (field "index" u64) (field "partial-json" string)))
-  (type (;71;) (record (field "index" u64) (field "thinking" string) (field "kind" 11)))
-  (type (;72;) (record (field "index" u64) (field "signature" string)))
-  (type (;73;) (record (field "index" u64)))
-  (type (;74;) (record (field "stop-reason" 33) (field "usage" 31)))
-  (type (;75;) (enum "retryable" "context-overflow" "fatal"))
-  (type (;76;) (option u64))
-  (type (;77;) (record (field "kind" 75) (field "message" string) (field "retry-after-ms" 76)))
-  (type (;78;) (variant (case "cache-decision" 66) (case "message-start" 67) (case "content-block-start" 68) (case "text-delta" 69) (case "input-json-delta" 70) (case "thinking-delta" 71) (case "thinking-signature-delta" 72) (case "content-block-stop" 73) (case "message-delta" 74) (case "message-stop") (case "error" 77) (case "ping")))
-  (type (;79;) (list 78))
-  (type (;80;) (variant (case "events" 79) (case "end")))
-  (type (;81;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 9) (field "context" 59) (field "turn" u32) (field "message-count" u64)))
-  (type (;82;) (record (field "value" 81) (field "reason" string)))
-  (type (;83;) (variant (case "continue" 81) (case "ask" 82) (case "deny" 82)))
-  (type (;84;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 9)))
-  (type (;85;) (enum "retryable" "contract-rejected" "policy-denied"))
-  (type (;86;) (option 25))
-  (type (;87;) (option 9))
-  (type (;88;) (record (field "content" string) (field "model-content" 86) (field "is-error" bool) (field "metadata" 87) (field "output-profile" 9) (field "presentation" 87) (field "retry-policy" 85) (field "model-guidance" 19)))
-  (type (;89;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 9) (field "output" 88) (field "context" 59) (field "turn" u32) (field "message-count" u64)))
-  (type (;90;) (record (field "tool-name" string) (field "input" 9) (field "output" string) (field "is-error" bool)))
-  (type (;91;) (list 90))
-  (type (;92;) (record (field "turn" u32) (field "message-count" u64) (field "stop-reason" 10) (field "proposed-stop" bool) (field "tool-calls" 91)))
-  (type (;93;) (variant (case "continue") (case "stop") (case "steer" string)))
-  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "human-command" (type $human-command (;94;)))
-  (type (;95;) (variant (case "display" string) (case "prompt" string)))
-  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "agent-interceptor" (type $"#type96 agent-interceptor" (@name "agent-interceptor") (;96;)))
-  (core func $resource.drop (;0;) (canon resource.drop $"#type96 agent-interceptor"))
-  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "human-command" (type $"#type97 human-command" (@name "human-command") (;97;)))
-  (core func $"#core-func1 resource.drop" (@name "resource.drop") (;1;) (canon resource.drop $"#type97 human-command"))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "human-command" (type $human-command (;1;)))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "lazy-skill" (type $lazy-skill (;2;)))
+  (type (;3;) (own $lazy-skill))
+  (type (;4;) (option 3))
+  (type (;5;) (own $human-command))
+  (type (;6;) (option 5))
+  (type (;7;) (record (field "lazy-skill" 4) (field "human-command" 6)))
+  (type (;8;) (option string))
+  (type (;9;) (record (field "name" string) (field "path" 8)))
+  (type (;10;) (record (field "name" string) (field "tail" string)))
+  (type (;11;) (variant (case "display" string) (case "prompt" string)))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "agent-interceptor" (type $agent-interceptor (;12;)))
+  (type (;13;) (enum "turn-input" "model-request" "model-response-stream" "tool-pre-execution" "tool-execution" "tool-post-execution" "turn-stopping"))
+  (type (;14;) (enum "normal" "prepend"))
+  (type (;15;) (record (field "key" string) (field "value" u32)))
+  (type (;16;) (list u32))
+  (type (;17;) (list 15))
+  (type (;18;) (variant (case "null") (case "boolean" bool) (case "signed" s64) (case "unsigned" u64) (case "float" f64) (case "string-value" string) (case "array" 16) (case "object" 17)))
+  (type (;19;) (list 18))
+  (type (;20;) (record (field "root" u32) (field "nodes" 19)))
+  (type (;21;) (enum "end-turn" "max-tokens" "tool-use" "stop-sequence" "content-filter" "cancelled" "deadline" "error"))
+  (type (;22;) (enum "hidden" "summary"))
+  (type (;23;) (enum "auto" "low" "high"))
+  (type (;24;) (enum "commentary" "final-answer"))
+  (type (;25;) (option 24))
+  (type (;26;) (record (field "item-id" string) (field "phase" 25)))
+  (type (;27;) (option 26))
+  (type (;28;) (record (field "openai-responses" 27)))
+  (type (;29;) (record (field "text" string) (field "provider-metadata" 28)))
+  (type (;30;) (option 23))
+  (type (;31;) (record (field "source-type" string) (field "media-type" 8) (field "data" 8) (field "url" 8) (field "detail" 30)))
+  (type (;32;) (record (field "id" string) (field "name" string) (field "arguments" 20) (field "provider-data" 20) (field "provider-metadata" 28)))
+  (type (;33;) (record (field "thinking" string) (field "signature" string) (field "kind" 22) (field "duration-ms" u64) (field "provider-metadata" 28)))
+  (type (;34;) (variant (case "text" 29) (case "display-text" string) (case "model-context" string) (case "image" 31) (case "tool-call" 32) (case "thinking" 33) (case "redacted-thinking" string)))
+  (type (;35;) (list 34))
+  (type (;36;) (variant (case "text" string) (case "blocks" 35)))
+  (type (;37;) (variant (case "text" string) (case "blocks" 35)))
+  (type (;38;) (record (field "input-tokens" u64) (field "output-tokens" u64) (field "reasoning-tokens" u64) (field "cache-read-tokens" u64) (field "cache-write-tokens" u64) (field "total-tokens" u64) (field "provider-usage" 20)))
+  (type (;39;) (record (field "confirmed-prompt-tokens" u64) (field "local-prompt-tokens" u64) (field "local-messages-tokens" u64)))
+  (type (;40;) (record (field "content" 36) (field "details" 20)))
+  (type (;41;) (option 38))
+  (type (;42;) (option 39))
+  (type (;43;) (option 21))
+  (type (;44;) (record (field "content" 36) (field "model" 8) (field "usage" 41) (field "request-token-anchor" 42) (field "stop-reason" 43) (field "provider-data" 20)))
+  (type (;45;) (record (field "content" 36)))
+  (type (;46;) (record (field "tool-call-id" string) (field "tool-name" string) (field "content" 37) (field "is-error" bool) (field "details" 20)))
+  (type (;47;) (variant (case "user" 40) (case "assistant" 44) (case "system" 45) (case "tool-result" 46)))
+  (type (;48;) (record (field "name" string) (field "description" string) (field "input-schema" 20)))
+  (type (;49;) (enum "off" "minimal" "low" "medium" "high" "x-high" "max"))
+  (type (;50;) (enum "auto" "none" "required"))
+  (type (;51;) (enum "auto" "concise" "detailed" "off" "on"))
+  (type (;52;) (enum "low" "medium" "high"))
+  (type (;53;) (enum "auto" "default" "flex" "priority"))
+  (type (;54;) (enum "auto" "web-socket" "web-socket-cached" "sse"))
+  (type (;55;) (record (field "prompt-cache-key" 8) (field "provider-session-id" 8)))
+  (type (;56;) (option 51))
+  (type (;57;) (option 52))
+  (type (;58;) (option 53))
+  (type (;59;) (option 54))
+  (type (;60;) (record (field "reasoning-summary" 56) (field "text-verbosity" 57) (field "service-tier" 58) (field "oauth-transport" 59)))
+  (type (;61;) (option u32))
+  (type (;62;) (option 49))
+  (type (;63;) (record (field "provider-turn-id" 8) (field "thinking-budget" 61) (field "reasoning-effort" 62) (field "cache-affinity" 55) (field "prompt-cache-breakpoint" bool) (field "local-cache-prompt" bool) (field "tool-choice" 50) (field "openai" 60)))
+  (type (;64;) (record (field "visible-text" string)))
+  (type (;65;) (variant (case "continue" 64) (case "reject" string)))
+  (type (;66;) (list 47))
+  (type (;67;) (list 48))
+  (type (;68;) (option f32))
+  (type (;69;) (list string))
+  (type (;70;) (record (field "model" string) (field "messages" 66) (field "stable-instructions" 8) (field "request-local-instructions" 8) (field "tools" 67) (field "max-tokens" u32) (field "temperature" 68) (field "stop-sequences" 69) (field "options" 63)))
+  (type (;71;) (variant (case "continue" 70) (case "reject" string)))
+  (type (;72;) (enum "websocket" "sse"))
+  (type (;73;) (enum "full" "delta"))
+  (type (;74;) (enum "request-changed-or-history-not-append-only" "previous-response-not-found" "websocket-fallback" "websocket-retry"))
+  (type (;75;) (option 74))
+  (type (;76;) (record (field "transport" 72) (field "websocket-reused" bool) (field "continuation" 73) (field "reset-reason" 75)))
+  (type (;77;) (record (field "id" string) (field "model" string)))
+  (type (;78;) (record (field "index" u64) (field "block-type" string) (field "id" 8) (field "name" 8) (field "provider-data" 20)))
+  (type (;79;) (record (field "index" u64) (field "text" string)))
+  (type (;80;) (record (field "index" u64) (field "partial-json" string)))
+  (type (;81;) (record (field "index" u64) (field "thinking" string) (field "kind" 22)))
+  (type (;82;) (record (field "index" u64) (field "signature" string)))
+  (type (;83;) (record (field "index" u64)))
+  (type (;84;) (record (field "stop-reason" 43) (field "usage" 41)))
+  (type (;85;) (enum "retryable" "context-overflow" "fatal"))
+  (type (;86;) (option u64))
+  (type (;87;) (record (field "kind" 85) (field "message" string) (field "retry-after-ms" 86)))
+  (type (;88;) (variant (case "cache-decision" 76) (case "message-start" 77) (case "content-block-start" 78) (case "text-delta" 79) (case "input-json-delta" 80) (case "thinking-delta" 81) (case "thinking-signature-delta" 82) (case "content-block-stop" 83) (case "message-delta" 84) (case "message-stop") (case "error" 87) (case "ping")))
+  (type (;89;) (list 88))
+  (type (;90;) (variant (case "events" 89) (case "end")))
+  (type (;91;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 20) (field "context" 69) (field "turn" u32) (field "message-count" u64)))
+  (type (;92;) (record (field "value" 91) (field "reason" string)))
+  (type (;93;) (variant (case "continue" 91) (case "ask" 92) (case "deny" 92)))
+  (type (;94;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 20)))
+  (type (;95;) (enum "retryable" "contract-rejected" "policy-denied"))
+  (type (;96;) (option 35))
+  (type (;97;) (option 20))
+  (type (;98;) (record (field "content" string) (field "model-content" 96) (field "is-error" bool) (field "metadata" 97) (field "output-profile" 20) (field "presentation" 97) (field "retry-policy" 95) (field "model-guidance" 8)))
+  (type (;99;) (record (field "tool-call-id" string) (field "tool-name" string) (field "input" 20) (field "output" 98) (field "context" 69) (field "turn" u32) (field "message-count" u64)))
+  (type (;100;) (record (field "tool-name" string) (field "input" 20) (field "output" string) (field "is-error" bool)))
+  (type (;101;) (list 100))
+  (type (;102;) (record (field "turn" u32) (field "message-count" u64) (field "stop-reason" 21) (field "proposed-stop" bool) (field "tool-calls" 101)))
+  (type (;103;) (variant (case "continue") (case "stop") (case "steer" string)))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "agent-interceptor" (type $"#type104 agent-interceptor" (@name "agent-interceptor") (;104;)))
+  (core func $resource.drop (;0;) (canon resource.drop $"#type104 agent-interceptor"))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "human-command" (type $"#type105 human-command" (@name "human-command") (;105;)))
+  (core func $"#core-func1 resource.drop" (@name "resource.drop") (;1;) (canon resource.drop $"#type105 human-command"))
+  (alias export $mimir:plugin-runtime/callback-handlers@1.0.0 "lazy-skill" (type $"#type106 lazy-skill" (@name "lazy-skill") (;106;)))
+  (core func $"#core-func2 resource.drop" (@name "resource.drop") (;2;) (canon resource.drop $"#type106 lazy-skill"))
   (core instance $mimir:plugin-runtime/callback-handlers@1.0.0 (;0;)
     (export "[resource-drop]agent-interceptor" (func $resource.drop))
     (export "[resource-drop]human-command" (func $"#core-func1 resource.drop"))
+    (export "[resource-drop]lazy-skill" (func $"#core-func2 resource.drop"))
   )
   (core instance $main (;1;) (instantiate $main
       (with "mimir:plugin-runtime/callback-handlers@1.0.0" (instance $mimir:plugin-runtime/callback-handlers@1.0.0))
     )
   )
   (alias core export $main "memory" (core memory $memory (;0;)))
-  (type (;98;) (borrow $agent-interceptor))
-  (type (;99;) (result 55 (error string)))
-  (type (;100;) (func (param "callback" 98) (param "input" 54) (result 99)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;2;)))
-  (alias core export $main "cabi_realloc" (core func $cabi_realloc (;3;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;4;)))
-  (func $intercept-turn-input (;0;) (type 100) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input)))
-  (type (;101;) (result 61 (error string)))
-  (type (;102;) (func (param "callback" 98) (param "input" 60) (result 101)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;5;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;6;)))
-  (func $intercept-model-request (;1;) (type 102) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request)))
-  (type (;103;) (result 80 (error string)))
-  (type (;104;) (func (param "callback" 98) (result 103)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;7;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;8;)))
-  (func $intercept-model-response-stream (;2;) (type 104) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream) (memory $memory) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream)))
-  (type (;105;) (result 83 (error string)))
-  (type (;106;) (func (param "callback" 98) (param "input" 81) (result 105)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;9;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;10;)))
-  (func $intercept-tool-pre-execution (;3;) (type 106) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution)))
-  (type (;107;) (result 88 (error string)))
-  (type (;108;) (func (param "callback" 98) (param "input" 84) (result 107)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;11;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;12;)))
-  (func $intercept-tool-execution (;4;) (type 108) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution)))
-  (type (;109;) (result 89 (error string)))
-  (type (;110;) (func (param "callback" 98) (param "input" 89) (result 109)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;13;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;14;)))
-  (func $intercept-tool-post-execution (;5;) (type 110) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution)))
-  (type (;111;) (result 93 (error string)))
-  (type (;112;) (func (param "callback" 98) (param "input" 92) (result 111)))
-  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;15;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;16;)))
-  (func $intercept-turn-stopping (;6;) (type 112) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping)))
-  (component $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-component (;0;)
+  (type (;107;) (func (result 7)))
+  (alias core export $main "mimir:plugin-runtime/contributions@1.0.0#get-handlers" (core func $mimir:plugin-runtime/contributions@1.0.0#get-handlers (;3;)))
+  (func $get-handlers (;0;) (type 107) (canon lift (core func $mimir:plugin-runtime/contributions@1.0.0#get-handlers) (memory $memory)))
+  (type (;108;) (borrow $lazy-skill))
+  (type (;109;) (result string (error string)))
+  (type (;110;) (func (param "handler" 108) (param "request" 9) (result 109)))
+  (alias core export $main "mimir:plugin-runtime/contributions@1.0.0#load-skill" (core func $mimir:plugin-runtime/contributions@1.0.0#load-skill (;4;)))
+  (alias core export $main "cabi_realloc" (core func $cabi_realloc (;5;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill" (core func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill (;6;)))
+  (func $load-skill (;1;) (type 110) (canon lift (core func $mimir:plugin-runtime/contributions@1.0.0#load-skill) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/contributions@1.0.0#load-skill)))
+  (type (;111;) (borrow $human-command))
+  (type (;112;) (result 11 (error string)))
+  (type (;113;) (func (param "handler" 111) (param "request" 10) (result 112)))
+  (alias core export $main "mimir:plugin-runtime/contributions@1.0.0#execute-command" (core func $mimir:plugin-runtime/contributions@1.0.0#execute-command (;7;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command" (core func $cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command (;8;)))
+  (func $execute-command (;2;) (type 113) (canon lift (core func $mimir:plugin-runtime/contributions@1.0.0#execute-command) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/contributions@1.0.0#execute-command)))
+  (component $mimir:plugin-runtime/contributions@1.0.0-shim-component (;0;)
+    (import "import-type-human-command" (type (;0;) (sub resource)))
+    (import "import-type-lazy-skill" (type (;1;) (sub resource)))
+    (import "import-type-lazy-skill0" (type (;2;) (eq 1)))
+    (type (;3;) (own 2))
+    (type (;4;) (option 3))
+    (import "import-type-human-command0" (type (;5;) (eq 0)))
+    (type (;6;) (own 5))
+    (type (;7;) (option 6))
+    (type (;8;) (record (field "lazy-skill" 4) (field "human-command" 7)))
+    (import "import-type-handlers" (type (;9;) (eq 8)))
+    (type (;10;) (func (result 9)))
+    (import "import-func-get-handlers" (func (;0;) (type 10)))
+    (type (;11;) (borrow 2))
+    (type (;12;) (option string))
+    (type (;13;) (record (field "name" string) (field "path" 12)))
+    (import "import-type-prompt-request" (type (;14;) (eq 13)))
+    (type (;15;) (result string (error string)))
+    (type (;16;) (func (param "handler" 11) (param "request" 14) (result 15)))
+    (import "import-func-load-skill" (func (;1;) (type 16)))
+    (type (;17;) (borrow 5))
+    (type (;18;) (record (field "name" string) (field "tail" string)))
+    (import "import-type-command-request" (type (;19;) (eq 18)))
+    (type (;20;) (variant (case "display" string) (case "prompt" string)))
+    (import "import-type-command-outcome" (type (;21;) (eq 20)))
+    (type (;22;) (result 21 (error string)))
+    (type (;23;) (func (param "handler" 17) (param "request" 19) (result 22)))
+    (import "import-func-execute-command" (func (;2;) (type 23)))
+    (export (;24;) "human-command" (type 0))
+    (export (;25;) "lazy-skill" (type 1))
+    (type (;26;) (own 25))
+    (type (;27;) (option 26))
+    (type (;28;) (own 24))
+    (type (;29;) (option 28))
+    (type (;30;) (record (field "lazy-skill" 27) (field "human-command" 29)))
+    (export (;31;) "handlers" (type 30))
+    (type (;32;) (option string))
+    (type (;33;) (record (field "name" string) (field "path" 32)))
+    (export (;34;) "prompt-request" (type 33))
+    (type (;35;) (record (field "name" string) (field "tail" string)))
+    (export (;36;) "command-request" (type 35))
+    (type (;37;) (variant (case "display" string) (case "prompt" string)))
+    (export (;38;) "command-outcome" (type 37))
+    (type (;39;) (func (result 31)))
+    (export (;3;) "get-handlers" (func 0) (func (type 39)))
+    (type (;40;) (borrow 25))
+    (type (;41;) (result string (error string)))
+    (type (;42;) (func (param "handler" 40) (param "request" 34) (result 41)))
+    (export (;4;) "load-skill" (func 1) (func (type 42)))
+    (type (;43;) (borrow 24))
+    (type (;44;) (result 38 (error string)))
+    (type (;45;) (func (param "handler" 43) (param "request" 36) (result 44)))
+    (export (;5;) "execute-command" (func 2) (func (type 45)))
+  )
+  (instance $mimir:plugin-runtime/contributions@1.0.0-shim-instance (;1;) (instantiate $mimir:plugin-runtime/contributions@1.0.0-shim-component
+      (with "import-func-get-handlers" (func $get-handlers))
+      (with "import-func-load-skill" (func $load-skill))
+      (with "import-func-execute-command" (func $execute-command))
+      (with "import-type-human-command" (type $human-command))
+      (with "import-type-lazy-skill" (type $lazy-skill))
+      (with "import-type-lazy-skill0" (type $lazy-skill))
+      (with "import-type-human-command0" (type $human-command))
+      (with "import-type-handlers" (type 7))
+      (with "import-type-prompt-request" (type 9))
+      (with "import-type-command-request" (type 10))
+      (with "import-type-command-outcome" (type 11))
+    )
+  )
+  (export $mimir:plugin-runtime/contributions@1.0.0 (;2;) "mimir:plugin-runtime/contributions@1.0.0" (instance $mimir:plugin-runtime/contributions@1.0.0-shim-instance))
+  (type (;114;) (borrow $agent-interceptor))
+  (type (;115;) (result 65 (error string)))
+  (type (;116;) (func (param "callback" 114) (param "input" 64) (result 115)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;9;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input (;10;)))
+  (func $intercept-turn-input (;3;) (type 116) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-input)))
+  (type (;117;) (result 71 (error string)))
+  (type (;118;) (func (param "callback" 114) (param "input" 70) (result 117)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;11;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request (;12;)))
+  (func $intercept-model-request (;4;) (type 118) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-request)))
+  (type (;119;) (result 90 (error string)))
+  (type (;120;) (func (param "callback" 114) (result 119)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;13;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream (;14;)))
+  (func $intercept-model-response-stream (;5;) (type 120) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream) (memory $memory) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-model-response-stream)))
+  (type (;121;) (result 93 (error string)))
+  (type (;122;) (func (param "callback" 114) (param "input" 91) (result 121)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;15;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution (;16;)))
+  (func $intercept-tool-pre-execution (;6;) (type 122) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-pre-execution)))
+  (type (;123;) (result 98 (error string)))
+  (type (;124;) (func (param "callback" 114) (param "input" 94) (result 123)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;17;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution (;18;)))
+  (func $intercept-tool-execution (;7;) (type 124) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-execution)))
+  (type (;125;) (result 99 (error string)))
+  (type (;126;) (func (param "callback" 114) (param "input" 99) (result 125)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;19;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution (;20;)))
+  (func $intercept-tool-post-execution (;8;) (type 126) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-tool-post-execution)))
+  (type (;127;) (result 103 (error string)))
+  (type (;128;) (func (param "callback" 114) (param "input" 102) (result 127)))
+  (alias core export $main "mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;21;)))
+  (alias core export $main "cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping" (core func $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping (;22;)))
+  (func $intercept-turn-stopping (;9;) (type 128) (canon lift (core func $mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/agent-interceptor@1.0.0#intercept-turn-stopping)))
+  (component $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-component (;1;)
     (import "import-type-agent-interceptor" (type (;0;) (sub resource)))
     (import "import-type-agent-interceptor0" (type (;1;) (eq 0)))
     (type (;2;) (borrow 1))
@@ -49398,7 +49617,7 @@
     (type (;342;) (func (param "callback" 328) (param "input" 325) (result 341)))
     (export (;13;) "intercept-turn-stopping" (func 6) (func (type 342)))
   )
-  (instance $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-instance (;1;) (instantiate $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-component
+  (instance $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-instance (;3;) (instantiate $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-component
       (with "import-func-intercept-turn-input" (func $intercept-turn-input))
       (with "import-func-intercept-model-request" (func $intercept-model-request))
       (with "import-func-intercept-model-response-stream" (func $intercept-model-response-stream))
@@ -49408,103 +49627,72 @@
       (with "import-func-intercept-turn-stopping" (func $intercept-turn-stopping))
       (with "import-type-agent-interceptor" (type $agent-interceptor))
       (with "import-type-agent-interceptor0" (type $agent-interceptor))
-      (with "import-type-turn-input" (type 54))
-      (with "import-type-turn-input-outcome" (type 55))
-      (with "import-type-openai-responses-phase" (type 13))
-      (with "import-type-openai-responses-metadata" (type 15))
-      (with "import-type-provider-metadata" (type 17))
-      (with "import-type-text-block" (type 18))
-      (with "import-type-image-detail" (type 12))
-      (with "import-type-image-source" (type 21))
-      (with "import-type-json-field" (type 4))
-      (with "import-type-json-node" (type 7))
-      (with "import-type-json-value" (type 9))
-      (with "import-type-tool-call-block" (type 22))
-      (with "import-type-thinking-kind" (type 11))
-      (with "import-type-thinking-block" (type 23))
-      (with "import-type-content-block" (type 24))
-      (with "import-type-message-content" (type 26))
-      (with "import-type-user-message" (type 30))
-      (with "import-type-usage" (type 28))
-      (with "import-type-request-token-anchor" (type 29))
-      (with "import-type-stop-reason" (type 10))
-      (with "import-type-assistant-message" (type 34))
-      (with "import-type-system-message" (type 35))
-      (with "import-type-tool-result-content" (type 27))
-      (with "import-type-tool-result-message" (type 36))
-      (with "import-type-message" (type 37))
-      (with "import-type-tool-definition" (type 38))
-      (with "import-type-reasoning-effort" (type 39))
-      (with "import-type-cache-affinity" (type 45))
-      (with "import-type-tool-choice" (type 40))
-      (with "import-type-openai-reasoning-summary" (type 41))
-      (with "import-type-openai-text-verbosity" (type 42))
-      (with "import-type-openai-service-tier" (type 43))
-      (with "import-type-openai-oauth-transport" (type 44))
-      (with "import-type-openai-options" (type 50))
-      (with "import-type-provider-options" (type 53))
-      (with "import-type-model-request" (type 60))
-      (with "import-type-model-request-outcome" (type 61))
-      (with "import-type-cache-transport" (type 62))
-      (with "import-type-cache-continuation" (type 63))
-      (with "import-type-cache-reset-reason" (type 64))
-      (with "import-type-cache-decision" (type 66))
-      (with "import-type-message-start" (type 67))
-      (with "import-type-content-block-start" (type 68))
-      (with "import-type-text-delta" (type 69))
-      (with "import-type-input-json-delta" (type 70))
-      (with "import-type-thinking-delta" (type 71))
-      (with "import-type-thinking-signature-delta" (type 72))
-      (with "import-type-content-block-stop" (type 73))
-      (with "import-type-message-delta" (type 74))
-      (with "import-type-provider-failure-kind" (type 75))
-      (with "import-type-provider-failure" (type 77))
-      (with "import-type-model-stream-event" (type 78))
-      (with "import-type-model-stream-poll" (type 80))
-      (with "import-type-tool-pre-execution" (type 81))
-      (with "import-type-tool-pre-execution-decision" (type 82))
-      (with "import-type-tool-pre-execution-outcome" (type 83))
-      (with "import-type-tool-execution" (type 84))
-      (with "import-type-tool-retry-policy" (type 85))
-      (with "import-type-tool-result" (type 88))
-      (with "import-type-tool-post-execution" (type 89))
-      (with "import-type-finished-tool" (type 90))
-      (with "import-type-turn-stopping" (type 92))
-      (with "import-type-turn-stopping-outcome" (type 93))
+      (with "import-type-turn-input" (type 64))
+      (with "import-type-turn-input-outcome" (type 65))
+      (with "import-type-openai-responses-phase" (type 24))
+      (with "import-type-openai-responses-metadata" (type 26))
+      (with "import-type-provider-metadata" (type 28))
+      (with "import-type-text-block" (type 29))
+      (with "import-type-image-detail" (type 23))
+      (with "import-type-image-source" (type 31))
+      (with "import-type-json-field" (type 15))
+      (with "import-type-json-node" (type 18))
+      (with "import-type-json-value" (type 20))
+      (with "import-type-tool-call-block" (type 32))
+      (with "import-type-thinking-kind" (type 22))
+      (with "import-type-thinking-block" (type 33))
+      (with "import-type-content-block" (type 34))
+      (with "import-type-message-content" (type 36))
+      (with "import-type-user-message" (type 40))
+      (with "import-type-usage" (type 38))
+      (with "import-type-request-token-anchor" (type 39))
+      (with "import-type-stop-reason" (type 21))
+      (with "import-type-assistant-message" (type 44))
+      (with "import-type-system-message" (type 45))
+      (with "import-type-tool-result-content" (type 37))
+      (with "import-type-tool-result-message" (type 46))
+      (with "import-type-message" (type 47))
+      (with "import-type-tool-definition" (type 48))
+      (with "import-type-reasoning-effort" (type 49))
+      (with "import-type-cache-affinity" (type 55))
+      (with "import-type-tool-choice" (type 50))
+      (with "import-type-openai-reasoning-summary" (type 51))
+      (with "import-type-openai-text-verbosity" (type 52))
+      (with "import-type-openai-service-tier" (type 53))
+      (with "import-type-openai-oauth-transport" (type 54))
+      (with "import-type-openai-options" (type 60))
+      (with "import-type-provider-options" (type 63))
+      (with "import-type-model-request" (type 70))
+      (with "import-type-model-request-outcome" (type 71))
+      (with "import-type-cache-transport" (type 72))
+      (with "import-type-cache-continuation" (type 73))
+      (with "import-type-cache-reset-reason" (type 74))
+      (with "import-type-cache-decision" (type 76))
+      (with "import-type-message-start" (type 77))
+      (with "import-type-content-block-start" (type 78))
+      (with "import-type-text-delta" (type 79))
+      (with "import-type-input-json-delta" (type 80))
+      (with "import-type-thinking-delta" (type 81))
+      (with "import-type-thinking-signature-delta" (type 82))
+      (with "import-type-content-block-stop" (type 83))
+      (with "import-type-message-delta" (type 84))
+      (with "import-type-provider-failure-kind" (type 85))
+      (with "import-type-provider-failure" (type 87))
+      (with "import-type-model-stream-event" (type 88))
+      (with "import-type-model-stream-poll" (type 90))
+      (with "import-type-tool-pre-execution" (type 91))
+      (with "import-type-tool-pre-execution-decision" (type 92))
+      (with "import-type-tool-pre-execution-outcome" (type 93))
+      (with "import-type-tool-execution" (type 94))
+      (with "import-type-tool-retry-policy" (type 95))
+      (with "import-type-tool-result" (type 98))
+      (with "import-type-tool-post-execution" (type 99))
+      (with "import-type-finished-tool" (type 100))
+      (with "import-type-turn-stopping" (type 102))
+      (with "import-type-turn-stopping-outcome" (type 103))
     )
   )
-  (export $mimir:plugin-runtime/agent-interceptor@1.0.0 (;2;) "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-instance))
-  (type (;113;) (borrow $human-command))
-  (type (;114;) (result 95 (error string)))
-  (type (;115;) (func (param "callback" 113) (param "tail" string) (result 114)))
-  (alias core export $main "mimir:plugin-runtime/human-command-handler@1.0.0#execute" (core func $mimir:plugin-runtime/human-command-handler@1.0.0#execute (;17;)))
-  (alias core export $main "cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute" (core func $cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute (;18;)))
-  (func $execute (;7;) (type 115) (canon lift (core func $mimir:plugin-runtime/human-command-handler@1.0.0#execute) (memory $memory) (realloc $cabi_realloc) string-encoding=utf8 (post-return $cabi_post_mimir:plugin-runtime/human-command-handler@1.0.0#execute)))
-  (component $mimir:plugin-runtime/human-command-handler@1.0.0-shim-component (;1;)
-    (import "import-type-human-command" (type (;0;) (sub resource)))
-    (import "import-type-human-command0" (type (;1;) (eq 0)))
-    (type (;2;) (borrow 1))
-    (type (;3;) (variant (case "display" string) (case "prompt" string)))
-    (import "import-type-outcome" (type (;4;) (eq 3)))
-    (type (;5;) (result 4 (error string)))
-    (type (;6;) (func (param "callback" 2) (param "tail" string) (result 5)))
-    (import "import-func-execute" (func (;0;) (type 6)))
-    (export (;7;) "human-command" (type 0))
-    (type (;8;) (variant (case "display" string) (case "prompt" string)))
-    (export (;9;) "outcome" (type 8))
-    (type (;10;) (borrow 7))
-    (type (;11;) (result 9 (error string)))
-    (type (;12;) (func (param "callback" 10) (param "tail" string) (result 11)))
-    (export (;1;) "execute" (func 0) (func (type 12)))
-  )
-  (instance $mimir:plugin-runtime/human-command-handler@1.0.0-shim-instance (;3;) (instantiate $mimir:plugin-runtime/human-command-handler@1.0.0-shim-component
-      (with "import-func-execute" (func $execute))
-      (with "import-type-human-command" (type $human-command))
-      (with "import-type-human-command0" (type $human-command))
-      (with "import-type-outcome" (type 95))
-    )
-  )
-  (export $mimir:plugin-runtime/human-command-handler@1.0.0 (;4;) "mimir:plugin-runtime/human-command-handler@1.0.0" (instance $mimir:plugin-runtime/human-command-handler@1.0.0-shim-instance))
+  (export $mimir:plugin-runtime/agent-interceptor@1.0.0 (;4;) "mimir:plugin-runtime/agent-interceptor@1.0.0" (instance $mimir:plugin-runtime/agent-interceptor@1.0.0-shim-instance))
   (@producers
     (processed-by "wit-component" "0.258.0")
   )

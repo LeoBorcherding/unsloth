@@ -6,7 +6,7 @@ use std::{
     path::Path,
     sync::{
         Arc, OnceLock, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -117,7 +117,49 @@ pub struct SkillDescriptor {
 }
 
 pub type SkillLoadResult = Result<String, String>;
-pub type SkillBodyLoader = Arc<dyn Fn(Option<&str>) -> SkillLoadResult + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct SkillLoadContext {
+    cancellation: tokio_util::sync::CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl SkillLoadContext {
+    #[must_use]
+    pub fn new(
+        cancellation: tokio_util::sync::CancellationToken,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Self {
+        Self {
+            cancellation,
+            deadline,
+        }
+    }
+
+    #[must_use]
+    pub fn unbounded() -> Self {
+        Self::new(tokio_util::sync::CancellationToken::new(), None)
+    }
+
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: tokio::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    #[must_use]
+    pub fn cancellation(&self) -> &tokio_util::sync::CancellationToken {
+        &self.cancellation
+    }
+
+    #[must_use]
+    pub const fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+}
+
+pub type SkillBodyLoader =
+    Arc<dyn Fn(Option<&str>, SkillLoadContext) -> SkillLoadResult + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum ContributionKind {
@@ -172,6 +214,11 @@ struct SectionRecord {
     generation: PromptGeneration,
     effective_name: Arc<str>,
     spec: PromptSectionSpec,
+    publication: Option<Arc<AtomicBool>>,
+}
+
+fn is_published(publication: Option<&Arc<AtomicBool>>) -> bool {
+    publication.is_none_or(|gate| gate.load(Ordering::Acquire))
 }
 
 struct SkillRecord {
@@ -181,6 +228,7 @@ struct SkillRecord {
     descriptor: SkillDescriptor,
     loader: SkillBodyLoader,
     body: OnceLock<Result<Arc<str>, Arc<str>>>,
+    publication: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +258,7 @@ struct RegistryState {
     retired_skill_order: VecDeque<PromptGeneration>,
     current_sections: HashMap<String, PromptGeneration>,
     current_skills: HashMap<String, PromptGeneration>,
+    staged_publications: HashMap<PromptOwner, Arc<AtomicBool>>,
 }
 
 impl RegistryState {
@@ -276,6 +325,32 @@ impl PromptContextRegistry {
         }
     }
 
+    /// Associates contributions created by `owner` with one activation commit gate.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn begin_activation(&self, owner: PromptOwner, publication: Arc<AtomicBool>) {
+        self.state
+            .write()
+            .expect("prompt registry write lock")
+            .staged_publications
+            .insert(owner, publication);
+    }
+
+    /// Stops attaching the activation commit gate to new contributions from `owner`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a prior registry mutation poisoned the registry lock.
+    pub fn end_activation(&self, owner: &PromptOwner) {
+        self.state
+            .write()
+            .expect("prompt registry write lock")
+            .staged_publications
+            .remove(owner);
+    }
+
     /// # Panics
     ///
     /// Panics if a prior registry mutation poisoned the registry lock.
@@ -288,6 +363,8 @@ impl PromptContextRegistry {
         validate_layer(&owner, spec.layer)?;
         let effective_name = owner.effective_name(&spec.local_name);
         let mut state = self.state.write().expect("prompt registry write lock");
+        let publication = state.staged_publications.get(&owner).cloned();
+
         if state.current_sections.contains_key(&effective_name) {
             return Err(PromptRegistryError::DuplicateName(effective_name));
         }
@@ -299,6 +376,7 @@ impl PromptContextRegistry {
                 generation,
                 effective_name: effective_name.clone().into(),
                 spec,
+                publication,
             }),
         );
         state.current_sections.insert(effective_name, generation);
@@ -322,6 +400,8 @@ impl PromptContextRegistry {
         validate_layer(&owner, spec.layer)?;
         let effective_name = owner.effective_name(&spec.local_name);
         let mut state = self.state.write().expect("prompt registry write lock");
+        let publication = state.staged_publications.get(&owner).cloned();
+
         let old = state
             .sections
             .get(&expected)
@@ -343,6 +423,7 @@ impl PromptContextRegistry {
                 generation,
                 effective_name: effective_name.clone().into(),
                 spec,
+                publication,
             }),
         );
         state.current_sections.insert(effective_name, generation);
@@ -376,6 +457,8 @@ impl PromptContextRegistry {
         let effective_name = owner.effective_name(&descriptor.local_name);
         let canonical_name = canonical_skill_name(&effective_name);
         let mut state = self.state.write().expect("prompt registry write lock");
+        let publication = state.staged_publications.get(&owner).cloned();
+
         if state.current_skills.contains_key(&canonical_name) {
             return Err(PromptRegistryError::DuplicateName(effective_name));
         }
@@ -389,6 +472,7 @@ impl PromptContextRegistry {
                 descriptor,
                 loader,
                 body: OnceLock::new(),
+                publication,
             }),
         );
         state.current_skills.insert(canonical_name, generation);
@@ -414,6 +498,8 @@ impl PromptContextRegistry {
         let effective_name = owner.effective_name(&descriptor.local_name);
         let canonical_name = canonical_skill_name(&effective_name);
         let mut state = self.state.write().expect("prompt registry write lock");
+        let publication = state.staged_publications.get(&owner).cloned();
+
         let old = state
             .skills
             .get(&expected)
@@ -437,6 +523,7 @@ impl PromptContextRegistry {
                 descriptor,
                 loader,
                 body: OnceLock::new(),
+                publication,
             }),
         );
         state.current_skills.insert(canonical_name, generation);
@@ -542,12 +629,14 @@ impl PromptContextRegistry {
             .current_sections
             .values()
             .filter_map(|generation| state.sections.get(generation).cloned())
+            .filter(|record| is_published(record.publication.as_ref()))
             .collect::<Vec<_>>();
         sections.sort_by(|left, right| section_key(left).cmp(&section_key(right)));
         let mut skills = state
             .current_skills
             .values()
             .filter_map(|generation| state.skills.get(generation).cloned())
+            .filter(|record| is_published(record.publication.as_ref()))
             .collect::<Vec<_>>();
         skills.sort_by(|left, right| skill_key(left).cmp(&skill_key(right)));
         PromptContextSnapshot { sections, skills }
@@ -767,17 +856,21 @@ impl PinnedSkill {
         }
     }
 
-    pub fn load_body(&self) -> SkillLoadResult {
+    pub fn load_body(&self, context: SkillLoadContext) -> SkillLoadResult {
         self.record
             .body
-            .get_or_init(|| (self.record.loader)(None).map(Arc::from).map_err(Arc::from))
+            .get_or_init(|| {
+                (self.record.loader)(None, context)
+                    .map(Arc::from)
+                    .map_err(Arc::from)
+            })
             .as_ref()
             .map(ToString::to_string)
             .map_err(ToString::to_string)
     }
 
-    pub fn load_document(&self, relative_path: &str) -> SkillLoadResult {
-        (self.record.loader)(Some(relative_path))
+    pub fn load_document(&self, relative_path: &str, context: SkillLoadContext) -> SkillLoadResult {
+        (self.record.loader)(Some(relative_path), context)
     }
 }
 
@@ -904,7 +997,7 @@ mod tests {
             .add_skill(
                 owner.clone(),
                 skill("deploy", PromptLayer::Project),
-                Arc::new(move |_| {
+                Arc::new(move |_, _| {
                     first_loads.fetch_add(1, Ordering::SeqCst);
                     Ok("old body".to_string())
                 }),
@@ -917,11 +1010,17 @@ mod tests {
                 owner,
                 first.generation(),
                 skill("deploy", PromptLayer::Project),
-                Arc::new(|_| Ok("new body".to_string())),
+                Arc::new(|_, _| Ok("new body".to_string())),
             )
             .unwrap();
-        assert_eq!(pinned.load_body().unwrap(), "old body");
-        assert_eq!(pinned.load_body().unwrap(), "old body");
+        assert_eq!(
+            pinned.load_body(SkillLoadContext::unbounded()).unwrap(),
+            "old body"
+        );
+        assert_eq!(
+            pinned.load_body(SkillLoadContext::unbounded()).unwrap(),
+            "old body"
+        );
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         assert_eq!(
             registry
@@ -929,9 +1028,55 @@ mod tests {
                 .skills()
                 .next()
                 .unwrap()
-                .load_body()
+                .load_body(SkillLoadContext::unbounded())
                 .unwrap(),
             "new body"
+        );
+    }
+
+    #[test]
+    fn activation_contributions_publish_atomically() {
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::guest("com.example.staged", "activation-1");
+        let publication = Arc::new(AtomicBool::new(false));
+        registry.begin_activation(owner.clone(), Arc::clone(&publication));
+        registry
+            .add_section(
+                owner.clone(),
+                section("rules", "staged rules", PromptLayer::Plugin),
+            )
+            .unwrap();
+        registry
+            .add_skill(
+                owner.clone(),
+                skill("deploy", PromptLayer::Plugin),
+                Arc::new(|_, _| Ok("staged body".to_string())),
+            )
+            .unwrap();
+
+        let staged = registry.snapshot();
+        assert!(staged.sections(PromptStability::Stable).next().is_none());
+        assert!(staged.skills().next().is_none());
+
+        publication.store(true, Ordering::Release);
+        registry.end_activation(&owner);
+        let committed = registry.snapshot();
+        assert_eq!(
+            committed
+                .sections(PromptStability::Stable)
+                .next()
+                .unwrap()
+                .content(),
+            "staged rules"
+        );
+        assert_eq!(
+            committed
+                .skills()
+                .next()
+                .unwrap()
+                .load_body(SkillLoadContext::unbounded())
+                .unwrap(),
+            "staged body"
         );
     }
 
