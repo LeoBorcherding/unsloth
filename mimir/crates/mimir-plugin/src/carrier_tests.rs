@@ -1264,31 +1264,6 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
         "one activation owns exactly one Component instance regardless of handler count",
     );
 
-    let (model_outer_id, model_outer) = (registrations[2].2, registrations[2].5.clone());
-    let (model_inner_id, model_inner) = (registrations[3].2, registrations[3].5.clone());
-    assert_ne!(model_outer_id, model_inner_id);
-    let model_runtime = tokio::runtime::Handle::current();
-    let model_error = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        model_outer.intercept_model_response_stream(
-            model_outer_id,
-            Arc::new(move || {
-                model_runtime.block_on(model_inner.intercept_model_response_stream(
-                    model_inner_id.clone(),
-                    Arc::new(|| {
-                        Ok(ai::ModelStreamPoll::Events(vec![
-                            ai::ModelStreamEvent::MessageStop,
-                        ]))
-                    }),
-                ))
-            }),
-        ),
-    )
-    .await
-    .expect("same-Activation model-stream re-entry must not deadlock")
-    .unwrap_err();
-    assert!(model_error.contains("same-Activation synchronous re-entry"));
-
     let (tool_outer_id, tool_outer) = (registrations[5].2, registrations[5].5.clone());
     let (tool_inner_id, tool_inner) = (registrations[6].2, registrations[6].5.clone());
     assert_ne!(tool_outer_id, tool_inner_id);
@@ -1621,6 +1596,159 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
         .await
         .expect("retirement should settle after interrupting the accepted guest call");
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn guest_interception_contract_violation_fails_the_activation() {
+    use crate::agent_interception as ai;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let guest_package = package(
+        temp.path(),
+        "com.example.agent-interceptor-failure",
+        AGENT_INTERCEPTOR_GUEST,
+    );
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate()
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let registered = Arc::clone(&captured);
+    let service =
+        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, interceptor| {
+            if point == ai::Point::ModelResponseStream {
+                registered.lock().unwrap().push((handler_id, interceptor));
+            }
+            Ok(crate::AgentInterceptionRegistration::new(|| async {
+                Ok(())
+            }))
+        });
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(CombinedAgentRuntimeAttachment(
+            SessionObservationService::new(|_, _, _| {
+                Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+            }),
+            service,
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+
+    let mut registrations = std::mem::take(&mut *captured.lock().unwrap());
+    assert_eq!(registrations.len(), 2);
+    let (outer_id, outer) = registrations.remove(0);
+    let (inner_id, inner) = registrations.remove(0);
+    let runtime_handle = tokio::runtime::Handle::current();
+    let error = outer
+        .intercept_model_response_stream(
+            outer_id,
+            Arc::new(move || {
+                runtime_handle.block_on(inner.intercept_model_response_stream(
+                    inner_id.clone(),
+                    Arc::new(|| Ok(ai::ModelStreamPoll::End)),
+                ))
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("same-Activation synchronous re-entry"));
+
+    let rejected = outer
+        .intercept_model_response_stream(outer_id, Arc::new(|| Ok(ai::ModelStreamPoll::End)))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected, "guest Activation carrier has failed");
+
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn caught_reused_continuation_still_fails_the_activation() {
+    use crate::agent_interception as ai;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
+    let guest_package = package(
+        temp.path(),
+        "com.example.agent-interceptor-reused-next",
+        AGENT_INTERCEPTOR_GUEST,
+    );
+    let guest = runtime
+        .compile(&guest_package)
+        .unwrap()
+        .instantiate_with_configuration(r#"{"catchReusedModelNext":true}"#.to_string())
+        .unwrap();
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let registered = Arc::clone(&captured);
+    let service =
+        crate::AgentInterceptionService::new(move |_, _, handler_id, point, _, interceptor| {
+            if point == ai::Point::ModelResponseStream {
+                registered.lock().unwrap().push((handler_id, interceptor));
+            }
+            Ok(crate::AgentInterceptionRegistration::new(|| async {
+                Ok(())
+            }))
+        });
+    let context = Context::new();
+    context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Headless,
+            "session-secret",
+            "/private/workspace",
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
+        .mount(Arc::new(CombinedAgentRuntimeAttachment(
+            SessionObservationService::new(|_, _, _| {
+                Ok(SessionObservationRegistration::new(|| async { Ok(()) }))
+            }),
+            service,
+        )))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert!(mount.failure().await.is_none());
+
+    let (handler_id, interceptor) = captured
+        .lock()
+        .unwrap()
+        .last()
+        .expect("configured continuation misuse handler should register")
+        .clone();
+    let outcome = interceptor
+        .intercept_model_response_stream(handler_id, Arc::new(|| Ok(ai::ModelStreamPoll::End)))
+        .await
+        .expect("the guest catches the rejected second continuation call");
+    assert!(matches!(outcome, ai::ModelStreamPoll::End));
+
+    let rejected = interceptor
+        .intercept_model_response_stream(handler_id, Arc::new(|| Ok(ai::ModelStreamPoll::End)))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected, "guest Activation carrier has failed");
+
+    context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
 }
 

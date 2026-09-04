@@ -13,7 +13,7 @@ wit_bindgen::generate!({
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::callback_handlers;
 #[cfg(not(feature = "callback-stub"))]
-use mimir::plugin_runtime::agent_interception;
+use mimir::plugin_runtime::{agent_interception, plugin_runtime as runtime};
 
 struct AgentInterceptorGuest;
 
@@ -49,6 +49,14 @@ impl Guest for AgentInterceptorGuest {
             agent_interception::register(callback(id), point, Normal)
                 .expect("fixture registration should succeed");
         }
+        if runtime::configuration().contains("catchReusedModelNext") {
+            agent_interception::register(
+                callback("reused-continuation"),
+                Point::ModelResponseStream,
+                Normal,
+            )
+            .expect("continuation misuse fixture should register");
+        }
     }
 
     fn observe() {}
@@ -77,7 +85,7 @@ impl ai::Guest for AgentInterceptorGuest {
     }
 
     fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
+        handler: &callback_handlers::AgentInterceptor,
     ) -> Result<ai::ModelStreamPoll, String> {
         #[cfg(feature = "callback-stub")]
         {
@@ -85,7 +93,11 @@ impl ai::Guest for AgentInterceptorGuest {
         }
         #[cfg(not(feature = "callback-stub"))]
         {
-            match agent_interception::run_next_model_response_stream()? {
+            let poll = agent_interception::run_next_model_response_stream()?;
+            if handler.id() == "reused-continuation" {
+                let _caught = agent_interception::run_next_model_response_stream();
+            }
+            match poll {
                 mimir::plugin_runtime::agent_interceptor::ModelStreamPoll::End => {
                     Ok(ai::ModelStreamPoll::End)
                 }

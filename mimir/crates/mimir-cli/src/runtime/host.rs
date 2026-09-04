@@ -286,6 +286,8 @@ pub(crate) struct TuiService;
 
 const TUI_SERVICE: ServiceKey<TuiService> = ServiceKey::new("mimir.frontend.tui");
 
+const GUEST_OBSERVATION_CAPACITY: usize = 64;
+
 struct TuiAttachment;
 
 #[async_trait]
@@ -2206,12 +2208,15 @@ impl SessionHost {
         let guest_broker = observation_broker.clone();
         let observation_service =
             mimir_plugin::SessionObservationService::new(move |plugin_id, activation, observer| {
-                let registration = guest_broker.observe(
+                let overflow = observer.clone();
+                let registration = guest_broker.observe_fail_stop(
                     mimir_agent::ObservationOwner::guest(plugin_id, activation),
+                    GUEST_OBSERVATION_CAPACITY,
                     move |observation| {
                         let observer = observer.clone();
                         async move { observer.observe(guest_observation(&observation)).await }
                     },
+                    move |message| overflow.fail(message),
                 );
                 Ok(mimir_plugin::SessionObservationRegistration::new(
                     move || async move {

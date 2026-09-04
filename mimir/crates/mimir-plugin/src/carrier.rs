@@ -1036,7 +1036,9 @@ impl GuestInterceptor {
     {
         self.mount_failure.ensure_healthy()?;
         if GuestActivationGuard::is_active(&self.activation_id) {
-            return Err("same-Activation synchronous re-entry is not allowed".to_string());
+            let message = "same-Activation synchronous re-entry is not allowed".to_string();
+            self.mount_failure.report(message.clone());
+            return Err(message);
         }
 
         let queue_slot = Arc::clone(&self.actor_queue)
@@ -1086,10 +1088,20 @@ impl GuestInterceptor {
             }
         };
         guard.disarm();
+        let trapped = invocation.trap.is_some();
         if let Some(trap) = invocation.trap {
             self.mount_failure.report(trap);
         }
-        invocation.outcome
+        match invocation.outcome {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if !trapped {
+                    self.mount_failure
+                        .report(format!("guest {point} handler failed: {error}"));
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Loads a lazy skill through the registry-pinned owning Activation.
@@ -3827,16 +3839,19 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
     fn run_next_model_response_stream(
         &mut self,
     ) -> Result<host_agent_interception::ModelStreamPoll, String> {
-        let next = self
-            .activation()
+        let activation = self.activation();
+        let mut current = activation
             .current_model_response_stream_next
             .lock()
-            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())?
-            .take()
-            .ok_or_else(|| {
+            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())?;
+        let Some(next) = current.take() else {
+            let message =
                 "run-next-model-response-stream is valid exactly once during model-response-stream interception"
-                    .to_string()
-            })?;
+                    .to_string();
+            activation.mount_failure.report(message.clone());
+            return Err(message);
+        };
+        drop(current);
         next().map(host_model_stream_poll)
     }
 
@@ -3844,16 +3859,19 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
         &mut self,
         input: host_agent_interception::ToolExecution,
     ) -> Result<host_agent_interception::ToolResult, String> {
-        let next = self
-            .activation()
+        let activation = self.activation();
+        let mut current = activation
             .current_tool_execution_next
             .lock()
-            .map_err(|_| "guest downstream authority is unavailable".to_string())?
-            .clone()
-            .ok_or_else(|| {
-                "run-next-tool-execution is valid only during tool-execution interception"
-                    .to_string()
-            })?;
+            .map_err(|_| "guest downstream authority is unavailable".to_string())?;
+        let Some(next) = current.take() else {
+            let message =
+                "run-next-tool-execution is valid exactly once during tool-execution interception"
+                    .to_string();
+            activation.mount_failure.report(message.clone());
+            return Err(message);
+        };
+        drop(current);
         next(guest_tool_execution(input)).map(host_tool_result)
     }
 }
@@ -5269,6 +5287,11 @@ pub struct GuestObserver {
 }
 
 impl GuestObserver {
+    /// Fails and recovers the owning Activation after an observation reliability breach.
+    pub fn fail(&self, message: impl Into<String>) {
+        self.mount_failure.report(message.into());
+    }
+
     pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {
         self.mount_failure.ensure_healthy()?;
         let actor_slot = Arc::clone(&self.actor_queue)
@@ -5334,15 +5357,25 @@ impl GuestObserver {
         })
         .await
         .map_err(|error| format!("guest observation task failed: {error}"))??;
+        let trapped = outcome.trap.is_some();
         if let Some(trap) = outcome.trap {
             self.mount_failure.report(trap);
         }
-        if outcome.outcome.is_ok() {
-            counters
-                .delivered_observations
-                .fetch_add(1, Ordering::SeqCst);
+        match outcome.outcome {
+            Ok(()) => {
+                counters
+                    .delivered_observations
+                    .fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            Err(error) => {
+                if !trapped {
+                    self.mount_failure
+                        .report(format!("guest observation handler failed: {error}"));
+                }
+                Err(error)
+            }
         }
-        outcome.outcome
     }
 }
 

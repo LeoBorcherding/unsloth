@@ -73,6 +73,8 @@ type ObserverFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send + '
 type ObserverCallback = Arc<dyn Fn(SessionObservation) -> ObserverFuture + Send + Sync>;
 type ObserverFilter = Arc<dyn Fn(&SessionObservationSource, &SessionEvent) -> bool + Send + Sync>;
 
+type ObserverOverflow = Arc<dyn Fn(String) + Send + Sync>;
+
 struct ObserverCallState {
     owner: ObservationOwner,
     generation: u64,
@@ -103,6 +105,9 @@ struct ObserverEntry {
     generation: u64,
     accepting: AtomicBool,
     filter: ObserverFilter,
+
+    capacity: Option<usize>,
+    overflow: Option<ObserverOverflow>,
     calls: Arc<ObserverCallState>,
 }
 
@@ -182,7 +187,32 @@ impl SessionObservationBroker {
         F: Fn(SessionObservation) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
-        self.observe_matching(owner, |_, _| true, callback)
+        self.register(owner, |_, _| true, None, None, callback)
+    }
+
+    /// Registers a bounded fail-stop observer. Reaching `capacity` excludes the
+    /// exact generation and reports overflow to its owning lifecycle.
+    #[must_use]
+    pub fn observe_fail_stop<F, Fut, O>(
+        &self,
+        owner: ObservationOwner,
+        capacity: usize,
+        callback: F,
+        overflow: O,
+    ) -> ObservationRegistration
+    where
+        F: Fn(SessionObservation) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        O: Fn(String) + Send + Sync + 'static,
+    {
+        assert!(capacity > 0, "observation capacity must be positive");
+        self.register(
+            owner,
+            |_, _| true,
+            Some(capacity),
+            Some(Arc::new(overflow)),
+            callback,
+        )
     }
 
     /// Registers an observer restricted to matching source/event pairs.
@@ -191,6 +221,22 @@ impl SessionObservationBroker {
         &self,
         owner: ObservationOwner,
         matches: M,
+        callback: F,
+    ) -> ObservationRegistration
+    where
+        M: Fn(&SessionObservationSource, &SessionEvent) -> bool + Send + Sync + 'static,
+        F: Fn(SessionObservation) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        self.register(owner, matches, None, None, callback)
+    }
+
+    fn register<M, F, Fut>(
+        &self,
+        owner: ObservationOwner,
+        matches: M,
+        capacity: Option<usize>,
+        overflow: Option<ObserverOverflow>,
         callback: F,
     ) -> ObservationRegistration
     where
@@ -215,6 +261,9 @@ impl SessionObservationBroker {
             generation,
             accepting: AtomicBool::new(true),
             filter: Arc::new(matches),
+
+            capacity,
+            overflow,
             calls,
         });
         state.observers.insert(generation, Arc::clone(&entry));
@@ -239,15 +288,55 @@ impl SessionObservationBroker {
             source,
             event,
         };
-        let candidates = state
-            .observers
-            .values()
-            .filter(|entry| entry.accepting.load(Ordering::Acquire))
-            .map(|entry| {
+        let mut candidates = Vec::new();
+        let mut overflowed = Vec::new();
+        for entry in state.observers.values() {
+            if !entry.accepting.load(Ordering::Acquire) {
+                continue;
+            }
+            if entry
+                .capacity
+                .is_some_and(|capacity| entry.calls.in_flight.load(Ordering::Acquire) >= capacity)
+            {
+                entry.accepting.store(false, Ordering::Release);
+                overflowed.push(Arc::clone(entry));
+            } else {
                 entry.calls.in_flight.fetch_add(1, Ordering::AcqRel);
-                Arc::clone(entry)
-            })
-            .collect::<Vec<_>>();
+                candidates.push(Arc::clone(entry));
+            }
+        }
+        for entry in &overflowed {
+            if state
+                .observers
+                .get(&entry.generation)
+                .is_some_and(|registered| Arc::ptr_eq(registered, entry))
+            {
+                state.observers.remove(&entry.generation);
+            }
+        }
+        drop(state);
+
+        for entry in overflowed {
+            let message = format!(
+                "ordered observation capacity {} exhausted",
+                entry.capacity.expect("only bounded observers overflow")
+            );
+            record_diagnostic(
+                &self.core.state,
+                &observation,
+                &entry.calls,
+                message.clone(),
+            );
+            if let Some(overflow) = &entry.overflow {
+                if catch_unwind(AssertUnwindSafe(|| overflow(message))).is_err() {
+                    tracing::warn!(
+                        owner = entry.calls.owner.as_str(),
+                        generation = entry.generation,
+                        "observation overflow handler panicked"
+                    );
+                }
+            }
+        }
         self.core
             .sender
             .send(BrokerMessage::Observation {
@@ -861,6 +950,74 @@ mod tests {
             .await
             .expect("registration retirement should finish")
             .expect("retirement task should not panic");
+    }
+
+    #[tokio::test]
+    async fn bounded_observer_overflow_is_fail_stop_without_losing_survivor_events() {
+        let broker = SessionObservationBroker::new();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let bounded_calls = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let _bounded = broker.observe_fail_stop(
+            ObservationOwner::guest("plugin", "activation"),
+            2,
+            {
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                let calls = Arc::clone(&bounded_calls);
+                move |_| {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        Ok(())
+                    }
+                }
+            },
+            {
+                let failed = Arc::clone(&failed);
+                move |message| failed.lock().unwrap().push(message)
+            },
+        );
+        let survivor_calls = Arc::new(AtomicUsize::new(0));
+        let _survivor = broker.observe(ObservationOwner::native("survivor"), {
+            let calls = Arc::clone(&survivor_calls);
+            move |_| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            }
+        });
+
+        for status in ["one", "two", "overflow"] {
+            broker.accept(
+                source("run"),
+                SessionEvent::Run(RunEvent::Status(status.to_string())),
+            );
+        }
+        entered.notified().await;
+        assert_eq!(failed.lock().unwrap().len(), 1);
+        assert!(failed.lock().unwrap()[0].contains("capacity 2 exhausted"));
+
+        release.notify_waiters();
+        broker.drain().await;
+        assert_eq!(survivor_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            broker
+                .take_diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.message.contains("capacity 2 exhausted"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
