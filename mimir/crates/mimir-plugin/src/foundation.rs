@@ -33,6 +33,30 @@ pub struct OperationSnapshot {
     pub cancelled: bool,
 }
 
+impl OperationContext {
+    pub(crate) fn mcp_call(
+        &self,
+        activation_id: &str,
+        sequence: u64,
+        cancellation: crate::McpCancellation,
+    ) -> crate::McpCallContext {
+        let operation_id = opaque_id(
+            "operation",
+            format!("{}:mcp-operation:{sequence}", self.operation_id).as_bytes(),
+        );
+        crate::McpCallContext {
+            plugin_id: self.plugin_id.to_string(),
+            activation_id: activation_id.to_string(),
+            operation_id,
+            deadline: self.deadline,
+            cancellation,
+            parent_cancelled: self.cancelled.clone(),
+            gate: Some(self.gate.clone()),
+            events: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct OperationContextService {
     frontend: Frontend,

@@ -33,6 +33,10 @@ use crate::{
         PROMPT_CONTEXT_SERVICE,
     },
     host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
+    mcp_runtime::{
+        MCP_RUNTIME_MAX_OWNED_OPERATIONS, MCP_RUNTIME_SERVICE, McpOperation, McpPull, McpRequest,
+        McpResponse, McpRuntimeService, McpTerminal,
+    },
     model_runtime::{
         MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference, ModelPull,
         ModelRuntimeService, ModelTerminal,
@@ -93,7 +97,7 @@ pub mod agent_interception {
 
 use bindings::mimir::plugin::{
     agent_interception as host_agent_interception, agent_interceptor as host_agent_interceptor,
-    model_runtime as host_model_runtime, process as host_process,
+    mcp_runtime as host_mcp_runtime, model_runtime as host_model_runtime, process as host_process,
 };
 
 const DEFAULT_ACTIVATION_FUEL: u64 = 100_000_000;
@@ -1914,6 +1918,10 @@ pub(crate) struct GuestStore {
 
     dropped_model_inferences: Vec<ModelInference>,
 
+    next_mcp_operation_rep: u32,
+    mcp_operations: HashMap<u32, McpOperation>,
+    dropped_mcp_operations: Vec<McpOperation>,
+
     next_state_cursor_rep: u32,
     state_cursors: HashMap<u32, StateCursor>,
     limits: StoreLimits,
@@ -1938,6 +1946,8 @@ struct GuestActivation {
     diagnostics: Option<DiagnosticsService>,
     host_system: Option<HostSystemService>,
     model_runtime: Option<ModelRuntimeService>,
+
+    mcp_runtime: Option<McpRuntimeService>,
 
     plugin_state: Option<PluginStateService>,
     prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
@@ -2849,6 +2859,234 @@ fn host_provider_failure(
     }
 }
 
+fn host_mcp_response(response: McpResponse) -> host_mcp_runtime::Response {
+    match response {
+        McpResponse::Tools(value) => {
+            host_mcp_runtime::Response::Tools(host_interceptor_json(value))
+        }
+        McpResponse::Tool(value) => host_mcp_runtime::Response::Tool(host_interceptor_json(value)),
+        McpResponse::Resources(value) => {
+            host_mcp_runtime::Response::Resources(host_interceptor_json(value))
+        }
+        McpResponse::ResourceTemplates(value) => {
+            host_mcp_runtime::Response::ResourceTemplates(host_interceptor_json(value))
+        }
+        McpResponse::Resource(value) => {
+            host_mcp_runtime::Response::ResourceResult(host_interceptor_json(value))
+        }
+        McpResponse::Subscribed => host_mcp_runtime::Response::Subscribed,
+        McpResponse::Unsubscribed => host_mcp_runtime::Response::Unsubscribed,
+        McpResponse::Prompts(value) => {
+            host_mcp_runtime::Response::Prompts(host_interceptor_json(value))
+        }
+        McpResponse::Prompt(value) => {
+            host_mcp_runtime::Response::Prompt(host_interceptor_json(value))
+        }
+        McpResponse::Direct(value) => {
+            host_mcp_runtime::Response::Direct(host_interceptor_json(value))
+        }
+    }
+}
+
+fn host_mcp_pull(pull: McpPull) -> host_mcp_runtime::OperationPoll {
+    match pull {
+        McpPull::Pending => host_mcp_runtime::OperationPoll::Pending,
+        McpPull::Progress(events) => host_mcp_runtime::OperationPoll::ProgressEvents(
+            events
+                .into_iter()
+                .map(|event| host_mcp_runtime::Progress {
+                    progress: event.progress,
+                    total: event.total,
+                    message: event.message,
+                })
+                .collect(),
+        ),
+        McpPull::Terminal(terminal) => host_mcp_runtime::OperationPoll::Terminal(match terminal {
+            McpTerminal::Complete(response) => {
+                host_mcp_runtime::Terminal::Complete(host_mcp_response(response))
+            }
+            McpTerminal::Cancelled => host_mcp_runtime::Terminal::Cancelled,
+            McpTerminal::Deadline => host_mcp_runtime::Terminal::Deadline,
+            McpTerminal::Failed(error) => host_mcp_runtime::Terminal::Failed(error),
+        }),
+    }
+}
+
+impl GuestStore {
+    fn start_mcp_operation(
+        &mut self,
+        request: McpRequest,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.dropped_mcp_operations
+            .retain(|operation| !operation.is_finished());
+        if self.mcp_operations.len() >= MCP_RUNTIME_MAX_OWNED_OPERATIONS {
+            return Err("MCP Runtime operation resource limit reached".to_string());
+        }
+        let operation_context = self.operation_context().clone();
+        let activation = self.activation().clone();
+        let service = activation
+            .mcp_runtime
+            .as_ref()
+            .expect("declared MCP Runtime service is available");
+        let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
+        let context = operation_context.mcp_call(
+            &activation.activation_id,
+            sequence,
+            crate::McpCancellation::default(),
+        );
+        let operation = service.start(request, context, &activation.runtime)?;
+        let rep = self.next_mcp_operation_rep;
+        self.next_mcp_operation_rep = self
+            .next_mcp_operation_rep
+            .checked_add(1)
+            .ok_or_else(|| "MCP Runtime operation identity exhausted".to_string())?;
+        self.mcp_operations.insert(rep, operation);
+        Ok(Resource::new_own(rep))
+    }
+}
+
+impl host_mcp_runtime::Host for GuestStore {
+    fn servers(&mut self) -> Vec<host_mcp_runtime::Server> {
+        self.activation()
+            .mcp_runtime
+            .as_ref()
+            .expect("declared MCP Runtime service is available")
+            .catalog()
+            .into_iter()
+            .map(|server| host_mcp_runtime::Server {
+                name: server.name,
+                connected: server.connected,
+                capabilities: server.capabilities.map(|capabilities| {
+                    host_mcp_runtime::Capabilities {
+                        tools: capabilities.tools,
+                        resources: capabilities.resources,
+                        resource_subscriptions: capabilities.resource_subscriptions,
+                        prompts: capabilities.prompts,
+                        completion: capabilities.completion,
+                        logging: capabilities.logging,
+                    }
+                }),
+            })
+            .collect()
+    }
+
+    fn list_tools(
+        &mut self,
+        server: String,
+        cursor: Option<String>,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::ListTools { server, cursor })
+    }
+    fn call_tool(
+        &mut self,
+        server: String,
+        name: String,
+        arguments: host_agent_interceptor::JsonValue,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::CallTool {
+            server,
+            name,
+            arguments: guest_interceptor_json(arguments),
+        })
+    }
+    fn list_resources(
+        &mut self,
+        server: String,
+        cursor: Option<String>,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::ListResources { server, cursor })
+    }
+    fn list_resource_templates(
+        &mut self,
+        server: String,
+        cursor: Option<String>,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::ListResourceTemplates { server, cursor })
+    }
+    fn read_resource(
+        &mut self,
+        server: String,
+        uri: String,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::ReadResource { server, uri })
+    }
+    fn subscribe_resource(
+        &mut self,
+        server: String,
+        uri: String,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::SubscribeResource { server, uri })
+    }
+    fn unsubscribe_resource(
+        &mut self,
+        server: String,
+        uri: String,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::UnsubscribeResource { server, uri })
+    }
+    fn list_prompts(
+        &mut self,
+        server: String,
+        cursor: Option<String>,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::ListPrompts { server, cursor })
+    }
+    fn get_prompt(
+        &mut self,
+        server: String,
+        name: String,
+        arguments: host_agent_interceptor::JsonValue,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::GetPrompt {
+            server,
+            name,
+            arguments: guest_interceptor_json(arguments),
+        })
+    }
+    fn direct_call(
+        &mut self,
+        server: String,
+        method: String,
+        parameters: host_agent_interceptor::JsonValue,
+    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
+        self.start_mcp_operation(McpRequest::Direct {
+            server,
+            method,
+            parameters: guest_interceptor_json(parameters),
+        })
+    }
+}
+
+impl host_mcp_runtime::HostOperation for GuestStore {
+    fn pull(
+        &mut self,
+        operation: Resource<host_mcp_runtime::Operation>,
+        limit: u32,
+    ) -> Result<host_mcp_runtime::OperationPoll, String> {
+        self.mcp_operations
+            .get(&operation.rep())
+            .ok_or_else(|| "unknown MCP Runtime operation resource".to_string())?
+            .pull(limit)
+            .map(host_mcp_pull)
+    }
+
+    fn cancel(&mut self, operation: Resource<host_mcp_runtime::Operation>) {
+        if let Some(operation) = self.mcp_operations.get(&operation.rep()) {
+            operation.cancel();
+        }
+    }
+
+    fn drop(&mut self, operation: Resource<host_mcp_runtime::Operation>) -> wasmtime::Result<()> {
+        let operation = self
+            .mcp_operations
+            .remove(&operation.rep())
+            .ok_or_else(|| wasmtime::Error::msg("unknown MCP Runtime operation resource"))?;
+        operation.cancel();
+        self.dropped_mcp_operations.push(operation);
+        Ok(())
+    }
+}
+
 impl host_model_runtime::Host for GuestStore {
     fn catalog(&mut self) -> Vec<host_model_runtime::Model> {
         self.activation()
@@ -3421,6 +3659,10 @@ impl GuestStore {
 
             dropped_model_inferences: Vec::new(),
 
+            next_mcp_operation_rep: 0,
+            mcp_operations: HashMap::new(),
+            dropped_mcp_operations: Vec::new(),
+
             next_state_cursor_rep: 0,
             state_cursors: HashMap::new(),
             limits: StoreLimitsBuilder::new()
@@ -3458,6 +3700,12 @@ impl GuestStore {
                 .map(|(_, inference)| inference),
         );
         inferences
+    }
+
+    fn take_mcp_operations(&mut self) -> Vec<McpOperation> {
+        let mut operations = std::mem::take(&mut self.dropped_mcp_operations);
+        operations.extend(self.mcp_operations.drain().map(|(_, operation)| operation));
+        operations
     }
 
     pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
@@ -4796,6 +5044,10 @@ impl GuestInstance {
     fn take_model_inferences(&mut self) -> Vec<ModelInference> {
         self.store.data_mut().take_model_inferences()
     }
+
+    fn take_mcp_operations(&mut self) -> Vec<McpOperation> {
+        self.store.data_mut().take_mcp_operations()
+    }
 }
 
 impl Drop for GuestInstance {
@@ -5138,6 +5390,12 @@ impl Component for GuestComponent {
             None
         };
 
+        let mcp_runtime = if imported(HostImport::McpRuntime) {
+            Some((*scope.require(MCP_RUNTIME_SERVICE).await?).clone())
+        } else {
+            None
+        };
+
         let activation_id = format!("{}:{}", scope.owner(), scope.generation());
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
@@ -5165,6 +5423,8 @@ impl Component for GuestComponent {
             plugin_state,
 
             model_runtime,
+
+            mcp_runtime,
 
             prompt_context,
             prompt_contributions,
@@ -5223,6 +5483,20 @@ impl Component for GuestComponent {
                             inference.shutdown().await;
                         }
                         drop(model_inferences);
+
+                        let mcp_operations = match instance_for_recovery.lock() {
+                            Ok(mut instance) => instance
+                                .as_mut()
+                                .map_or_else(Vec::new, GuestInstance::take_mcp_operations),
+                            Err(_) => {
+                                errors.push("guest instance teardown is unavailable".to_string());
+                                Vec::new()
+                            }
+                        };
+                        for operation in &mcp_operations {
+                            operation.shutdown().await;
+                        }
+                        drop(mcp_operations);
 
                         let mut recoveries = match recovery_ledger.lock() {
                             Ok(mut ledger) => std::mem::take(&mut ledger.entries),
@@ -5481,6 +5755,217 @@ mod mount_revision_tests {
 }
 
 #[cfg(test)]
+mod mcp_runtime_guest_contract_tests {
+    use super::*;
+
+    mod guest_bindings {
+        wasmtime::component::bindgen!({
+            path: "wit",
+            world: "mcp-runtime-test",
+        });
+    }
+
+    use guest_bindings::mimir::plugin_runtime::{
+        agent_interceptor as guest_json, mcp_runtime as guest_mcp,
+    };
+
+    #[derive(Default)]
+    struct ContractHost {
+        server_calls: usize,
+        operation_calls: usize,
+        pull_calls: usize,
+        cancel_calls: usize,
+        drop_calls: usize,
+        next_operation: u32,
+    }
+
+    impl ContractHost {
+        fn operation(&mut self) -> Resource<guest_mcp::Operation> {
+            self.operation_calls += 1;
+            self.next_operation += 1;
+            Resource::new_own(self.next_operation)
+        }
+    }
+
+    impl guest_mcp::Host for ContractHost {
+        fn servers(&mut self) -> Vec<guest_mcp::Server> {
+            self.server_calls += 1;
+            vec![guest_mcp::Server {
+                name: "fixture".to_string(),
+                connected: true,
+                capabilities: Some(guest_mcp::Capabilities {
+                    tools: true,
+                    resources: true,
+                    resource_subscriptions: true,
+                    prompts: true,
+                    completion: true,
+                    logging: true,
+                }),
+            }]
+        }
+
+        fn list_tools(
+            &mut self,
+            server: String,
+            cursor: Option<String>,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(server, "fixture");
+            assert!(cursor.is_none());
+            Ok(self.operation())
+        }
+
+        fn call_tool(
+            &mut self,
+            server: String,
+            name: String,
+            _arguments: guest_json::JsonValue,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), name.as_str()),
+                ("fixture", "fixture-tool")
+            );
+            Ok(self.operation())
+        }
+
+        fn list_resources(
+            &mut self,
+            server: String,
+            cursor: Option<String>,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(server, "fixture");
+            assert!(cursor.is_none());
+            Ok(self.operation())
+        }
+
+        fn list_resource_templates(
+            &mut self,
+            server: String,
+            cursor: Option<String>,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(server, "fixture");
+            assert!(cursor.is_none());
+            Ok(self.operation())
+        }
+
+        fn read_resource(
+            &mut self,
+            server: String,
+            uri: String,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), uri.as_str()),
+                ("fixture", "fixture://resource")
+            );
+            Ok(self.operation())
+        }
+
+        fn subscribe_resource(
+            &mut self,
+            server: String,
+            uri: String,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), uri.as_str()),
+                ("fixture", "fixture://resource")
+            );
+            Ok(self.operation())
+        }
+
+        fn unsubscribe_resource(
+            &mut self,
+            server: String,
+            uri: String,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), uri.as_str()),
+                ("fixture", "fixture://resource")
+            );
+            Ok(self.operation())
+        }
+
+        fn list_prompts(
+            &mut self,
+            server: String,
+            cursor: Option<String>,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(server, "fixture");
+            assert!(cursor.is_none());
+            Ok(self.operation())
+        }
+
+        fn get_prompt(
+            &mut self,
+            server: String,
+            name: String,
+            _arguments: guest_json::JsonValue,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), name.as_str()),
+                ("fixture", "fixture-prompt")
+            );
+            Ok(self.operation())
+        }
+
+        fn direct_call(
+            &mut self,
+            server: String,
+            method: String,
+            _parameters: guest_json::JsonValue,
+        ) -> Result<Resource<guest_mcp::Operation>, String> {
+            assert_eq!(
+                (server.as_str(), method.as_str()),
+                ("fixture", "fixture/direct")
+            );
+            Ok(self.operation())
+        }
+    }
+
+    impl guest_mcp::HostOperation for ContractHost {
+        fn pull(
+            &mut self,
+            _operation: Resource<guest_mcp::Operation>,
+            _limit: u32,
+        ) -> Result<guest_mcp::OperationPoll, String> {
+            self.pull_calls += 1;
+            Ok(guest_mcp::OperationPoll::Pending)
+        }
+
+        fn cancel(&mut self, _operation: Resource<guest_mcp::Operation>) {
+            self.cancel_calls += 1;
+        }
+
+        fn drop(&mut self, _operation: Resource<guest_mcp::Operation>) -> wasmtime::Result<()> {
+            self.drop_calls += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn executable_guest_covers_discovery_all_operation_families_pull_cancel_and_drop() {
+        let engine = Engine::default();
+        let component =
+            component::Component::new(&engine, include_bytes!("mcp_runtime_guest.wasm")).unwrap();
+        let mut linker = component::Linker::<ContractHost>::new(&engine);
+        guest_mcp::add_to_linker::<_, component::HasSelf<ContractHost>>(&mut linker, |host| host)
+            .unwrap();
+        let mut store = Store::new(&engine, ContractHost::default());
+        let bindings =
+            guest_bindings::McpRuntimeTest::instantiate(&mut store, &component, &linker).unwrap();
+
+        assert_eq!(
+            bindings.call_run(&mut store).unwrap().unwrap(),
+            "mcp-runtime:fixture:true"
+        );
+        let host = store.data();
+        assert_eq!(host.server_calls, 1);
+        assert_eq!(host.operation_calls, 10);
+        assert_eq!(host.pull_calls, 10);
+        assert_eq!(host.cancel_calls, 10);
+        assert_eq!(host.drop_calls, 10);
+    }
+}
+
+#[cfg(test)]
 mod model_runtime_guest_contract_tests {
     use super::*;
 
@@ -5658,6 +6143,8 @@ mod model_runtime_guest_contract_tests {
             diagnostics: None,
             host_system: None,
             model_runtime: Some(service),
+
+            mcp_runtime: None,
             plugin_state: None,
             prompt_context: None,
             prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),

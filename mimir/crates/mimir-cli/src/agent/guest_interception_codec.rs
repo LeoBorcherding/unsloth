@@ -438,7 +438,7 @@ pub(super) fn turn_stopping_to_wit(input: TurnStopping) -> Result<wit::TurnStopp
     })
 }
 
-pub(super) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
+pub(crate) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
     fn encode(value: &Value, nodes: &mut Vec<wit::JsonNode>) -> Result<u32, String> {
         let node = match value {
             Value::Null => wit::JsonNode::Null,
@@ -486,7 +486,7 @@ pub(super) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
     Ok(wit::JsonValue { root, nodes })
 }
 
-pub(super) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
+pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
     if value.nodes.is_empty() {
         return Err("WIT JSON tree has no nodes".to_string());
     }

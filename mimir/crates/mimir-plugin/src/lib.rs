@@ -8,6 +8,8 @@ mod carrier;
 mod foundation;
 mod host_system;
 
+mod mcp_runtime;
+
 mod model_runtime;
 mod service_registry;
 
@@ -33,6 +35,13 @@ pub use foundation::{
     PROMPT_CONTEXT_SERVICE,
 };
 pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+
+pub use mcp_runtime::{
+    MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS, MCP_RUNTIME_MAX_OWNED_OPERATIONS,
+    MCP_RUNTIME_MAX_PULL_EVENTS, MCP_RUNTIME_SERVICE, MCP_RUNTIME_STREAM_CAPACITY, McpCallContext,
+    McpCancellation, McpCapabilities, McpProgress, McpPull, McpRequest, McpResponse,
+    McpRuntimeService, McpServerDescriptor, McpTerminal,
+};
 
 pub use model_runtime::{
     MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_MAX_PULL_EVENTS, MODEL_RUNTIME_SERVICE,

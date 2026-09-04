@@ -12,6 +12,7 @@ use crate::{
     },
     foundation::{PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE},
     host_system::HOST_SYSTEM_SERVICE,
+    mcp_runtime::MCP_RUNTIME_SERVICE,
     model_runtime::MODEL_RUNTIME_SERVICE,
 };
 
@@ -48,6 +49,8 @@ pub(crate) enum HostImport {
     ToolCatalog,
     ModelRuntime,
 
+    McpRuntime,
+
     CallbackHandlers,
 }
 
@@ -72,7 +75,7 @@ const HOST_SYSTEM_FIXTURE: &str = "src/host_system_imports.wat";
 /// Sole inventory of every exact Component import accepted by the carrier.
 /// Callback resources are structural rather than semantic Service requirements,
 /// but their exact import still owns its selective linker binding here.
-const IMPORT_REGISTRY: [ImportEntry; 31] = [
+const IMPORT_REGISTRY: [ImportEntry; 32] = [
     entry(
         "wasi:io/error@0.2.12",
         HostImport::WasiIoError,
@@ -219,6 +222,11 @@ const IMPORT_REGISTRY: [ImportEntry; 31] = [
         "src/model_runtime_guest.wasm",
     ),
     entry(
+        "mimir:plugin-runtime/mcp-runtime@1.0.0",
+        HostImport::McpRuntime,
+        "src/mcp_runtime_guest.wasm",
+    ),
+    entry(
         "mimir:plugin-runtime/callback-handlers@1.0.0",
         HostImport::CallbackHandlers,
         "src/human_command_guest.wasm",
@@ -269,6 +277,8 @@ impl HostImport {
             Self::ToolCatalog => "Tool Catalog",
             Self::ModelRuntime => "Model Runtime",
 
+            Self::McpRuntime => "MCP Runtime",
+
             Self::CallbackHandlers => "Callback Handlers",
             _ => "Host System",
         }
@@ -286,6 +296,8 @@ impl HostImport {
             }
             Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
             Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
+
+            Self::McpRuntime => spec.require(MCP_RUNTIME_SERVICE),
 
             Self::CallbackHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
@@ -466,6 +478,11 @@ impl HostImport {
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
 
+            Self::McpRuntime => bindings::mimir::plugin::mcp_runtime::add_to_linker::<
+                _,
+                component::HasSelf<GuestStore>,
+            >(linker, |store| store),
+
             Self::CallbackHandlers => bindings::mimir::plugin::callback_handlers::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
@@ -517,7 +534,7 @@ mod tests {
             .filter_map(|entry| entry.service)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 30);
+        assert_eq!(services.len(), 31);
         assert!(
             interfaces
                 .iter()

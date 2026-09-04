@@ -937,6 +937,76 @@ interface agent-interception {
     run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
 }
 
+/// Host-owned MCP discovery and typed cancellable operations. Connections,
+/// transports, OAuth, credentials, and provider registration remain host-owned.
+interface mcp-runtime {
+    use agent-interceptor.{json-value};
+
+    record capabilities {
+        tools: bool,
+        resources: bool,
+        resource-subscriptions: bool,
+        prompts: bool,
+        completion: bool,
+        logging: bool,
+    }
+
+    record server {
+        name: string,
+        connected: bool,
+        capabilities: option<capabilities>,
+    }
+
+    variant response {
+        tools(json-value),
+        tool(json-value),
+        resources(json-value),
+        resource-templates(json-value),
+        resource-result(json-value),
+        subscribed,
+        unsubscribed,
+        prompts(json-value),
+        prompt(json-value),
+        direct(json-value),
+    }
+
+    variant terminal {
+        complete(response),
+        cancelled,
+        deadline,
+        failed(string),
+    }
+
+    record progress {
+        progress: f64,
+        total: option<f64>,
+        message: option<string>,
+    }
+
+    variant operation-poll {
+        pending,
+        progress-events(list<progress>),
+        terminal(terminal),
+    }
+
+    resource operation {
+        pull: func(limit: u32) -> result<operation-poll, string>;
+        cancel: func();
+    }
+
+    servers: func() -> list<server>;
+    list-tools: func(server: string, cursor: option<string>) -> result<operation, string>;
+    call-tool: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
+    list-resources: func(server: string, cursor: option<string>) -> result<operation, string>;
+    list-resource-templates: func(server: string, cursor: option<string>) -> result<operation, string>;
+    read-resource: func(server: string, uri: string) -> result<operation, string>;
+    subscribe-resource: func(server: string, uri: string) -> result<operation, string>;
+    unsubscribe-resource: func(server: string, uri: string) -> result<operation, string>;
+    list-prompts: func(server: string, cursor: option<string>) -> result<operation, string>;
+    get-prompt: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
+    direct-call: func(server: string, method: string, parameters: json-value) -> result<operation, string>;
+}
+
 /// Host-owned model discovery and cancellable inference. Provider credentials,
 /// configuration, registration, and raw response bodies never cross this boundary.
 interface model-runtime {
@@ -1052,6 +1122,7 @@ world component {
 
     import model-runtime;
 
+    import mcp-runtime;
 
     import process;
 
@@ -1084,5 +1155,11 @@ world host-system-process-test {
 /// Executable Model Runtime fixture world used by isolated host/guest contract tests.
 world model-runtime-test {
     import model-runtime;
+    export run: func() -> result<string, string>;
+}
+
+/// Executable MCP Runtime fixture world used by isolated host/guest contract tests.
+world mcp-runtime-test {
+    import mcp-runtime;
     export run: func() -> result<string, string>;
 }
