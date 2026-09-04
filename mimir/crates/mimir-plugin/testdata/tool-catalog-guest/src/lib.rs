@@ -1,6 +1,14 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-interceptor",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/turn-input-handler@1.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
 use std::cell::RefCell;
@@ -177,7 +185,7 @@ impl Guest for ToolCatalogGuest {
     }
 }
 
-impl exports::mimir::plugin_runtime::agent_interceptor::Guest for ToolCatalogGuest {
+impl exports::mimir::plugin_runtime::turn_input_handler::Guest for ToolCatalogGuest {
     fn intercept_turn_input(
         handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,
@@ -191,27 +199,9 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for ToolCatalogGue
         }
         Ok(ai::TurnInputOutcome::Continue(input))
     }
+}
 
-    fn intercept_model_request(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ModelRequest,
-    ) -> Result<ai::ModelRequestOutcome, String> {
-        Ok(ai::ModelRequestOutcome::Continue(input))
-    }
-
-    fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<ai::ModelStreamPoll, String> {
-        Ok(ai::ModelStreamPoll::End)
-    }
-
-    fn intercept_tool_pre_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPreExecution,
-    ) -> Result<ai::ToolPreExecutionOutcome, String> {
-        Ok(ai::ToolPreExecutionOutcome::Continue(input))
-    }
-
+impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatalogGuest {
     fn intercept_tool_execution(
         handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolExecution,
@@ -278,20 +268,6 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for ToolCatalogGue
             },
             false,
         ))
-    }
-
-    fn intercept_tool_post_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPostExecution,
-    ) -> Result<ai::ToolPostExecution, String> {
-        Ok(input)
-    }
-
-    fn intercept_turn_stopping(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::TurnStopping,
-    ) -> Result<ai::TurnStoppingOutcome, String> {
-        Ok(ai::TurnStoppingOutcome::Continue)
     }
 }
 

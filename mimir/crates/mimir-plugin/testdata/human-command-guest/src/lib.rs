@@ -1,11 +1,18 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-contributions",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/human-command-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::contributions;
+use exports::mimir::plugin_runtime::human_command_handler;
 use mimir::plugin_runtime::{callback_handlers, human_commands, plugin_runtime as runtime};
 
 struct HumanCommandGuest;
@@ -50,18 +57,15 @@ impl Guest for HumanCommandGuest {
     }
 }
 
-impl contributions::Guest for HumanCommandGuest {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: None,
-            human_command: Some(callback_handlers::HumanCommand::new()),
-        }
+impl human_command_handler::Guest for HumanCommandGuest {
+    fn get_handler() -> callback_handlers::HumanCommand {
+        callback_handlers::HumanCommand::new()
     }
 
     fn execute_command(
         _handler: &callback_handlers::HumanCommand,
-        request: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
+        request: human_command_handler::CommandRequest,
+    ) -> Result<human_command_handler::CommandOutcome, String> {
         match (request.name.as_str(), request.tail.as_str()) {
             (_, "trap-once") if !COMMAND_TRAPPED.swap(true, Ordering::SeqCst) => {
                 panic!("requested one-shot command trap");
@@ -70,11 +74,11 @@ impl contributions::Guest for HumanCommandGuest {
                 core::hint::spin_loop();
             },
             (_, "fail") => Err("requested command failure".into()),
-            ("echo", _) => Ok(contributions::CommandOutcome::Display(format!(
+            ("echo", _) => Ok(human_command_handler::CommandOutcome::Display(format!(
                 "guest:{}",
                 request.tail
             ))),
-            ("ask", _) => Ok(contributions::CommandOutcome::Prompt(format!(
+            ("ask", _) => Ok(human_command_handler::CommandOutcome::Prompt(format!(
                 "prompt:{}",
                 request.tail
             ))),
@@ -84,13 +88,13 @@ impl contributions::Guest for HumanCommandGuest {
                     runtime::Frontend::Headless => "headless",
                     runtime::Frontend::Acp => "acp",
                 };
-                Ok(contributions::CommandOutcome::Display(format!(
+                Ok(human_command_handler::CommandOutcome::Display(format!(
                     "frontend:{frontend}"
                 )))
             }
             ("operation", _) => {
                 let snapshot = runtime::current_operation();
-                Ok(contributions::CommandOutcome::Display(format!(
+                Ok(human_command_handler::CommandOutcome::Display(format!(
                     "operation:{}:deadline:{}:cancelled:{}",
                     snapshot.operation_id,
                     snapshot.deadline_remaining_ms.is_some(),
@@ -99,13 +103,6 @@ impl contributions::Guest for HumanCommandGuest {
             }
             _ => Err(format!("unknown command {}", request.name)),
         }
-    }
-
-    fn load_skill(
-        _handler: &callback_handlers::LazySkill,
-        _request: contributions::PromptRequest,
-    ) -> Result<String, String> {
-        Err("fixture contributes no lazy skill".into())
     }
 }
 

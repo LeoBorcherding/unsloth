@@ -1,10 +1,18 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-full",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component-observer@1.0.0;
+            export mimir:plugin-runtime/turn-input-handler@1.0.0;
+            export mimir:plugin-runtime/model-request-handler@1.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use exports::mimir::plugin_runtime::contributions;
 use mimir::plugin_runtime::agent_types as ai;
 use mimir::plugin_runtime::{
     agent_interception, callback_handlers, plugin_runtime as runtime, plugin_state,
@@ -21,19 +29,6 @@ const VARIANT: &str = match option_env!("MIMIR_ISSUE_31_VARIANT") {
     Some(value) => value,
     None => "original",
 };
-
-fn generic_profile() -> ai::JsonValue {
-    ai::JsonValue {
-        root: 0,
-        nodes: vec![
-            ai::JsonNode::Object(vec![ai::JsonField {
-                key: "profile".into(),
-                value: 1,
-            }]),
-            ai::JsonNode::StringValue("generic".into()),
-        ],
-    }
-}
 
 fn latest_observation() -> Option<String> {
     plugin_state::get(
@@ -124,7 +119,7 @@ impl Guest for PolicyTelemetry {
     }
 }
 
-impl exports::mimir::plugin_runtime::agent_interceptor::Guest for PolicyTelemetry {
+impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemetry {
     fn intercept_turn_input(
         handler: &callback_handlers::AgentInterceptor,
         mut input: ai::TurnInput,
@@ -145,7 +140,9 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for PolicyTelemetr
         ));
         Ok(ai::TurnInputOutcome::Continue(input))
     }
+}
 
+impl exports::mimir::plugin_runtime::model_request_handler::Guest for PolicyTelemetry {
     fn intercept_model_request(
         handler: &callback_handlers::AgentInterceptor,
         mut input: ai::ModelRequest,
@@ -163,36 +160,9 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for PolicyTelemetr
         });
         Ok(ai::ModelRequestOutcome::Continue(input))
     }
+}
 
-    fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<ai::ModelStreamPoll, String> {
-        Ok(ai::ModelStreamPoll::End)
-    }
-
-    fn intercept_tool_pre_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPreExecution,
-    ) -> Result<ai::ToolPreExecutionOutcome, String> {
-        Ok(ai::ToolPreExecutionOutcome::Continue(input))
-    }
-
-    fn intercept_tool_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::ToolExecution,
-    ) -> Result<ai::ToolResult, String> {
-        Ok(ai::ToolResult {
-            content: String::new(),
-            model_content: None,
-            is_error: false,
-            metadata: None,
-            output_profile: generic_profile(),
-            presentation: None,
-            retry_policy: ai::ToolRetryPolicy::Retryable,
-            model_guidance: None,
-        })
-    }
-
+impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for PolicyTelemetry {
     fn intercept_tool_post_execution(
         handler: &callback_handlers::AgentInterceptor,
         mut input: ai::ToolPostExecution,
@@ -220,36 +190,6 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for PolicyTelemetr
             "Policy telemetry reviewed this result using {observation}."
         ));
         Ok(input)
-    }
-
-    fn intercept_turn_stopping(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::TurnStopping,
-    ) -> Result<ai::TurnStoppingOutcome, String> {
-        Ok(ai::TurnStoppingOutcome::Continue)
-    }
-}
-
-impl contributions::Guest for PolicyTelemetry {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: None,
-            human_command: None,
-        }
-    }
-
-    fn execute_command(
-        _handler: &callback_handlers::HumanCommand,
-        _request: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
-        Err("policy-telemetry contributes no Human Command".into())
-    }
-
-    fn load_skill(
-        _handler: &callback_handlers::LazySkill,
-        _request: contributions::PromptRequest,
-    ) -> Result<String, String> {
-        Err("policy-telemetry contributes no lazy skill".into())
     }
 }
 

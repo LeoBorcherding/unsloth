@@ -149,21 +149,20 @@ interface human-commands {
     withdraw: func(generation: u64) -> result<_, string>;
 }
 
-/// Optional typed prompt and command handlers exported by one Activation.
-/// A missing resource means the plugin contributes nothing to that domain.
-interface contributions {
-    use callback-handlers.{human-command, lazy-skill};
-
-    record handlers {
-        lazy-skill: option<lazy-skill>,
-        human-command: option<human-command>,
-    }
-
+/// Optional lazy-skill callback exported by one Activation.
+interface lazy-skill-handler {
+    use callback-handlers.{lazy-skill};
     record prompt-request {
         name: string,
         path: option<string>,
     }
+    get-handler: func() -> lazy-skill;
+    load-skill: func(handler: borrow<lazy-skill>, request: prompt-request) -> result<string, string>;
+}
 
+/// Optional Human Command callback exported by one Activation.
+interface human-command-handler {
+    use callback-handlers.{human-command};
     record command-request {
         name: string,
         tail: string,
@@ -174,8 +173,7 @@ interface contributions {
         prompt(string),
     }
 
-    get-handlers: func() -> handlers;
-    load-skill: func(handler: borrow<lazy-skill>, request: prompt-request) -> result<string, string>;
+    get-handler: func() -> human-command;
     execute-command: func(handler: borrow<human-command>, request: command-request) -> result<command-outcome, string>;
 }
 
@@ -1002,19 +1000,40 @@ interface agent-types {
 
 }
 
-/// Optional typed callbacks. Every callback runs on its owning Activation.
-interface agent-interceptor {
-    use agent-types.{turn-input, turn-input-outcome, model-request, model-request-outcome,
-        model-stream-poll, tool-pre-execution, tool-pre-execution-outcome, tool-execution,
-        tool-result, tool-post-execution, turn-stopping, turn-stopping-outcome};
+/// Independently optional typed callbacks, all on the same owning Activation.
+interface turn-input-handler {
+    use agent-types.{turn-input, turn-input-outcome};
     use callback-handlers.{agent-interceptor};
-
     intercept-turn-input: func(callback: borrow<agent-interceptor>, input: turn-input) -> result<turn-input-outcome, string>;
+}
+interface model-request-handler {
+    use agent-types.{model-request, model-request-outcome};
+    use callback-handlers.{agent-interceptor};
     intercept-model-request: func(callback: borrow<agent-interceptor>, input: model-request) -> result<model-request-outcome, string>;
+}
+interface model-response-stream-handler {
+    use agent-types.{model-stream-poll};
+    use callback-handlers.{agent-interceptor};
     intercept-model-response-stream: func(callback: borrow<agent-interceptor>) -> result<model-stream-poll, string>;
+}
+interface tool-pre-execution-handler {
+    use agent-types.{tool-pre-execution, tool-pre-execution-outcome};
+    use callback-handlers.{agent-interceptor};
     intercept-tool-pre-execution: func(callback: borrow<agent-interceptor>, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
+}
+interface tool-execution-handler {
+    use agent-types.{tool-execution, tool-result};
+    use callback-handlers.{agent-interceptor};
     intercept-tool-execution: func(callback: borrow<agent-interceptor>, input: tool-execution) -> result<tool-result, string>;
+}
+interface tool-post-execution-handler {
+    use agent-types.{tool-post-execution};
+    use callback-handlers.{agent-interceptor};
     intercept-tool-post-execution: func(callback: borrow<agent-interceptor>, input: tool-post-execution) -> result<tool-post-execution, string>;
+}
+interface turn-stopping-handler {
+    use agent-types.{turn-stopping, turn-stopping-outcome};
+    use callback-handlers.{agent-interceptor};
     intercept-turn-stopping: func(callback: borrow<agent-interceptor>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
 }
 
@@ -1348,14 +1367,14 @@ world component-observer {
     export observe: func();
 }
 
-world component-contributions {
+world component-commands {
     include component;
-    export contributions;
+    export human-command-handler;
 }
 
-world component-interceptor {
+world component-tools {
     include component;
-    export agent-interceptor;
+    export tool-execution-handler;
 }
 
 /// Convenience world for plugins implementing all callback domains. Every
@@ -1363,8 +1382,15 @@ world component-interceptor {
 world component-full {
     include component;
     export observe: func();
-    export contributions;
-    export agent-interceptor;
+    export human-command-handler;
+    export lazy-skill-handler;
+    export turn-input-handler;
+    export model-request-handler;
+    export model-response-stream-handler;
+    export tool-pre-execution-handler;
+    export tool-execution-handler;
+    export tool-post-execution-handler;
+    export turn-stopping-handler;
 }
 
 

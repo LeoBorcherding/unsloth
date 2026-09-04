@@ -135,6 +135,25 @@ impl AgentTraceRecorder {
         self.record_internal("run_finished", payload)
     }
 
+    pub fn record_plugin_model_request(
+        &self,
+        plugin_id: &str,
+        activation_id: &str,
+        operation_id: &str,
+        request: &mimir_provider::CompletionRequest,
+    ) {
+        let _ = self.record_internal(
+            "plugin_model_request_start",
+            &json!({
+                "plugin_id": plugin_id,
+                "activation_id": activation_id,
+                "operation_id": operation_id,
+                "model": request.model,
+                "reasoning_effort": request.options.reasoning_effort,
+            }),
+        );
+    }
+
     fn record_internal(&self, event_name: &str, payload: &Value) -> io::Result<()> {
         self.inner
             .lock()
@@ -246,6 +265,41 @@ mod tests {
                 .record_run_finished(&json!({"outcome": "success"}))
                 .is_err(),
             "terminal trace write failures must reach the headless caller"
+        );
+    }
+
+    #[test]
+    fn plugin_inference_trace_records_effective_options_without_prompt_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(temp.path(), "plugin-inference");
+        session.dir = temp.path().join("sessions");
+        session.trace.enabled = true;
+        let recorder = AgentTraceRecorder::start(&session).unwrap().unwrap();
+        let mut request = mimir_provider::CompletionRequest::new("gpt-5.6-luna");
+        request.options.reasoning_effort = Some(mimir_provider::registry::ReasoningEffort::High);
+        request.instructions.stable = Some("private prompt sentinel".into());
+        recorder.record_plugin_model_request(
+            "dev.mimir.probe.model",
+            "activation-7",
+            "operation-8",
+            &request,
+        );
+        let records = trace_records(&session);
+        let record = records
+            .iter()
+            .find(|record| record["event"] == "plugin_model_request_start")
+            .unwrap();
+        assert_eq!(
+            record["payload"],
+            json!({
+                "plugin_id": "dev.mimir.probe.model", "activation_id": "activation-7", "operation_id": "operation-8",
+                "model": "gpt-5.6-luna", "reasoning_effort": "high",
+            })
+        );
+        assert!(
+            !serde_json::to_string(&records)
+                .unwrap()
+                .contains("private prompt sentinel")
         );
     }
 

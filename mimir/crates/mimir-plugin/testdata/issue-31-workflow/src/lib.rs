@@ -1,11 +1,21 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-full",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@1.0.0;
+            export mimir:plugin-runtime/human-command-handler@1.0.0;
+            export mimir:plugin-runtime/lazy-skill-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::contributions;
+use exports::mimir::plugin_runtime::human_command_handler;
+use exports::mimir::plugin_runtime::lazy_skill_handler;
 use mimir::plugin_runtime::agent_types as ai;
 use mimir::plugin_runtime::{
     agent_runtime, agent_types, callback_handlers, human_commands, plugin_runtime as runtime,
@@ -262,22 +272,17 @@ impl Guest for WorkspaceScout {
             panic!("requested workspace-scout activation trap");
         }
     }
-
-    fn observe() {}
 }
 
-impl contributions::Guest for WorkspaceScout {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: Some(callback_handlers::LazySkill::new()),
-            human_command: Some(callback_handlers::HumanCommand::new()),
-        }
+impl human_command_handler::Guest for WorkspaceScout {
+    fn get_handler() -> callback_handlers::HumanCommand {
+        callback_handlers::HumanCommand::new()
     }
 
     fn execute_command(
         _handler: &callback_handlers::HumanCommand,
-        request: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
+        request: human_command_handler::CommandRequest,
+    ) -> Result<human_command_handler::CommandOutcome, String> {
         if request.name != "scout" {
             return Err(format!("unknown command {}", request.name));
         }
@@ -291,14 +296,20 @@ impl contributions::Guest for WorkspaceScout {
         } else {
             request.tail.trim()
         };
-        Ok(contributions::CommandOutcome::Prompt(format!(
+        Ok(human_command_handler::CommandOutcome::Prompt(format!(
             "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
         )))
+    }
+}
+
+impl lazy_skill_handler::Guest for WorkspaceScout {
+    fn get_handler() -> callback_handlers::LazySkill {
+        callback_handlers::LazySkill::new()
     }
 
     fn load_skill(
         _handler: &callback_handlers::LazySkill,
-        request: contributions::PromptRequest,
+        request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "workspace-scout" {
             return Err(format!("unknown skill {}", request.name));
@@ -310,34 +321,7 @@ impl contributions::Guest for WorkspaceScout {
     }
 }
 
-impl exports::mimir::plugin_runtime::agent_interceptor::Guest for WorkspaceScout {
-    fn intercept_turn_input(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::TurnInput,
-    ) -> Result<ai::TurnInputOutcome, String> {
-        Ok(ai::TurnInputOutcome::Continue(input))
-    }
-
-    fn intercept_model_request(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ModelRequest,
-    ) -> Result<ai::ModelRequestOutcome, String> {
-        Ok(ai::ModelRequestOutcome::Continue(input))
-    }
-
-    fn intercept_model_response_stream(
-        _handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<ai::ModelStreamPoll, String> {
-        Ok(ai::ModelStreamPoll::End)
-    }
-
-    fn intercept_tool_pre_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPreExecution,
-    ) -> Result<ai::ToolPreExecutionOutcome, String> {
-        Ok(ai::ToolPreExecutionOutcome::Continue(input))
-    }
-
+impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for WorkspaceScout {
     fn intercept_tool_execution(
         handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolExecution,
@@ -370,20 +354,6 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for WorkspaceScout
             retry_policy: ai::ToolRetryPolicy::Retryable,
             model_guidance: Some("Use both the read and search evidence in the response.".into()),
         })
-    }
-
-    fn intercept_tool_post_execution(
-        _handler: &callback_handlers::AgentInterceptor,
-        input: ai::ToolPostExecution,
-    ) -> Result<ai::ToolPostExecution, String> {
-        Ok(input)
-    }
-
-    fn intercept_turn_stopping(
-        _handler: &callback_handlers::AgentInterceptor,
-        _input: ai::TurnStopping,
-    ) -> Result<ai::TurnStoppingOutcome, String> {
-        Ok(ai::TurnStoppingOutcome::Continue)
     }
 }
 

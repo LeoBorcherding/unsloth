@@ -1,6 +1,19 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-interceptor",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/turn-input-handler@1.0.0;
+            export mimir:plugin-runtime/model-request-handler@1.0.0;
+            export mimir:plugin-runtime/model-response-stream-handler@1.0.0;
+            export mimir:plugin-runtime/tool-pre-execution-handler@1.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@1.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@1.0.0;
+            export mimir:plugin-runtime/turn-stopping-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
 use mimir::plugin_runtime::agent_types as ai;
@@ -48,7 +61,7 @@ impl Guest for AgentInterceptorGuest {
     }
 }
 
-impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentInterceptorGuest {
+impl exports::mimir::plugin_runtime::turn_input_handler::Guest for AgentInterceptorGuest {
     fn intercept_turn_input(
         _handler: &callback_handlers::AgentInterceptor,
         input: ai::TurnInput,
@@ -60,14 +73,20 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentIntercept
         }
         Ok(ai::TurnInputOutcome::Continue(input))
     }
+}
 
+impl exports::mimir::plugin_runtime::model_request_handler::Guest for AgentInterceptorGuest {
     fn intercept_model_request(
         _handler: &callback_handlers::AgentInterceptor,
         input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         Ok(ai::ModelRequestOutcome::Continue(input))
     }
+}
 
+impl exports::mimir::plugin_runtime::model_response_stream_handler::Guest
+    for AgentInterceptorGuest
+{
     fn intercept_model_response_stream(
         handler: &callback_handlers::AgentInterceptor,
     ) -> Result<ai::ModelStreamPoll, String> {
@@ -98,7 +117,9 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentIntercept
             }
         }
     }
+}
 
+impl exports::mimir::plugin_runtime::tool_pre_execution_handler::Guest for AgentInterceptorGuest {
     fn intercept_tool_pre_execution(
         _handler: &callback_handlers::AgentInterceptor,
         mut input: ai::ToolPreExecution,
@@ -125,7 +146,9 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentIntercept
             _ => Ok(ai::ToolPreExecutionOutcome::Continue(input)),
         }
     }
+}
 
+impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for AgentInterceptorGuest {
     fn intercept_tool_execution(
         _handler: &callback_handlers::AgentInterceptor,
         _input: ai::ToolExecution,
@@ -141,14 +164,18 @@ impl exports::mimir::plugin_runtime::agent_interceptor::Guest for AgentIntercept
             model_guidance: None,
         })
     }
+}
 
+impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for AgentInterceptorGuest {
     fn intercept_tool_post_execution(
         _handler: &callback_handlers::AgentInterceptor,
         input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         Ok(input)
     }
+}
 
+impl exports::mimir::plugin_runtime::turn_stopping_handler::Guest for AgentInterceptorGuest {
     fn intercept_turn_stopping(
         _handler: &callback_handlers::AgentInterceptor,
         _input: ai::TurnStopping,

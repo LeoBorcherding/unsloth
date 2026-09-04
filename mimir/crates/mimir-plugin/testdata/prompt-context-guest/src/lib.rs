@@ -1,9 +1,16 @@
 wit_bindgen::generate!({
     path: "../../wit",
-    world: "component-contributions",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/lazy-skill-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
 });
 
-use exports::mimir::plugin_runtime::contributions;
+use exports::mimir::plugin_runtime::lazy_skill_handler;
 use mimir::plugin_runtime::{callback_handlers, prompt_context};
 
 struct PromptContextGuest;
@@ -39,17 +46,14 @@ impl Guest for PromptContextGuest {
     }
 }
 
-impl contributions::Guest for PromptContextGuest {
-    fn get_handlers() -> contributions::Handlers {
-        contributions::Handlers {
-            lazy_skill: Some(callback_handlers::LazySkill::new()),
-            human_command: None,
-        }
+impl lazy_skill_handler::Guest for PromptContextGuest {
+    fn get_handler() -> callback_handlers::LazySkill {
+        callback_handlers::LazySkill::new()
     }
 
     fn load_skill(
         _handler: &callback_handlers::LazySkill,
-        request: contributions::PromptRequest,
+        request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "deploy" {
             return Err(format!("unknown skill {}", request.name));
@@ -68,13 +72,6 @@ impl contributions::Guest for PromptContextGuest {
             None => Ok("new guest body".into()),
             Some(path) => Err(format!("deploy has no related file {path}")),
         }
-    }
-
-    fn execute_command(
-        _handler: &callback_handlers::HumanCommand,
-        _request: contributions::CommandRequest,
-    ) -> Result<contributions::CommandOutcome, String> {
-        Err("fixture contributes no Human Command".into())
     }
 }
 

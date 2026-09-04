@@ -95,14 +95,14 @@ pub mod human_commands {
 
 /// Owned values returned by guest Human Command callbacks.
 pub mod human_command_handler {
-    pub use super::bindings::exports::mimir::plugin::contributions::{
+    pub use super::bindings::exports::mimir::plugin::human_command_handler::{
         CommandOutcome as Outcome, CommandRequest as Request,
     };
 }
 
 /// Owned values passed to guest lazy-skill callbacks.
 pub mod prompt_context_handler {
-    pub use super::bindings::exports::mimir::plugin::contributions::PromptRequest as Request;
+    pub use super::bindings::exports::mimir::plugin::lazy_skill_handler::PromptRequest as Request;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
@@ -330,8 +330,72 @@ pub struct InstanceFactory {
 
 type GuestPre = component::InstancePre<GuestStore>;
 
-const CONTRIBUTIONS_EXPORT: &str = "mimir:plugin-runtime/contributions@1.0.0";
-const INTERCEPTOR_EXPORT: &str = "mimir:plugin-runtime/agent-interceptor@1.0.0";
+// Optional callbacks are checked before initialization and loaded from the sole instance.
+macro_rules! optional_exports {
+    ($($field:ident: $module:ident = $interface:literal {
+        $($function:literal: $params:ty => $result:ty),+ $(,)?
+    }),+ $(,)?) => {
+        struct OptionalExports {
+            $($field: Option<bindings::exports::mimir::plugin::$module::Guest>,)+
+        }
+        impl OptionalExports {
+            fn validate(pre: &GuestPre) -> Result<(), String> {
+                $(if has_export(pre, $interface) {
+                    $(check_export::<$params, $result>(pre, Some($interface), $function)?;)+
+                })+
+                Ok(())
+            }
+            fn present(pre: &GuestPre) -> HashSet<&'static str> {
+                [$($interface),+].into_iter().filter(|name| has_export(pre, name)).collect()
+            }
+            fn new(pre: &GuestPre, store: &mut Store<GuestStore>, raw: &component::Instance) -> wasmtime::Result<Self> {
+                Ok(Self {
+                    $($field: has_export(pre, $interface)
+                        .then(|| bindings::exports::mimir::plugin::$module::GuestIndices::new(pre)?.load(&mut *store, raw))
+                        .transpose()?,)+
+                })
+            }
+            $(fn $field(&self) -> wasmtime::Result<&bindings::exports::mimir::plugin::$module::Guest> {
+                self.$field.as_ref().ok_or_else(|| wasmtime::format_err!("missing callback export `{}`", $interface))
+            })+
+        }
+    };
+}
+
+type AgentCallback = Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>;
+type CommandCallback = Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>;
+type SkillCallback = Resource<bindings::mimir::plugin::callback_handlers::LazySkill>;
+optional_exports! {
+    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@1.0.0" {
+        "get-handler": () => (CommandCallback,),
+        "execute-command": (CommandCallback, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
+    },
+    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@1.0.0" {
+        "get-handler": () => (SkillCallback,),
+        "load-skill": (SkillCallback, prompt_context_handler::Request) => (Result<String, String>,),
+    },
+    turn_input: turn_input_handler = "mimir:plugin-runtime/turn-input-handler@1.0.0" {
+        "intercept-turn-input": (AgentCallback, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
+    },
+    model_request: model_request_handler = "mimir:plugin-runtime/model-request-handler@1.0.0" {
+        "intercept-model-request": (AgentCallback, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
+    },
+    model_response_stream: model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@1.0.0" {
+        "intercept-model-response-stream": (AgentCallback,) => (Result<agent_types::ModelStreamPoll, String>,),
+    },
+    tool_pre_execution: tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0" {
+        "intercept-tool-pre-execution": (AgentCallback, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
+    },
+    tool_execution: tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@1.0.0" {
+        "intercept-tool-execution": (AgentCallback, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
+    },
+    tool_post_execution: tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@1.0.0" {
+        "intercept-tool-post-execution": (AgentCallback, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
+    },
+    turn_stopping: turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@1.0.0" {
+        "intercept-turn-stopping": (AgentCallback, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
+    },
+}
 const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@1.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
@@ -374,82 +438,11 @@ where
 }
 
 fn validate_exports(pre: &GuestPre, imports: &[HostImport]) -> Result<(), String> {
-    use agent_types as ai;
-    use bindings::exports::mimir::plugin::contributions;
-    use bindings::mimir::plugin::callback_handlers;
-
     check_export::<(), ()>(pre, None, "activate")?;
     if has_export(pre, "observe") || imports.contains(&HostImport::SessionObservation) {
         check_export::<(), ()>(pre, None, "observe")?;
     }
-    if has_export(pre, CONTRIBUTIONS_EXPORT) {
-        check_export::<(), (contributions::Handlers,)>(
-            pre,
-            Some(CONTRIBUTIONS_EXPORT),
-            "get-handlers",
-        )?;
-        check_export::<
-            (
-                Resource<callback_handlers::LazySkill>,
-                contributions::PromptRequest,
-            ),
-            (Result<String, String>,),
-        >(pre, Some(CONTRIBUTIONS_EXPORT), "load-skill")?;
-        check_export::<
-            (
-                Resource<callback_handlers::HumanCommand>,
-                contributions::CommandRequest,
-            ),
-            (Result<contributions::CommandOutcome, String>,),
-        >(pre, Some(CONTRIBUTIONS_EXPORT), "execute-command")?;
-    }
-    if has_export(pre, INTERCEPTOR_EXPORT) {
-        type Callback = Resource<callback_handlers::AgentInterceptor>;
-        macro_rules! check {
-            ($name:literal, $params:ty, $result:ty) => {
-                check_export::<$params, (Result<$result, String>,)>(
-                    pre,
-                    Some(INTERCEPTOR_EXPORT),
-                    $name,
-                )?
-            };
-        }
-        check!(
-            "intercept-turn-input",
-            (Callback, ai::TurnInput),
-            ai::TurnInputOutcome
-        );
-        check!(
-            "intercept-model-request",
-            (Callback, ai::ModelRequest),
-            ai::ModelRequestOutcome
-        );
-        check!(
-            "intercept-model-response-stream",
-            (Callback,),
-            ai::ModelStreamPoll
-        );
-        check!(
-            "intercept-tool-pre-execution",
-            (Callback, ai::ToolPreExecution),
-            ai::ToolPreExecutionOutcome
-        );
-        check!(
-            "intercept-tool-execution",
-            (Callback, ai::ToolExecution),
-            ai::ToolResult
-        );
-        check!(
-            "intercept-tool-post-execution",
-            (Callback, ai::ToolPostExecution),
-            ai::ToolPostExecution
-        );
-        check!(
-            "intercept-turn-stopping",
-            (Callback, ai::TurnStopping),
-            ai::TurnStoppingOutcome
-        );
-    }
+    OptionalExports::validate(pre)?;
     if has_export(pre, TUI_INPUT_EXPORT) {
         check_export::<
             (
@@ -585,7 +578,7 @@ impl InstanceFactory {
             &self.engine,
             GuestStore::new(self.package.id.clone(), configuration, activation),
         );
-        store.data_mut().has_interceptor_export = has_export(&pre, INTERCEPTOR_EXPORT);
+        store.data_mut().callback_exports = OptionalExports::present(&pre);
         store.limiter(|state| &mut state.limits);
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(move |_| {
@@ -1062,7 +1055,7 @@ impl GuestInterceptor {
         tool_next: Option<GuestToolExecutionNext>,
         tool_context: Option<mimir_tools::ToolContext>,
         call: impl FnOnce(
-            &bindings::exports::mimir::plugin::agent_interceptor::Guest,
+            &OptionalExports,
             &mut Store<GuestStore>,
         ) -> wasmtime::Result<Result<T, String>>,
     ) -> Result<GuestInvocation<T>, String> {
@@ -1114,7 +1107,7 @@ impl GuestInterceptor {
 
         instance.store.data_mut().call_context = Some(operation);
 
-        let guest = instance.bindings.interceptor()?;
+        let guest = &instance.bindings.callbacks;
         let (outcome, trap) = match call(guest, &mut instance.store) {
             Ok(outcome) => (
                 outcome.map_err(|error| format!("guest {point} failed: {error}")),
@@ -1168,10 +1161,7 @@ impl GuestInterceptor {
     ) -> Result<T, String>
     where
         T: Send + 'static,
-        F: FnOnce(
-                &bindings::exports::mimir::plugin::agent_interceptor::Guest,
-                &mut Store<GuestStore>,
-            ) -> wasmtime::Result<Result<T, String>>
+        F: FnOnce(&OptionalExports, &mut Store<GuestStore>) -> wasmtime::Result<Result<T, String>>
             + Send
             + 'static,
     {
@@ -1358,11 +1348,16 @@ impl GuestInterceptor {
             let _callback = GuestCallbackGuard::new(
                 instance.store.data().activation().active_callbacks.clone(),
             );
-            let invocation = match instance.bindings.contributions()?.call_load_skill(
-                &mut instance.store,
-                Resource::new_borrow(callback.0),
-                &request,
-            ) {
+            let invocation = match instance
+                .bindings
+                .callbacks
+                .lazy_skill()
+                .map_err(|error| error.to_string())?
+                .call_load_skill(
+                    &mut instance.store,
+                    Resource::new_borrow(callback.0),
+                    &request,
+                ) {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome.map_err(|error| format!("guest lazy-skill failed: {error}")),
                     trap: None,
@@ -1485,11 +1480,16 @@ impl GuestInterceptor {
                 instance.store.data().activation().active_callbacks.clone(),
             );
             let request = human_command_handler::Request { name, tail };
-            let invocation = match instance.bindings.contributions()?.call_execute_command(
-                &mut instance.store,
-                Resource::new_borrow(callback.0),
-                &request,
-            ) {
+            let invocation = match instance
+                .bindings
+                .callbacks
+                .human_command()
+                .map_err(|error| error.to_string())?
+                .call_execute_command(
+                    &mut instance.store,
+                    Resource::new_borrow(callback.0),
+                    &request,
+                ) {
                 Ok(outcome) => GuestInvocation {
                     outcome: outcome
                         .map_err(|error| format!("guest human-command failed: {error}")),
@@ -1543,7 +1543,11 @@ impl GuestInterceptor {
         input: agent_types::TurnInput,
     ) -> Result<agent_types::TurnInputOutcome, String> {
         self.invoke_async("turn-input", None, None, None, move |guest, store| {
-            guest.call_intercept_turn_input(store, Resource::new_borrow(callback.0), &input)
+            guest.turn_input()?.call_intercept_turn_input(
+                store,
+                Resource::new_borrow(callback.0),
+                &input,
+            )
         })
         .await
     }
@@ -1554,7 +1558,11 @@ impl GuestInterceptor {
         input: agent_types::ModelRequest,
     ) -> Result<agent_types::ModelRequestOutcome, String> {
         self.invoke_async("model-request", None, None, None, move |guest, store| {
-            guest.call_intercept_model_request(store, Resource::new_borrow(callback.0), &input)
+            guest.model_request()?.call_intercept_model_request(
+                store,
+                Resource::new_borrow(callback.0),
+                &input,
+            )
         })
         .await
     }
@@ -1570,7 +1578,9 @@ impl GuestInterceptor {
             None,
             None,
             move |guest, store| {
-                guest.call_intercept_model_response_stream(store, Resource::new_borrow(callback.0))
+                guest
+                    .model_response_stream()?
+                    .call_intercept_model_response_stream(store, Resource::new_borrow(callback.0))
             },
         )
         .await
@@ -1587,11 +1597,13 @@ impl GuestInterceptor {
             None,
             None,
             move |guest, store| {
-                guest.call_intercept_tool_pre_execution(
-                    store,
-                    Resource::new_borrow(callback.0),
-                    &input,
-                )
+                guest
+                    .tool_pre_execution()?
+                    .call_intercept_tool_pre_execution(
+                        store,
+                        Resource::new_borrow(callback.0),
+                        &input,
+                    )
             },
         )
         .await
@@ -1609,7 +1621,11 @@ impl GuestInterceptor {
             Some(next),
             None,
             move |guest, store| {
-                guest.call_intercept_tool_execution(store, Resource::new_borrow(callback.0), &input)
+                guest.tool_execution()?.call_intercept_tool_execution(
+                    store,
+                    Resource::new_borrow(callback.0),
+                    &input,
+                )
             },
         )
         .await
@@ -1629,7 +1645,11 @@ impl GuestInterceptor {
             None,
             Some(context),
             move |guest, store| {
-                guest.call_intercept_tool_execution(store, Resource::new_borrow(callback.0), &input)
+                guest.tool_execution()?.call_intercept_tool_execution(
+                    store,
+                    Resource::new_borrow(callback.0),
+                    &input,
+                )
             },
         )
         .await
@@ -1646,11 +1666,13 @@ impl GuestInterceptor {
             None,
             None,
             move |guest, store| {
-                guest.call_intercept_tool_post_execution(
-                    store,
-                    Resource::new_borrow(callback.0),
-                    &input,
-                )
+                guest
+                    .tool_post_execution()?
+                    .call_intercept_tool_post_execution(
+                        store,
+                        Resource::new_borrow(callback.0),
+                        &input,
+                    )
             },
         )
         .await
@@ -1662,7 +1684,11 @@ impl GuestInterceptor {
         input: agent_types::TurnStopping,
     ) -> Result<agent_types::TurnStoppingOutcome, String> {
         self.invoke_async("turn-stopping", None, None, None, move |guest, store| {
-            guest.call_intercept_turn_stopping(store, Resource::new_borrow(callback.0), &input)
+            guest.turn_stopping()?.call_intercept_turn_stopping(
+                store,
+                Resource::new_borrow(callback.0),
+                &input,
+            )
         })
         .await
     }
@@ -2420,7 +2446,7 @@ pub(crate) struct GuestStore {
     tui_resources: tui::Resources,
     lazy_skill_callbacks: HashSet<u32>,
     agent_callbacks: HashMap<u32, String>,
-    has_interceptor_export: bool,
+    callback_exports: HashSet<&'static str>,
 
     next_model_inference_rep: u32,
     model_inferences: HashMap<u32, ModelInference>,
@@ -3353,6 +3379,7 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
         descriptor: tool_catalog::Descriptor,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
+        self.require_interceptor_export(agent_types::Point::ToolExecution)?;
         self.stage_tool(
             GuestAgentInterceptorCallback(callback.rep()),
             descriptor,
@@ -3369,6 +3396,7 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
         pin_predecessor: bool,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
+        self.require_interceptor_export(agent_types::Point::ToolExecution)?;
         self.stage_tool(
             GuestAgentInterceptorCallback(callback.rep()),
             descriptor,
@@ -3646,6 +3674,7 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
         placement: agent_types::Placement,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
+        self.require_interceptor_export(point)?;
         let callback = GuestAgentInterceptorCallback(callback.rep());
 
         let activation = self.activation();
@@ -3750,7 +3779,7 @@ impl GuestStore {
             tui_resources: tui::Resources::default(),
             lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
-            has_interceptor_export: false,
+            callback_exports: HashSet::new(),
 
             next_model_inference_rep: 0,
             model_inferences: HashMap::new(),
@@ -3797,6 +3826,26 @@ impl GuestStore {
             }
         }
         errors
+    }
+
+    fn require_interceptor_export(&self, point: agent_types::Point) -> Result<(), String> {
+        use agent_types::Point;
+        let name = match point {
+            Point::TurnInput => "mimir:plugin-runtime/turn-input-handler@1.0.0",
+            Point::ModelRequest => "mimir:plugin-runtime/model-request-handler@1.0.0",
+            Point::ModelResponseStream => {
+                "mimir:plugin-runtime/model-response-stream-handler@1.0.0"
+            }
+            Point::ToolPreExecution => "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0",
+            Point::ToolExecution => "mimir:plugin-runtime/tool-execution-handler@1.0.0",
+            Point::ToolPostExecution => "mimir:plugin-runtime/tool-post-execution-handler@1.0.0",
+            Point::TurnStopping => "mimir:plugin-runtime/turn-stopping-handler@1.0.0",
+        };
+        if self.callback_exports.contains(name) {
+            Ok(())
+        } else {
+            Err(format!("registration requires callback export `{name}`"))
+        }
     }
 
     fn take_model_inferences(&mut self) -> Vec<ModelInference> {
@@ -3860,11 +3909,6 @@ impl GuestStore {
         &self,
         callback: &Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
     ) -> Result<&str, String> {
-        if !self.has_interceptor_export {
-            return Err(
-                "Agent Interceptor callback requires the agent-interceptor export".to_string(),
-            );
-        }
         self.agent_callbacks
             .get(&callback.rep())
             .map(String::as_str)
@@ -5074,8 +5118,7 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
 struct GuestBindings {
     activate: component::TypedFunc<(), ()>,
     observe: Option<component::TypedFunc<(), ()>>,
-    contributions: Option<bindings::exports::mimir::plugin::contributions::Guest>,
-    interceptor: Option<bindings::exports::mimir::plugin::agent_interceptor::Guest>,
+    callbacks: OptionalExports,
 }
 
 impl GuestBindings {
@@ -5084,35 +5127,13 @@ impl GuestBindings {
         store: &mut Store<GuestStore>,
         raw: &component::Instance,
     ) -> wasmtime::Result<Self> {
-        use bindings::exports::mimir::plugin::{agent_interceptor, contributions};
         Ok(Self {
             activate: raw.get_typed_func(&mut *store, "activate")?,
             observe: has_export(pre, "observe")
                 .then(|| raw.get_typed_func(&mut *store, "observe"))
                 .transpose()?,
-            contributions: has_export(pre, CONTRIBUTIONS_EXPORT)
-                .then(|| contributions::GuestIndices::new(pre)?.load(&mut *store, raw))
-                .transpose()?,
-            interceptor: has_export(pre, INTERCEPTOR_EXPORT)
-                .then(|| agent_interceptor::GuestIndices::new(pre)?.load(&mut *store, raw))
-                .transpose()?,
+            callbacks: OptionalExports::new(pre, store, raw)?,
         })
-    }
-
-    fn contributions(
-        &self,
-    ) -> Result<&bindings::exports::mimir::plugin::contributions::Guest, String> {
-        self.contributions
-            .as_ref()
-            .ok_or_else(|| "guest has no contributions export".to_string())
-    }
-
-    fn interceptor(
-        &self,
-    ) -> Result<&bindings::exports::mimir::plugin::agent_interceptor::Guest, String> {
-        self.interceptor
-            .as_ref()
-            .ok_or_else(|| "guest has no agent-interceptor export".to_string())
     }
 
     fn call_activate(&self, store: &mut Store<GuestStore>) -> wasmtime::Result<()> {
@@ -5387,27 +5408,33 @@ impl GuestLease {
             Box::new(std::io::Error::other("guest instance has retired")) as BoxError
         })?;
 
-        let handlers = instance
-            .bindings
-            .contributions
-            .as_ref()
-            .map(|contributions| contributions.call_get_handlers(&mut instance.store))
-            .transpose()
-            .map_err(|error| {
-                Box::new(std::io::Error::other(format!(
-                    "guest contribution discovery trapped: {error:#}"
-                ))) as BoxError
-            })?;
-        let handlers = handlers.map_or_else(GuestContributionHandlers::default, |handlers| {
-            GuestContributionHandlers {
-                lazy_skill: handlers
-                    .lazy_skill
-                    .map(|handler| GuestLazySkillCallback(handler.rep())),
-                human_command: handlers
-                    .human_command
-                    .map(|handler| GuestHumanCommandCallback(handler.rep())),
-            }
-        });
+        let mut discover = || -> wasmtime::Result<GuestContributionHandlers> {
+            let lazy_skill = instance
+                .bindings
+                .callbacks
+                .lazy_skill
+                .as_ref()
+                .map(|guest| guest.call_get_handler(&mut instance.store))
+                .transpose()?
+                .map(|handler| GuestLazySkillCallback(handler.rep()));
+            let human_command = instance
+                .bindings
+                .callbacks
+                .human_command
+                .as_ref()
+                .map(|guest| guest.call_get_handler(&mut instance.store))
+                .transpose()?
+                .map(|handler| GuestHumanCommandCallback(handler.rep()));
+            Ok(GuestContributionHandlers {
+                lazy_skill,
+                human_command,
+            })
+        };
+        let handlers = discover().map_err(|error| {
+            Box::new(std::io::Error::other(format!(
+                "guest handler discovery trapped: {error:#}"
+            ))) as BoxError
+        })?;
         *instance
             .store
             .data()
@@ -5873,6 +5900,74 @@ impl MountedPlugin {
 #[cfg(test)]
 mod mount_revision_tests {
     use super::*;
+
+    #[test]
+    fn callback_resources_do_not_require_exports_but_registration_requires_its_exact_handler() {
+        use agent_types::{Placement, Point};
+        use bindings::mimir::plugin::agent_interception::Host as _;
+
+        let mut store = GuestStore::new("fixture".into(), "{}".into(), None);
+        for (point, name) in [
+            (Point::TurnInput, "turn-input-handler"),
+            (Point::ModelRequest, "model-request-handler"),
+            (Point::ModelResponseStream, "model-response-stream-handler"),
+            (Point::ToolPreExecution, "tool-pre-execution-handler"),
+            (Point::ToolExecution, "tool-execution-handler"),
+            (Point::ToolPostExecution, "tool-post-execution-handler"),
+            (Point::TurnStopping, "turn-stopping-handler"),
+        ] {
+            let callback = store.new_agent_callback(name.into());
+            assert_eq!(store.agent_callback_id(&callback).unwrap(), name);
+            let error = store
+                .register(callback, point, Placement::Normal)
+                .unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "registration requires callback export `mimir:plugin-runtime/{name}@1.0.0`"
+                )
+            );
+        }
+        let value = agent_types::JsonValue {
+            root: 0,
+            nodes: vec![agent_types::JsonNode::Null],
+        };
+        let descriptor = tool_catalog::Descriptor {
+            name: "fixture".into(),
+            summary: String::new(),
+            usage: String::new(),
+            input_schema: value.clone(),
+            examples: Vec::new(),
+            recovery: String::new(),
+            permission_level: tool_catalog::PermissionLevel::ReadOnly,
+            use_scope: tool_catalog::UseScope::AllModes,
+            presentation: value,
+        };
+        let callback = store.new_agent_callback("add".into());
+        let add = bindings::mimir::plugin::tool_catalog::Host::add(
+            &mut store,
+            callback,
+            descriptor.clone(),
+        )
+        .unwrap_err();
+        let callback = store.new_agent_callback("takeover".into());
+        let takeover = bindings::mimir::plugin::tool_catalog::Host::takeover(
+            &mut store, 1, callback, descriptor, false,
+        )
+        .unwrap_err();
+        assert_eq!(add, takeover);
+        assert!(add.contains("tool-execution-handler@1.0.0"));
+
+        store
+            .callback_exports
+            .insert("mimir:plugin-runtime/tool-execution-handler@1.0.0");
+        assert!(
+            store
+                .require_interceptor_export(Point::ToolExecution)
+                .is_ok()
+        );
+        assert!(store.require_interceptor_export(Point::TurnInput).is_err());
+    }
 
     struct CountingComponent(Arc<AtomicUsize>);
 

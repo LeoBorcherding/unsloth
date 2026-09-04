@@ -156,8 +156,10 @@ impl RuntimeHost {
             };
 
             if current.connected_provider != next.connected_provider {
-                let replacement_model_runtime =
-                    model_runtime_service(next.connected_provider.as_ref());
+                let replacement_model_runtime = model_runtime_service(
+                    next.connected_provider.as_ref(),
+                    next.trace_recorder.clone(),
+                );
                 let previous_model_runtime = current.model_runtime_service.clone();
                 let previous_model_mount = current
                     .model_runtime_mount
@@ -690,7 +692,10 @@ fn mcp_runtime_service(
     )
 }
 
-fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::ModelRuntimeService {
+fn model_runtime_service(
+    connection: Option<&Connection>,
+    trace: Option<AgentTraceRecorder>,
+) -> mimir_plugin::ModelRuntimeService {
     let catalog = connection
         .map(|connection| {
             let provider = connection.build_provider();
@@ -712,8 +717,9 @@ fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::Model
         })
         .unwrap_or_default();
     let connection = connection.cloned();
-    mimir_plugin::ModelRuntimeService::new(catalog, move |request, _context| {
+    mimir_plugin::ModelRuntimeService::new(catalog, move |request, context| {
         let connection = connection.clone();
+        let trace = trace.clone();
         async move {
             let Some(connection) = connection else {
                 return Err(model_runtime_failure("no model provider is connected"));
@@ -723,6 +729,14 @@ fn model_runtime_service(connection: Option<&Connection>) -> mimir_plugin::Model
                 request,
             )
             .map_err(model_runtime_failure)?;
+            if let Some(trace) = trace {
+                trace.record_plugin_model_request(
+                    &context.plugin_id,
+                    &context.activation_id,
+                    &context.operation_id,
+                    &request,
+                );
+            }
             let stream = connection
                 .build_provider()
                 .complete(request)
@@ -2466,7 +2480,8 @@ impl SessionHost {
                     },
                 ))
             });
-        let model_runtime_service = model_runtime_service(connection.as_ref());
+        let model_runtime_service =
+            model_runtime_service(connection.as_ref(), trace_recorder.clone());
         let model_runtime_mount = match context
             .mount(Arc::new(ModelRuntimeAttachment(
                 model_runtime_service.clone(),
@@ -2814,7 +2829,7 @@ impl SessionHost {
             context: Context::new(),
             tui_broker: Some(mimir_plugin::TuiBrokerService::new()),
 
-            model_runtime_service: model_runtime_service(None),
+            model_runtime_service: model_runtime_service(None, None),
 
             model_runtime_mount: None,
             plugin_foundation: None,

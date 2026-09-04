@@ -489,30 +489,41 @@ fn observation_import_requires_its_callback_before_initialization() {
 fn malformed_optional_exports_reject_before_trapping_initializers_run() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
-    for (export, expected) in [
+    let mut cases = Vec::new();
+    for (interface, function) in [
+        ("human-command-handler", "get-handler"),
+        ("lazy-skill-handler", "get-handler"),
+        ("turn-input-handler", "intercept-turn-input"),
+        ("model-request-handler", "intercept-model-request"),
         (
-            r#"(instance (export "mimir:plugin-runtime/contributions@1.0.0"))"#,
-            "get-handlers",
+            "model-response-stream-handler",
+            "intercept-model-response-stream",
         ),
+        ("tool-pre-execution-handler", "intercept-tool-pre-execution"),
+        ("tool-execution-handler", "intercept-tool-execution"),
         (
-            r#"(instance (export "mimir:plugin-runtime/agent-interceptor@1.0.0"))"#,
-            "intercept-turn-input",
+            "tool-post-execution-handler",
+            "intercept-tool-post-execution",
         ),
-        (
-            r#"(instance (export "mimir:plugin-runtime/tui-input-handler@1.0.0"))"#,
-            "input",
-        ),
-        (
-            r#"(func (export "observe") (result u32) (canon lift (core func $instance "wrong")))"#,
-            "observe",
-        ),
-        (
-            r#"(func $wrong (canon lift (core func $instance "activate")))
-            (instance (export "mimir:plugin-runtime/contributions@1.0.0")
-              (export "get-handlers" (func $wrong)))"#,
-            "get-handlers",
-        ),
+        ("turn-stopping-handler", "intercept-turn-stopping"),
+        ("tui-input-handler", "input"),
     ] {
+        let interface = format!("mimir:plugin-runtime/{interface}@1.0.0");
+        cases.push((format!(r#"(instance (export "{interface}"))"#), function));
+        cases.push((
+            format!(
+                r#"(func $wrong (canon lift (core func $instance "activate")))
+            (instance (export "{interface}") (export "{function}" (func $wrong)))"#
+            ),
+            function,
+        ));
+    }
+    cases.push((
+        r#"(func (export "observe") (result u32) (canon lift (core func $instance "wrong")))"#
+            .into(),
+        "observe",
+    ));
+    for (export, expected) in cases {
         let source = format!(
             r#"(component
           (core module $module
