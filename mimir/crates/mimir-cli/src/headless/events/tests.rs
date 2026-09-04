@@ -480,6 +480,66 @@ fn deadline_run_summary_is_an_error_with_an_honest_cause() {
     assert_eq!(summary["execution"]["terminalCause"], "deadline");
     assert_eq!(summary["error"], "execution deadline reached");
     assert_eq!(state.terminal_error(), Some("execution deadline reached"));
+    state.request_cancel();
+    assert!(
+        !state.is_cancelled(),
+        "a late signal cannot replace the deadline"
+    );
+    assert_eq!(state.terminal_error(), Some("execution deadline reached"));
+}
+
+#[test]
+fn cancelled_run_summary_preserves_actual_terminal_and_never_reports_completed() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = SessionConfig::with_id(temp.path(), "session-cancelled");
+    let mut state = RunState::new();
+    state.observe_event(
+        &SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
+            message: Message::assistant("partial evidence"),
+            usage: Usage::default(),
+            stop_reason: StopReason::Cancelled,
+            turns: 1,
+            tool_calls: Vec::new(),
+            execution: mimir_agent::ExecutionController::new(None)
+                .finish(mimir_agent::ExecutionTerminalCause::UserCancelled),
+            goal_completion: None,
+        }))),
+        SessionMode::Build,
+        None,
+    );
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+    assert_eq!(summary["outcome"], "cancelled");
+    assert_eq!(summary["output_text"], "partial evidence");
+    assert_eq!(summary["stop_reason"], "cancelled");
+    assert_eq!(summary["execution"]["terminalCause"], "user_cancelled");
+    assert_eq!(state.terminal_error(), Some("run cancelled"));
+    assert!(super::super::runner::validate_terminal_state(&state).is_err());
+
+    let mut incomplete = RunState::new();
+    incomplete.request_cancel();
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &incomplete,
+    );
+    assert_eq!(summary["outcome"], "cancelled");
+    assert!(
+        summary["execution"].is_null(),
+        "do not fabricate a drained terminal event"
+    );
+    incomplete.observe_event(
+        &SessionEvent::Run(RunEvent::Error("provider failed".into())),
+        SessionMode::Build,
+        None,
+    );
+    assert!(!incomplete.is_cancelled());
+    assert_eq!(incomplete.terminal_error(), Some("provider failed"));
 }
 
 #[tokio::test]

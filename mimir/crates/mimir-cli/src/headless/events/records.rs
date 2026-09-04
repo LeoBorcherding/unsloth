@@ -326,7 +326,9 @@ pub(in crate::headless) fn summary_record(
     json!({
         "schema": "mimir.run.v2",
         "event": "run_finished",
-        "outcome": if terminal_error.is_some() || !state.is_complete() {
+        "outcome": if state.is_cancelled() {
+            "cancelled"
+        } else if terminal_error.is_some() || !state.is_complete() {
             "error"
         } else {
             "completed"

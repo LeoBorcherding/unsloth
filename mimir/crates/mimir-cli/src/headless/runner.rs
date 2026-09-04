@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     io::{self, Write},
     path::Path,
 };
@@ -9,7 +10,6 @@ use mimir_agent::{
     events::{SessionEvent, StreamEvent},
 };
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
 
 use crate::{
     llm::connection::Connection,
@@ -39,8 +39,24 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     session_config.trace.dir.clone_from(&args.trace_dir);
 
     let deadline_session = session_config.clone();
+    // Poll this before opening a host, and retain it through close_session so
+    // Ctrl+C never bypasses owned-resource cleanup with the OS default action.
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let prompt = tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            signal.wrap_err("failed to listen for Ctrl+C")?;
+            write_pre_run_stop(args.output, &deadline_session, "prompt input", "user_cancelled", "cancelled", "run cancelled")?;
+            return Err(eyre!("run cancelled"));
+        }
+        () = wait_for_deadline(execution_window.as_ref()) => {
+            write_pre_run_deadline(args.output, &deadline_session, "prompt input")?;
+            return Err(eyre!("run deadline expired during headless prompt input"));
+        }
+        prompt = read_prompt(&args.prompt) => prompt?,
+    };
     let preparation = async {
-        let prompt = read_prompt(&args.prompt).await?;
         let (host, warnings) = runtime
             .open_session(SessionHostOpen {
                 session_config,
@@ -58,25 +74,56 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
                 tool_extensions: mimir_tools::Extensions::default(),
             })
             .await?;
-        Ok::<_, color_eyre::Report>((prompt, host, warnings))
+        Ok::<_, color_eyre::Report>((host, warnings))
     };
-    let (prompt, mut host, warnings) = if let Some(window) = execution_window.as_ref() {
+    tokio::pin!(preparation);
+    let mut setup_interrupted = false;
+    let (mut host, warnings) = if let Some(window) = execution_window.as_ref() {
         tokio::select! {
             biased;
+            signal = &mut interrupt => {
+                signal.wrap_err("failed to listen for Ctrl+C")?;
+                setup_interrupted = true;
+                // Opening owns resources before it returns a SessionHost. Let
+                // that ownership transfer finish, then close it without a run.
+                preparation.await?
+            }
             () = tokio::time::sleep_until(window.deadline()) => {
                 write_pre_run_deadline(args.output, &deadline_session, "setup")?;
                 return Err(eyre!("run deadline expired during headless setup"));
             }
-            result = preparation => result?,
+            result = &mut preparation => result?,
         }
     } else {
-        preparation.await?
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal.wrap_err("failed to listen for Ctrl+C")?;
+                setup_interrupted = true;
+                preparation.await?
+            }
+            result = &mut preparation => result?,
+        }
     };
     for warning in config_warnings.into_iter().chain(warnings) {
         eprintln!("Config warning: {warning}");
     }
 
-    let result = run_prepared_headless(&args, execution_window, prompt, &mut host).await;
+    let result = if setup_interrupted {
+        let session = host.config().clone();
+        let connection = host.connection().clone();
+        let mut state = RunState::new();
+        state.request_cancel();
+        finish_headless_run(
+            &mut host,
+            &state,
+            &mut RunOutput::new(args.output, args.mode, &session, &connection),
+            None,
+        )
+        .await
+    } else {
+        run_prepared_headless(&args, execution_window, prompt, &mut host, &mut interrupt).await
+    };
     let shutdown = runtime.close_session(&mut host).await;
     if shutdown.completed() {
         result
@@ -98,11 +145,53 @@ async fn run_prepared_headless(
     execution_window: Option<ExecutionWindow>,
     prompt: String,
     host: &mut SessionHost,
+    interrupt: &mut (impl Future<Output = io::Result<()>> + Unpin),
 ) -> Result<()> {
     let session_config = host.config().clone();
     let connection = host.connection().clone();
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
+    let mut drain_error = None;
+    let end = tokio::select! {
+        biased;
+        signal = interrupt => {
+            signal.wrap_err("failed to listen for Ctrl+C")?;
+            state.request_cancel();
+            host.session_mut().cancel();
+            // Drain real completion/output events before reporting. The host
+            // still owns anything slow and retries its bounded cleanup on close.
+            drain_error = match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                drain_session_events(host, &mut state, &mut output, args.mode),
+            ).await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
+            HeadlessRunEnd::Agent
+        }
+        result = drive_prepared_headless(args, execution_window, prompt, host, &mut state, &mut output) => result?,
+    };
+    match end {
+        HeadlessRunEnd::Displayed => Ok(()),
+        HeadlessRunEnd::Agent => finish_headless_run(host, &state, &mut output, drain_error).await,
+    }
+}
+
+enum HeadlessRunEnd {
+    Displayed,
+    Agent,
+}
+
+async fn drive_prepared_headless(
+    args: &RunArgs,
+    execution_window: Option<ExecutionWindow>,
+    prompt: String,
+    host: &mut SessionHost,
+    state: &mut RunState,
+    output: &mut RunOutput<'_>,
+) -> Result<HeadlessRunEnd> {
+    let session_config = host.config().clone();
     let command_outcome = match host.command_snapshot().accept(&prompt) {
         Some(accepted) => {
             let accepted = accepted.map_err(|error| eyre!(error))?;
@@ -127,7 +216,7 @@ async fn run_prepared_headless(
     let (input, use_outer_window) = match command_outcome {
         Some(crate::commands::CommandOutcome::Display(message)) => {
             write_headless_command_display(args.output, &session_config.id, &message)?;
-            return Ok(());
+            return Ok(HeadlessRunEnd::Displayed);
         }
         Some(crate::commands::CommandOutcome::Prompt(prompt)) => {
             let input = host.session().route_goal_prompt(RunInput::new(prompt));
@@ -150,7 +239,7 @@ async fn run_prepared_headless(
                 }
                 crate::goal::GoalAction::Show(record) => {
                     write_headless_goal(args.output, record.as_ref())?;
-                    return Ok(());
+                    return Ok(HeadlessRunEnd::Displayed);
                 }
                 crate::goal::GoalAction::Changed(record)
                 | crate::goal::GoalAction::Cleared(record) => {
@@ -167,7 +256,7 @@ async fn run_prepared_headless(
                         host.session_mut().settle_terminal_goal();
                     }
                     write_headless_goal_outcome(args.output, &session_config.id, &record)?;
-                    return Ok(());
+                    return Ok(HeadlessRunEnd::Displayed);
                 }
             }
         }
@@ -198,7 +287,7 @@ async fn run_prepared_headless(
                 }
             };
             write_headless_command_display(args.output, &session_config.id, message)?;
-            return Ok(());
+            return Ok(HeadlessRunEnd::Displayed);
         }
         Some(crate::commands::CommandOutcome::Native(_)) => {
             return Err(eyre!("frontend-specific command reached headless dispatch"));
@@ -223,7 +312,7 @@ async fn run_prepared_headless(
     let mut subagent_follow_up_started = false;
 
     loop {
-        drain_session_events(host, &mut state, &mut output, args.mode).await?;
+        drain_session_events(host, state, output, args.mode).await?;
 
         if state
             .output()
@@ -267,11 +356,24 @@ async fn run_prepared_headless(
         subagent_follow_up_started = started;
     }
 
-    let mut summary = summary_record(&session_config, args.mode, &connection, &state);
+    Ok(HeadlessRunEnd::Agent)
+}
+
+async fn finish_headless_run(
+    host: &mut SessionHost,
+    state: &RunState,
+    output: &mut RunOutput<'_>,
+    drain_error: Option<String>,
+) -> Result<()> {
+    let session_config = output.session;
+    let connection = output.connection;
+    let mut summary = summary_record(session_config, output.mode, connection, state);
 
     summary["sessionId"] = Value::String(session_config.id.clone());
     let goal_record = host.session().goal_record();
-    let interaction = goal_record.as_ref().and_then(crate::goal::interaction);
+    let interaction = (!state.is_cancelled())
+        .then(|| goal_record.as_ref().and_then(crate::goal::interaction))
+        .flatten();
     let interaction_required = interaction.is_some();
     if let Some((kind, question)) = interaction {
         summary["outcome"] = Value::String("interaction-required".to_string());
@@ -281,12 +383,19 @@ async fn run_prepared_headless(
             "command": "/goal resume"
         });
     }
-    host.record_run_finished(&summary)
-        .await
-        .wrap_err("failed to write run_finished trace record")?;
-    output.write_finish(&summary, &state)?;
+    if let Some(error) = drain_error {
+        summary["drain_error"] = Value::String(error);
+    }
+    // Finalization is outside the signal race: one terminal trace and one
+    // terminal output record, even if Ctrl+C arrives while producers quiesce.
+    let trace = host.record_run_finished(&summary).await;
+    if let Err(error) = &trace {
+        summary["cleanup_error"] = Value::String(error.to_string());
+    }
+    output.write_finish(&summary, state)?;
+    trace.wrap_err("failed to write run_finished trace record")?;
     if interaction_required {
-        if args.output == OutputFormat::Text {
+        if output.format == OutputFormat::Text {
             if let Some((_, Some(question))) = interaction {
                 println!("Interaction required: {question}");
             } else {
@@ -460,12 +569,22 @@ async fn read_prompt(source: &PromptSource) -> Result<String> {
     let prompt = match source {
         PromptSource::Text(prompt) => prompt.clone(),
         PromptSource::Stdin => {
-            let mut prompt = String::new();
-            tokio::io::stdin()
-                .read_to_string(&mut prompt)
+            // Tokio's stdin uses an uncancellable blocking-pool read, which
+            // prevents runtime shutdown after Ctrl+C on an open pipe. This sole
+            // input thread owns no session resources and does not hold Tokio open.
+            let (send, receive) = tokio::sync::oneshot::channel();
+            std::thread::Builder::new()
+                .name("headless-stdin".into())
+                .spawn(move || {
+                    let result = io::read_to_string(io::stdin());
+                    let _ = send.send(result);
+                })
+                .wrap_err("failed to start stdin reader")?;
+            receive
                 .await
-                .wrap_err("failed to read prompt from stdin")?;
-            prompt.trim_end_matches(['\r', '\n']).to_string()
+                .wrap_err("stdin reader stopped")??
+                .trim_end_matches(['\r', '\n'])
+                .to_string()
         }
     };
 
@@ -475,12 +594,30 @@ async fn read_prompt(source: &PromptSource) -> Result<String> {
     Ok(prompt)
 }
 
+async fn wait_for_deadline(window: Option<&ExecutionWindow>) {
+    match window {
+        Some(window) => tokio::time::sleep_until(window.deadline()).await,
+        None => std::future::pending().await,
+    }
+}
+
 fn write_pre_run_deadline(
     format: OutputFormat,
     session: &SessionConfig,
     stage: &'static str,
 ) -> Result<()> {
     let message = format!("run deadline expired during headless {stage}");
+    write_pre_run_stop(format, session, stage, "deadline", "error", &message)
+}
+
+fn write_pre_run_stop(
+    format: OutputFormat,
+    session: &SessionConfig,
+    stage: &'static str,
+    cause: &'static str,
+    outcome: &'static str,
+    message: &str,
+) -> Result<()> {
     if format == OutputFormat::Text {
         eprintln!("Error: {message}");
         return Ok(());
@@ -488,12 +625,12 @@ fn write_pre_run_deadline(
     let record = json!({
         "schema": "mimir.run.v2",
         "event": "run_finished",
-        "outcome": "error",
+        "outcome": outcome,
         "session_id": &session.id,
         "trace_path": path_string(session.trace_path()),
         "error": message,
         "execution": {
-            "terminal_cause": "deadline",
+            "terminal_cause": cause,
             "stage": stage
         }
     });
@@ -648,4 +785,172 @@ pub(super) const fn mode_name(mode: SessionMode) -> &'static str {
 
 pub(super) fn path_string(path: impl AsRef<Path>) -> String {
     path.as_ref().display().to_string()
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct PendingProvider(Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl mimir_provider::Provider for PendingProvider {
+        fn name(&self) -> &'static str {
+            "pending"
+        }
+        fn context_window(&self, _: &str) -> u64 {
+            32_768
+        }
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities::default()
+        }
+        async fn complete(
+            &self,
+            _: mimir_provider::CompletionRequest,
+        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn interruption_drains_real_agent_completion_and_records_one_terminal_before_close() {
+        use mimir_provider::registry::*;
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = SessionConfig::with_id(temp.path(), "headless-cancellation");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        config.trace.enabled = true;
+        let mut host = SessionHost::for_test(config.clone(), |_| {});
+        host.trace_recorder = crate::observability::AgentTraceRecorder::start(&config).unwrap();
+        host.connected_provider = Some(
+            crate::llm::connection::ConnectionDraft::new(
+                ProviderSpec {
+                    id: "test".into(),
+                    name: "test".into(),
+                    base_url: "http://localhost/v1".into(),
+                    api_format: ApiFormat::OpenAiChatCompletions,
+                    credential_kind: CredentialKind::ApiKey,
+                    auth: AuthRequirement::None,
+                    env_keys: Vec::new(),
+                    headers: Vec::new(),
+                    cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+                    cache_hints_configured: false,
+                    default_model: "model".into(),
+                    models: vec![ModelSpec::new("model")],
+                },
+                AuthStore::no_credentials(),
+            )
+            .with_model("model")
+            .unwrap(),
+        );
+        let started = Arc::new(tokio::sync::Notify::new());
+        host.session.attach_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(PendingProvider(Arc::clone(&started)))
+                .session_id(config.id.clone())
+                .build()
+                .unwrap(),
+        ));
+        let interrupt = async {
+            started.notified().await;
+            Ok(())
+        };
+        tokio::pin!(interrupt);
+        let args = RunArgs {
+            prompt: PromptSource::Text("wait".into()),
+            mode: SessionMode::Build,
+            project_trust_override: None,
+            output: OutputFormat::Jsonl,
+            trace_dir: None,
+            run_timeout_seconds: None,
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_prepared_headless(&args, None, "wait".into(), &mut host, &mut interrupt),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "run cancelled");
+        assert!(!host.session.is_streaming());
+        let runtime = RuntimeHost::new(crate::config::ConfigStore::from_agent_dir(
+            temp.path().join("agent"),
+        ));
+        assert!(runtime.close_session(&mut host).await.completed());
+        let records: Vec<Value> = std::fs::read_to_string(config.trace_path())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let terminals: Vec<_> = records
+            .iter()
+            .filter(|record| record["event"] == "run_finished")
+            .collect();
+        assert_eq!(terminals.len(), 1);
+        assert_eq!(terminals[0]["payload"]["outcome"], "cancelled");
+        assert_eq!(terminals[0]["payload"]["stop_reason"], "cancelled");
+        assert_eq!(
+            terminals[0]["payload"]["execution"]["terminalCause"],
+            "user_cancelled"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_interrupts_open_stdin_without_holding_runtime_shutdown() {
+        const CHILD: &str = "MIMIR_HEADLESS_STDIN_CANCEL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let interrupt = tokio::signal::ctrl_c();
+                tokio::pin!(interrupt);
+                let read = async {
+                    println!("stdin-listening");
+                    read_prompt(&PromptSource::Stdin).await
+                };
+                tokio::select! {
+                    biased;
+                    signal = &mut interrupt => signal.unwrap(),
+                    result = read => panic!("stdin unexpectedly completed: {result:?}"),
+                }
+            });
+            return;
+        }
+        use std::io::{BufRead, BufReader};
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "headless::runner::cancellation_tests::ctrl_c_interrupts_open_stdin_without_holding_runtime_shutdown", "--nocapture"])
+            .env(CHILD, "1").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+            .spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            assert!(
+                stdout.read_line(&mut line).unwrap() > 0,
+                "child exited before listening"
+            );
+            if line.contains("stdin-listening") {
+                break;
+            }
+        }
+        assert!(
+            std::process::Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("stdin cancellation held runtime shutdown open");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
