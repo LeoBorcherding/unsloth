@@ -57,9 +57,9 @@ pub mod web_search;
 
 #[doc(inline)]
 pub use catalog::{
-    PinnedTool, ToolCatalog, ToolCatalogError, ToolCatalogSnapshot, ToolCatalogView,
-    ToolContribution, ToolDescriptor, ToolFilter, ToolFilterContribution, ToolGeneration,
-    ToolOwner, ToolSuppression,
+    CommittedTool, PinnedTool, ToolCatalog, ToolCatalogBatch, ToolCatalogError,
+    ToolCatalogSnapshot, ToolCatalogView, ToolContribution, ToolDescriptor, ToolFilter,
+    ToolFilterContribution, ToolGeneration, ToolInspection, ToolOwner, ToolSuppression,
 };
 
 #[doc(inline)]

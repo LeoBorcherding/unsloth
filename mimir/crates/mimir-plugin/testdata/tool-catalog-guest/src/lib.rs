@@ -3,7 +3,9 @@ wit_bindgen::generate!({
     world: "component",
 });
 
-use core::sync::atomic::{AtomicU64, Ordering};
+
+use std::cell::RefCell;
+
 
 use exports::mimir::plugin_runtime::{agent_interceptor as ai, contributions};
 use mimir::plugin_runtime::{
@@ -13,7 +15,11 @@ use mimir::plugin_runtime::{
 
 struct ToolCatalogGuest;
 
-static SELF_WITHDRAW_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static ESCAPED_SNAPSHOT: RefCell<Option<tool_catalog::Snapshot>> = const { RefCell::new(None) };
+}
+
 
 fn exported_generic_profile() -> ai::JsonValue {
     ai::JsonValue {
@@ -112,26 +118,29 @@ fn export_invoked_result(result: agent_interceptor::ToolResult) -> ai::ToolResul
 impl Guest for ToolCatalogGuest {
     fn activate() {
         let configuration = runtime::configuration();
-        let echo = tool_catalog::add(
-            callback_handlers::AgentInterceptor::new("echo"),
-            &descriptor("GuestEcho"),
-        )
-        .unwrap();
+        if let Some(echo) = tool_catalog::inspect("GuestEcho") {
+            tool_catalog::takeover(
+                echo.generation,
+                callback_handlers::AgentInterceptor::new("echo"),
+                &descriptor("GuestEcho"),
+                true,
+            )
+            .unwrap();
+        } else {
+            tool_catalog::add(
+                callback_handlers::AgentInterceptor::new("echo"),
+                &descriptor("GuestEcho"),
+            )
+            .unwrap();
+        }
         if configuration == "trap-after-register" {
             panic!("requested activation trap");
         }
-        tool_catalog::replace(
-            echo,
-            callback_handlers::AgentInterceptor::new("echo"),
-            &descriptor("GuestEcho"),
-        )
-        .unwrap();
-        let temporary = tool_catalog::add(
+        tool_catalog::add(
             callback_handlers::AgentInterceptor::new("temporary"),
             &descriptor("GuestTemporary"),
         )
         .unwrap();
-        tool_catalog::withdraw(temporary).unwrap();
         tool_catalog::add(
             callback_handlers::AgentInterceptor::new("nested"),
             &descriptor("GuestNested"),
@@ -142,13 +151,22 @@ impl Guest for ToolCatalogGuest {
             &descriptor("GuestBlocking"),
         )
         .unwrap();
-        let self_withdraw =
-            tool_catalog::add(
-                callback_handlers::AgentInterceptor::new("self-withdraw"),
-                &descriptor("GuestSelfWithdraw"),
-            )
-            .unwrap();
-        SELF_WITHDRAW_GENERATION.store(self_withdraw, Ordering::Relaxed);
+        tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("self-withdraw"),
+            &descriptor("GuestSelfWithdraw"),
+        )
+        .unwrap();
+
+        tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("retain-snapshot"),
+            &descriptor("GuestRetainSnapshot"),
+        )
+        .unwrap();
+        tool_catalog::add(
+            callback_handlers::AgentInterceptor::new("use-retained-snapshot"),
+            &descriptor("GuestUseRetainedSnapshot"),
+        )
+        .unwrap();
         if configuration == "late-interceptor" {
             agent_interception::register(
                 callback_handlers::AgentInterceptor::new("late-register"),
@@ -168,9 +186,7 @@ impl Guest for ToolCatalogGuest {
         }
     }
 
-    fn observe() {
-        let _ = tool_catalog::withdraw(SELF_WITHDRAW_GENERATION.load(Ordering::Relaxed));
-    }
+    fn observe() {}
 }
 
 impl ai::Guest for ToolCatalogGuest {
@@ -213,16 +229,40 @@ impl ai::Guest for ToolCatalogGuest {
         _input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         let handler_id = handler.id();
+
+        if handler_id == "echo"
+            && let Some(predecessor) = tool_catalog::pinned_predecessor()?
+        {
+            return predecessor
+                .invoke(&object(vec![], vec![]))
+                .map(export_invoked_result);
+        }
+        if handler_id == "retain-snapshot" {
+            let snapshot = tool_catalog::snapshot_current()?;
+            ESCAPED_SNAPSHOT.with(|escaped| *escaped.borrow_mut() = Some(snapshot));
+        }
+        if handler_id == "use-retained-snapshot" {
+            return ESCAPED_SNAPSHOT.with(|escaped| {
+                escaped
+                    .borrow()
+                    .as_ref()
+                    .ok_or_else(|| "no retained snapshot".to_string())?
+                    .invoke("HostTarget", &object(vec![], vec![]))
+                    .map(export_invoked_result)
+            });
+        }
         if handler_id == "self-withdraw" {
-            tool_catalog::invoke("HostBlock", &object(vec![], vec![]))?;
-            tool_catalog::withdraw(SELF_WITHDRAW_GENERATION.load(Ordering::Relaxed))?;
+            let snapshot = tool_catalog::snapshot_current()?;
+            snapshot.invoke("HostBlock", &object(vec![], vec![]))?;
         }
         if handler_id == "blocking" {
-            let result = tool_catalog::invoke("HostBlock", &object(vec![], vec![]))?;
+            let snapshot = tool_catalog::snapshot_current()?;
+            let result = snapshot.invoke("HostBlock", &object(vec![], vec![]))?;
             return Ok(export_invoked_result(result));
         }
         if handler_id == "nested" {
-            let result = tool_catalog::invoke("HostTarget", &object(vec![], vec![]))?;
+            let snapshot = tool_catalog::snapshot_current()?;
+            let result = snapshot.invoke("HostTarget", &object(vec![], vec![]))?;
             return Ok(export_invoked_result(result));
         }
         Ok(ai::ToolResult {

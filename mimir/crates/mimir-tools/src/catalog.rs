@@ -164,11 +164,19 @@ impl fmt::Debug for ToolFilter {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToolCatalogError {
     DuplicateName(String),
+    DuplicateMutation(String),
+    GenerationExhausted,
     UnknownGeneration(ToolGeneration),
     StaleGeneration {
         expected: ToolGeneration,
         current: Option<ToolGeneration>,
     },
+    StaleInspection {
+        name: String,
+        expected: Option<ToolGeneration>,
+        current: Option<ToolGeneration>,
+    },
+
     WrongOwner {
         generation: ToolGeneration,
         owner: ToolOwner,
@@ -184,6 +192,10 @@ impl fmt::Display for ToolCatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateName(name) => write!(formatter, "live tool `{name}` already exists"),
+            Self::DuplicateMutation(name) => {
+                write!(formatter, "activation stages tool `{name}` more than once")
+            }
+            Self::GenerationExhausted => formatter.write_str("tool generation identity exhausted"),
             Self::UnknownGeneration(generation) => {
                 write!(formatter, "unknown tool generation {generation}")
             }
@@ -192,6 +204,17 @@ impl fmt::Display for ToolCatalogError {
                 "stale tool generation {expected}; current generation is {}",
                 current.map_or_else(|| "none".to_string(), |value| value.to_string())
             ),
+            Self::StaleInspection {
+                name,
+                expected,
+                current,
+            } => write!(
+                formatter,
+                "stale inspection for `{name}`: expected {}, current generation is {}",
+                expected.map_or_else(|| "vacant".to_string(), |value| value.to_string()),
+                current.map_or_else(|| "vacant".to_string(), |value| value.to_string())
+            ),
+
             Self::WrongOwner { generation, owner } => write!(
                 formatter,
                 "owner `{owner}` does not own tool generation {generation}"
@@ -210,6 +233,25 @@ impl fmt::Display for ToolCatalogError {
 }
 
 impl std::error::Error for ToolCatalogError {}
+
+/// Exact current Tool Slot facts used for explicit compare-and-swap takeover.
+#[derive(Clone, Debug)]
+pub struct ToolInspection {
+    generation: ToolGeneration,
+    descriptor: ToolDescriptor,
+}
+
+impl ToolInspection {
+    #[must_use]
+    pub const fn generation(&self) -> ToolGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn descriptor(&self) -> &ToolDescriptor {
+        &self.descriptor
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolContribution {
@@ -309,6 +351,21 @@ struct CatalogState {
     filters: HashMap<ToolGeneration, Arc<FilterEntry>>,
 }
 
+fn effective_entry<'a>(state: &'a CatalogState, name: &str) -> Option<&'a Arc<ToolEntry>> {
+    let mut generation = state.current.get(name).copied()?;
+    loop {
+        match state.entries.get(&generation)? {
+            ToolRecord::Live(entry) => {
+                if entry.gate.is_accepting() && entry.tool.is_available() {
+                    return Some(entry);
+                }
+                generation = entry.predecessor?;
+            }
+            ToolRecord::Retired(tombstone) => generation = tombstone.predecessor?,
+        }
+    }
+}
+
 struct ToolCatalogInner {
     next_generation: AtomicU64,
     state: Mutex<CatalogState>,
@@ -318,6 +375,223 @@ struct ToolCatalogInner {
 #[derive(Clone)]
 pub struct ToolCatalog {
     inner: Arc<ToolCatalogInner>,
+}
+
+enum StagedToolMutation {
+    Add {
+        descriptor: ToolDescriptor,
+        tool: Arc<dyn Tool>,
+    },
+    Takeover {
+        expected: ToolGeneration,
+        descriptor: ToolDescriptor,
+        tool: Arc<dyn Tool>,
+        pin_predecessor: bool,
+    },
+}
+
+impl StagedToolMutation {
+    fn descriptor(&self) -> &ToolDescriptor {
+        match self {
+            Self::Add { descriptor, .. } | Self::Takeover { descriptor, .. } => descriptor,
+        }
+    }
+}
+
+/// One owner-scoped Tool Catalog mutation set published under a single lock.
+pub struct ToolCatalogBatch {
+    catalog: ToolCatalog,
+    owner: ToolOwner,
+    names: BTreeSet<String>,
+    mutations: Vec<StagedToolMutation>,
+
+    checks: Vec<(String, Option<ToolGeneration>)>,
+}
+
+impl ToolCatalogBatch {
+    /// Revalidates one exact-name inspection when this batch commits.
+    pub fn check(&mut self, name: impl Into<String>, expected: Option<ToolGeneration>) {
+        self.checks.push((name.into(), expected));
+    }
+
+    pub fn add(&mut self, tool: Arc<dyn Tool>) -> Result<(), ToolCatalogError> {
+        let descriptor = ToolDescriptor::from_tool(tool.as_ref())?;
+        self.stage_name(descriptor.name())?;
+        self.mutations
+            .push(StagedToolMutation::Add { descriptor, tool });
+        Ok(())
+    }
+
+    pub fn takeover(
+        &mut self,
+        expected: ToolGeneration,
+        tool: Arc<dyn Tool>,
+        pin_predecessor: bool,
+    ) -> Result<(), ToolCatalogError> {
+        let descriptor = ToolDescriptor::from_tool(tool.as_ref())?;
+        self.stage_name(descriptor.name())?;
+        self.mutations.push(StagedToolMutation::Takeover {
+            expected,
+            descriptor,
+            tool,
+            pin_predecessor,
+        });
+        Ok(())
+    }
+
+    fn stage_name(&mut self, name: &str) -> Result<(), ToolCatalogError> {
+        if self.names.insert(name.to_string()) {
+            Ok(())
+        } else {
+            Err(ToolCatalogError::DuplicateMutation(name.to_string()))
+        }
+    }
+
+    pub fn commit(self) -> Result<Vec<CommittedTool>, ToolCatalogError> {
+        let mut state = self.catalog.inner.state.lock();
+
+        for (name, expected) in &self.checks {
+            let current = effective_entry(&state, name).map(|entry| entry.generation);
+            if current != *expected {
+                return Err(ToolCatalogError::StaleInspection {
+                    name: name.clone(),
+                    expected: *expected,
+                    current,
+                });
+            }
+        }
+
+        for mutation in &self.mutations {
+            let name = mutation.descriptor().name();
+            match mutation {
+                StagedToolMutation::Add { .. } => {
+                    if state.current.contains_key(name) {
+                        return Err(ToolCatalogError::DuplicateName(name.to_string()));
+                    }
+                }
+                StagedToolMutation::Takeover {
+                    expected,
+                    descriptor,
+                    ..
+                } => {
+                    let current = state.current.get(name).copied();
+                    if current != Some(*expected)
+                        || effective_entry(&state, name).map(|entry| entry.generation)
+                            != Some(*expected)
+                    {
+                        return Err(ToolCatalogError::StaleGeneration {
+                            expected: *expected,
+                            current: effective_entry(&state, name).map(|entry| entry.generation),
+                        });
+                    }
+                    let Some(ToolRecord::Live(predecessor)) = state.entries.get(expected) else {
+                        return Err(ToolCatalogError::StaleGeneration {
+                            expected: *expected,
+                            current,
+                        });
+                    };
+                    if !predecessor.gate.is_accepting() {
+                        return Err(ToolCatalogError::StaleGeneration {
+                            expected: *expected,
+                            current,
+                        });
+                    }
+                    validate_floor(name, predecessor.floor, descriptor)?;
+                }
+            }
+        }
+
+        let generations = self
+            .catalog
+            .reserve_generations(self.mutations.len())?
+            .into_iter();
+        let mut committed = Vec::with_capacity(self.mutations.len());
+        for (mutation, generation) in self.mutations.into_iter().zip(generations) {
+            let (descriptor, tool, predecessor, floor, predecessor_pin) = match mutation {
+                StagedToolMutation::Add { descriptor, tool } => {
+                    let floor = SlotFloor {
+                        permission_level: descriptor.permission_level,
+                        use_scope: descriptor.use_scope,
+                    };
+                    (descriptor, tool, None, floor, None)
+                }
+                StagedToolMutation::Takeover {
+                    expected,
+                    descriptor,
+                    tool,
+                    pin_predecessor,
+                } => {
+                    let ToolRecord::Live(predecessor) = state
+                        .entries
+                        .get(&expected)
+                        .expect("takeover predecessor was revalidated while holding the lock")
+                    else {
+                        unreachable!("takeover predecessor changed while holding the lock")
+                    };
+                    let predecessor_pin = pin_predecessor.then(|| PinnedTool {
+                        entry: Arc::clone(predecessor),
+                        _lease: predecessor
+                            .gate
+                            .acquire()
+                            .expect("revalidated predecessor accepts a pin"),
+                    });
+                    (
+                        descriptor,
+                        tool,
+                        Some(expected),
+                        predecessor.floor,
+                        predecessor_pin,
+                    )
+                }
+            };
+            let name = descriptor.name().to_string();
+            state.entries.insert(
+                generation,
+                ToolRecord::Live(Arc::new(ToolEntry {
+                    owner: self.owner.clone(),
+                    generation,
+                    descriptor,
+                    tool,
+                    predecessor,
+                    floor,
+                    gate: Arc::new(LeaseGate::new()),
+                })),
+            );
+            state.current.insert(name.clone(), generation);
+            committed.push(CommittedTool {
+                contribution: ToolContribution {
+                    name,
+                    owner: self.owner.clone(),
+                    generation,
+                },
+                predecessor: predecessor_pin,
+            });
+        }
+        Ok(committed)
+    }
+}
+
+/// Published contribution and optional exact predecessor dependency.
+pub struct CommittedTool {
+    contribution: ToolContribution,
+    predecessor: Option<PinnedTool>,
+}
+
+impl CommittedTool {
+    #[must_use]
+    pub fn contribution(&self) -> &ToolContribution {
+        &self.contribution
+    }
+
+    #[must_use]
+    pub fn predecessor(&self) -> Option<&PinnedTool> {
+        self.predecessor.as_ref()
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (ToolContribution, Option<PinnedTool>) {
+        (self.contribution, self.predecessor)
+    }
 }
 
 impl Default for ToolCatalog {
@@ -358,82 +632,57 @@ impl ToolCatalog {
         }
     }
 
+    /// Inspects the exact currently published generation for one public name.
+    #[must_use]
+    pub fn inspect(&self, name: &str) -> Option<ToolInspection> {
+        let state = self.inner.state.lock();
+        let entry = effective_entry(&state, name)?;
+        Some(ToolInspection {
+            generation: entry.generation,
+            descriptor: entry.descriptor.clone(),
+        })
+    }
+
+    /// Begins one owner-scoped atomic mutation set.
+    #[must_use]
+    pub fn begin_batch(&self, owner: ToolOwner) -> ToolCatalogBatch {
+        ToolCatalogBatch {
+            catalog: self.clone(),
+            owner,
+            names: BTreeSet::new(),
+            mutations: Vec::new(),
+
+            checks: Vec::new(),
+        }
+    }
+
     pub fn add(
         &self,
         owner: ToolOwner,
         tool: Arc<dyn Tool>,
     ) -> Result<ToolContribution, ToolCatalogError> {
-        let descriptor = ToolDescriptor::from_tool(tool.as_ref())?;
-        let name = descriptor.name().to_string();
-        let mut state = self.inner.state.lock();
-        if state.current.contains_key(&name) {
-            return Err(ToolCatalogError::DuplicateName(name));
-        }
-        let generation = self.next_generation();
-        let floor = SlotFloor {
-            permission_level: descriptor.permission_level,
-            use_scope: descriptor.use_scope,
-        };
-        state.entries.insert(
-            generation,
-            ToolRecord::Live(Arc::new(ToolEntry {
-                owner: owner.clone(),
-                generation,
-                descriptor,
-                tool,
-                predecessor: None,
-                floor,
-                gate: Arc::new(LeaseGate::new()),
-            })),
-        );
-        state.current.insert(name.clone(), generation);
-        Ok(ToolContribution {
-            name,
-            owner,
-            generation,
-        })
+        let mut batch = self.begin_batch(owner);
+        batch.add(tool)?;
+        Ok(batch
+            .commit()?
+            .pop()
+            .expect("one staged add produces one commit")
+            .contribution)
     }
 
-    pub fn replace(
+    pub fn takeover(
         &self,
         owner: ToolOwner,
         expected: ToolGeneration,
         tool: Arc<dyn Tool>,
     ) -> Result<ToolContribution, ToolCatalogError> {
-        let descriptor = ToolDescriptor::from_tool(tool.as_ref())?;
-        let name = descriptor.name().to_string();
-        let mut state = self.inner.state.lock();
-        let current = state.current.get(&name).copied();
-        if current != Some(expected) {
-            return Err(ToolCatalogError::StaleGeneration { expected, current });
-        }
-        let Some(ToolRecord::Live(predecessor)) = state.entries.get(&expected) else {
-            return Err(ToolCatalogError::StaleGeneration { expected, current });
-        };
-        if !predecessor.gate.is_accepting() {
-            return Err(ToolCatalogError::StaleGeneration { expected, current });
-        }
-        validate_floor(&name, predecessor.floor, &descriptor)?;
-        let floor = predecessor.floor;
-        let generation = self.next_generation();
-        state.entries.insert(
-            generation,
-            ToolRecord::Live(Arc::new(ToolEntry {
-                owner: owner.clone(),
-                generation,
-                descriptor,
-                tool,
-                predecessor: Some(expected),
-                floor,
-                gate: Arc::new(LeaseGate::new()),
-            })),
-        );
-        state.current.insert(name.clone(), generation);
-        Ok(ToolContribution {
-            name,
-            owner,
-            generation,
-        })
+        let mut batch = self.begin_batch(owner);
+        batch.takeover(expected, tool, false)?;
+        Ok(batch
+            .commit()?
+            .pop()
+            .expect("one staged takeover produces one commit")
+            .contribution)
     }
 
     pub async fn withdraw(
@@ -493,10 +742,15 @@ impl ToolCatalog {
         Ok(())
     }
 
-    pub fn suppress(&self, owner: ToolOwner, name: impl Into<String>) -> ToolSuppression {
+    pub fn suppress(
+        &self,
+        owner: ToolOwner,
+        name: impl Into<String>,
+    ) -> Result<ToolSuppression, ToolCatalogError> {
         let name = name.into();
-        let generation = self.next_generation();
-        self.inner.state.lock().suppressions.insert(
+        let mut state = self.inner.state.lock();
+        let generation = self.reserve_generations(1)?[0];
+        state.suppressions.insert(
             generation,
             Arc::new(SuppressionEntry {
                 owner: owner.clone(),
@@ -504,11 +758,11 @@ impl ToolCatalog {
                 gate: Arc::new(LeaseGate::new()),
             }),
         );
-        ToolSuppression {
+        Ok(ToolSuppression {
             name,
             owner,
             generation,
-        }
+        })
     }
 
     pub async fn withdraw_suppression(
@@ -536,9 +790,14 @@ impl ToolCatalog {
         Ok(())
     }
 
-    pub fn add_filter(&self, owner: ToolOwner, filter: ToolFilter) -> ToolFilterContribution {
-        let generation = self.next_generation();
-        self.inner.state.lock().filters.insert(
+    pub fn add_filter(
+        &self,
+        owner: ToolOwner,
+        filter: ToolFilter,
+    ) -> Result<ToolFilterContribution, ToolCatalogError> {
+        let mut state = self.inner.state.lock();
+        let generation = self.reserve_generations(1)?[0];
+        state.filters.insert(
             generation,
             Arc::new(FilterEntry {
                 owner: owner.clone(),
@@ -546,7 +805,7 @@ impl ToolCatalog {
                 gate: Arc::new(LeaseGate::new()),
             }),
         );
-        ToolFilterContribution { owner, generation }
+        Ok(ToolFilterContribution { owner, generation })
     }
 
     pub async fn withdraw_filter(
@@ -574,8 +833,19 @@ impl ToolCatalog {
         Ok(())
     }
 
-    fn next_generation(&self) -> ToolGeneration {
-        ToolGeneration(self.inner.next_generation.fetch_add(1, Ordering::Relaxed))
+    fn reserve_generations(&self, count: usize) -> Result<Vec<ToolGeneration>, ToolCatalogError> {
+        let count = u64::try_from(count).map_err(|_| ToolCatalogError::GenerationExhausted)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let first = self
+            .inner
+            .next_generation
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current.checked_add(count)
+            })
+            .map_err(|_| ToolCatalogError::GenerationExhausted)?;
+        Ok((first..first + count).map(ToolGeneration).collect())
     }
 }
 
@@ -601,7 +871,7 @@ fn live_predecessor(
     while let Some(candidate) = generation {
         match state.entries.get(&candidate)? {
             ToolRecord::Live(entry) => {
-                if entry.gate.is_accepting() {
+                if entry.gate.is_accepting() && entry.tool.is_available() {
                     return Some(candidate);
                 }
                 generation = entry.predecessor;
@@ -677,11 +947,9 @@ impl ToolCatalogView {
             let state = self.catalog.inner.state.lock();
             let candidates = state
                 .current
-                .iter()
-                .filter_map(|(name, generation)| {
-                    let ToolRecord::Live(entry) = state.entries.get(generation)? else {
-                        return None;
-                    };
+                .keys()
+                .filter_map(|name| {
+                    let entry = effective_entry(&state, name)?;
                     if !predicate(entry.tool.as_ref()) {
                         return None;
                     }
@@ -943,7 +1211,7 @@ impl Drop for Lease {
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use async_trait::async_trait;
@@ -958,6 +1226,8 @@ mod tests {
         permission: PermissionLevel,
         scope: ToolUseScope,
         drop_signal: Option<DropSignal>,
+
+        available: Option<Arc<AtomicBool>>,
     }
 
     struct DropSignal(Arc<AtomicUsize>);
@@ -976,6 +1246,8 @@ mod tests {
                 permission: PermissionLevel::ReadOnly,
                 scope: ToolUseScope::AllModes,
                 drop_signal: None,
+
+                available: None,
             }
         }
     }
@@ -1008,6 +1280,12 @@ mod tests {
             self.scope
         }
 
+        fn is_available(&self) -> bool {
+            self.available
+                .as_ref()
+                .is_none_or(|available| available.load(Ordering::Acquire))
+        }
+
         async fn execute(&self, _input: Value, _ctx: &ToolContext) -> ToolResult {
             ToolResult::success(self.value)
         }
@@ -1021,6 +1299,76 @@ mod tests {
         Arc::new(NamedTool::new(name, value))
     }
 
+    fn gated_tool(
+        name: &'static str,
+        value: &'static str,
+        available: Arc<AtomicBool>,
+    ) -> Arc<dyn Tool> {
+        Arc::new(NamedTool {
+            name,
+            value,
+            permission: PermissionLevel::ReadOnly,
+            scope: ToolUseScope::AllModes,
+            drop_signal: None,
+            available: Some(available),
+        })
+    }
+
+    #[test]
+    fn unpublished_takeover_keeps_the_published_predecessor_effective() {
+        let catalog = ToolCatalog::new();
+        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
+        let publication = Arc::new(AtomicBool::new(false));
+        let second = catalog
+            .takeover(
+                owner("two"),
+                first.generation(),
+                gated_tool("read", "two", Arc::clone(&publication)),
+            )
+            .unwrap();
+
+        assert_eq!(
+            catalog.inspect("read").unwrap().generation(),
+            first.generation()
+        );
+        assert_eq!(
+            catalog.view().snapshot().get("read").unwrap().generation(),
+            first.generation()
+        );
+
+        publication.store(true, Ordering::Release);
+        assert_eq!(
+            catalog.inspect("read").unwrap().generation(),
+            second.generation()
+        );
+    }
+
+    #[test]
+    fn batch_revalidates_every_exact_name_inspection() {
+        let catalog = ToolCatalog::new();
+        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
+        let mut batch = catalog.begin_batch(owner("batch"));
+        batch.check("read", Some(first.generation()));
+        batch.check("vacant", None);
+        batch.add(tool("write", "batch")).unwrap();
+
+        let second = catalog
+            .takeover(owner("two"), first.generation(), tool("read", "two"))
+            .unwrap();
+        let Err(error) = batch.commit() else {
+            panic!("stale inspection unexpectedly committed");
+        };
+        assert_eq!(
+            error,
+            ToolCatalogError::StaleInspection {
+                name: "read".to_string(),
+                expected: Some(first.generation()),
+                current: Some(second.generation()),
+            }
+        );
+        assert!(catalog.inspect("write").is_none());
+    }
+
     #[tokio::test]
     async fn duplicate_add_and_stale_replace_are_deterministic() {
         let catalog = ToolCatalog::new();
@@ -1030,10 +1378,10 @@ mod tests {
             Err(ToolCatalogError::DuplicateName(name)) if name == "read"
         ));
         let second = catalog
-            .replace(owner("two"), first.generation(), tool("read", "two"))
+            .takeover(owner("two"), first.generation(), tool("read", "two"))
             .unwrap();
         assert!(matches!(
-            catalog.replace(owner("three"), first.generation(), tool("read", "three")),
+            catalog.takeover(owner("three"), first.generation(), tool("read", "three")),
             Err(ToolCatalogError::StaleGeneration { expected, current })
                 if expected == first.generation() && current == Some(second.generation())
         ));
@@ -1042,9 +1390,40 @@ mod tests {
             .await
             .unwrap();
         let third = catalog
-            .replace(owner("three"), first.generation(), tool("read", "three"))
+            .takeover(owner("three"), first.generation(), tool("read", "three"))
             .unwrap();
         assert!(third.generation() > second.generation());
+    }
+
+    #[tokio::test]
+    async fn withdrawal_skips_an_unavailable_middle_predecessor_for_restoration_and_cas() {
+        let catalog = ToolCatalog::new();
+        let first = catalog.add(owner("one"), tool("read", "one")).unwrap();
+        let middle_available = Arc::new(AtomicBool::new(true));
+        let middle = catalog
+            .takeover(
+                owner("two"),
+                first.generation(),
+                gated_tool("read", "two", Arc::clone(&middle_available)),
+            )
+            .unwrap();
+        let current = catalog
+            .takeover(owner("three"), middle.generation(), tool("read", "three"))
+            .unwrap();
+
+        middle_available.store(false, Ordering::Release);
+        catalog
+            .withdraw(current.owner(), current.generation())
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.inspect("read").unwrap().generation(),
+            first.generation()
+        );
+
+        catalog
+            .takeover(owner("four"), first.generation(), tool("read", "four"))
+            .expect("CAS should target the nearest effective predecessor");
     }
 
     #[tokio::test]
@@ -1060,7 +1439,7 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             attempts.push(tokio::spawn(async move {
                 barrier.wait().await;
-                catalog.replace(owner(owner_name), first_generation, tool("read", value))
+                catalog.takeover(owner(owner_name), first_generation, tool("read", value))
             }));
         }
         barrier.wait().await;
@@ -1084,10 +1463,10 @@ mod tests {
         let catalog = ToolCatalog::new();
         let a = catalog.add(owner("a"), tool("read", "a")).unwrap();
         let b = catalog
-            .replace(owner("b"), a.generation(), tool("read", "b"))
+            .takeover(owner("b"), a.generation(), tool("read", "b"))
             .unwrap();
         let c = catalog
-            .replace(owner("c"), b.generation(), tool("read", "c"))
+            .takeover(owner("c"), b.generation(), tool("read", "c"))
             .unwrap();
 
         catalog.withdraw(b.owner(), b.generation()).await.unwrap();
@@ -1105,7 +1484,7 @@ mod tests {
         let catalog = ToolCatalog::new();
         let a = catalog.add(owner("a"), tool("read", "a")).unwrap();
         let b = catalog
-            .replace(owner("b"), a.generation(), tool("read", "b"))
+            .takeover(owner("b"), a.generation(), tool("read", "b"))
             .unwrap();
         catalog.withdraw(b.owner(), b.generation()).await.unwrap();
         assert_eq!(
@@ -1121,11 +1500,13 @@ mod tests {
         catalog
             .add(owner("foreign"), tool("write", "write"))
             .unwrap();
-        let suppression = catalog.suppress(owner("policy-a"), "read");
-        let filter = catalog.add_filter(
-            owner("policy-b"),
-            ToolFilter::new(|descriptor| descriptor.name() != "write"),
-        );
+        let suppression = catalog.suppress(owner("policy-a"), "read").unwrap();
+        let filter = catalog
+            .add_filter(
+                owner("policy-b"),
+                ToolFilter::new(|descriptor| descriptor.name() != "write"),
+            )
+            .unwrap();
         assert!(catalog.view().snapshot().is_empty());
 
         catalog
@@ -1147,7 +1528,7 @@ mod tests {
         let snapshot = catalog.view().snapshot();
         let old = snapshot.get("read").unwrap().clone();
         let second = catalog
-            .replace(owner("b"), first.generation(), tool("read", "new"))
+            .takeover(owner("b"), first.generation(), tool("read", "new"))
             .unwrap();
         assert_eq!(old.generation(), first.generation());
         assert_eq!(
@@ -1178,10 +1559,10 @@ mod tests {
         let mut middle = NamedTool::new("read", "b");
         middle.drop_signal = Some(DropSignal(Arc::clone(&drops)));
         let b = catalog
-            .replace(owner("b"), a.generation(), Arc::new(middle))
+            .takeover(owner("b"), a.generation(), Arc::new(middle))
             .unwrap();
         let c = catalog
-            .replace(owner("c"), b.generation(), tool("read", "c"))
+            .takeover(owner("c"), b.generation(), tool("read", "c"))
             .unwrap();
 
         catalog.withdraw(b.owner(), b.generation()).await.unwrap();
@@ -1199,13 +1580,15 @@ mod tests {
         catalog.add(owner("native"), tool("read", "read")).unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         let signal = DropSignal(Arc::clone(&drops));
-        let filter = catalog.add_filter(
-            owner("policy"),
-            ToolFilter::new(move |_| {
-                let _keep_capture_alive = &signal;
-                true
-            }),
-        );
+        let filter = catalog
+            .add_filter(
+                owner("policy"),
+                ToolFilter::new(move |_| {
+                    let _keep_capture_alive = &signal;
+                    true
+                }),
+            )
+            .unwrap();
         let snapshot = catalog.view().snapshot();
         let retiring_catalog = catalog.clone();
         let retiring_owner = filter.owner.clone();
@@ -1248,7 +1631,7 @@ mod tests {
         weaker_permission.permission = PermissionLevel::ReadOnly;
         weaker_permission.scope = ToolUseScope::PlanOnly;
         assert!(matches!(
-            catalog.replace(
+            catalog.takeover(
                 owner("guest"),
                 original.generation(),
                 Arc::new(weaker_permission)
@@ -1265,7 +1648,7 @@ mod tests {
             changed_category.permission = permission;
             changed_category.scope = ToolUseScope::PlanOnly;
             assert!(matches!(
-                catalog.replace(
+                catalog.takeover(
                     owner("guest"),
                     original.generation(),
                     Arc::new(changed_category)
@@ -1282,7 +1665,7 @@ mod tests {
             let mut elevated = NamedTool::new("read", "replacement");
             elevated.permission = permission;
             assert!(matches!(
-                read_catalog.replace(owner("guest"), read.generation(), Arc::new(elevated)),
+                read_catalog.takeover(owner("guest"), read.generation(), Arc::new(elevated)),
                 Err(ToolCatalogError::PolicyFloor { .. })
             ));
         }
@@ -1291,7 +1674,7 @@ mod tests {
         broader_scope.permission = PermissionLevel::Write;
         broader_scope.scope = ToolUseScope::AllModes;
         assert!(matches!(
-            catalog.replace(
+            catalog.takeover(
                 owner("guest"),
                 original.generation(),
                 Arc::new(broader_scope)

@@ -2743,7 +2743,7 @@ impl SessionHost {
             return Ok(());
         }
         let retired = self.web_search_tool.clone();
-        let replacement = self.tool_catalog.replace(
+        let replacement = self.tool_catalog.takeover(
             retired.owner().clone(),
             retired.generation(),
             Arc::new(mimir_tools::web_search::WebSearchTool::with_provider(

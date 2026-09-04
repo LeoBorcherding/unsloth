@@ -2,8 +2,8 @@ use std::{
     fs,
     path::Path,
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -233,6 +233,97 @@ fn unused_observation_service() -> SessionObservationService {
     SessionObservationService::new(|_, _, _| {
         Err("guest observation registration is not expected".to_string())
     })
+}
+
+struct CarrierCatalogTool {
+    contract: mimir_tools::ToolContract,
+    permission: mimir_tools::PermissionLevel,
+    scope: mimir_tools::ToolUseScope,
+    on_drop: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl CarrierCatalogTool {
+    fn from_descriptor(
+        descriptor: &crate::ToolCatalogDescriptor,
+        on_drop: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        Self {
+            contract: mimir_tools::ToolContract {
+                name: descriptor.name.clone(),
+                summary: descriptor.summary.clone(),
+                usage: descriptor.usage.clone(),
+                schema: serde_json::json!({"type": "object"}),
+                examples: descriptor.examples.clone(),
+                recovery: descriptor.recovery.clone(),
+            },
+            permission: descriptor.permission_level,
+            scope: descriptor.use_scope,
+            on_drop,
+        }
+    }
+
+    fn named(name: &str) -> Self {
+        Self {
+            contract: mimir_tools::ToolContract {
+                name: name.to_string(),
+                summary: name.to_string(),
+                usage: name.to_string(),
+                schema: serde_json::json!({"type": "object"}),
+                examples: Vec::new(),
+                recovery: String::new(),
+            },
+            permission: mimir_tools::PermissionLevel::ReadOnly,
+            scope: mimir_tools::ToolUseScope::AllModes,
+            on_drop: None,
+        }
+    }
+}
+
+impl Drop for CarrierCatalogTool {
+    fn drop(&mut self) {
+        if let Some(on_drop) = self.on_drop.take() {
+            on_drop();
+        }
+    }
+}
+
+#[async_trait]
+impl mimir_tools::Tool for CarrierCatalogTool {
+    fn name(&self) -> &str {
+        &self.contract.name
+    }
+
+    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+        mimir_tools::ToolDisplayKind::Generic
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        self.contract.schema.clone()
+    }
+
+    fn permission_level(&self) -> mimir_tools::PermissionLevel {
+        self.permission
+    }
+
+    fn use_scope(&self) -> mimir_tools::ToolUseScope {
+        self.scope
+    }
+
+    fn contract(&self) -> mimir_tools::ToolContract {
+        self.contract.clone()
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: &mimir_tools::ToolContext,
+    ) -> mimir_tools::ToolResult {
+        mimir_tools::ToolResult::error("carrier test catalog tool executes through its test broker")
+    }
+}
+
+fn catalog_owner(name: &str) -> mimir_tools::ToolOwner {
+    mimir_tools::ToolOwner::new(format!("test.{name}"))
 }
 
 struct ToolCatalogAttachment(crate::ToolCatalogService);
@@ -1767,8 +1858,14 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 
     let registrations = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&registrations);
-    let next_generation = Arc::new(AtomicUsize::new(1));
-    let generations = Arc::clone(&next_generation);
+    let catalog = mimir_tools::ToolCatalog::new();
+
+    let native_echo = catalog
+        .add(
+            catalog_owner("native-echo"),
+            Arc::new(CarrierCatalogTool::named("GuestEcho")),
+        )
+        .unwrap();
     let retirements = Arc::new(AtomicUsize::new(0));
     let retired = Arc::clone(&retirements);
     let invocations = Arc::new(AtomicUsize::new(0));
@@ -1780,37 +1877,35 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     let release_block_from_host = Arc::clone(&release_block);
 
     let service = crate::ToolCatalogService::new(
-        move |plugin_id,
-              _activation_id,
-              handler_id,
-              descriptor,
-              expected_generation,
-              interceptor,
-              _gate| {
-            assert_eq!(plugin_id, "com.example.tool-catalog");
+        catalog.clone(),
+        move |mutation, interceptor, _gate, _publication| {
+            let predecessor = Arc::clone(&mutation.predecessor);
+            let callback = mutation.callback;
+            let expected_generation = mutation.expected.map(mimir_tools::ToolGeneration::get);
+            let descriptor = mutation.descriptor;
+            let retired = Arc::clone(&retired);
+            let tool = CarrierCatalogTool::from_descriptor(
+                &descriptor,
+                Some(Arc::new(move || {
+                    retired.fetch_add(1, Ordering::SeqCst);
+                })),
+            );
             captured.lock().unwrap().push((
-                handler_id,
+                callback,
                 descriptor,
                 expected_generation,
                 interceptor,
+                Arc::clone(&predecessor),
             ));
-            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
-            let retired = Arc::clone(&retired);
-            Ok(crate::ToolCatalogRegistration::new(
-                generation,
-                move || async move {
-                    retired.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                },
-            ))
+            Ok((Arc::new(tool), predecessor))
         },
-        move |name, _input, _context| {
+        move |tool, _input, _context| {
             let invoked = Arc::clone(&invoked);
             let block_started = Arc::clone(&block_started_by_host);
             let release_block = Arc::clone(&release_block_from_host);
             async move {
-                match name.as_str() {
-                    "HostTarget" => {
+                match tool.name() {
+                    "HostTarget" | "GuestEcho" => {
                         invoked.fetch_add(1, Ordering::SeqCst);
                     }
                     "HostBlock" => {
@@ -1864,39 +1959,43 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         .await
         .unwrap();
     let mount = context.mount(Arc::new(guest)).await.unwrap();
-    assert!(mount.failure().await.is_none());
+    assert_eq!(mount.failure().await, None);
 
     let registrations = std::mem::take(&mut *registrations.lock().unwrap());
-    assert_eq!(registrations.len(), 6);
-    assert_ne!(registrations[0].0, registrations[1].0);
+    assert_eq!(registrations.len(), 7);
     assert_eq!(registrations[0].1.name, "GuestEcho");
-    assert_eq!(registrations[0].2, None);
-    assert_ne!(registrations[1].0, registrations[2].0);
-    assert_eq!(registrations[1].1.name, "GuestEcho");
-    assert_eq!(registrations[1].2, Some(1));
-    assert_eq!(
-        registrations[1].1.permission_level,
-        mimir_tools::PermissionLevel::ReadOnly
-    );
-    assert_ne!(registrations[2].0, registrations[3].0);
-    assert_eq!(registrations[2].1.name, "GuestTemporary");
+    assert_eq!(registrations[0].2, Some(native_echo.generation().get()));
+    assert_eq!(registrations[1].1.name, "GuestTemporary");
+    assert_eq!(registrations[1].2, None);
+    assert_eq!(registrations[2].1.name, "GuestNested");
     assert_eq!(registrations[2].2, None);
-    assert_ne!(registrations[3].0, registrations[4].0);
-    assert_eq!(registrations[3].1.name, "GuestNested");
+    assert_eq!(registrations[3].1.name, "GuestBlocking");
     assert_eq!(registrations[3].2, None);
-
-    assert_ne!(registrations[4].0, registrations[5].0);
-    assert_eq!(registrations[4].1.name, "GuestBlocking");
+    assert_eq!(registrations[4].1.name, "GuestSelfWithdraw");
     assert_eq!(registrations[4].2, None);
 
-    assert_ne!(registrations[5].0, registrations[0].0);
-    assert_eq!(registrations[5].1.name, "GuestSelfWithdraw");
+    assert_eq!(registrations[5].1.name, "GuestRetainSnapshot");
     assert_eq!(registrations[5].2, None);
+    assert_eq!(registrations[6].1.name, "GuestUseRetainedSnapshot");
+    assert_eq!(registrations[6].2, None);
     assert_eq!(
         retirements.load(Ordering::SeqCst),
-        1,
-        "explicit WIT withdrawal should retire immediately"
+        0,
+        "Activation mutations remain live until owner recovery"
     );
+
+    catalog
+        .add(
+            catalog_owner("host-target"),
+            Arc::new(CarrierCatalogTool::named("HostTarget")),
+        )
+        .unwrap();
+    catalog
+        .add(
+            catalog_owner("host-block"),
+            Arc::new(CarrierCatalogTool::named("HostBlock")),
+        )
+        .unwrap();
 
     let tool_context = mimir_tools::ToolContext {
         working_dir: temp.path().to_path_buf(),
@@ -1908,6 +2007,15 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         tool_runtime: mimir_tools::ToolRuntimeState::default(),
         extensions: mimir_tools::Extensions::default(),
     };
+
+    tool_context.extensions.insert(
+        registrations[0]
+            .4
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("takeover should retain its pinned predecessor"),
+    );
     let input = ai::ToolExecution {
         tool_call_id: "guest-tool-1".to_string(),
         tool_name: "GuestEcho".to_string(),
@@ -1916,15 +2024,15 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
             nodes: vec![ai::JsonNode::Object(Vec::new())],
         },
     };
-    let echo = registrations[1]
+    let echo = registrations[0]
         .3
-        .execute_contributed_tool(registrations[1].0, input.clone(), tool_context.clone())
+        .execute_contributed_tool(registrations[0].0, input.clone(), tool_context.clone())
         .await
         .unwrap();
-    assert_eq!(echo.content, "guest-echo");
-    let nested = registrations[3]
+    assert_eq!(echo.content, "host-target");
+    let nested = registrations[2]
         .3
-        .execute_contributed_tool(registrations[3].0, input.clone(), tool_context.clone())
+        .execute_contributed_tool(registrations[2].0, input.clone(), tool_context.clone())
         .await
         .unwrap();
     assert_eq!(nested.content, "host-target");
@@ -1933,11 +2041,11 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         nested.model_content.as_deref(),
         Some([ai::ContentBlock::Text(block)]) if block.text == "host structured block"
     ));
-    assert_eq!(invocations.load(Ordering::SeqCst), 1);
+    assert_eq!(invocations.load(Ordering::SeqCst), 2);
 
-    let self_withdraw = registrations[5].3.clone();
+    let self_withdraw = registrations[4].3.clone();
 
-    let self_withdraw_callback = registrations[5].0;
+    let self_withdraw_callback = registrations[4].0;
     let withdraw_input = input.clone();
     let withdraw_context = tool_context.clone();
     let withdrawal = tokio::spawn(async move {
@@ -1948,12 +2056,15 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     tokio::time::timeout(std::time::Duration::from_secs(1), block_started.notified())
         .await
         .expect("self-withdraw callback should reach its nested host invocation");
-    let queued_interceptor = registrations[1].3.clone();
+    let queued_interceptor = registrations[0].3.clone();
 
-    let queued_callback = registrations[1].0;
+    let queued_callback = registrations[0].0;
+
+    let queued_input = input.clone();
+    let queued_context = tool_context.clone();
     let queued = tokio::spawn(async move {
         queued_interceptor
-            .execute_contributed_tool(queued_callback, input, tool_context)
+            .execute_contributed_tool(queued_callback, queued_input, queued_context)
             .await
     });
     tokio::task::yield_now().await;
@@ -1967,23 +2078,41 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         .expect("queued callback task should settle")
         .expect("queued callback should run after the active callback");
     release_block.notify_one();
-    let withdrawal = tokio::time::timeout(std::time::Duration::from_secs(1), withdrawal)
+    tokio::time::timeout(std::time::Duration::from_secs(1), withdrawal)
         .await
-        .expect("callback-time withdrawal must not deadlock")
-        .expect("self-withdraw callback task should settle")
-        .expect_err("callback-time withdrawal should be rejected");
-    assert!(withdrawal.contains("withdrawal is unavailable during a guest callback"));
+        .expect("snapshot invocation must not deadlock")
+        .expect("nested callback task should settle")
+        .expect("snapshot invocation should complete");
+
+    registrations[5]
+        .3
+        .execute_contributed_tool(registrations[5].0, input.clone(), tool_context.clone())
+        .await
+        .expect("snapshot should be created inside its callback");
+    let escaped = registrations[6]
+        .3
+        .execute_contributed_tool(registrations[6].0, input, tool_context)
+        .await
+        .unwrap_err();
+    assert!(
+        escaped.contains("snapshot does not contain tool"),
+        "escaped callback capability should be invalidated: {escaped}"
+    );
 
     drop(registrations);
     tokio::time::timeout(std::time::Duration::from_secs(2), context.shutdown())
         .await
-        .expect("shutdown after rejected callback-time withdrawal should settle");
-    assert_eq!(retirements.load(Ordering::SeqCst), 6);
+        .expect("shutdown after snapshot invocation should settle");
+    assert_eq!(retirements.load(Ordering::SeqCst), 7);
+    assert_eq!(
+        catalog.inspect("GuestEcho").unwrap().generation(),
+        native_echo.generation()
+    );
     assert_eq!(runtime.live_instance_count(), 0);
 }
 
 #[tokio::test]
-async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
+async fn activation_trap_publishes_no_staged_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
     let guest_package = package(
@@ -2001,14 +2130,20 @@ async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
     let captured_accepted = Arc::clone(&accepted);
     let retired = Arc::new(AtomicUsize::new(0));
     let captured_retired = Arc::clone(&retired);
+    let catalog = mimir_tools::ToolCatalog::new();
     let service = crate::ToolCatalogService::new(
-        move |_, _, _, _, _, _, _| {
+        catalog,
+        move |mutation, _, _, _| {
             captured_accepted.fetch_add(1, Ordering::SeqCst);
+            let predecessor = Arc::clone(&mutation.predecessor);
             let retired = Arc::clone(&captured_retired);
-            Ok(crate::ToolCatalogRegistration::new(1, move || async move {
-                retired.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }))
+            let tool = CarrierCatalogTool::from_descriptor(
+                &mutation.descriptor,
+                Some(Arc::new(move || {
+                    retired.fetch_add(1, Ordering::SeqCst);
+                })),
+            );
+            Ok((Arc::new(tool), predecessor))
         },
         |_, _, _| async { Err("tool invocation is not expected".to_string()) },
     );
@@ -2040,15 +2175,15 @@ async fn activation_trap_retires_tool_registrations_accepted_before_failure() {
     let failure = mount.failure().await.expect("activation should fail");
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
     assert!(failure[0].message().contains("guest activation trapped"));
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
-    assert_eq!(retired.load(Ordering::SeqCst), 1);
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+    assert_eq!(retired.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.live_instance_count(), 0);
 
     context.shutdown().await;
 }
 
 #[tokio::test]
-async fn activation_recovery_attempts_every_inverse_after_an_early_failure() {
+async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::with_activation_fuel(u64::MAX).unwrap();
     let guest_package = package(
@@ -2066,20 +2201,23 @@ async fn activation_recovery_attempts_every_inverse_after_an_early_failure() {
     let generations = Arc::clone(&next_generation);
     let retirement_order = Arc::new(Mutex::new(Vec::new()));
     let captured_order = Arc::clone(&retirement_order);
+    let catalog = mimir_tools::ToolCatalog::new();
     let tool_service = crate::ToolCatalogService::new(
-        move |_, _, _, _, _, _, _| {
+        catalog,
+        move |mutation, _, _, _| {
             let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
+            let predecessor = Arc::clone(&mutation.predecessor);
             let retirement_order = Arc::clone(&captured_order);
-            Ok(crate::ToolCatalogRegistration::new(
-                generation,
-                move || async move {
+            let tool = CarrierCatalogTool::from_descriptor(
+                &mutation.descriptor,
+                Some(Arc::new(move || {
                     retirement_order
                         .lock()
                         .unwrap()
                         .push(format!("tool:{generation}"));
-                    Ok(())
-                },
-            ))
+                })),
+            );
+            Ok((Arc::new(tool), predecessor))
         },
         |_, _, _| async { Err("tool invocation is not expected".to_string()) },
     );
@@ -2132,24 +2270,16 @@ async fn activation_recovery_attempts_every_inverse_after_an_early_failure() {
     }));
     assert_eq!(
         *retirement_order.lock().unwrap(),
-        [
-            "tool:3",
-            "interception",
-            "tool:6",
-            "tool:5",
-            "tool:4",
-            "tool:2",
-            "tool:1",
-        ],
-        "recovery must preserve strict cross-domain reverse installation order after failure"
+        ["interception"],
+        "recovery must exclude tool mutations that never committed"
     );
     assert_eq!(runtime.live_instance_count(), 0);
 
     context.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn retirement_waits_for_interceptor_contributions_before_draining_recovery() {
+#[tokio::test]
+async fn tool_mutations_after_activation_are_rejected() {
     use crate::agent_interception as ai;
 
     let temp = tempfile::tempdir().unwrap();
@@ -2165,70 +2295,30 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
         .instantiate_with_configuration("late-interceptor".to_string())
         .unwrap();
 
-    let gate = Arc::new(Mutex::new(None));
-    let captured_gate = Arc::clone(&gate);
-    let late_live = Arc::new(AtomicBool::new(false));
-    let live_on_add = Arc::clone(&late_live);
-    let late_retirements = Arc::new(AtomicUsize::new(0));
-    let retired = Arc::clone(&late_retirements);
-    let (late_started_tx, late_started_rx) = std::sync::mpsc::sync_channel(1);
-    let late_started_tx = Arc::new(Mutex::new(Some(late_started_tx)));
-    let signal_late_started = Arc::clone(&late_started_tx);
-    let release_late = Arc::new((Mutex::new(false), Condvar::new()));
-    let wait_for_release = Arc::clone(&release_late);
-    let next_generation = Arc::new(AtomicUsize::new(1));
-    let generations = Arc::clone(&next_generation);
+    let catalog = mimir_tools::ToolCatalog::new();
     let tool_service = crate::ToolCatalogService::new(
-        move |_, _, _callback, descriptor, _, _, contribution_gate| {
-            *captured_gate.lock().unwrap() = Some(contribution_gate);
-            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
-            let is_late = descriptor.name == "GuestLate";
-            if is_late {
-                live_on_add.store(true, Ordering::SeqCst);
-                signal_late_started
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("late registration starts once")
-                    .send(())
-                    .unwrap();
-                let (released, changed) = &*wait_for_release;
-                let mut released = released.lock().unwrap();
-                while !*released {
-                    released = changed.wait(released).unwrap();
-                }
-            }
-            let late_live = Arc::clone(&live_on_add);
-            let late_retirements = Arc::clone(&retired);
-            Ok(crate::ToolCatalogRegistration::new(
-                generation,
-                move || async move {
-                    if is_late {
-                        late_live.store(false, Ordering::SeqCst);
-                        late_retirements.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Ok(())
-                },
+        catalog.clone(),
+        |mutation, _, _, _| {
+            let predecessor = Arc::clone(&mutation.predecessor);
+            Ok((
+                Arc::new(CarrierCatalogTool::from_descriptor(
+                    &mutation.descriptor,
+                    None,
+                )),
+                predecessor,
             ))
         },
         |_, _, _| async { Err("tool invocation is not expected".to_string()) },
     );
-
     let interceptor = Arc::new(Mutex::new(None));
     let captured_interceptor = Arc::clone(&interceptor);
-    let recovery_started = Arc::new(tokio::sync::Notify::new());
-    let signal_recovery_started = Arc::clone(&recovery_started);
     let interception_service =
         crate::AgentInterceptionService::new(move |_, _, callback, point, _, guest| {
             *captured_interceptor.lock().unwrap() = Some((callback, guest));
             assert_eq!(point, ai::Point::TurnInput);
-            let recovery_started = Arc::clone(&signal_recovery_started);
-            Ok(crate::AgentInterceptionRegistration::new(
-                move || async move {
-                    recovery_started.notify_one();
-                    Ok(())
-                },
-            ))
+            Ok(crate::AgentInterceptionRegistration::new(|| async {
+                Ok(())
+            }))
         });
 
     let context = Context::new();
@@ -2250,67 +2340,26 @@ async fn retirement_waits_for_interceptor_contributions_before_draining_recovery
         .mount(Arc::new(InterceptionAttachment(interception_service)))
         .await
         .unwrap();
-    context.mount(Arc::new(guest)).await.unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    assert_eq!(mount.failure().await, None);
 
     let (callback_resource, interceptor) = interceptor
         .lock()
         .unwrap()
         .clone()
         .expect("guest interceptor should be registered");
-    let callback = tokio::spawn(async move {
-        interceptor
-            .intercept_turn_input(
-                callback_resource,
-                ai::TurnInput {
-                    visible_text: "late".to_string(),
-                },
-            )
-            .await
-    });
-    tokio::task::spawn_blocking(move || late_started_rx.recv())
+    let error = interceptor
+        .intercept_turn_input(
+            callback_resource,
+            ai::TurnInput {
+                visible_text: "late".to_string(),
+            },
+        )
         .await
-        .unwrap()
-        .unwrap();
-    assert!(late_live.load(Ordering::SeqCst));
+        .expect_err("post-Activation Tool Catalog mutation must be rejected");
+    assert!(error.contains("Tool Catalog mutations are only available during Activation"));
+    assert!(catalog.inspect("GuestLate").is_none());
 
-    let gate = gate
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("tool registration should expose the activation gate");
-    let shutdown_context = context.clone();
-    let shutdown = tokio::spawn(async move { shutdown_context.shutdown().await });
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while gate.is_accepting() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("retirement should close callback admission");
-    let recovery_raced_callback = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
-        recovery_started.notified(),
-    )
-    .await
-    .is_ok();
-
-    let (released, changed) = &*release_late;
-    *released.lock().unwrap() = true;
-    changed.notify_all();
-    callback
-        .await
-        .expect("guest callback task should settle")
-        .expect("accepted guest callback should complete");
-    tokio::time::timeout(std::time::Duration::from_secs(2), shutdown)
-        .await
-        .expect("retirement should settle after the accepted callback")
-        .expect("shutdown task should not panic");
-
-    assert!(
-        !recovery_raced_callback,
-        "recovery must wait for the accepted interceptor callback"
-    );
-    assert!(!late_live.load(Ordering::SeqCst));
-    assert_eq!(late_retirements.load(Ordering::SeqCst), 1);
+    context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
 }

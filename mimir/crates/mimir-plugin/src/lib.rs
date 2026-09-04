@@ -25,7 +25,7 @@ pub use carrier::{
     GuestObservation, GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE,
     HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration, HumanCommandsService,
     InstanceFactory, MountedPlugin, PluginRuntime, SessionObservationRegistration,
-    SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor,
+    SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation,
     ToolCatalogRegistration, ToolCatalogService, agent_interception, human_command_handler,
     human_commands, session_observation, tool_catalog,
 };

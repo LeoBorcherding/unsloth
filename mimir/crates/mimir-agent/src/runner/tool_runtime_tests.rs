@@ -281,12 +281,16 @@ mod tests {
         }
 
         async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-            let nested = ctx
+            let broker = ctx
                 .extensions
                 .get::<crate::ToolInvocationBroker>()
-                .expect("nested tool should receive the invocation broker")
-                .invoke("StructuredLarge", input, ctx.clone())
-                .await;
+                .expect("nested tool should receive the invocation broker");
+            let tool = broker
+                .snapshot()
+                .get("StructuredLarge")
+                .expect("nested target should be present")
+                .clone();
+            let nested = broker.invoke(tool, input, ctx.clone()).await;
             let projection = crate::runner::tool_output::ToolOutputProjection::from_details(
                 &nested.details(),
                 &nested.content,
@@ -315,11 +319,17 @@ mod tests {
         }
 
         async fn execute(&self, input: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-            ctx.extensions
+            let broker = ctx
+                .extensions
                 .get::<crate::ToolInvocationBroker>()
-                .expect("nested tool should receive the invocation broker")
-                .invoke(self.target, input, ctx.clone())
-                .await
+                .expect("nested tool should receive the invocation broker");
+            let Some(tool) = broker.snapshot().get(self.target).cloned() else {
+                return ToolResult::error(format!(
+                    "Tool {} is not visible in this invocation snapshot",
+                    self.target
+                ));
+            };
+            broker.invoke(tool, input, ctx.clone()).await
         }
     }
 
@@ -731,7 +741,7 @@ mod tests {
         };
         permits.forget();
         catalog
-            .replace(
+            .takeover(
                 mimir_tools::ToolOwner::new("replacement"),
                 original.generation(),
                 Arc::new(BlockingGenerationTool {
@@ -741,7 +751,9 @@ mod tests {
                 }),
             )
             .expect("live generation should replace");
-        catalog.suppress(mimir_tools::ToolOwner::new("policy"), "GenerationTool");
+        catalog
+            .suppress(mimir_tools::ToolOwner::new("policy"), "GenerationTool")
+            .unwrap();
         assert!(catalog.view().snapshot().get("GenerationTool").is_none());
 
         release.notify_waiters();
@@ -2789,7 +2801,7 @@ mod tests {
             assert!(
                 result
                     .result
-                    .contains("cannot be invoked through another tool"),
+                    .contains("is not visible in this invocation snapshot"),
                 "unexpected {name} result: {}",
                 result.result
             );

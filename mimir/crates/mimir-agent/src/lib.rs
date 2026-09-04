@@ -72,9 +72,10 @@ pub use runner::tool_output::{
 /// deadline path as native callers rather than exposing a second dispatcher.
 #[derive(Clone)]
 pub struct ToolInvocationBroker {
+    catalog: mimir_tools::ToolCatalogView,
     invoke: Arc<
         dyn Fn(
-                String,
+                mimir_tools::PinnedTool,
                 serde_json::Value,
                 mimir_tools::ToolContext,
             )
@@ -91,24 +92,34 @@ impl std::fmt::Debug for ToolInvocationBroker {
 }
 
 impl ToolInvocationBroker {
-    pub(crate) fn new<F, Fut>(invoke: F) -> Self
+    pub(crate) fn new<F, Fut>(catalog: mimir_tools::ToolCatalogView, invoke: F) -> Self
     where
-        F: Fn(String, serde_json::Value, mimir_tools::ToolContext) -> Fut + Send + Sync + 'static,
+        F: Fn(mimir_tools::PinnedTool, serde_json::Value, mimir_tools::ToolContext) -> Fut
+            + Send
+            + Sync
+            + 'static,
         Fut: Future<Output = mimir_tools::ToolResult> + Send + 'static,
     {
         Self {
-            invoke: Arc::new(move |name, input, context| Box::pin(invoke(name, input, context))),
+            catalog,
+            invoke: Arc::new(move |tool, input, context| Box::pin(invoke(tool, input, context))),
         }
     }
 
-    /// Invokes one name through the exact agent-owned production path.
+    /// Acquires one operation-scoped snapshot of all currently effective tools.
+    #[must_use]
+    pub fn snapshot(&self) -> mimir_tools::ToolCatalogSnapshot {
+        self.catalog.snapshot()
+    }
+
+    /// Invokes one exact pinned generation through the agent-owned production path.
     pub async fn invoke(
         &self,
-        name: impl Into<String>,
+        tool: mimir_tools::PinnedTool,
         input: serde_json::Value,
         context: mimir_tools::ToolContext,
     ) -> mimir_tools::ToolResult {
-        (self.invoke)(name.into(), input, context).await
+        (self.invoke)(tool, input, context).await
     }
 }
 

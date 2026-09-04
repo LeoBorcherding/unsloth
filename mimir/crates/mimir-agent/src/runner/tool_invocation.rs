@@ -18,7 +18,7 @@ use crate::{Agent, turn_mode::SelectedMode};
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 
 #[derive(Clone, Default)]
-struct ToolInvocationLineage(Vec<String>);
+struct ToolInvocationLineage(Vec<(mimir_tools::ToolGeneration, String)>);
 
 #[derive(Clone, Default)]
 struct NestedArtifactPublications(Arc<parking_lot::Mutex<Vec<crate::RawOutputArtifact>>>);
@@ -166,26 +166,23 @@ fn tool_invocation_broker(
     metadata: ToolBatchMetadata,
     nested_call_count: Arc<AtomicUsize>,
 ) -> crate::ToolInvocationBroker {
-    crate::ToolInvocationBroker::new(move |name, input, context| {
-        let catalog = catalog.clone();
+    let snapshot_catalog = catalog.clone();
+    crate::ToolInvocationBroker::new(snapshot_catalog, move |tool, input, context| {
         let interception = interception.clone();
         let runtime = Arc::clone(&runtime);
         let metadata = metadata.clone();
-
         let nested_call_count = Arc::clone(&nested_call_count);
-
         let events = context.extensions.get::<crate::SessionEventEmitter>();
-
         let nested_artifacts = context.extensions.get::<NestedArtifactPublications>();
         async move {
-            let snapshot = catalog.snapshot_where(|tool| tool.name() == name);
+            let name = tool.name().to_string();
             let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());
             let mut context = context;
             context.extensions = context.extensions.fork();
             context.tool_call_id = Some(tool_id.clone());
             let request = ToolRunRequest {
-                presentation: tool_presentation(&snapshot, &name, &input),
-                tool: snapshot.get(&name).cloned(),
+                presentation: tool.tool().presentation(&input),
+                tool: Some(tool),
                 tool_id,
                 tool_name: name,
                 tool_input: input,
@@ -337,26 +334,6 @@ async fn run_single_tool(
     let start = Instant::now();
     let mut executed_input = request.tool_input.clone();
 
-    let mut lineage = request
-        .tool_ctx
-        .extensions
-        .get::<ToolInvocationLineage>()
-        .map_or_else(Vec::new, |lineage| lineage.0.clone());
-    if lineage.iter().any(|name| name == &request.tool_name) {
-        let result = ToolResult::error(format!(
-            "Tool invocation cycle rejected: {} -> {}",
-            lineage.join(" -> "),
-            request.tool_name
-        ))
-        .with_retry_policy(ToolRetryPolicy::ContractRejected);
-        return finish_tool_execution_observed(request, executed_input, result, start);
-    }
-    lineage.push(request.tool_name.clone());
-    request.tool_ctx.extensions = request.tool_ctx.extensions.fork();
-    request
-        .tool_ctx
-        .extensions
-        .insert(ToolInvocationLineage(lineage));
     let Some(pinned) = request.tool.clone() else {
         let reason = format!("Unknown or suppressed tool: {}", request.tool_name);
         return finish_tool_execution_observed(
@@ -366,6 +343,31 @@ async fn run_single_tool(
             start,
         );
     };
+    let mut lineage = request
+        .tool_ctx
+        .extensions
+        .get::<ToolInvocationLineage>()
+        .map_or_else(Vec::new, |lineage| lineage.0.clone());
+    if lineage
+        .iter()
+        .any(|(generation, _)| *generation == pinned.generation())
+    {
+        let path = lineage
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .chain(std::iter::once(request.tool_name.as_str()))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let result = ToolResult::error(format!("Tool invocation cycle rejected: {path}"))
+            .with_retry_policy(ToolRetryPolicy::ContractRejected);
+        return finish_tool_execution_observed(request, executed_input, result, start);
+    }
+    lineage.push((pinned.generation(), request.tool_name.clone()));
+    request.tool_ctx.extensions = request.tool_ctx.extensions.fork();
+    request
+        .tool_ctx
+        .extensions
+        .insert(ToolInvocationLineage(lineage));
     let tool = pinned.tool();
 
     if let Some(reason) = tool_policy::availability_denial(

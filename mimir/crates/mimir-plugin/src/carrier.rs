@@ -986,6 +986,8 @@ impl GuestInterceptor {
                 (invocation.outcome, invocation.trap)
             }
         };
+        instance.store.data_mut().invalidate_tool_capabilities();
+
         instance.store.data_mut().call_context = None;
 
         let clear_model = model_slot
@@ -1789,6 +1791,7 @@ pub const TOOL_CATALOG_SERVICE: ServiceKey<ToolCatalogService> =
     ServiceKey::new("mimir.tools.catalog");
 
 /// Carrier-neutral guest descriptor presented to the host Tool Catalog adapter.
+#[derive(Clone)]
 pub struct ToolCatalogDescriptor {
     pub name: String,
     pub summary: String,
@@ -1801,23 +1804,32 @@ pub struct ToolCatalogDescriptor {
     pub presentation: agent_interception::JsonValue,
 }
 
-type ToolRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
-type ToolRegistrar = Arc<
+pub struct ToolCatalogMutation {
+    pub callback: GuestAgentInterceptorCallback,
+    pub descriptor: ToolCatalogDescriptor,
+    pub expected: Option<mimir_tools::ToolGeneration>,
+    pub pin_predecessor: bool,
+    pub predecessor: Arc<Mutex<Option<mimir_tools::PinnedTool>>>,
+}
+
+type ToolBuilder = Arc<
     dyn Fn(
-            String,
-            String,
-            GuestAgentInterceptorCallback,
-            ToolCatalogDescriptor,
-            Option<u64>,
+            ToolCatalogMutation,
             GuestInterceptor,
             mimir_runtime::UseGate,
-        ) -> Result<ToolCatalogRegistration, String>
-        + Send
+            Arc<AtomicBool>,
+        ) -> Result<
+            (
+                Arc<dyn mimir_tools::Tool>,
+                Arc<Mutex<Option<mimir_tools::PinnedTool>>>,
+            ),
+            String,
+        > + Send
         + Sync,
 >;
 type ToolInvoker = Arc<
     dyn Fn(
-            String,
+            mimir_tools::PinnedTool,
             agent_interception::JsonValue,
             mimir_tools::ToolContext,
         ) -> Pin<
@@ -1832,7 +1844,8 @@ type ToolInvoker = Arc<
 
 #[derive(Clone)]
 pub struct ToolCatalogService {
-    register: ToolRegistrar,
+    catalog: mimir_tools::ToolCatalog,
+    build: ToolBuilder,
     invoke: ToolInvoker,
 }
 
@@ -1846,60 +1859,110 @@ impl std::fmt::Debug for ToolCatalogService {
 
 impl ToolCatalogService {
     #[must_use]
-    pub fn new<R, I, Fut>(register: R, invoke: I) -> Self
+    pub fn new<B, I, Fut>(catalog: mimir_tools::ToolCatalog, build: B, invoke: I) -> Self
     where
-        R: Fn(
-                String,
-                String,
-                GuestAgentInterceptorCallback,
-                ToolCatalogDescriptor,
-                Option<u64>,
+        B: Fn(
+                ToolCatalogMutation,
                 GuestInterceptor,
                 mimir_runtime::UseGate,
-            ) -> Result<ToolCatalogRegistration, String>
-            + Send
+                Arc<AtomicBool>,
+            ) -> Result<
+                (
+                    Arc<dyn mimir_tools::Tool>,
+                    Arc<Mutex<Option<mimir_tools::PinnedTool>>>,
+                ),
+                String,
+            > + Send
             + Sync
             + 'static,
-        I: Fn(String, agent_interception::JsonValue, mimir_tools::ToolContext) -> Fut
+        I: Fn(
+                mimir_tools::PinnedTool,
+                agent_interception::JsonValue,
+                mimir_tools::ToolContext,
+            ) -> Fut
             + Send
             + Sync
             + 'static,
         Fut: Future<Output = Result<agent_interception::ToolResult, String>> + Send + 'static,
     {
         Self {
-            register: Arc::new(register),
-            invoke: Arc::new(move |name, input, context| Box::pin(invoke(name, input, context))),
+            catalog,
+            build: Arc::new(build),
+            invoke: Arc::new(move |tool, input, context| Box::pin(invoke(tool, input, context))),
         }
+    }
+
+    fn commit(
+        &self,
+        owner: mimir_tools::ToolOwner,
+        mutations: Vec<ToolCatalogMutation>,
+
+        checks: Vec<(String, Option<mimir_tools::ToolGeneration>)>,
+        guest: GuestInterceptor,
+        gate: mimir_runtime::UseGate,
+        publication: Arc<AtomicBool>,
+    ) -> Result<Vec<ToolCatalogRegistration>, String> {
+        let mut batch = self.catalog.begin_batch(owner);
+
+        for (name, expected) in checks {
+            batch.check(name, expected);
+        }
+        let mut predecessors = Vec::with_capacity(mutations.len());
+        for mutation in mutations {
+            let expected = mutation.expected;
+            let pin_predecessor = mutation.pin_predecessor;
+            let (tool, predecessor) = (self.build)(
+                mutation,
+                guest.clone(),
+                gate.clone(),
+                Arc::clone(&publication),
+            )?;
+            match expected {
+                Some(expected) => batch.takeover(expected, tool, pin_predecessor),
+                None => batch.add(tool),
+            }
+            .map_err(|error| error.to_string())?;
+            predecessors.push(predecessor);
+        }
+        let committed = batch.commit().map_err(|error| error.to_string())?;
+        let mut registrations = Vec::with_capacity(committed.len());
+        for (committed, predecessor) in committed.into_iter().zip(predecessors) {
+            let (contribution, pin) = committed.into_parts();
+            *predecessor
+                .lock()
+                .map_err(|_| "guest predecessor pin is unavailable".to_string())? = pin;
+            registrations.push(ToolCatalogRegistration {
+                catalog: self.catalog.clone(),
+                contribution: Some(contribution),
+            });
+        }
+        Ok(registrations)
     }
 }
 
 pub struct ToolCatalogRegistration {
-    generation: u64,
-    retire: Option<Box<dyn FnOnce() -> ToolRetirement + Send + 'static>>,
+    catalog: mimir_tools::ToolCatalog,
+    contribution: Option<mimir_tools::ToolContribution>,
 }
 
 impl ToolCatalogRegistration {
-    #[must_use]
-    pub fn new<F, Fut>(generation: u64, retire: F) -> Self
-    where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
-    {
-        Self {
-            generation,
-            retire: Some(Box::new(move || Box::pin(retire()))),
-        }
-    }
-
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.contribution
+            .as_ref()
+            .expect("live tool registration has a contribution")
+            .generation()
+            .get()
     }
 
     async fn retire(mut self) -> Result<(), String> {
-        self.retire
+        let contribution = self
+            .contribution
             .take()
-            .expect("tool registration retires exactly once")()
-        .await
+            .expect("tool registration retires exactly once");
+        self.catalog
+            .withdraw(contribution.owner(), contribution.generation())
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -2142,6 +2205,11 @@ pub(crate) struct GuestStore {
 
     next_state_cursor_rep: u32,
     state_cursors: HashMap<u32, StateCursor>,
+
+    next_tool_snapshot_rep: u32,
+    tool_snapshots: HashMap<u32, mimir_tools::ToolCatalogSnapshot>,
+    next_tool_predecessor_rep: u32,
+    tool_predecessors: HashMap<u32, mimir_tools::PinnedTool>,
     limits: StoreLimits,
     plugin_id: String,
     configuration: String,
@@ -2198,7 +2266,9 @@ struct GuestActivation {
     command_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
 
     tool_catalog: Option<ToolCatalogService>,
-    tool_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
+    tool_mutations: Arc<Mutex<Vec<ToolCatalogMutation>>>,
+
+    tool_checks: Arc<Mutex<Vec<(String, Option<mimir_tools::ToolGeneration>)>>>,
     current_tool_context: Arc<Mutex<Option<mimir_tools::ToolContext>>>,
 
     active_callbacks: Arc<AtomicUsize>,
@@ -3552,92 +3622,167 @@ impl bindings::mimir::plugin::human_commands::Host for GuestStore {
 }
 
 impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
+    fn inspect(&mut self, name: String) -> Option<tool_catalog::Inspection> {
+        let activation = self.activation();
+        let inspection = activation
+            .tool_catalog
+            .as_ref()
+            .and_then(|service| service.catalog.inspect(&name));
+        activation
+            .tool_checks
+            .lock()
+            .expect("guest Tool Catalog checks are available")
+            .push((name, inspection.as_ref().map(|value| value.generation())));
+        inspection.map(|inspection| tool_catalog::Inspection {
+            generation: inspection.generation().get(),
+        })
+    }
+
     fn add(
         &mut self,
         callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
-    ) -> Result<u64, String> {
+    ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
-        self.register_tool(
+        self.stage_tool(
             GuestAgentInterceptorCallback(callback.rep()),
             descriptor,
             None,
+            false,
         )
     }
 
-    fn replace(
+    fn takeover(
         &mut self,
         expected_generation: u64,
         callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
-    ) -> Result<u64, String> {
+        pin_predecessor: bool,
+    ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
-        self.register_tool(
+        self.stage_tool(
             GuestAgentInterceptorCallback(callback.rep()),
             descriptor,
-            Some(expected_generation),
+            Some(mimir_tools::ToolGeneration::from_raw(expected_generation)),
+            pin_predecessor,
         )
     }
 
-    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
-        let activation = self.activation().clone();
-
-        if activation.active_callbacks.load(Ordering::Acquire) != 0 {
-            return Err("guest tool withdrawal is unavailable during a guest callback".to_string());
-        }
-        let recovery = {
-            let mut registrations = activation
-                .tool_registrations
-                .lock()
-                .map_err(|_| "guest tool registrations are unavailable".to_string())?;
-            let index = registrations
-                .iter()
-                .position(|entry| entry.generation == generation)
-                .ok_or_else(|| format!("unknown guest tool generation {generation}"))?;
-            let recovery_id = registrations[index].recovery_id;
-            let recovery = activation
-                .recovery_ledger
-                .lock()
-                .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-                .remove(recovery_id)
-                .ok_or_else(|| format!("guest tool generation {generation} has no recovery"))?;
-            registrations.remove(index);
-            recovery
-        };
-        activation.runtime.block_on(recovery.recover())
-    }
-
-    fn invoke(
+    fn snapshot_current(
         &mut self,
-        name: String,
-        input: host_agent_interceptor::JsonValue,
-    ) -> Result<host_agent_interceptor::ToolResult, String> {
-        let activation = self.activation().clone();
-        let service = activation
-            .tool_catalog
-            .as_ref()
-            .ok_or_else(|| "tool-catalog capability is unavailable".to_string())?
-            .clone();
-        let context = activation
+    ) -> Result<Resource<bindings::mimir::plugin::tool_catalog::Snapshot>, String> {
+        let activation = self.activation();
+        if activation.active_callbacks.load(Ordering::Acquire) == 0 {
+            return Err(
+                "Tool Catalog snapshots are only available during an admitted callback".to_string(),
+            );
+        }
+        if activation
             .current_tool_context
             .lock()
             .map_err(|_| "guest tool invocation context is unavailable".to_string())?
-            .clone()
-            .ok_or_else(|| {
-                "tool-catalog invocation is only available during a guest tool call".to_string()
-            })?;
-        activation
-            .runtime
-            .block_on((service.invoke)(
-                name,
-                guest_interceptor_json(input),
-                context,
-            ))
-            .map(host_catalog_tool_result)
+            .is_none()
+        {
+            return Err("Tool Catalog snapshots require a tool operation context".to_string());
+        }
+        let snapshot = activation
+            .tool_catalog
+            .as_ref()
+            .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
+            .catalog
+            .view()
+            .snapshot();
+        let rep = self.next_tool_snapshot_rep;
+        self.next_tool_snapshot_rep = self
+            .next_tool_snapshot_rep
+            .checked_add(1)
+            .ok_or_else(|| "Tool Catalog snapshot identity exhausted".to_string())?;
+        self.tool_snapshots.insert(rep, snapshot);
+        Ok(Resource::new_own(rep))
+    }
+
+    fn pinned_predecessor(
+        &mut self,
+    ) -> Result<Option<Resource<bindings::mimir::plugin::tool_catalog::Predecessor>>, String> {
+        let activation = self.activation();
+        if activation.active_callbacks.load(Ordering::Acquire) == 0 {
+            return Err(
+                "predecessor pins are only available during an admitted callback".to_string(),
+            );
+        }
+        let predecessor = activation
+            .current_tool_context
+            .lock()
+            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
+            .as_ref()
+            .and_then(|context| context.extensions.get::<mimir_tools::PinnedTool>());
+        let Some(predecessor) = predecessor else {
+            return Ok(None);
+        };
+        let rep = self.next_tool_predecessor_rep;
+        self.next_tool_predecessor_rep = self
+            .next_tool_predecessor_rep
+            .checked_add(1)
+            .ok_or_else(|| "predecessor resource identity exhausted".to_string())?;
+        self.tool_predecessors.insert(rep, (*predecessor).clone());
+        Ok(Some(Resource::new_own(rep)))
+    }
+}
+
+impl bindings::mimir::plugin::tool_catalog::HostSnapshot for GuestStore {
+    fn invoke(
+        &mut self,
+        snapshot: Resource<bindings::mimir::plugin::tool_catalog::Snapshot>,
+        name: String,
+        input: host_agent_interceptor::JsonValue,
+    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        let tool = self
+            .tool_snapshots
+            .get(&snapshot.rep())
+            .and_then(|snapshot| snapshot.get(&name))
+            .cloned()
+            .ok_or_else(|| format!("snapshot does not contain tool `{name}`"))?;
+        self.invoke_pinned_tool(tool, input)
+    }
+
+    fn drop(
+        &mut self,
+        snapshot: Resource<bindings::mimir::plugin::tool_catalog::Snapshot>,
+    ) -> wasmtime::Result<()> {
+        self.tool_snapshots.remove(&snapshot.rep());
+        Ok(())
+    }
+}
+
+impl bindings::mimir::plugin::tool_catalog::HostPredecessor for GuestStore {
+    fn invoke(
+        &mut self,
+        predecessor: Resource<bindings::mimir::plugin::tool_catalog::Predecessor>,
+        input: host_agent_interceptor::JsonValue,
+    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        let tool = self
+            .tool_predecessors
+            .get(&predecessor.rep())
+            .cloned()
+            .ok_or_else(|| "unknown predecessor resource".to_string())?;
+        self.invoke_pinned_tool(tool, input)
+    }
+
+    fn drop(
+        &mut self,
+        predecessor: Resource<bindings::mimir::plugin::tool_catalog::Predecessor>,
+    ) -> wasmtime::Result<()> {
+        self.tool_predecessors.remove(&predecessor.rep());
+        Ok(())
     }
 }
 
 impl GuestStore {
+    fn invalidate_tool_capabilities(&mut self) {
+        self.tool_snapshots.clear();
+        self.tool_predecessors.clear();
+    }
+
     fn register_command(
         &mut self,
         callback_resource: GuestHumanCommandCallback,
@@ -3707,24 +3852,16 @@ impl GuestStore {
         Ok(generation)
     }
 
-    fn register_tool(
+    fn stage_tool(
         &mut self,
-        callback_resource: GuestAgentInterceptorCallback,
+        callback: GuestAgentInterceptorCallback,
         descriptor: tool_catalog::Descriptor,
-        expected_generation: Option<u64>,
-    ) -> Result<u64, String> {
-        let activation = self.activation().clone();
-        if expected_generation.is_some_and(|expected| {
-            activation
-                .tool_registrations
-                .lock()
-                .map_or(true, |registrations| {
-                    !registrations
-                        .iter()
-                        .any(|entry| entry.generation == expected)
-                })
-        }) {
-            return Err("guest tool replacement does not own the expected generation".to_string());
+        expected: Option<mimir_tools::ToolGeneration>,
+        pin_predecessor: bool,
+    ) -> Result<(), String> {
+        let activation = self.activation();
+        if activation.publication.load(Ordering::Acquire) {
+            return Err("Tool Catalog mutations are only available during Activation".to_string());
         }
         let descriptor = ToolCatalogDescriptor {
             name: descriptor.name,
@@ -3746,41 +3883,54 @@ impl GuestStore {
             },
             presentation: guest_interceptor_json(descriptor.presentation),
         };
+        let mut mutations = activation
+            .tool_mutations
+            .lock()
+            .map_err(|_| "guest tool mutation set is unavailable".to_string())?;
+        if mutations
+            .iter()
+            .any(|mutation| mutation.descriptor.name == descriptor.name)
+        {
+            return Err(format!(
+                "Activation stages tool `{}` more than once",
+                descriptor.name
+            ));
+        }
+        mutations.push(ToolCatalogMutation {
+            callback,
+            descriptor,
+            expected,
+            pin_predecessor,
+            predecessor: Arc::new(Mutex::new(None)),
+        });
+        Ok(())
+    }
+
+    fn invoke_pinned_tool(
+        &self,
+        tool: mimir_tools::PinnedTool,
+        input: host_agent_interceptor::JsonValue,
+    ) -> Result<host_agent_interceptor::ToolResult, String> {
+        let activation = self.activation().clone();
         let service = activation
             .tool_catalog
             .as_ref()
-            .ok_or_else(|| "tool-catalog capability is unavailable".to_string())?
+            .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
             .clone();
-        let interceptor = activation.interceptor();
-        let registration = (service.register)(
-            self.plugin_id.clone(),
-            activation.activation_id.clone(),
-            callback_resource,
-            descriptor,
-            expected_generation,
-            interceptor,
-            activation.gate.clone(),
-        )?;
-        let generation = registration.generation();
-        let mut registrations = activation
-            .tool_registrations
+        let context = activation
+            .current_tool_context
             .lock()
-            .map_err(|_| "guest tool registrations are unavailable".to_string())?;
-        let recovery_id = activation
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-            .push(
-                format!("guest tool generation {generation}"),
-                move || async move { registration.retire().await },
-            );
-        registrations.push(GuestRegistration {
-            generation,
-            recovery_id,
-
-            _callback_rep: callback_resource.0,
-        });
-        Ok(generation)
+            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
+            .clone()
+            .ok_or_else(|| "Tool invocation requires an admitted callback".to_string())?;
+        activation
+            .runtime
+            .block_on((service.invoke)(
+                tool,
+                guest_interceptor_json(input),
+                context,
+            ))
+            .map(host_catalog_tool_result)
     }
 }
 
@@ -3909,6 +4059,11 @@ impl GuestStore {
 
             next_state_cursor_rep: 0,
             state_cursors: HashMap::new(),
+
+            next_tool_snapshot_rep: 0,
+            tool_snapshots: HashMap::new(),
+            next_tool_predecessor_rep: 0,
+            tool_predecessors: HashMap::new(),
             limits: StoreLimitsBuilder::new()
                 .memory_size(MAX_LINEAR_MEMORY_BYTES)
                 .table_elements(MAX_TABLE_ELEMENTS)
@@ -5613,7 +5768,9 @@ impl Component for GuestComponent {
         let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
-        let tool_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
+        let tool_mutations = Arc::new(Mutex::new(Vec::<ToolCatalogMutation>::new()));
+
+        let tool_checks = Arc::new(Mutex::new(Vec::new()));
         if let Some(host_system) = host_system.as_ref() {
             host_system.emit_recovery_boundary(&operation_context);
         }
@@ -5662,11 +5819,15 @@ impl Component for GuestComponent {
             command_registrations: Arc::clone(&command_registrations),
 
             tool_catalog,
-            tool_registrations: Arc::clone(&tool_registrations),
+            tool_mutations: Arc::clone(&tool_mutations),
+
+            tool_checks: Arc::clone(&tool_checks),
             current_tool_context: Arc::new(Mutex::new(None)),
 
             active_callbacks: Arc::new(AtomicUsize::new(0)),
         });
+
+        let committed_activation = activation.clone();
 
         let instance = self.instance.clone();
         let factory = self.factory.clone();
@@ -5795,6 +5956,49 @@ impl Component for GuestComponent {
         }
 
         activation_outcome?;
+
+        if let Some(activation) = committed_activation
+            && let Some(service) = &activation.tool_catalog
+        {
+            let mutations =
+                std::mem::take(&mut *activation.tool_mutations.lock().map_err(|_| {
+                    Box::new(std::io::Error::other(
+                        "guest tool mutation set is unavailable",
+                    )) as BoxError
+                })?);
+
+            let checks = std::mem::take(&mut *activation.tool_checks.lock().map_err(|_| {
+                Box::new(std::io::Error::other(
+                    "guest Tool Catalog checks are unavailable",
+                )) as BoxError
+            })?);
+            let owner = mimir_tools::ToolOwner::new(format!(
+                "mimir.plugin.{}.{}",
+                self.plugin_id, activation.activation_id
+            ));
+            let registrations = service
+                .commit(
+                    owner,
+                    mutations,
+                    checks,
+                    activation.interceptor(),
+                    activation.gate.clone(),
+                    Arc::clone(&activation.publication),
+                )
+                .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)?;
+            let mut ledger = activation.recovery_ledger.lock().map_err(|_| {
+                Box::new(std::io::Error::other(
+                    "guest recovery ledger is unavailable",
+                )) as BoxError
+            })?;
+            for registration in registrations {
+                let generation = registration.generation();
+                ledger.push(
+                    format!("guest tool generation {generation}"),
+                    move || async move { registration.retire().await },
+                );
+            }
+        }
 
         if let Some(service) = observation_service {
             let plugin_id = self.plugin_id.clone();
@@ -6389,7 +6593,9 @@ mod model_runtime_guest_contract_tests {
             human_commands: None,
             command_registrations: Arc::new(Mutex::new(Vec::new())),
             tool_catalog: None,
-            tool_registrations: Arc::new(Mutex::new(Vec::new())),
+            tool_mutations: Arc::new(Mutex::new(Vec::new())),
+
+            tool_checks: Arc::new(Mutex::new(Vec::new())),
             current_tool_context: Arc::new(Mutex::new(None)),
             active_callbacks: Arc::new(AtomicUsize::new(0)),
         };

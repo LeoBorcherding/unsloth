@@ -1,15 +1,17 @@
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use mimir_agent::ToolInvocationBroker;
 use mimir_plugin::{
-    GuestAgentInterceptorCallback, GuestInterceptor, ToolCatalogDescriptor,
-    ToolCatalogRegistration, ToolCatalogService, agent_interception as wit,
+    GuestAgentInterceptorCallback, GuestInterceptor, ToolCatalogDescriptor, ToolCatalogMutation,
+    ToolCatalogService, agent_interception as wit,
 };
 use mimir_runtime::UseGate;
 use mimir_tools::{
-    PermissionLevel, Tool, ToolCatalog, ToolContext, ToolContract, ToolGeneration, ToolOwner,
-    ToolResult, ToolUseScope,
+    PermissionLevel, PinnedTool, Tool, ToolCatalog, ToolContext, ToolContract, ToolResult,
+    ToolUseScope,
     tool_presentation::{ToolDisplayKind, ToolPresentation},
 };
 use serde_json::Value;
@@ -20,39 +22,27 @@ use super::guest_interception_codec::{
 
 /// Bridges guest descriptors and callbacks into the session's authoritative catalog.
 pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
-    let registration_catalog = catalog.clone();
     ToolCatalogService::new(
-        move |plugin_id, activation, callback, descriptor, expected, guest, gate| {
-            let owner = ToolOwner::new(format!("mimir.plugin.{plugin_id}.{activation}"));
-            let tool = Arc::new(GuestTool::new(callback, descriptor, guest, gate)?);
-            let contribution = match expected {
-                Some(expected) => registration_catalog.replace(
-                    owner.clone(),
-                    ToolGeneration::from_raw(expected),
-                    tool,
-                ),
-                None => registration_catalog.add(owner.clone(), tool),
-            }
-            .map_err(|error| error.to_string())?;
-            let generation = contribution.generation();
-            let retirement_catalog = registration_catalog.clone();
-            Ok(ToolCatalogRegistration::new(
-                generation.get(),
-                move || async move {
-                    retirement_catalog
-                        .withdraw(&owner, generation)
-                        .await
-                        .map_err(|error| error.to_string())
-                },
-            ))
+        catalog,
+        move |mutation: ToolCatalogMutation, guest, gate, publication| {
+            let predecessor = Arc::clone(&mutation.predecessor);
+            let tool = Arc::new(GuestTool::new(
+                mutation.callback,
+                mutation.descriptor,
+                guest,
+                gate,
+                publication,
+                predecessor.clone(),
+            )?);
+            Ok((tool, predecessor))
         },
-        move |name, input, context| async move {
+        move |tool: PinnedTool, input, context| async move {
             let input = json_from_wit(input)?;
             let broker = context
                 .extensions
                 .get::<ToolInvocationBroker>()
                 .ok_or_else(|| "tool invocation broker is unavailable".to_string())?;
-            let result = broker.invoke(name, input, context).await;
+            let result = broker.invoke(tool, input, context).await;
             tool_result_to_wit(&result)
         },
     )
@@ -66,6 +56,8 @@ struct GuestTool {
     presentation: ToolPresentation,
     guest: GuestInterceptor,
     gate: UseGate,
+    publication: Arc<AtomicBool>,
+    predecessor: Arc<Mutex<Option<PinnedTool>>>,
 }
 
 impl GuestTool {
@@ -74,6 +66,8 @@ impl GuestTool {
         descriptor: ToolCatalogDescriptor,
         guest: GuestInterceptor,
         gate: UseGate,
+        publication: Arc<AtomicBool>,
+        predecessor: Arc<Mutex<Option<PinnedTool>>>,
     ) -> Result<Self, String> {
         let schema = json_from_wit(descriptor.input_schema)?;
         let presentation = serde_json::from_value(json_from_wit(descriptor.presentation)?)
@@ -93,6 +87,8 @@ impl GuestTool {
             presentation,
             guest,
             gate,
+            publication,
+            predecessor,
         })
     }
 }
@@ -124,7 +120,7 @@ impl Tool for GuestTool {
     }
 
     fn is_available(&self) -> bool {
-        self.gate.is_accepting()
+        self.gate.is_accepting() && self.publication.load(Ordering::Acquire)
     }
 
     fn contract(&self) -> ToolContract {
@@ -132,6 +128,14 @@ impl Tool for GuestTool {
     }
 
     async fn execute(&self, input: Value, context: &ToolContext) -> ToolResult {
+        if !self.publication.load(Ordering::Acquire) {
+            return ToolResult::error("Guest tool activation is not published");
+        }
+        let predecessor = self
+            .predecessor
+            .lock()
+            .expect("guest predecessor pin mutex poisoned")
+            .clone();
         let Ok(_lease) = self.gate.acquire() else {
             return ToolResult::error("Guest tool activation is retiring");
         };
@@ -149,6 +153,11 @@ impl Tool for GuestTool {
         let invocation_cancel = context.cancel_token.child_token();
         let mut callback_context = context.clone();
         callback_context.cancel_token = invocation_cancel.clone();
+
+        callback_context.extensions = callback_context.extensions.fork();
+        if let Some(predecessor) = predecessor {
+            callback_context.extensions.insert(predecessor);
+        }
         let invocation =
             self.guest
                 .execute_contributed_tool(self.callback, execution, callback_context);

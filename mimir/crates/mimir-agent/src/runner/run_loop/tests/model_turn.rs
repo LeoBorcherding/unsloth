@@ -903,16 +903,18 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
         .expect("provider stream should start");
 
     catalog
-        .replace(
+        .takeover(
             mimir_tools::ToolOwner::new("replacement"),
             original.generation(),
             Arc::new(CatalogValueTool("replacement generation")),
         )
         .expect("live generation should replace");
-    catalog.suppress(
-        mimir_tools::ToolOwner::new("policy"),
-        "CatalogTool",
-    );
+    catalog
+        .suppress(
+            mimir_tools::ToolOwner::new("policy"),
+            "CatalogTool",
+        )
+        .unwrap();
     assert!(catalog.view().snapshot().get("CatalogTool").is_none());
 
     prompt_context
