@@ -151,7 +151,7 @@ impl mimir_provider::Provider for PendingProvider {
     }
 
     fn context_window(&self, _: &str) -> u64 {
-        4096
+        128_000
     }
 
     fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {

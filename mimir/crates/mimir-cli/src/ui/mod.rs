@@ -753,9 +753,12 @@ mod tests {
 
     #[tokio::test]
     async fn render_app_startup_splash_has_exact_ordered_rows_and_clipping() {
-        let mut app = App::new();
+        let temp = tempfile::tempdir().expect("splash project");
+        std::fs::write(temp.path().join("AGENTS.md"), "Use focused tests.")
+            .expect("splash context");
+        let mut app = app_for_cwd(temp.path());
         let mut cache = TranscriptRenderCache::default();
-        let area = Rect::new(0, 0, 100, 26);
+        let area = Rect::new(0, 0, 100, 27);
         let mut buffer = Buffer::empty(area);
         render_app_for_test(&mut app, area, &mut buffer, &mut cache);
 
@@ -1433,11 +1436,12 @@ mod tests {
             (
                 "eight by four",
                 Rect::new(0, 0, 8, 4),
-                vec!["  ↑0 ↓0 ", "   cli  ", "        ", " ┌─>  ┐ "],
+                vec!["  ↑0 ↓0 ", " > cli  ", "        ", " ┌─>  ┐ "],
             ),
         ];
         for (case, area, expected_rows) in cases {
             let mut app = App::new();
+            app.state.push_user("cli");
             let mut cache = TranscriptRenderCache::default();
             let mut first = Buffer::empty(area);
             render_app_for_test(&mut app, area, &mut first, &mut cache);
