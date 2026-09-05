@@ -7,13 +7,6 @@ use super::prompts::{
     run_verify_workflow,
 };
 
-/// Context needed to render a selected Build workflow.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BuildWorkflowContext<'a> {
-    pub brainstorm_spec_path: Option<&'a str>,
-    pub prompt: BuildPromptContext,
-}
-
 /// Canonical model-facing contract for one advisory Build workflow.
 #[derive(Debug, Clone, Copy)]
 pub struct BuildModeSpec {
@@ -23,7 +16,7 @@ pub struct BuildModeSpec {
     pub decision_priority: u8,
     pub code_task_candidate: bool,
     pub session_default: bool,
-    pub workflow: fn(BuildWorkflowContext<'_>) -> String,
+    pub workflow: fn(BuildPromptContext) -> String,
     pub response_rule: &'static str,
 }
 

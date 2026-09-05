@@ -219,15 +219,18 @@ impl<'a> EventOutcome<'a> {
                 session_id,
                 plan,
             } => Self::PlanSubmitted(PlanUpdate {
+                artifact_path: None,
                 id,
                 session_id,
                 plan,
             }),
             PlanEvent::Updated {
+                artifact_path,
                 id,
                 session_id,
                 plan,
             } => Self::PlanUpdated(PlanUpdate {
+                artifact_path: Some(artifact_path),
                 id,
                 session_id,
                 plan,
@@ -414,6 +417,7 @@ pub(crate) struct ToolStarted<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlanUpdate<'a> {
+    pub(crate) artifact_path: Option<&'a std::path::Path>,
     pub(crate) id: &'a str,
     pub(crate) session_id: &'a str,
     pub(crate) plan: &'a PlanProposal,

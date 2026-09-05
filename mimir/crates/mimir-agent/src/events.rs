@@ -175,6 +175,7 @@ pub enum PlanEvent {
         plan: PlanProposal,
     },
     Updated {
+        artifact_path: std::path::PathBuf,
         id: String,
         session_id: String,
         plan: PlanProposal,

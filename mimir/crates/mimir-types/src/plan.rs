@@ -433,8 +433,13 @@ pub enum TaskIntent {
     Mode { mode: TurnMode },
     /// Draft a plan in Plan Mode.
     PlanDraft,
-    /// Refine the active saved plan artifact.
-    PlanRefine { artifact: PlanArtifactIdentity },
+    /// Plan with a saved artifact available for related refinement.
+    PlanRefine {
+        artifact: PlanArtifactIdentity,
+        /// A closed review defaults to a new task unless revision is explicitly requested.
+        #[serde(default, skip_serializing_if = "is_false")]
+        default_new: bool,
+    },
     /// Implement the accepted saved plan artifact.
     PlanImplement {
         artifact: PlanArtifactIdentity,

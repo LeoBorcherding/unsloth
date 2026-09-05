@@ -219,9 +219,82 @@ pub(super) fn prompt_command_terminal_status(result: &Result<AgentOutput>) -> Pr
         Err(_) => PromptCommandStatus::Errored,
     }
 }
+/// Bind planning to the durable branch, including callers without TUI plan state.
+pub(super) async fn prepare_plan_input_for_run(
+    agent: &Agent,
+    input: RunInput,
+    requested_mode: crate::SessionMode,
+) -> Result<RunInput> {
+    let planning = matches!(
+        input.task_intent(),
+        TaskIntent::PlanDraft | TaskIntent::PlanRefine { .. }
+    ) || matches!(
+        input.task_intent(),
+        TaskIntent::Mode {
+            mode: mimir_types::TurnMode::Plan
+        }
+    ) || (requested_mode == crate::SessionMode::Plan
+        && matches!(input.task_intent(), TaskIntent::AutoRoute));
+    if !planning {
+        return Ok(input);
+    }
+    if let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    {
+        let target = memory.active_leaf_target(session_id).await?;
+        let projection = memory.project_session(session_id, target).await?;
+        agent.restore_plan_lifecycle(&projection);
+    }
+    let lifecycle = agent.runtime.latest_plan_lifecycle.lock().clone();
+    let Some(lifecycle) = lifecycle else {
+        return Ok(input);
+    };
+    if let TaskIntent::PlanRefine { artifact, .. } = input.task_intent()
+        && (artifact.plan_id != lifecycle.artifact.plan_id || !lifecycle.status.is_active())
+    {
+        return Err(MimirError::Config("The referenced plan is no longer active on this branch; resubmit the request against the current plan".to_string()));
+    }
+    if !lifecycle.status.is_active() {
+        return Ok(input);
+    }
+    let path = lifecycle.artifact.path_in(&agent.runtime.working_dir);
+    let markdown = match tokio::fs::read_to_string(&path).await {
+        Ok(markdown) => markdown,
+        Err(error) => {
+            if !matches!(
+                input.task_intent(),
+                TaskIntent::PlanRefine {
+                    default_new: false,
+                    ..
+                }
+            ) {
+                // An unavailable previous artifact must not prevent a fresh planning task.
+                return Ok(input
+                    .with_task_intent(TaskIntent::PlanDraft)
+                    .with_plan_markdown(""));
+            }
+            return Err(MimirError::Config(format!(
+                "Plan unavailable · {} · {error}",
+                path.display()
+            )));
+        }
+    };
+    let default_new = !matches!(
+        lifecycle.status,
+        mimir_memory::PlanLifecycleStatus::Drafting
+            | mimir_memory::PlanLifecycleStatus::ReviewPending
+    );
+    Ok(input
+        .with_task_intent(TaskIntent::PlanRefine {
+            artifact: lifecycle.artifact,
+            default_new,
+        })
+        .with_plan_markdown(markdown))
+}
+
 pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
     match input.task_intent() {
-        TaskIntent::PlanRefine { artifact } | TaskIntent::PlanImplement { artifact, .. } => {
+        TaskIntent::PlanRefine { artifact, .. } | TaskIntent::PlanImplement { artifact, .. } => {
             agent
                 .runtime
                 .tool_runtime

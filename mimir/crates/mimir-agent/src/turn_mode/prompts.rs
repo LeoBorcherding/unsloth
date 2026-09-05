@@ -1,6 +1,6 @@
 use mimir_types::{BuildSubmode, SelectedMode, TurnMode};
 
-use super::spec::{BuildWorkflowContext, build_mode_spec};
+use super::spec::build_mode_spec;
 
 /// Build prompt switches derived from the visible Mimir tool surface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -11,16 +11,9 @@ pub struct BuildPromptContext {
 
 /// Returns the selected Build submode contract.
 #[must_use]
-pub fn build_mode_contract(
-    submode: BuildSubmode,
-    brainstorm_spec_path: Option<&str>,
-    context: BuildPromptContext,
-) -> String {
+pub fn build_mode_contract(submode: BuildSubmode, context: BuildPromptContext) -> String {
     let spec = build_mode_spec(submode);
-    let workflow = (spec.workflow)(BuildWorkflowContext {
-        brainstorm_spec_path,
-        prompt: context,
-    });
+    let workflow = (spec.workflow)(context);
     let subagents = if context.subagents_available {
         SUBAGENT_GUIDANCE
     } else {
@@ -40,16 +33,12 @@ const SUBAGENT_GUIDANCE: &str = "\nSubagents: Honor explicit delegation requests
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
-pub fn build_selection_contract(
-    selection: &SelectedMode,
-    brainstorm_spec_path: Option<&str>,
-    context: BuildPromptContext,
-) -> String {
+pub fn build_selection_contract(selection: &SelectedMode, context: BuildPromptContext) -> String {
     if selection.session_mode() != mimir_types::SessionMode::Build {
         return String::new();
     }
     let mut text = selection_contract(selection);
-    let workflow = build_interaction_modes_contract(selection, brainstorm_spec_path, context);
+    let workflow = build_interaction_modes_contract(selection, context);
     if !workflow.is_empty() {
         text.push_str("\n\n");
         text.push_str(&workflow);
@@ -61,7 +50,6 @@ pub fn build_selection_contract(
 #[must_use]
 pub fn build_interaction_modes_contract(
     selection: &SelectedMode,
-    brainstorm_spec_path: Option<&str>,
     context: BuildPromptContext,
 ) -> String {
     if selection.session_mode() != mimir_types::SessionMode::Build {
@@ -72,7 +60,7 @@ pub fn build_interaction_modes_contract(
     };
     format!(
         "### MODE WORKFLOW\n{}",
-        build_mode_contract(submode, brainstorm_spec_path, context)
+        build_mode_contract(submode, context)
     )
 }
 
@@ -99,7 +87,7 @@ const CHAT_WORKFLOW: &str = r"Workflow:
   1. Immediately answer in the final assistant response.
 Constraints: do not inspect or modify the project, do not start any workflow, no plan, no status updates.";
 
-pub(super) fn chat_workflow(_context: BuildWorkflowContext<'_>) -> String {
+pub(super) fn chat_workflow(_context: BuildPromptContext) -> String {
     CHAT_WORKFLOW.to_string()
 }
 
@@ -111,14 +99,11 @@ const INVESTIGATE_WORKFLOW: &str = r"Workflow:
   5. Submit the answer in the final assistant response.
 Constraints: investigation and explanation are the default goal; do not modify project files unless the effective request requires it.";
 
-pub(super) fn investigate_workflow(_context: BuildWorkflowContext<'_>) -> String {
+pub(super) fn investigate_workflow(_context: BuildPromptContext) -> String {
     INVESTIGATE_WORKFLOW.to_string()
 }
 
-pub(super) fn brainstorm_workflow(context: BuildWorkflowContext<'_>) -> String {
-    let spec_path = context.brainstorm_spec_path;
-    let context = context.prompt;
-    let path = spec_path.unwrap_or("<cwd>/.mimir/specs/<session-id>-spec-<slug>.md");
+pub(super) fn brainstorm_workflow(context: BuildPromptContext) -> String {
     let status_text = if context.update_status_available {
         " Use update_status to show the block plan and current block."
     } else {
@@ -131,7 +116,7 @@ pub(super) fn brainstorm_workflow(context: BuildWorkflowContext<'_>) -> String {
     };
     format!(
         r"Scope: collaboratively generate a detailed technical specification (Spec) file based on user decisions and agent research.
-Spec file: `{path}`
+Spec directory: `<cwd>/.mimir/specs/`
 Workflow:
   1. Analyze the <issue_description> to identify all unknowns, ambiguities, and key decision points. Classify them:
     - `User-Only` Questions: Key decisions, preferences, non-standard logic.
@@ -140,7 +125,7 @@ Workflow:
     - If the user indicates a clear intent for extended dialogue (planning/discussion request): analyze the project context before asking questions.
     - Otherwise: Immediately confirm user availability via `ask_user`. Use this exact prompt text without changes: `I have clarifying questions. \n1. Are you ready to answer now? \n2. Do you want to review the final Spec before implementation?`
   3. If the user is not ready to answer questions, stop and summarize the open decisions without modifying project files. If there are no `User-Only` questions, continue and create the Spec from the available information.
-  4. Determine a filename for the Spec and use it to save the Spec at the exact Spec file path above.
+  4. For a new Spec, choose a short topic slug and save it as `YYYY-MM-DDtHH-MM-SS-<topic-slug>.md` using the UTC creation time. Do not include a session ID, UUID, or redundant spec prefix. Check for an existing file before creating it; use a numeric suffix (-2, -3) on a collision. For related revisions, reuse the established Spec path, including after compression or reopening; do not rename existing files or derive a new filename from each follow-up message. Keep the saved path in the handoff.
   5. Group all `User-Only` questions into logical, high-level topics/blocks (for example, `Block 1: General`, `Block 2: Auth`). Present this structure of required questions to the user as the plan.{status_text}
   6. Process each block sequentially in a loop:
     - Present all `User-Only` questions for the current block together. Use one `ask_user` call per block with one to three structured questions. Include compact pros/cons and a recommendation in each option description, with the recommended option first.
@@ -150,12 +135,11 @@ Workflow:
   7. After all blocks are processed and saved, if the user requested final Spec review, ask the User to review the completed file using `ask_user`. If the User requests changes, update the Spec and reconfirm the updated version.
   8. Finish after the Spec is complete and saved; do not implement it in this request.
 Spec content: goal, success criteria, non-goals, decisions made, research findings, implementation outline, test/verification plan, risks, and any remaining open questions.
-Constraints: read-only except creating and modifying the new Spec file; do not modify other project files; do not run tests."
+Constraints: read-only except creating or modifying the selected Spec file; do not modify other project files; do not run tests."
     )
 }
 
-pub(super) fn code_workflow(context: BuildWorkflowContext<'_>) -> String {
-    let context = context.prompt;
+pub(super) fn code_workflow(context: BuildPromptContext) -> String {
     let initial_plan = if context.update_status_available {
         " Privately identify the necessary work steps to resolve <issue_description>, using both the recommended steps provided below and any requirements from <issue_description>. Do not reveal this private working outline during the first step of the current session. Once enough context has been gathered and the work is clearly non-trivial and multi-step, initialize the concise work status with the `update_status` tool."
     } else {
@@ -217,7 +201,7 @@ const RUN_VERIFY_WORKFLOW: &str = r"Workflow:
   4. Report via the final assistant response.
 Constraints: avoid destructive operations. Build/test artifacts are allowed side effects. If the command succeeded and no further instructions exist, finish immediately.";
 
-pub(super) fn run_verify_workflow(_context: BuildWorkflowContext<'_>) -> String {
+pub(super) fn run_verify_workflow(_context: BuildPromptContext) -> String {
     RUN_VERIFY_WORKFLOW.to_string()
 }
 
@@ -239,11 +223,7 @@ mod tests {
     #[test]
     fn every_catalog_workflow_renders_an_advisory_contract() {
         for spec in super::super::spec::BUILD_MODE_SPECS {
-            let rendered = build_mode_contract(
-                spec.mode,
-                (spec.mode == BuildSubmode::Brainstorm).then_some(".mimir/specs/a.md"),
-                prompt_context(),
-            );
+            let rendered = build_mode_contract(spec.mode, prompt_context());
             assert!(rendered.starts_with(&format!(
                 "[{}] - {}\nTrigger: {}",
                 spec.mode.mode_id(),
@@ -255,7 +235,7 @@ mod tests {
             assert!(rendered.contains("Subagents:"));
         }
         let selection = selected(TurnMode::Build(BuildSubmode::Investigate));
-        let rendered = build_selection_contract(&selection, None, prompt_context());
+        let rendered = build_selection_contract(&selection, prompt_context());
         assert!(rendered.contains("selected Build workflow is advisory"));
         assert!(rendered.contains("Tool availability is independent"));
     }
@@ -263,13 +243,13 @@ mod tests {
     #[test]
     fn subagent_and_status_guidance_follow_visible_tool_context() {
         let without_tools = BuildPromptContext::default();
-        let investigate = build_mode_contract(BuildSubmode::Investigate, None, without_tools);
-        let code = build_mode_contract(BuildSubmode::Code, None, without_tools);
+        let investigate = build_mode_contract(BuildSubmode::Investigate, without_tools);
+        let code = build_mode_contract(BuildSubmode::Code, without_tools);
         assert!(!investigate.contains("Subagents:"));
         assert!(!code.contains("update_status"));
 
-        let investigate = build_mode_contract(BuildSubmode::Investigate, None, prompt_context());
-        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+        let investigate = build_mode_contract(BuildSubmode::Investigate, prompt_context());
+        let code = build_mode_contract(BuildSubmode::Code, prompt_context());
         assert!(investigate.contains("Subagents:"));
         assert!(investigate.contains("Honor explicit delegation requests early"));
         assert!(investigate.contains("substantial independent research"));
@@ -286,19 +266,20 @@ mod tests {
 
     #[test]
     fn brainstorm_spec_only_guidance_is_prompt_only() {
-        let brainstorm = build_mode_contract(
-            BuildSubmode::Brainstorm,
-            Some(".mimir/specs/a.md"),
-            prompt_context(),
+        let brainstorm = build_mode_contract(BuildSubmode::Brainstorm, prompt_context());
+        assert!(
+            brainstorm.contains("read-only except creating or modifying the selected Spec file")
         );
-        assert!(brainstorm.contains("read-only except creating and modifying the new Spec file"));
-        assert!(brainstorm.contains(".mimir/specs/a.md"));
+        assert!(brainstorm.contains("YYYY-MM-DDtHH-MM-SS-<topic-slug>.md"));
+        assert!(brainstorm.contains("reuse the established Spec path"));
+        assert!(brainstorm.contains("numeric suffix (-2, -3)"));
+        assert!(!brainstorm.contains("<session-id>"));
     }
 
     #[test]
     fn folded_workflows_keep_useful_setup_trivial_and_specialist_guidance() {
-        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
-        let investigate = build_mode_contract(BuildSubmode::Investigate, None, prompt_context());
+        let code = build_mode_contract(BuildSubmode::Code, prompt_context());
+        let investigate = build_mode_contract(BuildSubmode::Investigate, prompt_context());
         assert!(code.contains("obviously trivial change"));
         assert!(code.contains("setup, installation, or environment work"));
         assert!(code.contains("specialized implementation work"));
@@ -307,7 +288,7 @@ mod tests {
 
     #[test]
     fn code_prompt_uses_turning_point_status_and_surrounding_style_guidance() {
-        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+        let code = build_mode_contract(BuildSubmode::Code, prompt_context());
 
         assert!(code.contains("only at a meaningful turning point"));
         assert!(code.contains("Summarize the concrete outcome"));
@@ -319,7 +300,7 @@ mod tests {
 
     #[test]
     fn code_prompt_uses_outcome_focused_final_response_guidance() {
-        let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
+        let code = build_mode_contract(BuildSubmode::Code, prompt_context());
 
         assert!(code.contains("concise, outcome-focused summary"));
         assert!(code.contains("the important changes and why"));
@@ -331,11 +312,7 @@ mod tests {
     #[test]
     fn build_prompts_avoid_unowned_protocols_or_modes() {
         for spec in super::super::spec::BUILD_MODE_SPECS {
-            let rendered = build_mode_contract(
-                spec.mode,
-                (spec.mode == BuildSubmode::Brainstorm).then_some(".mimir/specs/a.md"),
-                prompt_context(),
-            );
+            let rendered = build_mode_contract(spec.mode, prompt_context());
             for rejected in [
                 "<UPDATE>",
                 "<PREVIOUS_STEP>",

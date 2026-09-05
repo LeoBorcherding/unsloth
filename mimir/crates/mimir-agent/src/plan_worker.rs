@@ -38,7 +38,7 @@ impl PlanWorker {
     /// Returns the final-response rule for Plan Mode.
     #[must_use]
     pub(crate) const fn response_format() -> &'static str {
-        "Use the tool-calling interface for Plan tools. End every completed [PLAN] turn with exactly one terminal tool: submit a structured plan for a new plan, submit `{}` for an active saved plan, or call `intermediate_answer` for a side question that leaves the plan unchanged. Do not emit a prose-only final answer or continue after the terminal tool."
+        "Use the tool-calling interface for Plan tools. End every completed [PLAN] turn with exactly one terminal tool: submit a structured plan for a new plan, submit `{}` for a related saved-plan refinement, or call `intermediate_answer` for a side question that leaves the plan unchanged. Do not emit a prose-only final answer or continue after the terminal tool."
     }
 
     pub(crate) fn tool_visible(tool: &dyn Tool, has_existing_plan: bool) -> bool {
@@ -192,10 +192,11 @@ fn existing_plan_prompt(path: &str) -> String {
     format!(
         r"## SAVED-PLAN REFINEMENT
 The active saved plan is `{path}`. This exact path is the only writable artifact in [PLAN].
-- Treat the visible user turn as feedback on this plan unless it is clearly a side question. Preserve valid decisions while applying requested changes.
+- Follow the request context: related review feedback refines this plan; a clearly new or unrelated planning task creates a fresh plan. A saved/stopped or accepted plan is reused only when the user explicitly requests revision. Do not infer refinement merely because a saved file exists.
+- For a new task, leave this file unchanged and submit a complete structured `name`, `proposal`, and `delivery_plan`. For related refinement, preserve valid decisions while applying requested changes.
 - Before `edit_file`, read `{path}` with `include_anchors=true` unless current anchors for the exact lines are already visible. Copy the current full `Anchor§line` values; reread when anchors are stale, missing, or no longer visible.
 - Edit only `{path}`. The runtime rejects other paths and mixed-path edit batches.
-- After editing—or after verifying that the saved plan already satisfies the feedback—call `submit` with an empty object: `{{}}`. Do not pass `name`, `proposal`, or `delivery_plan`; the runtime reads the active file.
+- For refinement, after editing—or after verifying that the saved plan already satisfies the feedback—call `submit` with an empty object: `{{}}`. Do not pass `name`, `proposal`, or `delivery_plan`; the runtime reads the active file.
 - For a side question that does not change requirements, design, or delivery stages, call `intermediate_answer` and leave the saved plan pending review."
     )
 }
@@ -203,7 +204,8 @@ The active saved plan is `{path}`. This exact path is the only writable artifact
 const TERMINAL_BEHAVIOR_PROMPT: &str = r"## TERMINAL BEHAVIOR
 Every completed [PLAN] turn ends with exactly one terminal tool call:
 - New plan: `submit` the structured `name`, `proposal`, and `delivery_plan` payload.
-- Active saved plan: `submit {}` after any required anchored edit, or after confirming no edit is needed.
+- Related saved-plan refinement: `submit {}` after any required anchored edit, or after confirming no edit is needed.
+- New task with a saved plan in context: submit a new structured proposal; do not overwrite the old artifact.
 - Side question with no plan change: `intermediate_answer`.
 Do not finish with prose alone, call multiple terminal tools, or invoke more tools after the terminal call.";
 

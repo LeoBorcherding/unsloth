@@ -15,13 +15,13 @@ const FRESH_SESSION_ACCEPTED_PLAN_PREFIX: &str = concat!(
 );
 const FRESH_SESSION_PLAN_HEADER: &str = "[FRESH_SESSION_PLAN]";
 const PLAN_REFINEMENT_PREFIX: &str = concat!(
-    "[system] The visible user turn is feedback on the current saved plan. ",
-    "Treat the saved plan file as the source of truth. Revise the active plan artifact ",
-    "only when needed, preserve valid decisions, apply the feedback, and finish by ",
-    "calling submit without parameters after artifact changes. If this is a side question ",
-    "that does not change the plan, call intermediate_answer and leave the current plan ",
-    "pending review. Before edit_file, read the plan file with include_anchors=true ",
-    "unless current anchors for the exact lines are already visible."
+    "[system] A saved plan is available as context. Follow the user's effective request: ",
+    "related feedback refines this artifact; a clearly unrelated or explicitly new planning ",
+    "task requires a new structured submit and must leave this artifact unchanged. ",
+    "For refinement, the file is the source of truth: preserve valid decisions and call submit without parameters after any ",
+    "anchored edits. For a side question, call intermediate_answer without changing the plan. ",
+    "Before edit_file, read the plan file with include_anchors=true unless current anchors ",
+    "for the exact lines are already visible."
 );
 const ACCEPTED_PLAN_EXECUTION_RULES: &str = r"
 
@@ -40,9 +40,17 @@ pub(crate) fn render(
     cwd: &std::path::Path,
 ) -> Option<String> {
     match intent {
-        TaskIntent::PlanRefine { artifact } => {
+        TaskIntent::PlanRefine {
+            artifact,
+            default_new,
+        } => {
             let current_plan_markdown = plan_markdown.unwrap_or_default();
             let mut guidance = String::from(PLAN_REFINEMENT_PREFIX);
+            guidance.push_str(if *default_new {
+                "\nThe previous review is closed (saved/stopped or accepted for implementation). Default to a fresh planning task. Reuse this file only when the user explicitly asks to revise this saved plan."
+            } else {
+                "\nThis plan is awaiting review. Related feedback continues its review; submission alone does not close it. A clearly new task still creates a new artifact."
+            });
             let _ = write!(
                 guidance,
                 "\n\nCurrent plan file: {}",

@@ -29,10 +29,10 @@ async fn apply_event(
     session_store: &JsonlSessionStore,
     mode: SessionMode,
 ) {
-    let plan_document = SessionEventPersistence::default()
-        .apply(event, mode, session, plan_store, session_store)
-        .await
-        .expect("event persistence should succeed");
+    let plan_document =
+        SessionEventPersistence::apply(event, mode, session, plan_store, session_store)
+            .await
+            .expect("event persistence should succeed");
     state.observe_event(event, mode, plan_document);
 }
 
@@ -75,6 +75,10 @@ fn test_connection(provider_id: &str, model: &str) -> Connection {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the regression keeps lifecycle transitions and artifact ownership assertions together"
+)]
 async fn plan_events_persist_review_pending_lifecycle() {
     for updated in [false, true] {
         let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -107,8 +111,29 @@ async fn plan_events_persist_review_pending_lifecycle() {
         } else {
             "plan-submit"
         };
+        let original = if updated {
+            let original = plan_store.save_submitted(session_id, &plan).unwrap();
+            memory
+                .append_entries(
+                    session_id,
+                    mimir_memory::SessionAppendParent::Active,
+                    &[mimir_memory::SessionAppendItem::PlanLifecycle(
+                        original.lifecycle(
+                            PlanLifecycleStatus::ReviewPending,
+                            mimir_memory::PlanNoticeKind::Submitted,
+                            None,
+                        ),
+                    )],
+                )
+                .await
+                .unwrap();
+            Some(original)
+        } else {
+            None
+        };
         let event = if updated {
             SessionEvent::Plan(PlanEvent::Updated {
+                artifact_path: original.as_ref().unwrap().path.clone(),
                 id: tool_id.to_string(),
                 session_id: session_id.to_string(),
                 plan,
@@ -147,7 +172,7 @@ async fn plan_events_persist_review_pending_lifecycle() {
                 .iter()
                 .filter(|item| matches!(item, SessionDisplayItem::PlanLifecycle(_)))
                 .count(),
-            1,
+            1 + usize::from(updated),
             "each plan event should persist exactly one lifecycle"
         );
 
@@ -217,6 +242,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         apply_event(
             &mut state,
             &SessionEvent::Plan(PlanEvent::Updated {
+                artifact_path: original.path.clone(),
                 id: tool_id.to_string(),
                 session_id: session_id.to_string(),
                 plan: PlanProposal {

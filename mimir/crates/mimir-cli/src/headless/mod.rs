@@ -245,10 +245,15 @@ mod tests {
         let event = SessionEvent::Run(mimir_agent::events::RunEvent::Error(
             "provider failed before completion".to_string(),
         ));
-        let plan_document = SessionEventPersistence::default()
-            .apply(&event, SessionMode::Build, &session, &plan_store, &memory)
-            .await
-            .expect("run error should persist");
+        let plan_document = SessionEventPersistence::apply(
+            &event,
+            SessionMode::Build,
+            &session,
+            &plan_store,
+            &memory,
+        )
+        .await
+        .expect("run error should persist");
         state.observe_event(&event, SessionMode::Build, plan_document);
 
         let error = validate_terminal_state(&state).expect_err("recorded run error should fail");

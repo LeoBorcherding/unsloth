@@ -27,14 +27,17 @@ pub(super) fn plan_event_after_tool_end(
     }
     let plan = mimir_tools::submit::proposal_from_details(details)?;
     let session_id = state.tool_ctx.session_id.clone();
-    let event = if state.plan_submitted {
+    let event = if let Some(path) = details
+        .get("updated_artifact_path")
+        .and_then(serde_json::Value::as_str)
+    {
         SessionEvent::Plan(PlanEvent::Updated {
+            artifact_path: path.into(),
             id: tool_id.to_string(),
             session_id,
             plan,
         })
     } else {
-        state.plan_submitted = true;
         SessionEvent::Plan(PlanEvent::Submitted {
             id: tool_id.to_string(),
             session_id,

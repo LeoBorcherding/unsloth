@@ -61,7 +61,7 @@ impl App {
             return;
         }
         let cancelled = output.stop_reason == mimir_types::StopReason::Cancelled;
-        if output.stop_reason == mimir_types::StopReason::EndTurn {
+        if output.stop_reason == mimir_types::StopReason::EndTurn && !self.state.is_plan_mode() {
             self.complete_implementing_plan().await;
         }
         if output.goal_completion.is_some() {

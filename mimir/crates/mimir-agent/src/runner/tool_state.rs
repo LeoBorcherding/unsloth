@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use mimir_tools::ToolContext;
-use mimir_types::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::Agent;
@@ -15,7 +14,6 @@ pub(super) struct ToolExecutionState {
 
     pending_prompt_context: Option<mimir_tools::prompt_context::PromptContextSnapshot>,
     pub(super) tool_error_counts: HashMap<String, u32>,
-    pub(super) plan_submitted: bool,
     pub(super) terminal_tool_seen: bool,
 }
 
@@ -23,8 +21,6 @@ impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
         let working_dir = agent.runtime.working_dir.clone();
         let messages = agent.conversation.messages.lock();
-        let plan_submitted = has_prior_plan_submission(&messages)
-            || agent.runtime.tool_runtime.plan_file().is_some();
         let context_ledger = ContextLedger::from_messages(&messages, &working_dir);
         drop(messages);
 
@@ -65,7 +61,6 @@ impl ToolExecutionState {
 
             pending_prompt_context: None,
             tool_error_counts: HashMap::new(),
-            plan_submitted,
             terminal_tool_seen: false,
         }
     }
@@ -89,15 +84,4 @@ impl ToolExecutionState {
         self.tool_ctx.extensions.insert(snapshot.clone());
         snapshot
     }
-}
-
-fn has_prior_plan_submission(messages: &[Message]) -> bool {
-    messages
-        .iter()
-        .filter_map(Message::as_tool_result)
-        .any(|result| {
-            result.tool_name == mimir_tools::tool_names::SUBMIT
-                && !result.is_error
-                && mimir_tools::submit::proposal_from_details(&result.details).is_some()
-        })
 }

@@ -82,6 +82,9 @@ impl Tool for SubmitTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let updated_artifact = empty_submit_input(&input)
+            .then(|| ctx.tool_runtime.plan_file())
+            .flatten();
         let plan = match plan_from_submit_input(input, ctx) {
             Ok(plan) => plan,
             Err(error) => {
@@ -99,7 +102,11 @@ impl Tool for SubmitTool {
             plan.tabs.len(),
             plan.delivery_steps.len(),
         );
-        ToolResult::success(content).with_metadata(plan_details(&plan))
+        let mut details = plan_details(&plan);
+        if let Some(artifact) = updated_artifact {
+            details["updated_artifact_path"] = serde_json::json!(artifact.path());
+        }
+        ToolResult::success(content).with_metadata(details)
     }
 }
 
@@ -158,18 +165,17 @@ pub fn structured_submit_schema() -> Value {
 /// Returns the existing-plan `submit` schema.
 #[must_use]
 pub fn existing_plan_submit_schema() -> Value {
-    serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {}
-    })
+    let mut schema = structured_submit_schema();
+    schema["required"] = serde_json::json!([]);
+    schema["additionalProperties"] = serde_json::json!(false);
+    schema
 }
 
 /// Returns a `submit` contract that finalizes the active plan artifact.
 #[must_use]
 pub fn existing_plan_contract(mut contract: ToolContract) -> ToolContract {
-    contract.summary = "Submit the active saved plan artifact for review.".to_string();
-    contract.usage = "Use submit without parameters after editing the active saved plan artifact, or after verifying it already satisfies the user's feedback. The runtime reads the exact active plan file and reuses it as the replacement proposal; do not include name, proposal, or delivery_plan fields in existing-plan refinement mode.".to_string();
+    contract.summary = "Submit a new plan or resubmit the referenced saved plan.".to_string();
+    contract.usage = "For related refinement, use submit without plan content ({}; if the provider requires fields, use an empty name and empty arrays) after editing the referenced saved plan artifact or verifying it satisfies the feedback. The runtime reads that exact file. For a new planning task, submit a complete structured name, proposal, and delivery_plan; this creates a new artifact and leaves the referenced file unchanged. A new title alone does not make a refinement a new task.".to_string();
     contract.schema = existing_plan_submit_schema();
     contract.examples.clear();
     contract.recovery =
@@ -224,18 +230,12 @@ fn plan_from_submit_input(
     input: Value,
     ctx: &ToolContext,
 ) -> std::result::Result<PlanProposal, String> {
-    if let Some(artifact) = ctx.tool_runtime.plan_file() {
-        if !empty_submit_input(&input) {
-            return Err(
-                "Existing plan refinement requires submit without parameters; edit the active saved plan artifact first"
-                    .to_string(),
-            );
-        }
-        return plan_from_existing_artifact(&artifact);
-    }
-
     if empty_submit_input(&input) {
-        return Err("No proposal provided and no existing plan found".to_string());
+        let artifact = ctx
+            .tool_runtime
+            .plan_file()
+            .ok_or_else(|| "No proposal provided and no existing plan found".to_string())?;
+        return plan_from_existing_artifact(&artifact);
     }
 
     plan_from_structured_submit(input)
@@ -261,7 +261,18 @@ fn plan_from_existing_artifact(
 }
 
 fn empty_submit_input(input: &Value) -> bool {
-    input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty)
+    input.is_null()
+        || input.as_object().is_some_and(|fields| {
+            fields.iter().all(|(name, value)| match name.as_str() {
+                "name" => {
+                    value.is_null() || value.as_str().is_some_and(|name| name.trim().is_empty())
+                }
+                "proposal" | "delivery_plan" => {
+                    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                }
+                _ => false,
+            })
+        })
 }
 
 fn repair_delivery_steps(plan: &mut PlanProposal) {
@@ -664,19 +675,15 @@ mod tests {
     }
 
     #[test]
-    fn existing_plan_contract_uses_empty_schema() {
+    fn existing_plan_contract_allows_new_and_refinement_submissions() {
         let tool = SubmitTool;
         let contract = existing_plan_contract(tool.contract());
 
         assert_eq!(contract.name, crate::tool_names::SUBMIT);
         assert_eq!(contract.schema, existing_plan_submit_schema());
         assert!(contract.examples.is_empty());
-        assert!(contract.usage.contains("without parameters"));
-        assert!(
-            contract
-                .usage
-                .contains("do not include name, proposal, or delivery_plan")
-        );
+        assert!(contract.usage.contains("without plan content"));
+        assert!(contract.usage.contains("creates a new artifact"));
         assert!(contract.recovery.contains("include_anchors=true"));
 
         let description = contract.to_definition().description;
@@ -779,10 +786,18 @@ The submit tool reads the edited artifact.
             "Wire artifact state"
         );
         assert_eq!(metadata["delivery_stages"], 2);
+        for padded in [
+            serde_json::json!({"name":"", "proposal":[], "delivery_plan":[]}),
+            serde_json::json!({"name":null, "proposal":null, "delivery_plan":null}),
+        ] {
+            let padded_result = tool.execute(padded, &ctx).await;
+            assert!(!padded_result.is_error, "{}", padded_result.content);
+            assert_eq!(padded_result.metadata.unwrap(), metadata);
+        }
     }
 
     #[tokio::test]
-    async fn existing_plan_submit_rejects_structured_payload() {
+    async fn structured_submit_with_existing_artifact_creates_a_new_proposal() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let plan_path = temp.path().join(".mimir/plans/plan-session-refine-plan.md");
         std::fs::create_dir_all(plan_path.parent().expect("plan path should have parent"))
@@ -799,15 +814,17 @@ The submit tool reads the edited artifact.
             Some("refine-plan".into()),
         ));
 
-        let result = tool.execute(valid_plan_json("bypass-plan"), &ctx).await;
+        let original = std::fs::read(ctx.tool_runtime.plan_file().unwrap().path()).unwrap();
+        let result = tool.execute(valid_plan_json("new-task"), &ctx).await;
 
-        assert!(result.is_error);
-        assert!(
-            result
-                .content
-                .contains("requires submit without parameters")
+        assert!(!result.is_error, "{}", result.content);
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["plan"]["name"], "new-task");
+        assert!(metadata.get("updated_artifact_path").is_none());
+        assert_eq!(
+            std::fs::read(ctx.tool_runtime.plan_file().unwrap().path()).unwrap(),
+            original
         );
-        assert!(result.metadata.is_some());
     }
 
     #[tokio::test]

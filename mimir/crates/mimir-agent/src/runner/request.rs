@@ -971,12 +971,6 @@ fn contract_options_for_turn(
     execution: &ExecutionController,
     prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
-    let session_id = agent
-        .conversation
-        .session_id
-        .as_deref()
-        .expect("agent session id is assigned during build");
-
     AgentContractOptions {
         mode_selection: selection,
         provider: Some(agent.provider.name().to_string()),
@@ -1019,53 +1013,7 @@ fn contract_options_for_turn(
             .get::<mimir_types::GoalContext>()
             .is_some(),
         plan_context: plan_prompt_context(agent),
-        brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
-    }
-}
-
-pub(super) fn brainstorm_spec_path(agent: &Agent, session_id: &str) -> String {
-    let slug = latest_user_slug(agent).unwrap_or_else(|| "request".to_string());
-    agent
-        .runtime
-        .working_dir
-        .join(".mimir")
-        .join("specs")
-        .join(format!("{session_id}-spec-{slug}.md"))
-        .display()
-        .to_string()
-}
-
-fn latest_user_slug(agent: &Agent) -> Option<String> {
-    let messages = agent.conversation.messages.lock();
-    messages.iter().rev().find_map(|message| match message {
-        Message::User(_) => Some(slugify(&message.display_text())),
-        Message::Assistant(_) | Message::System(_) | Message::ToolResult(_) => None,
-    })
-}
-
-fn slugify(text: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = false;
-    for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
-        if slug.len() >= 48 {
-            break;
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    if slug.is_empty() {
-        "request".to_string()
-    } else {
-        slug
     }
 }
 

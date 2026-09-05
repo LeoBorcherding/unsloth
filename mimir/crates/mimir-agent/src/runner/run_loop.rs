@@ -28,8 +28,8 @@ use super::{
     reference_context, request,
     run_lifecycle::{
         RunLifecycleScope, complete_cancelled_before_turn, configure_plan_artifact_for_run,
-        reconcile_interrupted_run, record_cancelled_turn_if_needed, run_lifecycle_status,
-        terminal_cause_for_error, terminal_cause_for_stop_reason,
+        prepare_plan_input_for_run, reconcile_interrupted_run, record_cancelled_turn_if_needed,
+        run_lifecycle_status, terminal_cause_for_error, terminal_cause_for_stop_reason,
     },
     stop::{StopDecision, StopPolicy},
     tool_pipeline,
@@ -109,6 +109,7 @@ pub async fn run_agent_streaming(
     let requested_mode = agent.mode();
 
     history::load_session_history(agent, &event_tx).await?;
+    let input = prepare_plan_input_for_run(agent, input, requested_mode).await?;
     let input = effective_input_for_run(agent, input);
     let turn_input_deadline = input
         .execution_window()

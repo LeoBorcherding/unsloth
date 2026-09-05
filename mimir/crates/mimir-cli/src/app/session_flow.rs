@@ -1101,7 +1101,7 @@ impl App {
             return input;
         };
         let matches_plan = match input.task_intent() {
-            mimir_agent::TaskIntent::PlanRefine { artifact }
+            mimir_agent::TaskIntent::PlanRefine { artifact, .. }
             | mimir_agent::TaskIntent::PlanImplement { artifact, .. } => artifact.slug == plan.slug,
             _ => false,
         };

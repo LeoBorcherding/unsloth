@@ -486,9 +486,11 @@ async fn plan_updated_replaces_content_without_moving_current_artifact() {
     complete_agent_turn(&mut app);
     app.state.plan.mark_submit_pending();
     app.state.begin_stream();
+    let artifact_path = app.state.plan.document().unwrap().path.clone();
     handle_observed_agent_event(
         &mut app,
         SessionEvent::Plan(PlanEvent::Updated {
+            artifact_path,
             id: "plan-2".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Replacement plan"),
@@ -1122,7 +1124,7 @@ async fn non_empty_plan_review_enter_submits_refinement_text() {
 
 fn assert_plan_refinement_run_input(input: &mimir_agent::RunInput, document: &PlanDocument) {
     match input.task_intent() {
-        mimir_agent::TaskIntent::PlanRefine { artifact } => {
+        mimir_agent::TaskIntent::PlanRefine { artifact, .. } => {
             assert_eq!(artifact.plan_id, document.identity().plan_id);
             assert_eq!(artifact.slug, document.identity().slug);
             assert_eq!(artifact.display_name, "ship-feature");
@@ -1209,7 +1211,7 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     assert!(
         recorded
             .instructions
-            .contains("feedback on the current saved plan")
+            .contains("related feedback refines this artifact")
     );
     assert!(recorded.instructions.contains("include_anchors=true"));
     assert!(
@@ -1612,7 +1614,8 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
 
     handle_observed_agent_event(
         &mut app,
-        SessionEvent::Plan(PlanEvent::Submitted {
+        SessionEvent::Plan(PlanEvent::Updated {
+            artifact_path: original.path.clone(),
             id: "plan-2".to_string(),
             session_id: "session-a".to_string(),
             plan: submitted_plan("Renamed plan"),
@@ -2110,4 +2113,51 @@ fn restore_without_lifecycle_ignores_untagged_markdown() {
             .join(".mimir/plans/add-configurable-formatting.md")
             .exists()
     );
+}
+
+#[test]
+fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode() {
+    use mimir_memory::PlanLifecycleStatus;
+    for (status, default_new) in [
+        (PlanLifecycleStatus::Drafting, false),
+        (PlanLifecycleStatus::ReviewPending, false),
+        (PlanLifecycleStatus::SavedStopped, true),
+        (PlanLifecycleStatus::Accepted, true),
+        (PlanLifecycleStatus::Implementing, true),
+    ] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        open_plan_review(&mut app);
+        set_plan_lifecycle(&mut app, status);
+        app.set_input_mode(crate::state::InputMode::Chat);
+        app.toggle_plan_mode();
+        let input = app.agent_input_for_current_mode(prompt_submission("Plan the next task"));
+        assert!(
+            matches!(input.task_intent(), mimir_types::TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new),
+            "{status:?}"
+        );
+        assert_eq!(
+            app.state.plan.review_is_pending(),
+            matches!(
+                status,
+                PlanLifecycleStatus::ReviewPending | PlanLifecycleStatus::Accepted
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn planning_side_answer_does_not_complete_an_interrupted_implementation() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    open_plan_review(&mut app);
+    set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
+    app.state.begin_stream();
+    app.handle_agent_event_for_stream(
+        Some(ActiveStreamKind::AgentTurn),
+        Some(SessionEvent::Run(RunEvent::Complete(Box::new(
+            empty_agent_output(),
+        )))),
+    )
+    .await;
+    assert!(app.state.plan.is_implementing());
+    assert!(app.state.plan.has_document());
 }

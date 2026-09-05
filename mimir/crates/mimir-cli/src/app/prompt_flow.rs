@@ -599,7 +599,7 @@ impl App {
             return input;
         };
         let matches_plan = match input.task_intent() {
-            mimir_agent::TaskIntent::PlanRefine { artifact }
+            mimir_agent::TaskIntent::PlanRefine { artifact, .. }
             | mimir_agent::TaskIntent::PlanImplement { artifact, .. } => artifact.slug == plan.slug,
             _ => false,
         };
@@ -740,17 +740,27 @@ impl App {
         };
 
         let artifact = plan.identity();
-        if self.state.plan.is_implementing() {
+        if self.state.is_plan_mode() {
+            let default_new = self.state.plan.lifecycle().is_some_and(|lifecycle| {
+                !matches!(
+                    lifecycle.status,
+                    mimir_memory::PlanLifecycleStatus::Drafting
+                        | mimir_memory::PlanLifecycleStatus::ReviewPending
+                )
+            });
+            input
+                .with_task_intent(mimir_agent::TaskIntent::PlanRefine {
+                    artifact,
+                    default_new,
+                })
+                .with_prompt_intent(mimir_agent::PromptIntent::Continue)
+                .with_plan_markdown(plan.markdown.as_str())
+        } else if self.state.plan.is_implementing() {
             input
                 .with_task_intent(mimir_agent::TaskIntent::PlanImplement {
                     artifact,
                     context: mimir_agent::AcceptedPlanContext::CurrentSession,
                 })
-                .with_plan_markdown(plan.markdown.as_str())
-        } else if self.state.is_plan_mode() {
-            input
-                .with_task_intent(mimir_agent::TaskIntent::PlanRefine { artifact })
-                .with_prompt_intent(mimir_agent::PromptIntent::Continue)
                 .with_plan_markdown(plan.markdown.as_str())
         } else {
             input

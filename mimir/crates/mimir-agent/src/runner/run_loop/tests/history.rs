@@ -1330,3 +1330,137 @@ async fn request_frame_preserves_persisted_history_content() {
         .expect("old stored tool result should be present");
     assert_eq!(old_stored_result.model_content_text(), old_source);
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the regression keeps compression, reopen, and lifecycle transitions together"
+)]
+async fn saved_plan_context_survives_compression_and_reopen_without_reopening_review() {
+    use mimir_memory::{PlanLifecycleStatus, PlanNoticeKind, SessionPlanLifecycle};
+    let temp = tempfile::tempdir().unwrap();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let artifact = mimir_types::PlanArtifactIdentity::new("original", "original", "Original task");
+    let path = artifact.path_in(temp.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "# Requirements\nOriginal\n# Delivery Plan\n1. Implement\nVerify behavior",
+    )
+    .unwrap();
+    memory
+        .append_entries(
+            "plan-continuity",
+            SessionAppendParent::Active,
+            &[
+                SessionAppendItem::Message(Message::user("Plan the original task")),
+                SessionAppendItem::Message(Message::assistant("Plan saved")),
+                SessionAppendItem::RunLifecycle(test_run_lifecycle(
+                    "old-run",
+                    mimir_memory::RunLifecycleStatus::Completed,
+                )),
+                SessionAppendItem::PlanLifecycle(SessionPlanLifecycle {
+                    artifact: artifact.clone(),
+                    status: PlanLifecycleStatus::SavedStopped,
+                    notice_kind: PlanNoticeKind::Submitted,
+                    source_tool_id: None,
+                }),
+            ],
+        )
+        .await
+        .unwrap();
+    let make_agent = || {
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("plan-continuity")
+            .working_dir(temp.path())
+            .build()
+            .unwrap()
+    };
+    let warm = make_agent();
+    let prepared =
+        prepare_plan_input_for_run(&warm, RunInput::new("Plan another task"), SessionMode::Plan)
+            .await
+            .unwrap();
+    assert!(matches!(
+        prepared.task_intent(),
+        TaskIntent::PlanRefine {
+            default_new: true,
+            ..
+        }
+    ));
+    let expected_guidance = prepared.plan_guidance(temp.path()).unwrap();
+    assert!(expected_guidance.contains("Default to a fresh planning task"));
+    warm.compress_history(&CancellationToken::new())
+        .await
+        .unwrap();
+    let cold = make_agent();
+    let restored =
+        prepare_plan_input_for_run(&cold, RunInput::new("Plan another task"), SessionMode::Plan)
+            .await
+            .unwrap();
+    assert_eq!(
+        restored.plan_guidance(temp.path()).unwrap(),
+        expected_guidance
+    );
+    for (status, default_new) in [
+        (PlanLifecycleStatus::ReviewPending, false),
+        (PlanLifecycleStatus::SavedStopped, true),
+        (PlanLifecycleStatus::Implementing, true),
+    ] {
+        cold.append_plan_lifecycle(SessionPlanLifecycle {
+            artifact: artifact.clone(),
+            status,
+            notice_kind: PlanNoticeKind::Submitted,
+            source_tool_id: None,
+        })
+        .await
+        .unwrap();
+        let prepared =
+            prepare_plan_input_for_run(&cold, RunInput::new("Next request"), SessionMode::Plan)
+                .await
+                .unwrap();
+        assert!(
+            matches!(prepared.task_intent(), TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new)
+        );
+    }
+    cold.append_plan_lifecycle(SessionPlanLifecycle {
+        artifact: artifact.clone(),
+        status: PlanLifecycleStatus::Completed,
+        notice_kind: PlanNoticeKind::Submitted,
+        source_tool_id: None,
+    })
+    .await
+    .unwrap();
+    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("New task"), SessionMode::Plan)
+        .await
+        .unwrap();
+    assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
+    let stale =
+        RunInput::plan_refinement_artifact("Queued feedback", "Old content", artifact.clone());
+    assert!(
+        prepare_plan_input_for_run(&cold, stale, SessionMode::Plan)
+            .await
+            .is_err()
+    );
+    cold.append_plan_lifecycle(SessionPlanLifecycle {
+        artifact: artifact.clone(),
+        status: PlanLifecycleStatus::SavedStopped,
+        notice_kind: PlanNoticeKind::Submitted,
+        source_tool_id: None,
+    })
+    .await
+    .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("New task"), SessionMode::Plan)
+        .await
+        .unwrap();
+    assert!(matches!(fresh.task_intent(), TaskIntent::PlanDraft));
+    let explicit = RunInput::plan_refinement_artifact("Revise the saved file", "Old", artifact);
+    assert!(
+        prepare_plan_input_for_run(&cold, explicit, SessionMode::Plan)
+            .await
+            .is_err()
+    );
+}

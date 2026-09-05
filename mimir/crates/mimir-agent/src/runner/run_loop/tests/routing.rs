@@ -1203,7 +1203,7 @@ async fn submit_tool_result_emits_plan_submitted() {
 }
 
 #[tokio::test]
-async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
+async fn prior_transcript_submission_does_not_turn_a_new_plan_into_an_update() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     memory
         .checkpoint(
@@ -1243,17 +1243,17 @@ async fn existing_plan_file_marks_follow_up_submit_as_plan_updated() {
     let events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
 
     assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Plan(PlanEvent::Updated { plan, .. }) if plan == &expected_plan_proposal())
+        matches!(event, SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) if plan == &expected_plan_proposal())
     }));
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Submitted { .. })))
+            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Updated { .. })))
     );
 }
 
 #[tokio::test]
-async fn second_submit_tool_result_emits_plan_updated() {
+async fn new_structured_submissions_remain_new_across_turns() {
     let provider = StaticToolCallProvider::new(
         mimir_tools::tool_names::SUBMIT,
         review_ready_submit_input(),
@@ -1276,12 +1276,12 @@ async fn second_submit_tool_result_emits_plan_updated() {
     let second_events = collect_stream_events(Arc::clone(&agent), "revise plan").await;
 
     assert!(second_events.iter().any(|event| {
-        matches!(event, SessionEvent::Plan(PlanEvent::Updated { plan, .. }) if plan == &expected_plan_proposal())
+        matches!(event, SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) if plan == &expected_plan_proposal())
     }));
     assert!(
         !second_events
             .iter()
-            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Submitted { .. })))
+            .any(|event| matches!(event, SessionEvent::Plan(PlanEvent::Updated { .. })))
     );
 }
 

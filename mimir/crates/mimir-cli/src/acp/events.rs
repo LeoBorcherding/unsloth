@@ -946,6 +946,7 @@ mod tests {
         assert!(matches!(submitted.first(), Some(SessionUpdate::Plan(_))));
 
         let repeated = translator.translate(&SessionEvent::Plan(PlanEvent::Updated {
+            artifact_path: ".mimir/plans/test.md".into(),
             id: "update".into(),
             session_id: "session".into(),
             plan,

@@ -203,12 +203,14 @@ fn plan_event_payload(event: &PlanEvent) -> (&'static str, Value) {
             }),
         ),
         PlanEvent::Updated {
+            artifact_path,
             id,
             session_id,
             plan,
         } => (
             "plan_updated",
             json!({
+                "artifact_path": artifact_path,
                 "id": id,
                 "session_id": session_id,
                 "plan": plan,

@@ -170,6 +170,7 @@ pub(super) fn guest_observation_event(
                 id,
                 session_id,
                 plan,
+                ..
             } => guest::Event::PlanUpdated(guest_plan(id, session_id, plan)),
         },
         SessionEvent::Turn(event) => match event {

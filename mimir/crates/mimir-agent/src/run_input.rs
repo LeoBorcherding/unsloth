@@ -306,7 +306,10 @@ impl RunInput {
         artifact: PlanArtifactIdentity,
     ) -> Self {
         Self::new(visible_text)
-            .with_task_intent(TaskIntent::PlanRefine { artifact })
+            .with_task_intent(TaskIntent::PlanRefine {
+                artifact,
+                default_new: false,
+            })
             .with_plan_markdown(current_plan_markdown)
     }
 
@@ -425,9 +428,8 @@ impl RunInput {
     ) -> DelegationContextSnapshot {
         let issue_updates = authored_issue_updates(history, Some(&self.visible_text));
         let plan_artifact = match &self.task_intent {
-            TaskIntent::PlanImplement { artifact, .. } | TaskIntent::PlanRefine { artifact } => {
-                Some(artifact.clone())
-            }
+            TaskIntent::PlanImplement { artifact, .. }
+            | TaskIntent::PlanRefine { artifact, .. } => Some(artifact.clone()),
             _ => None,
         };
         DelegationContextSnapshot {
@@ -1088,7 +1090,13 @@ mod tests {
         );
 
         assert_eq!(input.visible_text(), "tighten the tests");
-        assert_eq!(input.task_intent(), &TaskIntent::PlanRefine { artifact });
+        assert_eq!(
+            input.task_intent(),
+            &TaskIntent::PlanRefine {
+                artifact,
+                default_new: false
+            }
+        );
     }
 
     #[test]
@@ -1102,12 +1110,38 @@ mod tests {
             .plan_guidance(std::path::Path::new("/repo"))
             .expect("plan guidance");
 
-        assert!(guidance.contains("feedback on the current saved plan"));
+        assert!(guidance.contains("related feedback refines this artifact"));
         assert!(guidance.contains("Current plan file: /repo/.mimir/plans/session-plan.md"));
         assert!(guidance.contains("Current saved plan:\n# Testing\nRun cargo test"));
         assert!(guidance.contains("source of truth"));
         assert!(guidance.contains("include_anchors=true"));
         assert!(guidance.contains("intermediate_answer"));
+    }
+
+    #[test]
+    fn saved_plan_default_round_trips_and_old_refinement_requests_remain_readable() {
+        let old = TaskIntent::PlanRefine {
+            artifact: plan_identity(),
+            default_new: false,
+        };
+        let value = serde_json::to_value(&old).unwrap();
+        assert!(value.get("default_new").is_none());
+        assert_eq!(serde_json::from_value::<TaskIntent>(value).unwrap(), old);
+        let input = RunInput::new("Plan another task").with_task_intent(TaskIntent::PlanRefine {
+            artifact: plan_identity(),
+            default_new: true,
+        });
+        let command = input.prompt_command("plan-next", PromptCommandStatus::Started);
+        let restored = RunInput::from_prompt_command(
+            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap(),
+        );
+        assert_eq!(restored.task_intent(), input.task_intent());
+        assert!(
+            restored
+                .plan_guidance(std::path::Path::new("/repo"))
+                .unwrap()
+                .contains("Default to a fresh planning task")
+        );
     }
 
     #[test]

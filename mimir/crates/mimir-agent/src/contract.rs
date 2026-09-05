@@ -119,7 +119,6 @@ pub struct AgentContractOptions {
 
     pub goal: bool,
     pub plan_context: PlanPromptContext,
-    pub brainstorm_spec_path: Option<String>,
     pub request_guidance: Vec<RequestGuidance>,
 }
 
@@ -140,7 +139,6 @@ impl Default for AgentContractOptions {
 
             goal: false,
             plan_context: PlanPromptContext::default(),
-            brainstorm_spec_path: None,
             request_guidance: Vec::new(),
         }
     }
@@ -360,11 +358,7 @@ fn build_request_local_prompt_blocks(
         &format!(
             "{}\n\n{}",
             turn_mode_prompts::selection_contract(&selection),
-            turn_mode_prompts::build_interaction_modes_contract(
-                &selection,
-                opts.brainstorm_spec_path.as_deref(),
-                build_context,
-            )
+            turn_mode_prompts::build_interaction_modes_contract(&selection, build_context,)
         ),
     );
     push_xml_block(
@@ -520,11 +514,9 @@ fn mode_contract(
     build_context: BuildPromptContext,
 ) -> String {
     match selection.session_mode() {
-        SessionMode::Build => turn_mode_prompts::build_selection_contract(
-            &selection,
-            opts.brainstorm_spec_path.as_deref(),
-            build_context,
-        ),
+        SessionMode::Build => {
+            turn_mode_prompts::build_selection_contract(&selection, build_context)
+        }
         SessionMode::Plan => PlanWorker::mode_contract(&opts.plan_context),
     }
 }
@@ -852,7 +844,6 @@ mod tests {
             let contract = render_agent_contract(
                 &AgentContractOptions {
                     mode_selection: selected(TurnMode::Build(spec.mode)),
-                    brainstorm_spec_path: Some(".mimir/specs/catalog.md".to_string()),
                     ..Default::default()
                 },
                 Vec::new(),

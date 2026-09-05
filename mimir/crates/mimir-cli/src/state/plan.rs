@@ -63,7 +63,16 @@ impl PlanState {
     }
 
     pub fn begin_planning(&mut self) {
-        self.workflow.begin_drafting();
+        if let Some(lifecycle) = self.lifecycle.as_ref().filter(|lifecycle| {
+            matches!(
+                lifecycle.status,
+                PlanLifecycleStatus::ReviewPending | PlanLifecycleStatus::Accepted
+            )
+        }) {
+            self.workflow.restore_lifecycle(lifecycle.status);
+        } else {
+            self.workflow.begin_drafting();
+        }
     }
 
     pub fn finish_planning(&mut self) {

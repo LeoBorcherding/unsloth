@@ -21,7 +21,6 @@ const MAX_PENDING_PLAN_OUTCOMES: usize = 64;
     reason = "field names retain explicit units and domain identity in serialized data or contract assertions"
 )]
 pub(crate) struct SessionEventPersistence {
-    plan_document: Option<PlanDocument>,
     plan_outcomes: BTreeMap<String, VecDeque<Option<PlanDocument>>>,
 
     plan_outcome_order: VecDeque<String>,
@@ -40,9 +39,7 @@ impl SessionEventPersistence {
         let Some(tool_id) = plan_tool_id(event) else {
             return Ok(());
         };
-        let outcome = self
-            .apply(event, mode, session, plan_store, session_store)
-            .await;
+        let outcome = Self::apply(event, mode, session, plan_store, session_store).await;
         let receipt = outcome.as_ref().ok().cloned().flatten();
 
         let completed = outcome.is_err() || receipt.is_some();
@@ -66,7 +63,6 @@ impl SessionEventPersistence {
     }
 
     pub(crate) async fn apply(
-        &mut self,
         event: &SessionEvent,
         mode: SessionMode,
         session: &SessionConfig,
@@ -85,9 +81,9 @@ impl SessionEventPersistence {
             return Ok(None);
         }
 
-        let current = self.resolve_plan_document(session, session_store).await?;
-        let document = if let Some(current) = current.as_ref() {
-            plan_store.save_submitted_document(current, update.plan)?
+        let document = if let Some(path) = update.artifact_path {
+            let current = Self::resolve_plan_document(session, session_store, path).await?;
+            plan_store.save_submitted_document(&current, update.plan)?
         } else {
             plan_store.save_submitted(&session.id, update.plan)?
         };
@@ -102,7 +98,6 @@ impl SessionEventPersistence {
                 ))],
             )
             .await?;
-        self.plan_document = Some(document.clone());
         Ok(Some(document))
     }
 
@@ -174,28 +169,26 @@ impl SessionEventPersistence {
     }
 
     async fn resolve_plan_document(
-        &self,
         session: &SessionConfig,
         session_store: &JsonlSessionStore,
-    ) -> Result<Option<PlanDocument>> {
-        if let Some(document) = self
-            .plan_document
-            .as_ref()
-            .filter(|document| document.session_id == session.id && document.path.exists())
-        {
-            return Ok(Some(document.clone()));
-        }
-
+        path: &std::path::Path,
+    ) -> Result<PlanDocument> {
         let active_leaf = session_store.active_leaf_target(&session.id).await?;
         let projection = session_store
             .project_session(&session.id, active_leaf)
             .await?;
-        let Some(lifecycle) = projection.plan_lifecycle.as_ref() else {
-            return Ok(None);
-        };
+        let lifecycle = projection
+            .plan_lifecycle
+            .as_ref()
+            .ok_or_else(|| color_eyre::eyre::eyre!("Plan update has no active artifact"))?;
         let artifact =
             PlanStore::for_cwd(&session.cwd).artifact_snapshot(&session.id, &lifecycle.artifact);
-        PlanStore::load_artifact(&artifact)
+        color_eyre::eyre::ensure!(
+            artifact.path() == path,
+            "Plan update target does not match the active branch artifact"
+        );
+        PlanStore::load_artifact(&artifact)?
+            .ok_or_else(|| color_eyre::eyre::eyre!("Plan update artifact is missing"))
     }
 }
 
@@ -223,6 +216,119 @@ mod tests {
             None,
             format!("# {label}"),
         )
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the regression keeps lifecycle transitions and artifact ownership assertions together"
+    )]
+    async fn plan_submission_owns_its_path_across_new_tasks_and_closed_lifecycles() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = SessionConfig::with_id(temp.path(), "plan-ownership");
+        let memory = JsonlSessionStore::with_cwd(session.dir.clone(), &session.cwd);
+        memory.checkpoint(&session.id, &[], &[]).await.unwrap();
+        let store = PlanStore::for_cwd(temp.path());
+        let proposal = PlanProposal {
+            name: "first-task".into(),
+            tabs: vec![mimir_types::PlanTab {
+                title: "Requirements".into(),
+                body: "Original scope".into(),
+            }],
+            delivery_steps: Vec::new(),
+        };
+        let event = |id: &str, name: &str| {
+            SessionEvent::Plan(PlanEvent::Submitted {
+                id: id.into(),
+                session_id: session.id.clone(),
+                plan: PlanProposal {
+                    name: name.into(),
+                    ..proposal.clone()
+                },
+            })
+        };
+        let mut current = SessionEventPersistence::apply(
+            &event("first", "first-task"),
+            SessionMode::Plan,
+            &session,
+            &store,
+            &memory,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for status in [
+            PlanLifecycleStatus::ReviewPending,
+            PlanLifecycleStatus::SavedStopped,
+            PlanLifecycleStatus::Implementing,
+            PlanLifecycleStatus::Completed,
+            PlanLifecycleStatus::Abandoned,
+        ] {
+            memory
+                .append_entries(
+                    &session.id,
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::PlanLifecycle(current.lifecycle(
+                        status,
+                        mimir_memory::PlanNoticeKind::Submitted,
+                        None,
+                    ))],
+                )
+                .await
+                .unwrap();
+            let original = std::fs::read(&current.path).unwrap();
+            let next = SessionEventPersistence::apply(
+                &event("next", "next-task"),
+                SessionMode::Plan,
+                &session,
+                &store,
+                &memory,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_ne!(next.path, current.path, "{status:?}");
+            assert_eq!(std::fs::read(&current.path).unwrap(), original);
+            assert!(next.slug.contains("next-task"));
+            let stale = SessionEvent::Plan(PlanEvent::Updated {
+                artifact_path: current.path.clone(),
+                id: "stale".into(),
+                session_id: session.id.clone(),
+                plan: proposal.clone(),
+            });
+            assert!(
+                SessionEventPersistence::apply(
+                    &stale,
+                    SessionMode::Plan,
+                    &session,
+                    &store,
+                    &memory
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(std::fs::read(&current.path).unwrap(), original);
+            current = next;
+        }
+        // Updates resolve only the selected artifact, never a directory scan or a cached file.
+        let updated = SessionEvent::Plan(PlanEvent::Updated {
+            artifact_path: current.path.clone(),
+            id: "refine".into(),
+            session_id: session.id.clone(),
+            plan: proposal,
+        });
+        let refined =
+            SessionEventPersistence::apply(&updated, SessionMode::Plan, &session, &store, &memory)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(refined.path, current.path);
+        std::fs::remove_file(&current.path).unwrap();
+        assert!(
+            SessionEventPersistence::apply(&updated, SessionMode::Plan, &session, &store, &memory)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
