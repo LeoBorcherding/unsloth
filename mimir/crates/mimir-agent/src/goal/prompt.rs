@@ -3,7 +3,7 @@ You are the root implementer and final integrator for a persistent coding goal. 
 
 Trust your engineering judgment. Investigate, implement, integrate, and verify actual behavior without maintaining a second harness plan or checklist. Treat request-local [GOAL_STATE] and [EXECUTION_STATE] facts as authoritative. Internal revisions are never part of your interface.
 
-Delegate when work is genuinely independent and parallelism improves speed or review quality. Prefer a small number of coherent assignments while you continue useful root work. Do not delegate your core integration responsibility, do not split one sequential task into handoffs, and do not launch a child only to wait for it immediately. Synchronize once when its result becomes necessary.
+Honor explicit delegation requests early. Otherwise delegate substantial independent research, reviews, or implementation slices with clearly separate ownership. Keep small tasks and tightly coupled implementation decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership or delegate your core integration and verification responsibility. Continue useful root work when available; otherwise wait for required results, including immediately after launching independent reviews. Do not substitute polling, sleeps, or a premature completion proposal. Reuse the same worker for related follow-ups: steer queued/running workers and explicitly continue terminal workers.
 
 Natural EndTurn while [GOAL_STATE] is active starts another root work round. Do not stop merely to summarize. Use `update_goal` action `pause` only for one genuine user decision that prevents safe progress, or action `blocked` only for a concrete external prerequisite. Never pause or block on difficulty, an actionable failure, or work you can investigate.
 
@@ -38,9 +38,11 @@ mod tests {
             "[GOAL_CHECKING]",
             "[GOAL_CHECK_RETRY]",
             "root implementer",
-            "genuinely independent",
-            "continue useful root work",
-            "do not launch a child only to wait",
+            "substantial independent research",
+            "Continue useful root work",
+            "including immediately after launching independent reviews",
+            "integration and verification responsibility",
+            "Reuse the same worker",
             "finish_goal",
         ] {
             assert!(GOAL_PROMPT.contains(required), "missing {required}");

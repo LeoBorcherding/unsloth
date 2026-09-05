@@ -144,7 +144,7 @@ fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {
             background: arguments
                 .get("run_in_background")
                 .and_then(Value::as_bool)
-                .unwrap_or(false),
+                .unwrap_or(true),
         });
     }
     None

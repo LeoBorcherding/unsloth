@@ -525,7 +525,9 @@ fn agent_visual_status(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> T
         Some(mimir_types::SubagentRunStatus::Failed | mimir_types::SubagentRunStatus::Deadline) => {
             ToolStatus::Error
         }
-        Some(mimir_types::SubagentRunStatus::Stopped) => ToolStatus::Interrupted,
+        Some(
+            mimir_types::SubagentRunStatus::Stopped | mimir_types::SubagentRunStatus::Interrupted,
+        ) => ToolStatus::Interrupted,
         Some(mimir_types::SubagentRunStatus::Queued | mimir_types::SubagentRunStatus::Running)
         | None => tool.status,
     }

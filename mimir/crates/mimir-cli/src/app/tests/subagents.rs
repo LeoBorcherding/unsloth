@@ -289,8 +289,14 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     );
     assert!(model_text.contains("agent-one"));
     assert!(model_text.contains("agent-four"));
-    assert!(!model_text.contains("agent-five"));
-    assert!(model_text.contains("<active_subagents_snapshot>"));
+    assert!(
+        !model_text
+            .split("<session_workers_snapshot>")
+            .next()
+            .unwrap()
+            .contains("agent-five")
+    );
+    assert!(model_text.contains("<session_workers_snapshot>"));
     assert!(model_text.contains("agent-still-running"));
     assert!(model_text.contains("continue the current task"));
     assert!(!model_text.contains("[SUBAGENT_COMPLETION]"));
@@ -853,7 +859,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
         .expect("request should contain the follow-up")
         .model_text();
 
-    assert!(model_text.contains("<active_subagents_snapshot>"));
+    assert!(model_text.contains("<session_workers_snapshot>"));
     assert!(model_text.contains("<agent_id>agent-live</agent_id>"));
     assert!(model_text.contains("send_subagent_message"));
     assert!(!model_text.contains("remaining_ms"));
@@ -1449,6 +1455,39 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
     assert_eq!(app.state.view.status, "Session resume failed");
+}
+
+#[tokio::test]
+async fn subagent_wait_counts_only_active_background_workers() {
+    use crate::state::{SubagentNotice, TurnPart};
+    use crate::subagents::runs::SubagentStatus;
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.subagent_wait_eligible = true;
+    for (id, status, background) in [
+        ("finished", SubagentStatus::Completed, true),
+        ("interrupted", SubagentStatus::Interrupted, false),
+        ("foreground", SubagentStatus::Running, false),
+        ("queued", SubagentStatus::Queued, true),
+        ("running", SubagentStatus::Running, true),
+    ] {
+        let mut snapshot = completed_subagent_snapshot(id, "Inspect");
+        snapshot.status = status;
+        snapshot.background = background;
+        app.host.subagents.insert_snapshot_for_test(snapshot);
+    }
+    app.refresh_subagent_waiting();
+    assert!(matches!(
+        app.state.transcript.progressing_parts(),
+        [TurnPart::SubagentNotice(SubagentNotice::Waiting(2))]
+    ));
+    for id in ["queued", "running"] {
+        app.host
+            .subagents
+            .insert_snapshot_for_test(completed_subagent_snapshot(id, "Inspect"));
+    }
+    app.refresh_subagent_waiting();
+    assert!(!app.state.transcript.has_progressing_parts());
 }
 
 #[tokio::test]

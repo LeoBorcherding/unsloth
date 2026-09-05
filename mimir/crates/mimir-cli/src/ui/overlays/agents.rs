@@ -130,11 +130,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 buffer,
             );
         }
-        AgentsRunMode::Actions {
-            run_id,
-            selected,
-            can_steer,
-        } => {
+        AgentsRunMode::Actions { run_id, selected } => {
             render_run_identity(agents, run_id, area, buffer);
             let action_area = Rect::new(
                 area.x,
@@ -142,21 +138,11 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 area.width,
                 area.height.saturating_sub(2).min(2),
             );
-            let rows = if *can_steer {
-                vec![
-                    owned_row("Send message", row_width(area.width)),
-                    owned_row("Stop run", row_width(area.width)),
-                ]
-            } else {
-                vec![owned_row("Stop queued run", row_width(area.width))]
-            };
-            render_rows(
-                rows,
-                Some(if *can_steer { selected.index() } else { 0 }),
-                "",
-                action_area,
-                buffer,
-            );
+            let rows = vec![
+                owned_row("Send message", row_width(area.width)),
+                owned_row("Stop run", row_width(area.width)),
+            ];
+            render_rows(rows, Some(selected.index()), "", action_area, buffer);
         }
         AgentsRunMode::Steering { run_id, message } => {
             render_run_identity(agents, run_id, area, buffer);
@@ -170,7 +156,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 ),
                 true,
                 cursor_visible,
-                Some("Message for the next safe boundary"),
+                Some("Guidance before start or at the next safe boundary"),
                 buffer,
             );
         }
@@ -521,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_run_only_offers_stop() {
+    fn queued_run_offers_guidance_and_stop() {
         let area = Rect::new(0, 0, 80, 20);
         let mut buffer = Buffer::empty(area);
         let mut agents = overlay();
@@ -530,12 +516,29 @@ mod tests {
         assert!(matches!(agents.activate(), AgentsAction::None));
         render(&agents, area, true, &mut buffer);
         let text = buffer_text(&buffer);
-        assert!(text.contains("Stop queued run"));
-        assert!(!text.contains("Send message"));
+        assert!(text.contains("Stop run"));
+        assert!(text.contains("Send message"));
+        agents.select_next();
         assert!(matches!(
             agents.activate(),
             AgentsAction::Stop(run_id) if run_id == "agent-123"
         ));
+    }
+
+    #[test]
+    fn queued_guidance_can_be_submitted_but_terminal_runs_have_no_actions() {
+        let mut agents = overlay();
+        agents.runs[0].status = SubagentStatus::Queued;
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        agents.apply_message_edit(crate::state::TextEdit::plain_char('x'));
+        assert!(
+            matches!(agents.activate(), AgentsAction::Steer { run_id, message }
+            if run_id == "agent-123" && message == "x")
+        );
+        agents.runs[0].status = SubagentStatus::Completed;
+        assert!(matches!(agents.activate(), AgentsAction::None));
+        assert!(matches!(agents.run_mode, AgentsRunMode::List));
     }
 
     #[test]

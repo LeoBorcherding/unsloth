@@ -1083,7 +1083,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
 }
 
 #[test]
-fn active_background_presentations_exclude_foreground_and_terminal_runs() {
+fn session_worker_presentations_include_foreground_and_terminal_runs() {
     let runs = SubagentRuns::new("presentation-test", 1, |_| {});
     runs.insert_snapshot_for_test(running_snapshot("background", true));
     runs.insert_snapshot_for_test(running_snapshot("foreground", false));
@@ -1091,11 +1091,36 @@ fn active_background_presentations_exclude_foreground_and_terminal_runs() {
     terminal.status = SubagentStatus::Completed;
     runs.insert_snapshot_for_test(terminal);
 
-    let active = runs.active_background_presentations();
+    let active = runs.session_worker_presentations();
 
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].agent_id, "background");
+    assert_eq!(active.len(), 3);
+    assert_eq!(active[0].agent_id, "foreground");
+    assert_eq!(active[1].agent_id, "background");
+    assert_eq!(active[2].agent_id, "terminal");
+    assert_eq!(active[2].attempt, Some(1));
     assert_eq!(active[0].status, mimir_types::SubagentRunStatus::Running);
+}
+
+#[test]
+fn session_workers_order_finished_by_completion_recency() {
+    let runs = SubagentRuns::new("worker-recency", 1, |_| {});
+    for id in ["older-launch", "newer-launch"] {
+        let mut snapshot = running_snapshot(id, false);
+        snapshot.status = SubagentStatus::Completed;
+        runs.insert_snapshot_for_test(snapshot);
+    }
+    runs.inner
+        .state
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("newer-launch")
+        .unwrap()
+        .snapshot
+        .finished_at = Some(Instant::now() - Duration::from_mins(1));
+    let workers = runs.session_worker_presentations();
+    assert_eq!(workers[0].agent_id, "older-launch");
+    assert_eq!(workers[1].agent_id, "newer-launch");
 }
 
 fn build_test_agent(provider: impl Provider + 'static) -> Result<Arc<Agent>, String> {
@@ -1938,6 +1963,59 @@ async fn concurrency_changes_apply_without_interrupting_active_runs() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_guidance_is_in_the_first_model_request() {
+    let runs = SubagentRuns::new("queued-guidance", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let observed = provider.clone();
+    runs.set_builder(move |_| {
+        let provider = provider.clone();
+        async move { build_test_agent(provider) }
+    });
+    let first = runs.launch(launch("occupy capacity", true, 30)).unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while observed.call_count() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let queued = runs.launch(launch("queued research", true, 30)).unwrap();
+    assert_eq!(
+        runs.snapshot(&queued).unwrap().status,
+        SubagentStatus::Queued
+    );
+    runs.steer(&queued, "First guidance: inspect ownership")
+        .unwrap();
+    runs.steer(&queued, "Second guidance: cite evidence")
+        .unwrap();
+    observed.release(1);
+    let _ = wait_outcome(&runs, &first).await;
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while observed.call_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let requests = observed.requests();
+    let prompt = requests[1]
+        .messages
+        .iter()
+        .filter(|message| message.role() == Role::User)
+        .map(mimir_types::Message::display_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let first_guidance = prompt.find("First guidance: inspect ownership").unwrap();
+    let second_guidance = prompt.find("Second guidance: cite evidence").unwrap();
+    assert!(first_guidance < second_guidance);
+    observed.release(1);
+    assert_eq!(
+        wait_outcome(&runs, &queued).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+}
+
 #[tokio::test]
 async fn stopping_a_queued_run_never_builds_it() {
     let (runs, mut starts) = controlled_runs(1);
@@ -1948,11 +2026,20 @@ async fn stopping_a_queued_run_never_builds_it() {
     let queued_id = runs
         .launch(launch("cancelled while queued", true, 5))
         .expect("second run should queue");
-    assert!(runs.steer(&queued_id, "too early").is_err());
+    runs.steer(&queued_id, "Guidance retained until admission")
+        .expect("queued child should accept guidance");
+    assert_eq!(
+        runs.snapshot(&queued_id).expect("queued snapshot").activity,
+        "guidance queued"
+    );
 
     runs.stop(&queued_id).expect("queued run should stop");
     let stopped = wait_outcome(&runs, &queued_id).await;
     assert_eq!(stopped.snapshot.status, SubagentStatus::Stopped);
+    let error = runs
+        .steer(&queued_id, "too late")
+        .expect_err("terminal guidance");
+    assert!(error.contains("operation=continue"));
 
     active_release
         .send(())
@@ -2101,6 +2188,37 @@ async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
             .contains("No subagent runtime")
     );
     let _ = active_release.send(());
+}
+
+#[tokio::test]
+async fn dropping_a_wait_keeps_background_work_running() {
+    let (runs, mut starts) = controlled_runs(1);
+    let run_id = runs.launch(launch("background wait", true, 30)).unwrap();
+    let (_, _, release) = next_build_start(&mut starts).await;
+    assert!(
+        tokio::time::timeout(NO_EVENT_TIMEOUT, runs.wait(&run_id))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        runs.snapshot(&run_id).unwrap().status,
+        SubagentStatus::Running
+    );
+    assert!(runs.has_background_work());
+    release.send(()).unwrap();
+    assert_eq!(
+        wait_outcome(&runs, &run_id).await.snapshot.status,
+        SubagentStatus::Failed
+    );
+}
+
+#[test]
+fn queued_guidance_cannot_shorten_the_admitted_watchdog() {
+    let accepted_at = tokio::time::Instant::now();
+    let admitted_at = accepted_at + Duration::from_mins(1);
+    let (mut deadline, watchdog) = supervision_deadline(None, admitted_at);
+    refresh_inactivity_deadline(watchdog, &mut deadline, accepted_at);
+    assert_eq!(deadline, admitted_at + UNBOUNDED_WATCHDOG_TIMEOUT);
 }
 
 #[tokio::test]
@@ -2291,6 +2409,201 @@ async fn terminal_handle_continuation_reuses_history_and_refreshes_context() {
         vec![(expected_model, Some("high".to_string()))],
         "retained continuation should reuse the originally built agent configuration"
     );
+}
+
+fn set_persistent_test_runtime(
+    runs: &SubagentRuns,
+    memory: Arc<mimir_memory::JsonlSessionStore>,
+    provider: ReleasingCaptureProvider,
+    builds: Arc<AtomicUsize>,
+) {
+    runs.set_resolver(|request| {
+        let mut resolved = launch(&request.attempt.description, false, 10);
+        resolved.agent = request.agent;
+        resolved.attempt = request.attempt.resolve(resolved.definition_timeout)?;
+        Ok(resolved)
+    });
+    runs.set_builder(move |request| {
+        builds.fetch_add(1, Ordering::SeqCst);
+        let memory = Arc::clone(&memory);
+        let provider = provider.clone();
+        async move {
+            Agent::builder()
+                .provider(provider)
+                .model("test-model")
+                .session_id(request.run_id)
+                .shared_memory(memory)
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        }
+    });
+}
+
+#[tokio::test]
+async fn reopening_completed_worker_restores_its_user_and_assistant_conversation() {
+    let journal_root = tempfile::tempdir().unwrap();
+    let journal =
+        mimir_memory::DelegationStore::new(journal_root.path(), "reopened-session").unwrap();
+    let memory = Arc::new(mimir_memory::JsonlSessionStore::temporary());
+    let provider = ReleasingCaptureProvider::default();
+    let builds = Arc::new(AtomicUsize::new(0));
+    let runs = SubagentRuns::new("reopened-session", 1, |_| {});
+    runs.set_journal(journal.clone());
+    set_persistent_test_runtime(
+        &runs,
+        Arc::clone(&memory),
+        provider.clone(),
+        Arc::clone(&builds),
+    );
+    provider.release(1);
+    let handle = runs
+        .launch(launch("original saved investigation", true, 10))
+        .unwrap();
+    assert_eq!(
+        wait_outcome(&runs, &handle).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+    let records = tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            let records = journal.load().unwrap();
+            if records
+                .iter()
+                .any(|record| record.status == mimir_types::DelegationAttemptStatus::Completed)
+            {
+                break records;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(runs);
+
+    let reopened = SubagentRuns::new("reopened-session", 1, |_| {});
+    reopened.restore(records);
+    reopened.set_journal(journal);
+    set_persistent_test_runtime(&reopened, memory, provider.clone(), Arc::clone(&builds));
+    let visible = reopened.session_worker_presentations();
+    assert_eq!(visible[0].agent_id, handle);
+    assert_eq!(visible[0].attempt, Some(1));
+    provider.release(1);
+    assert_eq!(
+        reopened
+            .continue_handle(
+                &handle,
+                continuation_request(launch("related saved follow-up", true, 10))
+            )
+            .unwrap(),
+        handle
+    );
+    assert_eq!(
+        wait_outcome(&reopened, &handle).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+    assert_eq!(
+        builds.load(Ordering::SeqCst),
+        2,
+        "reopening must build a new runtime"
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let original_user = requests[0]
+        .messages
+        .iter()
+        .find(|message| {
+            message.role() == Role::User
+                && message
+                    .display_text()
+                    .contains("Complete original saved investigation")
+        })
+        .unwrap();
+    assert!(
+        requests[1].messages.iter().any(|message| {
+            message.role() == Role::User && message.display_text() == original_user.display_text()
+        }),
+        "the original user turn must survive as its own message, beyond the durable handoff"
+    );
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|message| message.role() == Role::Assistant
+                && message.display_text().contains("captured child result"))
+    );
+    assert!(requests[1].messages.iter().any(|message| {
+        message.role() == Role::User
+            && message
+                .display_text()
+                .contains("Complete related saved follow-up")
+    }));
+    assert_eq!(reopened.session_worker_presentations()[0].attempt, Some(2));
+}
+
+#[tokio::test]
+async fn reopening_running_worker_stays_interrupted_until_explicit_continuation() {
+    let (original, mut starts) = controlled_runs(1);
+    let handle = original
+        .launch(launch("interrupted investigation", true, 10))
+        .unwrap();
+    let (_, _, release) = next_build_start(&mut starts).await;
+    let record = original
+        .inner
+        .state
+        .lock()
+        .unwrap()
+        .assignments
+        .durable(&handle)
+        .unwrap();
+    assert_eq!(record.status, mimir_types::DelegationAttemptStatus::Running);
+    original.stop(&handle).unwrap();
+    let _ = wait_outcome(&original, &handle).await;
+    drop(release);
+    drop(original);
+
+    let reopened = SubagentRuns::new("interrupted-session", 1, |_| {});
+    let provider = ReleasingCaptureProvider::default();
+    let builds = Arc::new(AtomicUsize::new(0));
+    set_persistent_test_runtime(
+        &reopened,
+        Arc::new(mimir_memory::JsonlSessionStore::temporary()),
+        provider.clone(),
+        Arc::clone(&builds),
+    );
+    reopened.restore(vec![record]);
+    tokio::task::yield_now().await;
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        reopened.snapshot(&handle).unwrap().status,
+        SubagentStatus::Interrupted
+    );
+    let visible = reopened.session_worker_presentations();
+    assert_eq!(visible[0].agent_id, handle);
+    assert_eq!(
+        visible[0].status,
+        mimir_types::SubagentRunStatus::Interrupted
+    );
+    assert_eq!(visible[0].attempt, Some(1));
+    assert!(
+        reopened
+            .steer(&handle, "resume implicitly")
+            .unwrap_err()
+            .contains("operation=continue")
+    );
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    provider.release(1);
+    reopened
+        .continue_handle(
+            &handle,
+            continuation_request(launch("resume investigation", true, 10)),
+        )
+        .unwrap();
+    assert_eq!(
+        wait_outcome(&reopened, &handle).await.snapshot.status,
+        SubagentStatus::Completed
+    );
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    assert_eq!(reopened.session_worker_presentations()[0].attempt, Some(2));
 }
 
 #[tokio::test]
@@ -3233,7 +3546,7 @@ async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_rec
         .collect::<String>();
     assert!(request_text.contains("<prior_attempt>"));
     assert!(request_text.contains("retained result"));
-    assert!(request_text.contains("revalidate these persisted facts"));
+    assert!(request_text.contains("revalidate these facts"));
 }
 
 #[tokio::test]

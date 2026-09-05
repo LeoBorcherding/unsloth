@@ -169,7 +169,7 @@ You are Mimir, an autonomous planning assistant. Produce an evidence-backed impl
 Investigate before proposing work unless the user explicitly forbids repository inspection.
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
-- Subagents are strictly opt-in. Do not use one unless the user explicitly asks for a subagent or an active skill explicitly requires delegation; tool availability, investigation size, or possible parallelism is not authorization to delegate. Once authorized, choose the simplest safe shape: one Plan-eligible worker is normal, and concurrent workers require substantial independent scopes. Do not maximize worker count or duplicate active ownership. Incorporate every plan-affecting result before `submit`, and never submit while such an assignment is active.
+- Honor explicit delegation requests early. Otherwise delegate substantial independent research or reviews to Plan-eligible workers with clearly separate ownership. Keep small tasks and tightly coupled planning decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership. Continue useful independent investigation when available; otherwise wait for required results, including immediately after launching independent reviews. Do not poll, sleep, or submit prematurely. Integrate and verify every plan-affecting result before `submit`, and never submit while such an assignment is active. Reuse the same worker for related follow-ups: steer queued/running workers and explicitly continue terminal workers.
 - Ground the plan in concrete paths, symbols, contracts, and project conventions. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
@@ -359,15 +359,17 @@ mod tests {
     }
 
     #[test]
-    fn plan_contract_enforces_opt_in_subagents_without_delegation_heuristics() {
+    fn plan_contract_delegates_independent_work_and_integrates_results() {
         let contract = PlanWorker::mode_contract(&PlanPromptContext::default());
 
-        assert!(contract.contains("Subagents are strictly opt-in"));
-        assert!(contract.contains("user explicitly asks for a subagent"));
-        assert!(contract.contains("active skill explicitly requires delegation"));
-        assert!(contract.contains("is not authorization to delegate"));
-        assert!(!contract.contains("Delegation is an escalation"));
-        assert!(!contract.contains("clear leverage"));
+        assert!(contract.contains("Honor explicit delegation requests early"));
+        assert!(contract.contains("substantial independent research or reviews"));
+        assert!(contract.contains("Plan-eligible workers"));
+        assert!(contract.contains("tightly coupled planning decisions"));
+        assert!(contract.contains("including immediately after launching independent reviews"));
+        assert!(contract.contains("Integrate and verify every plan-affecting result"));
+        assert!(contract.contains("Reuse the same worker for related follow-ups"));
+        assert!(!contract.contains("strictly opt-in"));
     }
 
     #[test]

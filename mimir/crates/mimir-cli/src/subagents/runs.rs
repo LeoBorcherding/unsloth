@@ -248,6 +248,7 @@ impl SubagentSnapshot {
     )]
     pub(crate) fn presentation(&self) -> SubagentRunPresentation {
         SubagentRunPresentation {
+            attempt: None,
             agent_id: self.id.clone(),
             agent: self.agent.clone(),
             model: self.model.clone(),
@@ -559,9 +560,8 @@ impl SubagentRuns {
         let mut worker_order = Vec::new();
         let mut latest = HashMap::new();
         for record in &records {
-            if !latest.contains_key(&record.worker_id) {
-                worker_order.push(record.worker_id.clone());
-            }
+            worker_order.retain(|worker| worker != &record.worker_id);
+            worker_order.push(record.worker_id.clone());
             latest.insert(record.worker_id.clone(), record.clone());
         }
         let mut state = self
@@ -1264,17 +1264,20 @@ impl SubagentRuns {
         if message.trim().is_empty() {
             return Err("Subagent guidance must not be empty".to_string());
         }
-        let state = self
+        let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
         let record = state
             .records
-            .get(run_id)
+            .get_mut(run_id)
             .ok_or_else(|| format!("Unknown subagent '{run_id}'"))?;
-        if record.snapshot.status != SubagentStatus::Running {
-            return Err(format!("Subagent '{run_id}' is not running"));
+        if record.snapshot.status.is_terminal() {
+            return Err(format!(
+                "Subagent '{run_id}' is {}; use agent with operation=continue for a follow-up",
+                record.snapshot.status.label()
+            ));
         }
         if record
             .snapshot
@@ -1292,7 +1295,9 @@ impl SubagentRuns {
                 message,
                 accepted_at: Instant::now(),
             })
-            .map_err(|_| format!("Subagent '{run_id}' is no longer accepting messages"))
+            .map_err(|_| format!("Subagent '{run_id}' is no longer accepting messages"))?;
+        record.snapshot.activity = "guidance queued".to_string();
+        Ok(())
     }
 
     pub(crate) fn stop(&self, run_id: &str) -> Result<(), String> {
@@ -1443,17 +1448,32 @@ impl SubagentRuns {
             .collect()
     }
 
-    pub(crate) fn active_background_presentations(&self) -> Vec<SubagentRunPresentation> {
-        self.snapshots()
+    pub(crate) fn session_worker_presentations(&self) -> Vec<SubagentRunPresentation> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        let mut records = state.records.values().collect::<Vec<_>>();
+        records.sort_by_key(|record| {
+            (
+                record.snapshot.status.is_terminal(),
+                std::cmp::Reverse(record.snapshot.finished_at),
+                std::cmp::Reverse(record.snapshot.ordinal),
+            )
+        });
+        records
             .into_iter()
-            .filter(|snapshot| {
-                snapshot.background
-                    && matches!(
-                        snapshot.status,
-                        SubagentStatus::Queued | SubagentStatus::Running
-                    )
+            .map(|record| {
+                let mut presentation = record.snapshot.snapshot().presentation();
+                presentation.attempt = Some(
+                    state
+                        .assignments
+                        .current_snapshot(&record.snapshot.id)
+                        .map_or(1, |attempt| attempt.reference.attempt),
+                );
+                presentation
             })
-            .map(|snapshot| snapshot.presentation())
             .collect()
     }
 
@@ -1971,7 +1991,7 @@ impl SubagentRuns {
                 )
             })
             .unwrap_or_default();
-        let context = super::prompt::assemble(
+        let mut context = super::prompt::assemble(
             &launch.attempt.brief,
             &launch.attempt.parent_context,
             launch.attempt.handoff.as_ref(),
@@ -1979,6 +1999,21 @@ impl SubagentRuns {
             review_target.as_ref(),
             &dependency_results,
         );
+        // Keep guidance accepted before startup in the initial request. Sending it
+        // after run_stream spawns races the first model call on multithread runtimes.
+        while let Ok(command) = commands.try_recv() {
+            pending_steering.push_back(command);
+        }
+        for RunCommand::Steer {
+            message,
+            accepted_at,
+        } in pending_steering
+        {
+            refresh_inactivity_deadline(watchdog, &mut supervision_deadline, accepted_at);
+            context.visible_prompt.push_str("\n\n<parent_guidance>\n");
+            context.visible_prompt.push_str(&message);
+            context.visible_prompt.push_str("\n</parent_guidance>");
+        }
         let skills = super::roles::merge_skills(&context.skills, &launch.preloaded_skills);
         let input = if continuation {
             RunInput::continue_task(context.visible_prompt)
@@ -2004,9 +2039,6 @@ impl SubagentRuns {
 
         let mut stream = agent.run_stream(input);
 
-        while let Some(RunCommand::Steer { message, .. }) = pending_steering.pop_front() {
-            let _accepted = stream.steer(message);
-        }
         loop {
             tokio::select! {
                 biased;
@@ -2450,7 +2482,7 @@ fn supervision_deadline(
 
 fn refresh_inactivity_deadline(watchdog: bool, deadline: &mut Instant, activity_at: Instant) {
     if watchdog {
-        *deadline = activity_at + UNBOUNDED_WATCHDOG_TIMEOUT;
+        *deadline = (*deadline).max(activity_at + UNBOUNDED_WATCHDOG_TIMEOUT);
     }
 }
 
@@ -2818,7 +2850,8 @@ impl From<SubagentStatus> for SubagentRunStatus {
             SubagentStatus::Completed => Self::Completed,
             SubagentStatus::Failed => Self::Failed,
             SubagentStatus::Deadline => Self::Deadline,
-            SubagentStatus::Stopped | SubagentStatus::Interrupted => Self::Stopped,
+            SubagentStatus::Stopped => Self::Stopped,
+            SubagentStatus::Interrupted => Self::Interrupted,
         }
     }
 }

@@ -3,7 +3,7 @@
 use crate::{
     config::{AgentWidgetMode, SubagentSettings},
     state::{TextEdit, TextEditor},
-    subagents::runs::{SubagentSnapshot, SubagentStatus, SubagentType},
+    subagents::runs::{SubagentSnapshot, SubagentType},
 };
 
 // These bounded choices cover useful interactive values without turning a compact modal into a
@@ -46,7 +46,6 @@ pub(crate) enum AgentsRunMode {
     Actions {
         run_id: String,
         selected: RunActionChoice,
-        can_steer: bool,
     },
     Steering {
         run_id: String,
@@ -137,12 +136,8 @@ impl AgentsOverlay {
 
     pub(crate) fn select_previous(&mut self) {
         match &mut self.run_mode {
-            AgentsRunMode::Actions {
-                selected,
-                can_steer,
-                ..
-            } if *can_steer => *selected = selected.toggled(),
-            AgentsRunMode::Actions { .. } | AgentsRunMode::Steering { .. } => {}
+            AgentsRunMode::Actions { selected, .. } => *selected = selected.toggled(),
+            AgentsRunMode::Steering { .. } => {}
             AgentsRunMode::List => {
                 let count = self.row_count();
                 if count > 0 {
@@ -154,12 +149,8 @@ impl AgentsOverlay {
 
     pub(crate) fn select_next(&mut self) {
         match &mut self.run_mode {
-            AgentsRunMode::Actions {
-                selected,
-                can_steer,
-                ..
-            } if *can_steer => *selected = selected.toggled(),
-            AgentsRunMode::Actions { .. } | AgentsRunMode::Steering { .. } => {}
+            AgentsRunMode::Actions { selected, .. } => *selected = selected.toggled(),
+            AgentsRunMode::Steering { .. } => {}
             AgentsRunMode::List => {
                 let count = self.row_count();
                 if count > 0 {
@@ -199,7 +190,6 @@ impl AgentsOverlay {
                 self.run_mode = AgentsRunMode::Actions {
                     run_id: run_id.clone(),
                     selected: RunActionChoice::Steer,
-                    can_steer: true,
                 };
                 true
             }
@@ -213,21 +203,17 @@ impl AgentsOverlay {
 
     pub(crate) fn activate(&mut self) -> AgentsAction {
         match &self.run_mode {
-            AgentsRunMode::Actions {
-                run_id,
-                selected,
-                can_steer,
-            } => {
+            AgentsRunMode::Actions { run_id, selected } => {
                 let run_id = run_id.clone();
                 match selected {
-                    RunActionChoice::Steer if *can_steer => {
+                    RunActionChoice::Steer => {
                         self.run_mode = AgentsRunMode::Steering {
                             run_id,
                             message: Box::new(TextEditor::new()),
                         };
                         AgentsAction::None
                     }
-                    RunActionChoice::Steer | RunActionChoice::Stop => {
+                    RunActionChoice::Stop => {
                         self.run_mode = AgentsRunMode::List;
                         AgentsAction::Stop(run_id)
                     }
@@ -297,20 +283,15 @@ impl AgentsOverlay {
     fn activate_list(&mut self) -> AgentsAction {
         match self.section {
             AgentsSection::Runs => {
-                if let Some((run_id, can_steer)) = self
+                if let Some(run_id) = self
                     .runs
                     .get(self.selected)
                     .filter(|run| !run.status.is_terminal())
-                    .map(|run| (run.id.clone(), run.status == SubagentStatus::Running))
+                    .map(|run| run.id.clone())
                 {
                     self.run_mode = AgentsRunMode::Actions {
                         run_id,
-                        selected: if can_steer {
-                            RunActionChoice::Steer
-                        } else {
-                            RunActionChoice::Stop
-                        },
-                        can_steer,
+                        selected: RunActionChoice::Steer,
                     };
                 }
                 AgentsAction::None

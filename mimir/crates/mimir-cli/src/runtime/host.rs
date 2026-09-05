@@ -1166,7 +1166,7 @@ impl SessionHost {
             Some(window) => input.with_execution_window(window.clone()),
             None => input,
         }
-        .with_active_subagents(self.subagents.active_background_presentations());
+        .with_session_workers(self.subagents.session_worker_presentations());
         self.session.start(input)
     }
 

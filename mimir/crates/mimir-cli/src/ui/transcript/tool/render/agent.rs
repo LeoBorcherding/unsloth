@@ -163,6 +163,14 @@ fn single_sections(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<Deta
             } else {
                 "queued".to_string()
             };
+            let state = if matches!(
+                entry.tool.subagent_task_notice,
+                Some(SubagentTaskNotice::Steered)
+            ) {
+                format!("{state} · guidance queued before start")
+            } else {
+                state
+            };
             let mut sections = vec![DetailSection::Text(state)];
             let telemetry = telemetry_variants(run);
             if output_mode == ToolOutputMode::Full && !telemetry.is_empty() {
@@ -192,7 +200,8 @@ fn single_sections(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<Deta
         SubagentRunStatus::Completed
         | SubagentRunStatus::Failed
         | SubagentRunStatus::Deadline
-        | SubagentRunStatus::Stopped => terminal_single_sections(entry, output_mode),
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => terminal_single_sections(entry, output_mode),
     }
 }
 
@@ -321,7 +330,15 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
     let identity = agent_identity(run);
     match run.status {
         SubagentRunStatus::Queued => {
-            let prefix = format!("{identity} · queued");
+            let guidance = if matches!(
+                entry.tool.subagent_task_notice,
+                Some(SubagentTaskNotice::Steered)
+            ) {
+                " · guidance queued before start"
+            } else {
+                ""
+            };
+            let prefix = format!("{identity} · queued{guidance}");
             let telemetry = telemetry_variants(run);
             if telemetry.is_empty() {
                 vec![DetailSection::Text(prefix)]
@@ -357,7 +374,8 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
         SubagentRunStatus::Completed
         | SubagentRunStatus::Failed
         | SubagentRunStatus::Deadline
-        | SubagentRunStatus::Stopped => {
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => {
             let telemetry = telemetry_variants(run);
             let mut sections = if telemetry.is_empty() {
                 vec![DetailSection::Text(identity.clone())]
@@ -454,11 +472,12 @@ fn parallel_header(runs: &[AgentRun<'_>]) -> ParallelHeader {
     let failed = count_status(runs, SubagentRunStatus::Failed);
     let timed_out = count_status(runs, SubagentRunStatus::Deadline);
     let stopped = count_status(runs, SubagentRunStatus::Stopped);
+    let interrupted = count_status(runs, SubagentRunStatus::Interrupted);
     let (marker, style) = if failed > 0 {
         ('✗', theme::error_style())
     } else if timed_out > 0 {
         ('◷', theme::error_style())
-    } else if stopped > 0 {
+    } else if stopped > 0 || interrupted > 0 {
         ('■', theme::error_style())
     } else {
         ('✓', theme::tool_name_style())
@@ -468,6 +487,7 @@ fn parallel_header(runs: &[AgentRun<'_>]) -> ParallelHeader {
         (failed, "failed"),
         (timed_out, "timed out"),
         (stopped, "stopped"),
+        (interrupted, "interrupted"),
     ] {
         if count > 0 {
             let _ = write!(title, " · {count} {label}");
@@ -498,7 +518,7 @@ fn status_marker(entry: AgentRun<'_>) -> char {
         SubagentRunStatus::Completed => '✓',
         SubagentRunStatus::Failed => '✗',
         SubagentRunStatus::Deadline => '◷',
-        SubagentRunStatus::Stopped => '■',
+        SubagentRunStatus::Stopped | SubagentRunStatus::Interrupted => '■',
     }
 }
 
@@ -507,7 +527,7 @@ fn terminal_marker(status: SubagentRunStatus) -> Option<char> {
         SubagentRunStatus::Completed => Some('✓'),
         SubagentRunStatus::Failed => Some('✗'),
         SubagentRunStatus::Deadline => Some('◷'),
-        SubagentRunStatus::Stopped => Some('■'),
+        SubagentRunStatus::Stopped | SubagentRunStatus::Interrupted => Some('■'),
         SubagentRunStatus::Queued | SubagentRunStatus::Running => None,
     }
 }
@@ -523,9 +543,10 @@ fn status_style(status: SubagentRunStatus) -> Style {
     match status {
         SubagentRunStatus::Queued | SubagentRunStatus::Running => theme::running_style(),
         SubagentRunStatus::Completed => theme::tool_name_style(),
-        SubagentRunStatus::Failed | SubagentRunStatus::Deadline | SubagentRunStatus::Stopped => {
-            theme::error_style()
-        }
+        SubagentRunStatus::Failed
+        | SubagentRunStatus::Deadline
+        | SubagentRunStatus::Stopped
+        | SubagentRunStatus::Interrupted => theme::error_style(),
     }
 }
 

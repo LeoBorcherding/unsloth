@@ -89,8 +89,7 @@ impl App {
         echo_user: bool,
     ) -> bool {
         self.clear_stream_control();
-        let input =
-            input.with_active_subagents(self.host.subagents.active_background_presentations());
+        let input = input.with_session_workers(self.host.subagents.session_worker_presentations());
         let pending_echo = echo_user.then(|| {
             TextPart::new(
                 input.visible_text(),
@@ -417,7 +416,12 @@ impl App {
                 lifecycle.status == mimir_memory::PlanLifecycleStatus::ReviewPending
             });
         let remaining = if eligible {
-            self.host.subagents.active_background_presentations().len()
+            self.host
+                .subagents
+                .snapshots()
+                .iter()
+                .filter(|worker| worker.background && !worker.status.is_terminal())
+                .count()
         } else {
             0
         };

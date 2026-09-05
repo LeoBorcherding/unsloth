@@ -8,7 +8,7 @@ use mimir_types::{
     PromptIntent, SubagentRunPresentation, TaskIntent,
 };
 
-const MAX_ACTIVE_SUBAGENT_CONTEXT: usize = 8;
+const MAX_SESSION_WORKER_CONTEXT: usize = 8;
 
 /// Input for one agent run.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +18,8 @@ pub struct RunInput {
     skills: Vec<RunSkill>,
     subagent_mentions: Vec<RunSubagentMention>,
     subagent_completions: Vec<PromptCommandSubagentCompletion>,
-    active_subagents: Vec<SubagentRunPresentation>,
+    session_workers: Vec<SubagentRunPresentation>,
+    omitted_session_workers: usize,
     images: Vec<RunImage>,
     prompt_intent: PromptIntent,
     task_intent: TaskIntent,
@@ -110,7 +111,8 @@ impl RunInput {
             skills: Vec::new(),
             subagent_mentions: Vec::new(),
             subagent_completions: Vec::new(),
-            active_subagents: Vec::new(),
+            session_workers: Vec::new(),
+            omitted_session_workers: 0,
             images: Vec::new(),
             prompt_intent: PromptIntent::Fresh,
             task_intent: TaskIntent::AutoRoute,
@@ -177,15 +179,18 @@ impl RunInput {
         input
     }
 
-    /// Sets the bounded point-in-time snapshot of active background subagents.
+    /// Sets the bounded point-in-time snapshot of session workers.
     #[must_use]
-    pub fn with_active_subagents(
+    pub fn with_session_workers(
         mut self,
         subagents: impl IntoIterator<Item = SubagentRunPresentation>,
     ) -> Self {
-        self.active_subagents.clear();
-        self.active_subagents
-            .extend(subagents.into_iter().take(MAX_ACTIVE_SUBAGENT_CONTEXT));
+        self.session_workers.clear();
+        let mut workers = subagents.into_iter().collect::<Vec<_>>();
+        workers.sort_by_key(|worker| worker.status.is_terminal());
+        self.omitted_session_workers = workers.len().saturating_sub(MAX_SESSION_WORKER_CONTEXT);
+        self.session_workers
+            .extend(workers.into_iter().take(MAX_SESSION_WORKER_CONTEXT));
         self
     }
 
@@ -357,10 +362,16 @@ impl RunInput {
         &self.subagent_completions
     }
 
-    /// Returns the point-in-time active background subagent snapshot.
+    /// Returns the point-in-time session worker snapshot.
     #[must_use]
-    pub fn active_subagents(&self) -> &[SubagentRunPresentation] {
-        &self.active_subagents
+    pub fn session_workers(&self) -> &[SubagentRunPresentation] {
+        &self.session_workers
+    }
+
+    /// Returns the number of session workers omitted from the bounded reminder.
+    #[must_use]
+    pub fn omitted_session_workers(&self) -> usize {
+        self.omitted_session_workers
     }
 
     /// Returns image attachments for this run.
@@ -533,7 +544,8 @@ impl RunInput {
                 .map(RunSubagentMention::from)
                 .collect(),
             subagent_completions,
-            active_subagents: Vec::new(),
+            session_workers: Vec::new(),
+            omitted_session_workers: 0,
             images: images.into_iter().map(RunImage::from).collect(),
             prompt_intent,
             task_intent,
@@ -1217,7 +1229,7 @@ mod tests {
     }
 
     #[test]
-    fn active_subagent_snapshot_is_bounded_and_request_local() {
+    fn session_worker_snapshot_is_bounded_and_request_local() {
         let subagents = (0..10).map(|index| {
             SubagentRunPresentation::new(
                 format!("agent-{index}"),
@@ -1228,22 +1240,44 @@ mod tests {
         });
         let input = RunInput::new("steer this")
             .realtime_follow_up()
-            .with_active_subagents(subagents);
-        assert_eq!(input.active_subagents().len(), MAX_ACTIVE_SUBAGENT_CONTEXT);
+            .with_session_workers(subagents);
+        assert_eq!(input.session_workers().len(), MAX_SESSION_WORKER_CONTEXT);
+        assert_eq!(input.omitted_session_workers(), 2);
 
-        let input = input.with_active_subagents([SubagentRunPresentation::new(
+        let input = input.with_session_workers([SubagentRunPresentation::new(
             "agent-current",
             "explore",
             "Current snapshot",
             mimir_types::SubagentRunStatus::Running,
         )]);
 
-        assert_eq!(input.active_subagents().len(), 1);
-        assert_eq!(input.active_subagents()[0].agent_id, "agent-current");
+        assert_eq!(input.session_workers().len(), 1);
+        assert_eq!(input.omitted_session_workers(), 0);
+        assert_eq!(input.session_workers()[0].agent_id, "agent-current");
         let restored = RunInput::from_prompt_command(
             input.prompt_command("prompt-1", PromptCommandStatus::Queued),
         );
-        assert!(restored.active_subagents().is_empty());
+        assert!(restored.session_workers().is_empty());
+    }
+
+    #[test]
+    fn session_worker_snapshot_prioritizes_active_workers_before_truncation() {
+        let workers = (0..10).map(|index| {
+            SubagentRunPresentation::new(
+                format!("agent-{index}"),
+                "review",
+                "Review assignment",
+                if index == 9 {
+                    mimir_types::SubagentRunStatus::Queued
+                } else {
+                    mimir_types::SubagentRunStatus::Completed
+                },
+            )
+        });
+        let input = RunInput::new("follow up").with_session_workers(workers);
+        assert_eq!(input.session_workers()[0].agent_id, "agent-9");
+        assert_eq!(input.session_workers()[1].agent_id, "agent-0");
+        assert_eq!(input.omitted_session_workers(), 2);
     }
 
     #[test]

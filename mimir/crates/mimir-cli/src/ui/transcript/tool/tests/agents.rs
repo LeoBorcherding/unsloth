@@ -267,6 +267,7 @@ fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
         (SubagentRunStatus::Failed, '✗', "failed"),
         (SubagentRunStatus::Deadline, '◷', "timed out"),
         (SubagentRunStatus::Stopped, '■', "stopped"),
+        (SubagentRunStatus::Interrupted, '■', "interrupted"),
     ] {
         let run = SubagentRunPresentation::new(
             "agent-2026-opaque",
@@ -545,4 +546,78 @@ fn subagent_full_retrieval_renders_model_projection_without_another_cap() {
     );
     assert!(!full.contains("Longer raw response"));
     assert!(!full.contains("clipped"));
+}
+
+#[test]
+fn omitted_background_matches_explicit_true_and_false_stays_foreground() {
+    for (selection, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let mut input = json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "description": "Inspect contracts"
+        });
+        if let Some(selection) = selection {
+            input["run_in_background"] = json!(selection);
+        }
+        let tool = tool_with_input_presentation(
+            "agent",
+            RuntimeToolPresentation::new(ToolDisplayKind::Agent),
+            input,
+            Some("Started"),
+        );
+        assert!(
+            matches!(tool.input.subagent, Some(crate::state::SubagentToolInput::Launch { background, .. }) if background == expected)
+        );
+        let rendered = tool_lines(&tool, 100, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rendered.contains("Explore started"), expected);
+    }
+}
+
+#[test]
+fn queued_guidance_is_visible_before_worker_starts() {
+    let mut run = SubagentRunPresentation::new(
+        "worker",
+        "explore",
+        "Inspect contracts",
+        SubagentRunStatus::Queued,
+    );
+    run.background = true;
+    let mut tool = tool_with_input_presentation(
+        "agent",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
+        json!({"operation": {"kind": "launch", "agent": "explore"}}),
+        None,
+    );
+    tool.subagent_task_notice = Some(crate::state::SubagentTaskNotice::Steered);
+    let rendered = tool_lines(&tool, 120, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("guidance queued before start"));
+}
+
+#[test]
+fn interrupted_workers_are_counted_separately_from_stopped_workers() {
+    let tools = [SubagentRunStatus::Interrupted, SubagentRunStatus::Stopped].map(|status| {
+        let run = SubagentRunPresentation::new(status.as_str(), "explore", "Inspect", status);
+        tool_with_input_presentation(
+            "agent",
+            RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
+            json!({"operation": {"kind": "launch", "agent": "explore"}}),
+            None,
+        )
+    });
+    let lines = crate::ui::transcript::tool::grouped_subagent_lines(
+        &tools.iter().collect::<Vec<_>>(),
+        120,
+        ToolOutputMode::Preview,
+    );
+    assert_eq!(
+        line_text(&lines[0]),
+        "■ 2 agents finished · 1 stopped · 1 interrupted"
+    );
 }

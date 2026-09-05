@@ -55,9 +55,14 @@ struct AgentInput {
     description: String,
     #[serde(flatten)]
     relations: DelegationRelations,
+    #[serde(default = "default_background")]
     run_in_background: bool,
     model: Option<String>,
     reasoning_level: Option<String>,
+}
+
+const fn default_background() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,7 +213,7 @@ impl AgentTool {
 
     fn background_receipt(status: &str, run_id: &str) -> String {
         format!(
-            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically, so do not poll, sleep, or immediately retrieve. Continue independent work or end the turn. At a genuine later synchronization point, wait once only if the required completion has not been delivered."
+            "Background subagent is {status} with ID {run_id}. While queued or running, it owns its assignment; do not duplicate that work. Completion arrives automatically. Continue useful independent work when available; otherwise wait with get_subagent_result(wait=true) for the required result, even immediately after launch. Do not poll, sleep, or finish before integrating and verifying required results."
         )
     }
 }
@@ -305,7 +310,7 @@ impl Tool for AgentTool {
         let background = input
             .get("run_in_background")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or_else(default_background);
         let presentation = Self::execution_presentation(background);
         let is_continuation =
             input.pointer("/operation/kind").and_then(Value::as_str) == Some("continue");
@@ -418,10 +423,11 @@ impl Tool for AgentTool {
                 },
                 "run_in_background": {
                     "type": "boolean",
-                    "description": "Whether to return immediately while the child continues. Use false to wait for the child's result."
+                    "default": true,
+                    "description": "Return immediately while the child continues (default true). Set false to wait for the child's result."
                 }
             },
-            "required": ["operation", "brief", "description", "run_in_background"],
+            "required": ["operation", "brief", "description"],
             "additionalProperties": false
         })
     }
@@ -432,7 +438,7 @@ impl Tool for AgentTool {
 
     fn contract(&self) -> ToolContract {
         let capability = format!(
-            "Capability: starts or continues a session-scoped child in the shared working tree. Delegation must already be authorized by the user, an active skill, or `/goal`. One coherent worker is normal. Launch multiple foreground calls in the same response only for substantial independent scopes; they run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned, and the parent must integrate required results. Fresh launch uses a fresh conversation. A cached continue reuses the terminal worker conversation; a retired, build-failed, or restarted continue rebuilds it with bounded persisted prior-attempt facts and workspace revalidation. Replace uses a fresh conversation on the assignment after an anchored approach. Background completion arrives automatically: never launch then immediately wait or poll; wait once only at a genuine later synchronization point. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
+            "Capability: starts or continues a session-scoped child in the shared working tree. Honor explicit delegation requests early. Otherwise delegate substantial independent research, reviews, or implementation slices with clearly separate ownership. Keep small tasks and tightly coupled implementation decisions with one agent; prefer one or two useful children. Give each child a concrete objective, relevant context, scope, and expected result. Children run concurrently up to the limit and overflow queues. Queued/running work is exclusively child-owned: do not duplicate it. The parent must integrate required results and verify the combined outcome. run_in_background defaults to true; explicit false waits for the result. Fresh launch uses a fresh conversation. Continue reuses the terminal worker conversation, including persisted conversation restoration after reopening the same saved session when available. Reopening refreshes current runtime configuration; it does not preserve live processes or automatically resume interrupted work. Revalidate the current workspace. Replace uses a fresh conversation when the assignment needs a different approach. Background completion arrives automatically. Continue useful independent work when available; otherwise wait for the required result, including immediately after launching independent reviews. Do not poll, sleep, or finish before integrating required results. Model and reasoning_level are opt-in for a fresh launch or replacement only. A definition-pinned value wins; otherwise an omitted value inherits the parent. Model accepts configured names, fuzzy selectors, and provider/model selectors. reasoning_level accepts one of: {}; invalid values are rejected before launch.\n\n{}",
             REASONING_LEVELS.join(", "),
             self.capability_catalog()
         );
@@ -441,12 +447,12 @@ impl Tool for AgentTool {
             "Launch or continue a Mimir subagent.",
             &capability,
             &[
-                r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace authentication entry points","verification":["Cite concrete files and symbols"]},"description":"Trace auth flow"}"#,
                 r#"{"operation":{"kind":"continue","handle":"agent-3f8b2c"},"brief":{"objective":"Complete the auth validation refactor","scope":"crates/auth/src/validation.rs","verification":["Add and run the focused regression"]},"description":"Correct auth tests","run_in_background":false}"#,
-                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"model":"chatgpt/gpt-5.6-terra","reasoning_level":"high","brief":{"objective":"Implement the isolated validation refactor","verification":["Run the focused regression"]},"description":"Refactor validation","run_in_background":false}"#,
-                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation","run_in_background":false}"#,
+                r#"{"operation":{"kind":"launch","agent":"general-purpose"},"model":"chatgpt/gpt-5.6-terra","reasoning_level":"high","brief":{"objective":"Implement the isolated validation refactor","verification":["Run the focused regression"]},"description":"Refactor validation"}"#,
+                r#"{"operation":{"kind":"launch","agent":"review"},"reviews":"agent-3f8b2c","brief":{"objective":"Review the completed target independently"},"description":"Review auth validation"}"#,
             ],
-            "Use launch for new scope or independent review; continue only the same terminal handle for a narrow same-scope correction where retained evidence remains useful, and conversation reuse is conditional on that handle still being cached. Continue does not accept model or reasoning_level; it keeps the retained launch configuration, while a cold rebuild uses current definition and parent defaults. Replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for approved fan-in. Unknown definitions and relation handles are rejected. If an explicit model cannot be resolved, use a configured suggestion or omit it to inherit. In Plan Mode choose a Plan-eligible definition.",
+            "Use launch for new scope or independent review; continue the same terminal handle for related follow-ups where retained conversation and evidence remain useful, including after reopening the same saved session. Continue does not accept model or reasoning_level; it keeps the retained launch configuration, while a cold rebuild uses current definition and parent defaults. Replace a terminal assignment when its strategy or capability was wrong. Steer queued/running handles instead. Reviews are fresh launches against completed targets. depends_on accepts unique exact handles for fan-in. Unknown definitions and relation handles are rejected. If an explicit model cannot be resolved, use a configured suggestion or omit it to inherit. In Plan Mode choose a Plan-eligible definition.",
         )
     }
 
@@ -619,12 +625,12 @@ impl Tool for GetSubagentResultTool {
         explicit_contract(
             self,
             "Retrieve a subagent's retained result.",
-            "Capability: returns the full retained output for a background subagent ID. With wait=false (the default), an active run returns one status snapshot without blocking. With wait=true, the call waits for terminal status; cancelling the wait leaves the child running. Foreground launches already return their result directly, and background completion is announced automatically. Retrieve after completion when the preview was truncated, or wait once when the next step requires the active child's result. Do not poll repeatedly or pair this tool with sleeps.",
+            "Capability: returns the full retained output for a session worker handle. With wait=false (the default), an active run returns one status snapshot without blocking. With wait=true, the call waits for terminal status; cancelling the wait leaves the child running. Foreground launches already return their result directly, and background completion is announced automatically. Retrieve after completion when the preview was truncated, or wait once when the next step requires the active child's result. Do not poll repeatedly or pair this tool with sleeps.",
             &[
                 r#"{"agent_id":"agent-3f8b2c"}"#,
                 r#"{"agent_id":"agent-3f8b2c","wait":true}"#,
             ],
-            "Use the exact agent_id from the launch result or completion notification. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not retrieve again unless prior output was compacted or unavailable. Completed, failed, deadline, and stopped handles may be continued with the agent tool; queued or running handles must be steered instead.",
+            "Use the exact agent_id from the launch result or completion notification. A successful terminal retrieval consumes the redundant automatic follow-up while retaining the result for later recovery. Do not retrieve again unless prior output was compacted or unavailable. Completed, failed, deadline, stopped, and interrupted handles may be continued with the agent tool; queued or running handles must be steered instead.",
         )
     }
 
@@ -728,7 +734,7 @@ impl Tool for SendSubagentMessageTool {
         json!({
             "type": "object",
             "properties": {
-                "agent_id": subagent_handle_schema("Running subagent handle beginning with `agent-`. Never use a shell session_id."),
+                "agent_id": subagent_handle_schema("Queued or running subagent handle beginning with `agent-`. Never use a shell session_id."),
                 "message": {"type": "string", "description": "New facts, constraints, or corrected direction."}
             },
             "required": ["agent_id", "message"],
@@ -743,12 +749,12 @@ impl Tool for SendSubagentMessageTool {
     fn contract(&self) -> ToolContract {
         explicit_contract(
             self,
-            "Steer a running subagent at its next safe boundary.",
-            "Capability: adds material facts, constraints, or corrected direction to one running child. The guidance enters its fresh conversation after the current model or tool phase and does not cancel active work. Send a concise, self-contained message only when new information changes the task. This tool does not launch, stop, or resume a subagent, and queued or terminal runs cannot be steered.",
+            "Steer a queued or running subagent at its next safe boundary.",
+            "Capability: adds material facts, constraints, or corrected direction to one queued or running child. Queued guidance is retained and delivered before the child's first model request; running guidance enters its conversation after the current model or tool phase and does not cancel active work. Send a concise, self-contained message only when new information changes the task. This tool does not launch, stop, or resume a subagent, and terminal runs require an explicit continuation.",
             &[
                 r#"{"agent_id":"agent-3f8b2c","message":"Keep the public API unchanged and run the auth integration test before returning."}"#,
             ],
-            "Use the exact agent_id from the launch result. Wait until a queued run becomes running before steering it. Empty messages, terminal runs, and runs already preparing their final response reject guidance; incorporate the information in the parent task instead of retrying indefinitely.",
+            "Use the exact agent_id from the launch result. Empty messages, terminal runs, and runs already preparing their final response reject guidance; use an explicit continuation for a terminal worker instead of retrying indefinitely.",
         )
     }
 
@@ -1055,23 +1061,35 @@ mod tests {
     }
 
     #[test]
-    fn agent_input_requires_an_explicit_execution_choice() {
+    fn agent_input_defaults_to_background_and_honors_explicit_selection() {
         let input = json!({
             "operation": {"kind": "launch", "agent": "explore"},
             "brief": {"objective": "Trace the runtime budget path."},
             "description": "Trace runtime budget",
         });
-
-        assert!(serde_json::from_value::<AgentInput>(input).is_err());
-        let schema = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {})).input_schema();
-        let required = schema["required"]
-            .as_array()
-            .expect("agent schema should declare required fields");
-        assert!(required.contains(&json!("run_in_background")));
-        assert!(
-            schema
-                .pointer("/properties/run_in_background/default")
-                .is_none()
+        let tool = AgentTool::new(SubagentRuns::new("schema-test", 1, |_| {}));
+        let parsed = serde_json::from_value::<AgentInput>(input.clone()).unwrap();
+        assert!(parsed.run_in_background);
+        assert_eq!(
+            tool.presentation(&input).labels.success.as_deref(),
+            Some("Agent started")
+        );
+        for background in [false, true] {
+            let mut explicit = input.clone();
+            explicit["run_in_background"] = json!(background);
+            let parsed = serde_json::from_value::<AgentInput>(explicit.clone()).unwrap();
+            assert_eq!(parsed.run_in_background, background);
+            assert_eq!(
+                tool.presentation(&explicit).labels.success,
+                AgentTool::execution_presentation(background).labels.success
+            );
+        }
+        let schema = tool.input_schema();
+        let required = schema["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("run_in_background")));
+        assert_eq!(
+            schema.pointer("/properties/run_in_background/default"),
+            Some(&json!(true))
         );
     }
 
@@ -1108,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn subagent_contracts_enforce_opt_in_launches_and_define_lifecycle() {
+    fn subagent_contracts_define_selective_delegation_and_lifecycle() {
         let runs = SubagentRuns::new("contract-test", 1, |_| {});
         let launch = AgentTool::new(runs.clone()).contract();
         let result = GetSubagentResultTool::new(runs.clone()).contract();
@@ -1121,13 +1139,15 @@ mod tests {
                 &[
                     "fresh conversation",
                     "shared working tree",
-                    "Delegation must already be authorized",
-                    "One coherent worker is normal",
-                    "substantial independent scopes",
+                    "Honor explicit delegation requests early",
+                    "prefer one or two useful children",
+                    "substantial independent research",
                     "concurrently up to the limit",
                     "exclusively child-owned",
                     "integrate required results",
-                    "never launch then immediately wait or poll",
+                    "including immediately after launching independent reviews",
+                    "run_in_background defaults to true",
+                    "persisted conversation restoration",
                 ],
             ),
             ("launch recovery", &launch.recovery, &["In Plan Mode"]),
@@ -1154,7 +1174,8 @@ mod tests {
                 &steering.usage,
                 &[
                     "does not cancel active work",
-                    "queued or terminal runs cannot be steered",
+                    "Queued guidance is retained and delivered before the child's first model request",
+                    "terminal runs require an explicit continuation",
                 ],
             ),
         ];
@@ -1191,12 +1212,13 @@ mod tests {
         let contract = tool.contract();
 
         for required in [
-            "A cached continue reuses the terminal worker conversation",
-            "a retired, build-failed, or restarted continue rebuilds it",
-            "bounded persisted prior-attempt facts",
-            "workspace revalidation",
+            "Continue reuses the terminal worker conversation",
+            "persisted conversation restoration after reopening the same saved session",
+            "Reopening refreshes current runtime configuration",
+            "does not preserve live processes or automatically resume interrupted work",
+            "Revalidate the current workspace",
             "Replace uses a fresh conversation",
-            "anchored approach",
+            "when the assignment needs a different approach",
             "reasoning_level accepts one of: off, minimal, low, medium, high, xhigh, max",
             "invalid values are rejected before launch",
         ] {
@@ -1206,10 +1228,10 @@ mod tests {
             );
         }
         for required in [
-            "continue only the same terminal handle",
-            "narrow same-scope correction",
+            "continue the same terminal handle for related follow-ups",
+            "retained conversation and evidence remain useful",
             "Replace a terminal assignment",
-            "conversation reuse is conditional",
+            "including after reopening the same saved session",
             "Reviews are fresh launches",
             "unique exact handles",
         ] {
@@ -1327,11 +1349,12 @@ mod tests {
         assert!(receipt.contains("owns its assignment"));
         assert!(receipt.contains("do not duplicate that work"));
         assert!(receipt.contains("Completion arrives automatically"));
-        assert!(receipt.contains("do not poll, sleep, or immediately retrieve"));
-        assert!(receipt.contains("wait once only"));
-        assert!(receipt.contains("genuine later synchronization point"));
-
-        assert!(receipt.contains("Continue independent work or end the turn"));
+        assert!(receipt.contains("Do not poll, sleep"));
+        assert!(receipt.contains("wait with get_subagent_result(wait=true)"));
+        assert!(receipt.contains("even immediately after launch"));
+        assert!(receipt.contains("Continue useful independent work"));
+        assert!(receipt.contains("integrating and verifying required results"));
+        assert!(!receipt.contains("end the turn"));
         assert!(!receipt.contains("background mode was the wrong choice"));
         assert!(!receipt.contains("clear leverage"));
     }

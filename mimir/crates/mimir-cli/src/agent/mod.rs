@@ -503,7 +503,7 @@ fn subagent_role_prompt(instructions: &str, built_in: bool, selection: &ModeCand
         "Return a concise result that names changed files, verification performed, and any remaining concerns."
     };
     format!(
-        "You have a fresh conversation but share the parent agent's working tree.\n\n{}\n\nStay within the delegated scope and preserve existing user changes. {outcome}",
+        "You share the parent agent's working tree. A launch starts a fresh conversation; a continuation reuses retained or restored conversation history.\n\n{}\n\nStay within the delegated scope and preserve existing user changes. {outcome}",
         instructions.trim()
     )
 }

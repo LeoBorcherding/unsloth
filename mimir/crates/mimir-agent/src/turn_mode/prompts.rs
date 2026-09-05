@@ -36,7 +36,7 @@ pub fn build_mode_contract(
     )
 }
 
-const SUBAGENT_GUIDANCE: &str = "\nSubagents: Subagents are strictly opt-in. Do not use one unless the user explicitly asks or an active skill requires delegation; tool availability, task complexity, or possible parallelism is not authorization. Once authorized, choose the simplest safe shape: one worker is normal; use concurrent workers only for substantial independent scopes with safe ownership or isolation. Do not maximize worker count, duplicate queued/running ownership, or finish before integrating every required result.";
+const SUBAGENT_GUIDANCE: &str = "\nSubagents: Honor explicit delegation requests early. Otherwise delegate substantial independent research, reviews, or implementation slices with clearly separate ownership. Keep small tasks and tightly coupled implementation decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership. Continue useful independent work when available; otherwise wait for the required result, including immediately after launching independent reviews. Do not substitute polling, sleeps, or a premature final answer. The parent owns integration and verification of every required result. Reuse the same worker for related follow-ups: steer queued/running workers, continue terminal workers, or replace a terminal worker when its approach needs to change.";
 
 /// Renders build-mode guidance for one runtime-selected mode.
 #[must_use]
@@ -271,12 +271,14 @@ mod tests {
         let investigate = build_mode_contract(BuildSubmode::Investigate, None, prompt_context());
         let code = build_mode_contract(BuildSubmode::Code, None, prompt_context());
         assert!(investigate.contains("Subagents:"));
-        assert!(investigate.contains("Subagents are strictly opt-in"));
-        assert!(investigate.contains("user explicitly asks"));
-        assert!(investigate.contains("active skill requires delegation"));
-        assert!(investigate.contains("is not authorization"));
-        assert!(investigate.contains("one worker is normal"));
-        assert!(investigate.contains("substantial independent scopes"));
+        assert!(investigate.contains("Honor explicit delegation requests early"));
+        assert!(investigate.contains("substantial independent research"));
+        assert!(investigate.contains("tightly coupled implementation decisions"));
+        assert!(investigate.contains("prefer one or two useful children"));
+        assert!(investigate.contains("including immediately after launching independent reviews"));
+        assert!(investigate.contains("integration and verification"));
+        assert!(investigate.contains("Reuse the same worker"));
+        assert!(!investigate.contains("strictly opt-in"));
         assert!(!investigate.contains("clear leverage"));
         assert!(!investigate.contains("substantial independent parallel work"));
         assert!(code.contains("update_status"));

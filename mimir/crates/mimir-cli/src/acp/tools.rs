@@ -78,7 +78,8 @@ pub(crate) fn subagent_update(
         mimir_types::SubagentRunStatus::Completed => ToolCallStatus::Completed,
         mimir_types::SubagentRunStatus::Failed
         | mimir_types::SubagentRunStatus::Deadline
-        | mimir_types::SubagentRunStatus::Stopped => ToolCallStatus::Failed,
+        | mimir_types::SubagentRunStatus::Stopped
+        | mimir_types::SubagentRunStatus::Interrupted => ToolCallStatus::Failed,
     };
     let mut fields = ToolCallUpdateFields::new()
         .title(subagent_title(run))

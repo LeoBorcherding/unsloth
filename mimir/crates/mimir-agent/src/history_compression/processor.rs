@@ -2597,7 +2597,7 @@ mod tests {
                 text: String::new(),
             },
             ContentBlock::ModelContext {
-                text: "<subagent_completions><subagent_completion>done</subagent_completion></subagent_completions><active_subagents_snapshot>running</active_subagents_snapshot>".to_string(),
+                text: "<subagent_completions><subagent_completion>done</subagent_completion></subagent_completions><session_workers_snapshot>running</session_workers_snapshot>".to_string(),
             },
         ]);
         let entry = ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {

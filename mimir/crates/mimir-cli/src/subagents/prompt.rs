@@ -67,7 +67,7 @@ pub(crate) fn assemble(
             "prior_attempt",
             prior_attempt,
             PRIOR_ATTEMPT_CHARS,
-            "This is a durable handoff, not a replayed conversation. Inspect the current shared workspace and revalidate these persisted facts before continuing.",
+            "These persisted prior-attempt facts supplement the retained or restored conversation when available. Reopening refreshes current runtime configuration; it does not preserve live processes. Inspect the current shared workspace and revalidate these facts before continuing.",
         );
     }
     if let Some(review_target) = review_target {

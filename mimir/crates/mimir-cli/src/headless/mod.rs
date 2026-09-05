@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(first_batch[0].agent_id(), "agent-one");
         assert_eq!(first_batch[3].agent_id(), "agent-four");
         let input = RunInput::subagent_completion_follow_up(first_batch)
-            .with_active_subagents(runs.active_background_presentations());
+            .with_session_workers(runs.session_worker_presentations());
         assert!(input.visible_text().is_empty());
 
         assert_eq!(input.prompt_intent(), mimir_types::PromptIntent::Continue);
@@ -340,8 +340,8 @@ mod tests {
             input.subagent_completions().len(),
             crate::subagents::runs::COMPLETION_FOLLOW_UP_MAX_ITEMS
         );
-        assert_eq!(input.active_subagents().len(), 1);
-        assert_eq!(input.active_subagents()[0].agent_id, "agent-still-running");
+        assert_eq!(input.session_workers().len(), 7);
+        assert_eq!(input.session_workers()[0].agent_id, "agent-still-running");
 
         let SessionHostFollowUp::Ready(second_batch) =
             next_subagent_follow_up_for(&runs, &mut completion_rx, "headless-session", None).await

@@ -143,6 +143,8 @@ pub enum SubagentRunStatus {
     Deadline,
     /// The user stopped the subagent.
     Stopped,
+    /// The saved attempt was active when its runtime stopped.
+    Interrupted,
 }
 
 impl SubagentRunStatus {
@@ -156,6 +158,7 @@ impl SubagentRunStatus {
             Self::Failed => "failed",
             Self::Deadline => "deadline",
             Self::Stopped => "stopped",
+            Self::Interrupted => "interrupted",
         }
     }
 
@@ -164,7 +167,7 @@ impl SubagentRunStatus {
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped
+            Self::Completed | Self::Failed | Self::Deadline | Self::Stopped | Self::Interrupted
         )
     }
 }
@@ -173,6 +176,9 @@ impl SubagentRunStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentRunPresentation {
+    /// Journal attempt number, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
     pub agent_id: String,
     pub agent: String,
     /// Resolved `provider/model` identity used by this run, when known.
@@ -214,6 +220,7 @@ impl SubagentRunPresentation {
         status: SubagentRunStatus,
     ) -> Self {
         Self {
+            attempt: None,
             agent_id: agent_id.into(),
             agent: agent.into(),
             model: None,
@@ -236,7 +243,8 @@ impl SubagentRunPresentation {
     /// Returns whether two snapshots have the same transcript-visible semantic progress.
     #[must_use]
     pub fn same_semantic_progress(&self, other: &Self) -> bool {
-        self.agent_id == other.agent_id
+        self.attempt == other.attempt
+            && self.agent_id == other.agent_id
             && self.agent == other.agent
             && self.model == other.model
             && self.description == other.description

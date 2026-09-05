@@ -48,7 +48,7 @@ pub(super) fn user_message_for_input_with_prompt_context(
         && input.skills().is_empty()
         && input.subagent_mentions().is_empty()
         && input.subagent_completions().is_empty()
-        && input.active_subagents().is_empty()
+        && input.session_workers().is_empty()
         && input.subagent_role_context().is_none()
     {
         String::new()
@@ -157,26 +157,27 @@ fn resolve_model_context(
             blocks.push(completions);
         }
     }
-    if !input.active_subagents().is_empty() {
-        let active_subagents = resolve_active_subagents(input.active_subagents());
-        if !active_subagents.is_empty() {
-            blocks.push(active_subagents);
+    if !input.session_workers().is_empty() {
+        let session_workers =
+            resolve_session_workers(input.session_workers(), input.omitted_session_workers());
+        if !session_workers.is_empty() {
+            blocks.push(session_workers);
         }
     }
     Ok(blocks.join("\n"))
 }
 
-fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
+fn resolve_session_workers(subagents: &[SubagentRunPresentation], omitted: usize) -> String {
     let mut rendered = String::new();
     let mut seen = HashSet::new();
 
     for subagent in subagents {
-        if subagent.status.is_terminal() || !seen.insert(subagent.agent_id.as_str()) {
+        if !seen.insert(subagent.agent_id.as_str()) {
             continue;
         }
         if rendered.is_empty() {
             rendered.push_str(
-                "<active_subagents_snapshot>\n<usage>This is a point-in-time snapshot of active background children; status may change before a tool call. Each listed child owns its assignment, so do not duplicate that work. Completion arrives automatically; do not relaunch or poll a child solely because it appears here. If the next step requires a child's result, use one `get_subagent_result` call with `wait=true`. If the latest user update materially changes a running child's assignment, use `send_subagent_message` with its exact `agent_id`. Failure or stopped status permits takeover; completion permits integration and verification. Tool results are authoritative.</usage>\n",
+                "<session_workers_snapshot>\n<usage>This is a bounded point-in-time snapshot of session workers, active first then recently finished; status may change before a tool call. Each queued or running child owns its assignment; do not duplicate that work. Completion arrives automatically; do not relaunch or poll a child solely because it appears here. Continue useful independent work; if the next step requires a child's result, use one `get_subagent_result` call with `wait=true`, including immediately when necessary. Steer queued or running workers with `send_subagent_message` and the exact `agent_id`. Reuse a terminal worker for related follow-ups with `agent` operation `continue`; this restores its retained conversation, including after reopening the same saved session. Reopening refreshes runtime configuration, not live processes. Interrupted workers stay interrupted until explicitly continued. Use `replace` for a fresh conversation when the prior approach needs replacement, or retrieve a completed result with `get_subagent_result` when needed. Failure or stopped status permits takeover; completion permits integration and verification. The parent must integrate and verify all required results before finishing. Tool results are authoritative.</usage>\n",
             );
         }
         rendered.push_str("<subagent>\n<agent_id>");
@@ -185,13 +186,17 @@ fn resolve_active_subagents(subagents: &[SubagentRunPresentation]) -> String {
         push_xml_text(&mut rendered, &subagent.agent);
         rendered.push_str("</agent>\n<description>");
         push_xml_text(&mut rendered, &subagent.description);
-        rendered.push_str("</description>\n<status>");
+        rendered.push_str("</description>\n<attempt>");
+        rendered.push_str(&subagent.attempt.unwrap_or(1).to_string());
+        rendered.push_str("</attempt>\n<status>");
         rendered.push_str(subagent.status.as_str());
         rendered.push_str("</status>\n</subagent>\n");
     }
 
     if !rendered.is_empty() {
-        rendered.push_str("</active_subagents_snapshot>");
+        rendered.push_str("<omitted>");
+        rendered.push_str(&omitted.to_string());
+        rendered.push_str("</omitted>\n</session_workers_snapshot>");
     }
     rendered
 }
@@ -1054,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn active_subagents_transfer_exclusive_assignment_ownership_in_model_context() {
+    fn session_workers_transfer_exclusive_assignment_ownership_in_model_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let active = SubagentRunPresentation::new(
@@ -1071,16 +1076,16 @@ mod tests {
         );
         let input = RunInput::new("also inspect the parser")
             .realtime_follow_up()
-            .with_active_subagents([active, terminal]);
+            .with_session_workers([active, terminal]);
 
         let message = user_message_for_input(&agent, &input).expect("message");
         let model_text = message.model_text();
 
         assert_eq!(message.display_text(), "also inspect the parser");
-        assert!(model_text.contains("<active_subagents_snapshot>"));
+        assert!(model_text.contains("<session_workers_snapshot>"));
         assert!(model_text.contains("<agent_id>agent-17</agent_id>"));
         assert!(model_text.contains("Trace &lt;router&gt; callers"));
-        assert!(model_text.contains("Each listed child owns its assignment"));
+        assert!(model_text.contains("Each queued or running child owns its assignment"));
         assert!(model_text.contains("do not duplicate that work"));
         assert!(model_text.contains("Completion arrives automatically"));
         assert!(model_text.contains("do not relaunch or poll"));
@@ -1088,8 +1093,29 @@ mod tests {
         assert!(model_text.contains("Failure or stopped status permits takeover"));
         assert!(model_text.contains("completion permits integration and verification"));
         assert!(model_text.contains("send_subagent_message"));
-        assert!(!model_text.contains("agent-18"));
+        assert!(model_text.contains("agent-18"));
+        assert!(model_text.contains("<attempt>1</attempt>"));
+        assert!(model_text.contains("Interrupted workers stay interrupted"));
         assert!(!message.display_text().contains("agent-17"));
+    }
+
+    #[test]
+    fn session_worker_reminder_reports_interruption_attempts_and_omissions() {
+        let mut worker = SubagentRunPresentation::new(
+            "agent-retained",
+            "explore",
+            "Inspect saved assignment",
+            crate::SubagentRunStatus::Interrupted,
+        );
+        worker.attempt = Some(3);
+        let rendered = resolve_session_workers(&[worker], 4);
+        assert!(rendered.contains("<status>interrupted</status>"));
+        assert!(rendered.contains("<attempt>3</attempt>"));
+        assert!(rendered.contains("<omitted>4</omitted>"));
+        assert!(
+            rendered.contains("Interrupted workers stay interrupted until explicitly continued")
+        );
+        assert!(!rendered.contains("<report>"));
     }
 
     #[test]
