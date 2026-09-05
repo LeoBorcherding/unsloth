@@ -113,6 +113,14 @@ impl StreamEvent {
 )]
 #[derive(Debug, Clone, serde::Serialize)]
 pub enum ToolEvent {
+    ApprovalRequested {
+        id: String,
+        name: String,
+        questions: Vec<mimir_tools::ask_user::AskUserQuestion>,
+    },
+    ApprovalSettled {
+        id: String,
+    },
     Started {
         name: String,
         id: String,
@@ -143,6 +151,8 @@ impl ToolEvent {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::ApprovalRequested { .. } => "tool_approval_requested",
+            Self::ApprovalSettled { .. } => "tool_approval_settled",
             Self::Started { .. } => "tool_started",
             Self::Finished { .. } => "tool_finished",
 

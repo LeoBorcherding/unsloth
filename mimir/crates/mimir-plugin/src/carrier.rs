@@ -2966,6 +2966,7 @@ fn host_tui_contribution(
     let kind = match contribution.surface {
         wit::Surface::View(view) => SurfaceKind::View { title: view.title },
         wit::Surface::Panel(panel) => SurfaceKind::Panel {
+            fill_height: panel.fill_height,
             role: match panel.role {
                 wit::PanelRole::Navigation => PanelRole::Navigation,
                 wit::PanelRole::Inspection => PanelRole::Inspection,

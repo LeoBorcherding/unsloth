@@ -145,6 +145,19 @@ pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
     }
     let title = if tool.name == mimir_tools::tool_names::SHELL {
         completed_shell_title(tool)
+    } else if tool.presentation.display_kind == ToolDisplayKind::Generic
+        && let Some(label) = tool.presentation.completion_label(tool.is_error)
+    {
+        let title = match tool
+            .presentation
+            .summary
+            .as_deref()
+            .filter(|text| !text.is_empty())
+        {
+            Some(summary) => format!("{label}: {summary}"),
+            None => label.to_owned(),
+        };
+        bounded(&redact_text(&title), MAX_TITLE)
     } else {
         semantic_title(&tool.name, &tool.input, &tool.presentation)
     };
@@ -360,7 +373,11 @@ fn completed_shell_title(tool: &FinishedTool) -> String {
         {
             "Completed".to_string()
         }
-        _ if tool.is_error => "Command failed".to_string(),
+        _ if tool.is_error => tool
+            .presentation
+            .completion_label(true)
+            .unwrap_or("Command failed")
+            .to_string(),
         _ => "Command completed".to_string(),
     };
     bounded(
@@ -750,6 +767,48 @@ mod tests {
             return None;
         };
         Some(&text.text)
+    }
+
+    #[test]
+    fn capability_guest_completion_labels_reach_acp_without_native_tool_aliases() {
+        let mut tool = FinishedTool {
+            name: "diagnostics".into(),
+            id: "call".into(),
+            input: serde_json::json!({}),
+            result: "No diagnostics".into(),
+            model_result: "No diagnostics".into(),
+            is_error: false,
+            details: serde_json::Value::Null,
+            output_profile: ToolOutputProfile::Generic,
+            presentation: ToolPresentation::new(ToolDisplayKind::Generic)
+                .with_labels(
+                    mimir_tools::ToolDisplayLabels::new()
+                        .success("Diagnosed")
+                        .error("Diagnosis failed"),
+                )
+                .with_summary("src/main.rs"),
+            duration: std::time::Duration::ZERO,
+        };
+        assert_eq!(
+            finished_tool(Path::new("/repo"), &tool)
+                .fields
+                .title
+                .as_deref(),
+            Some("Diagnosed: src/main.rs")
+        );
+        tool.is_error = true;
+        assert_eq!(
+            finished_tool(Path::new("/repo"), &tool)
+                .fields
+                .title
+                .as_deref(),
+            Some("Diagnosis failed: src/main.rs")
+        );
+        tool.name = "shell".into();
+        tool.input = serde_json::json!({"command":"printf denied"});
+        tool.presentation = ToolPresentation::new(ToolDisplayKind::Shell)
+            .with_labels(mimir_tools::ToolDisplayLabels::new().error("Blocked"));
+        assert_eq!(completed_shell_title(&tool), "Blocked: printf denied");
     }
 
     fn finished_shell(

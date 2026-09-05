@@ -673,6 +673,85 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
 }
 
 #[tokio::test]
+async fn capability_inline_question_wraps_and_keeps_options_notes_and_footer_separate() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "approval-1", "ask_user",
+        &serde_json::json!({"questions": [{
+            "id": "approval", "prompt": "Allow this long command to run? cargo test --package example --all-features --release -- --nocapture",
+            "options": [
+                {"label": "Approve", "description": "Run once"},
+                {"label": "Deny", "description": "Do not run"}
+            ]
+        }]}),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+    ));
+    let mut cache = PromptRenderCache::default();
+    let width = 40;
+    assert_eq!(prompt_area_height_cached(&app, width, &mut cache), 11);
+    for notes in [false, true] {
+        if notes {
+            app.state.transcript.show_user_request_notes();
+        }
+        let height = prompt_area_height_cached(&app, width, &mut cache);
+        assert_eq!(height, if notes { 13 } else { 11 });
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+        assert!(row_text(&buffer, area, 2).contains("Allow this long command"));
+        assert!(!row_is_blank(&buffer, area, 3));
+        assert!(!row_is_blank(&buffer, area, 4));
+        assert!(row_is_blank(&buffer, area, 5));
+        assert!(row_text(&buffer, area, 6).contains("1. Approve"));
+        assert!(row_text(&buffer, area, 7).contains("2. Deny"));
+        assert!(row_text(&buffer, area, 8).contains("3. None"));
+        if notes {
+            assert!(row_text(&buffer, area, 10).contains("Add notes"));
+        }
+        assert!(row_text(&buffer, area, height - 1).contains("tab"));
+    }
+    app.state.transcript.select_next_user_request_option();
+    app.state.transcript.select_next_user_request_option();
+    for height in [2, 3, 4, 5, 6, 8] {
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+        let body = (0..height - 1)
+            .map(|row| row_text(&buffer, area, row))
+            .collect::<String>();
+        assert!(body.contains("→ 3. None"), "height {height}: {body}");
+        if height >= 5 {
+            assert!(row_text(&buffer, area, 2).contains("Allow this long command"));
+        }
+        assert!(row_text(&buffer, area, height - 1).contains("tab"));
+    }
+}
+
+#[tokio::test]
+async fn capability_inline_freeform_uses_wrapped_question_height() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    app.state.start_tool(ToolStartedUpdate::from_arguments(
+        "question-1", "ask_user",
+        &serde_json::json!({"questions": [{
+            "id": "details", "prompt": "Explain which exact behavior the next implementation should preserve and which behavior should change."
+        }]}),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+    ));
+    let mut cache = PromptRenderCache::default();
+    let height = prompt_area_height_cached(&app, 40, &mut cache);
+    assert_eq!(height, 9);
+    let area = Rect::new(0, 0, 40, height);
+    let mut buffer = Buffer::empty(area);
+    render_prompt_area_cached(&app, area, &mut cache, &mut buffer);
+    assert!(!row_is_blank(&buffer, area, 4));
+    assert!(row_is_blank(&buffer, area, 5));
+    assert!(row_text(&buffer, area, 6).contains("Type your answer"));
+    assert!(row_text(&buffer, area, 8).contains("enter to submit"));
+}
+
+#[tokio::test]
 async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
     let mut app = App::new();
     app.state.begin_stream();

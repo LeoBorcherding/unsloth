@@ -92,7 +92,9 @@ impl EventTranslator {
                 self.terminal_attached(id, terminal_id)
             }
             SessionEvent::Tool(
-                ToolEvent::OutputDelta(_)
+                ToolEvent::ApprovalRequested { .. }
+                | ToolEvent::ApprovalSettled { .. }
+                | ToolEvent::OutputDelta(_)
                 | ToolEvent::Progress { .. }
                 | ToolEvent::CompletionStatus { .. }
                 | ToolEvent::ResultCompacted(_),

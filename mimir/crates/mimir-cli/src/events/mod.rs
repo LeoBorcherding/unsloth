@@ -39,6 +39,14 @@ pub(crate) enum EventOutcome<'a> {
         index: usize,
     },
     ToolStarted(ToolStarted<'a>),
+    ToolApprovalRequested {
+        id: &'a str,
+        name: &'a str,
+        questions: &'a [mimir_tools::ask_user::AskUserQuestion],
+    },
+    ToolApprovalSettled {
+        id: &'a str,
+    },
     ToolFinished(&'a FinishedTool),
 
     ToolCompletionStatus {
@@ -166,6 +174,16 @@ impl<'a> EventOutcome<'a> {
 
     fn from_tool(event: &'a ToolEvent) -> Self {
         match event {
+            ToolEvent::ApprovalRequested {
+                id,
+                name,
+                questions,
+            } => Self::ToolApprovalRequested {
+                id,
+                name,
+                questions,
+            },
+            ToolEvent::ApprovalSettled { id } => Self::ToolApprovalSettled { id },
             ToolEvent::Started {
                 name,
                 id,
@@ -357,6 +375,8 @@ impl<'a> EventOutcome<'a> {
             | Self::InputJsonDelta { .. }
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
+            | Self::ToolApprovalRequested { .. }
+            | Self::ToolApprovalSettled { .. }
             | Self::ToolFinished(_)
             | Self::ToolCompletionStatus { .. }
             | Self::ToolTerminalAttached { .. }
@@ -555,6 +575,8 @@ impl EventRunState {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolApprovalRequested { .. }
+            | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
             | EventOutcome::ToolProgress { .. }
@@ -746,6 +768,8 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolApprovalRequested { .. }
+            | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolCompletionStatus { .. }
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)

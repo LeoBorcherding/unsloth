@@ -65,6 +65,20 @@ impl ToolPresentation {
         self
     }
 
+    /// Resolves an optional author label for a completed tool call.
+    #[must_use]
+    pub fn completion_label(&self, is_error: bool) -> Option<&str> {
+        if is_error {
+            return self.labels.error.as_deref();
+        }
+        match self.result_state {
+            ToolResultState::NoMatches => self.labels.no_matches.as_deref(),
+            ToolResultState::Empty => self.labels.empty.as_deref(),
+            ToolResultState::Normal => None,
+        }
+        .or(self.labels.success.as_deref())
+    }
+
     /// Stores semantic identity and progress for a subagent run.
     #[must_use]
     pub fn with_subagent(mut self, subagent: SubagentRunPresentation) -> Self {
@@ -329,6 +343,8 @@ mod tests {
         assert_eq!(merged.summary.as_deref(), Some("agent events"));
         assert_eq!(merged.labels.success.as_deref(), Some("Searched"));
         assert_eq!(merged.labels.no_matches.as_deref(), Some("No matches for"));
+        assert_eq!(merged.completion_label(false), Some("No matches for"));
+        assert_eq!(merged.completion_label(true), None);
     }
 
     #[test]

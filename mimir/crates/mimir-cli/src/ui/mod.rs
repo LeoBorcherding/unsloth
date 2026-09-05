@@ -280,8 +280,24 @@ fn prepare_app_layout(
     area: Rect,
     prompt_cache: &mut PromptRenderCache,
 ) -> (AppAreas, mimir_plugin::PreparedScene) {
+    let prepared = prepare_app_layout_at_width(app, area, area.width, prompt_cache);
+    let main_width = prepared.1.host_view.width;
+    if main_width == area.width {
+        return prepared;
+    }
+    // Side width depends on terminal width and panel bounds, not bottom reservation.
+    // Remeasure once at that width so wrapped input reserves its actual height.
+    prepare_app_layout_at_width(app, area, main_width, prompt_cache)
+}
+
+fn prepare_app_layout_at_width(
+    app: &App,
+    area: Rect,
+    main_width: u16,
+    prompt_cache: &mut PromptRenderCache,
+) -> (AppAreas, mimir_plugin::PreparedScene) {
     let prompt_full_width = prompt_area_uses_full_width(app);
-    let prompt_width = prompt_area_width(area.width, prompt_full_width);
+    let prompt_width = prompt_area_width(main_width, prompt_full_width);
     let prompt_height = prompt_area_height_cached(app, prompt_width, prompt_cache);
     let inline_menu_open = inline_menu_open(app);
     let composer_height = if prompt_full_width {
@@ -582,6 +598,82 @@ mod tests {
                 elapsed: std::time::Duration::from_secs(4),
                 activity: "searching".to_string(),
             });
+    }
+
+    #[tokio::test]
+    async fn capability_sidebar_measures_wrapped_approval_at_main_column_width() {
+        use mimir_plugin::{
+            PanelRole, ResponsiveScenes, SceneBounds, SceneSnapshot, SurfaceContribution,
+            SurfaceKind, TuiOwner,
+        };
+        use mimir_tools::ask_user::{AskUserOption, AskUserQuestion};
+        let mut app = App::new();
+        app.state.begin_stream();
+        app.tui_broker()
+            .sync_owner(
+                TuiOwner::native("test.sidebar"),
+                vec![SurfaceContribution {
+                    stable_id: "sidebar".into(),
+                    author_order: 0,
+                    kind: SurfaceKind::Panel {
+                        role: PanelRole::Inspection,
+                        fill_height: false,
+                    },
+                    scenes: ResponsiveScenes {
+                        wide: SceneSnapshot {
+                            bounds: SceneBounds {
+                                min_width: 1,
+                                preferred_width: 34,
+                                min_height: 1,
+                                max_height: 1,
+                            },
+                            callbacks: vec![],
+                            blocks: vec![],
+                        },
+                        narrow: None,
+                        tiny: None,
+                    },
+                }],
+            )
+            .unwrap();
+        app.state.transcript.start_tool_approval(
+            "approval:call",
+            "diagnostics",
+            &[AskUserQuestion {
+                id: "approve_tool_execution".into(),
+                prompt: format!(
+                    "Allow diagnostics to run? {} PREVIEW_END",
+                    "inspect source and diagnostics ".repeat(5)
+                ),
+                allow_multiple: false,
+                options: vec![
+                    AskUserOption {
+                        label: "Approve".into(),
+                        description: "Run once".into(),
+                    },
+                    AskUserOption {
+                        label: "Deny".into(),
+                        description: "Do not run".into(),
+                    },
+                ],
+            }],
+        );
+        let mut cache = PromptRenderCache::default();
+        let area = Rect::new(0, 0, 120, 40);
+        let (areas, _) = prepare_app_layout(&app, area, &mut cache);
+        assert_eq!(areas.input.width, 82);
+        assert_eq!(
+            areas.input.height,
+            prompt_area_height_cached(&app, areas.input.width, &mut cache)
+        );
+        assert!(areas.input.height > prompt_area_height_cached(&app, 120, &mut cache));
+        let mut buffer = Buffer::empty(area);
+        render_prompt_area_cached(&app, areas.input, &mut cache, &mut buffer);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("PREVIEW_END"), "{text}");
+        assert!(text.contains("1. Approve"));
+        assert!(text.contains("2. Deny"));
+        assert!(text.contains("enter to submit answer"));
     }
 
     #[test]

@@ -188,7 +188,7 @@ async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal
         .iter()
         .find(|surface| surface.generation == upper)
         .unwrap()
-        .area;
+        .content_area();
     let pointer = TuiInput::Pointer {
         x: area.x,
         y: area.y + 1,
@@ -247,6 +247,7 @@ async fn pass_is_the_only_callback_fallback_and_tab_never_captures_another_sourc
             "panel",
             SurfaceKind::Panel {
                 role: PanelRole::Inspection,
+                fill_height: false,
             },
         ),
     );
@@ -409,6 +410,7 @@ async fn blank_and_disabled_guest_rows_never_click_through_without_pass() {
         "panel",
         SurfaceKind::Panel {
             role: PanelRole::Inspection,
+            fill_height: false,
         },
     );
     panel.scenes.wide.callbacks[0].enabled = false;

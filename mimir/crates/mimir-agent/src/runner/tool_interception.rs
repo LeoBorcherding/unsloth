@@ -92,20 +92,51 @@ pub(super) async fn run_tool_pre_execution(
 
 fn effective_pre_failure(
     effective: ToolPreExecution,
-    result: ToolResult,
+    mut result: ToolResult,
 ) -> FailedToolPreExecution {
+    let presentation = result.presentation.get_or_insert_with(Default::default);
+    presentation.labels.error = Some("Blocked".into());
     FailedToolPreExecution {
         input: effective.input,
         result: with_model_context(result, effective.context),
     }
 }
 
-struct ToolApprovalGuard(mimir_tools::ToolRuntimeState);
+struct ToolApprovalGuard {
+    runtime: mimir_tools::ToolRuntimeState,
+    events: Option<Arc<crate::SessionEventEmitter>>,
+    id: String,
+}
 
 impl Drop for ToolApprovalGuard {
     fn drop(&mut self) {
-        self.0.clear_ask_user();
+        self.runtime.clear_ask_user();
+        if let Some(events) = &self.events {
+            events.emit(crate::SessionEvent::Tool(
+                crate::ToolEvent::ApprovalSettled {
+                    id: self.id.clone(),
+                },
+            ));
+        }
     }
+}
+
+fn approval_text(text: &str, limit: usize) -> String {
+    let mut characters = text.chars().flat_map(char::escape_debug);
+    let mut preview: String = characters.by_ref().take(limit).collect();
+    if characters.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn approval_input(input: &serde_json::Value) -> String {
+    for key in ["command", "file_path", "path", "question"] {
+        if let Some(value) = input.get(key).and_then(serde_json::Value::as_str) {
+            return format!("{key}: {}", approval_text(value, 240));
+        }
+    }
+    approval_text(&input.to_string(), 240)
 }
 
 async fn request_tool_approval(
@@ -117,9 +148,10 @@ async fn request_tool_approval(
     let question = AskUserQuestion {
         id: "approve_tool_execution".to_string(),
         prompt: format!(
-            "Allow `{}` to run? {}",
-            effective.tool_name(),
-            reason.trim()
+            "Allow `{}` to run? {} — {}",
+            approval_text(effective.tool_name(), 80),
+            approval_input(&effective.input),
+            approval_text(reason.trim(), 160)
         ),
         allow_multiple: false,
         options: vec![
@@ -133,7 +165,12 @@ async fn request_tool_approval(
             },
         ],
     };
-    let response = match request.tool_ctx.tool_runtime.begin_ask_user(vec![question]) {
+    let questions = vec![question];
+    let response = match request
+        .tool_ctx
+        .tool_runtime
+        .begin_ask_user(questions.clone())
+    {
         Ok(response) => response,
         Err(error) => {
             return Err(effective_pre_failure(
@@ -143,7 +180,25 @@ async fn request_tool_approval(
             ));
         }
     };
-    let _guard = ToolApprovalGuard(request.tool_ctx.tool_runtime.clone());
+    let events = request
+        .tool_ctx
+        .extensions
+        .get::<crate::SessionEventEmitter>();
+    let id = format!("approval:{}", effective.tool_call_id());
+    let _guard = ToolApprovalGuard {
+        runtime: request.tool_ctx.tool_runtime.clone(),
+        events: events.clone(),
+        id: id.clone(),
+    };
+    if let Some(events) = events {
+        events.emit(crate::SessionEvent::Tool(
+            crate::ToolEvent::ApprovalRequested {
+                id,
+                name: effective.tool_name().to_string(),
+                questions,
+            },
+        ));
+    }
     match run_bounded(
         response,
         request.tool_ctx.invocation_deadline,
@@ -310,5 +365,31 @@ async fn wait_for_deadline(deadline: Option<InvocationDeadline>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline.instant()).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn approval_preview_is_readable_escaped_and_bounded_without_changing_input() {
+        let input = json!({"command": "printf 'hello'\n\u{1b}[2J", "other": "retained"});
+        let original = input.clone();
+        let preview = approval_input(&input);
+        assert!(preview.starts_with("command: printf"));
+        assert!(!preview.contains('\n'));
+        assert!(!preview.contains('\u{1b}'));
+        assert!(preview.contains("\\n"));
+        assert_eq!(input, original);
+        assert_eq!(
+            approval_input(&json!({"path": "src/main.rs"})),
+            "path: src/main.rs"
+        );
+        assert!(approval_input(&json!({"query": "otter"})).contains("otter"));
+        let long = approval_input(&json!({"command": "🦦".repeat(500)}));
+        assert!(long.ends_with('…'));
+        assert_eq!(long.chars().count(), "command: ".len() + 241);
     }
 }

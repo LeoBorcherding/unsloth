@@ -314,6 +314,14 @@ impl TranscriptState {
     }
 
     pub(crate) fn promote_answered_user_request(&mut self, response: AskUserResponse) -> bool {
+        if let Some(request) = self
+            .active_requests
+            .current()
+            .filter(|request| request.transient)
+        {
+            let id = request.id().to_string();
+            return self.settle_tool_approval(&id);
+        }
         let Some(tool) = self.active_requests.complete_current(response) else {
             return false;
         };
@@ -635,6 +643,31 @@ impl TranscriptState {
         });
         self.progressing.parts.push(TurnPart::Text(text.into()));
         self.mark_progressing_changed();
+    }
+
+    pub(crate) fn start_tool_approval(
+        &mut self,
+        id: &str,
+        name: &str,
+        questions: &[mimir_tools::ask_user::AskUserQuestion],
+    ) {
+        let update = ToolStartedUpdate::from_arguments(
+            id,
+            name,
+            &serde_json::json!({"questions": questions}),
+            ToolPresentation::new(ToolDisplayKind::UserRequest),
+        );
+        if self.active_requests.start_approval(update) {
+            self.mark_progressing_changed();
+        }
+    }
+
+    pub(crate) fn settle_tool_approval(&mut self, id: &str) -> bool {
+        let changed = self.active_requests.finish_tool(id);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {

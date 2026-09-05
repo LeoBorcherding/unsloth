@@ -1040,6 +1040,30 @@ fn guest_observation_event(
             }
         },
         SessionEvent::Tool(event) => match event {
+            ToolEvent::ApprovalRequested {
+                id,
+                name,
+                questions,
+            } => guest::Event::ToolApprovalRequested(guest::ToolApproval {
+                id: id.clone(),
+                name: name.clone(),
+                questions: questions
+                    .iter()
+                    .map(|question| guest::ApprovalQuestion {
+                        id: question.id.clone(),
+                        prompt: question.prompt.clone(),
+                        choices: question
+                            .options
+                            .iter()
+                            .map(|choice| guest::ApprovalChoice {
+                                label: choice.label.clone(),
+                                description: choice.description.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            }),
+            ToolEvent::ApprovalSettled { id } => guest::Event::ToolApprovalSettled(id.clone()),
             ToolEvent::Started {
                 name,
                 id,

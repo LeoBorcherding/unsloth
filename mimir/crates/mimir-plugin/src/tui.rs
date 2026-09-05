@@ -153,9 +153,39 @@ pub enum HostSlot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceKind {
     View { title: String },
-    Panel { role: PanelRole },
+    Panel { role: PanelRole, fill_height: bool },
     HostSlot { slot: HostSlot },
     Overlay { modal: bool },
+}
+
+impl SurfaceKind {
+    /// Host-owned chrome is outside guest content and its input hit regions.
+    pub fn content_area(&self, area: SceneRect) -> SceneRect {
+        let (horizontal, top, bottom) = match self {
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 7 => (2, 3, 1),
+            Self::Overlay { .. } if area.width >= 8 && area.height >= 5 => (2, 1, 1),
+            Self::Panel { .. } => (
+                if area.width >= 6 { 2 } else { 0 },
+                u16::from(area.height >= 3),
+                u16::from(area.height >= 3),
+            ),
+            _ => (0, 0, 0),
+        };
+        SceneRect {
+            x: area.x.saturating_add(horizontal),
+            y: area.y.saturating_add(top),
+            width: area.width.saturating_sub(horizontal * 2),
+            height: area.height.saturating_sub(top + bottom),
+        }
+    }
+
+    fn chrome_size(&self) -> (u16, u16) {
+        match self {
+            Self::Overlay { .. } => (4, 4),
+            Self::Panel { .. } => (4, 2),
+            _ => (0, 0),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -247,6 +277,12 @@ pub struct PreparedSurface {
     pub scene: SceneSnapshot,
     pub area: SceneRect,
     pub clipped: bool,
+}
+
+impl PreparedSurface {
+    pub fn content_area(&self) -> SceneRect {
+        self.kind.content_area(self.area)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -719,12 +755,15 @@ impl TuiBrokerService {
                     .cloned()
                     .map(|mut stored| {
                         if let Some(question) = state.questions.get(&stored.generation) {
-                            stored.contribution.scenes.wide = question.scene(
-                                width.min(76),
-                                height
+                            let content = stored.contribution.kind.content_area(SceneRect {
+                                width: width.min(80),
+                                height: height
                                     .saturating_sub(host.header_height)
                                     .saturating_sub(host.bottom_reserved),
-                            );
+                                ..SceneRect::default()
+                            });
+                            stored.contribution.scenes.wide =
+                                question.scene(content.width, content.height);
                         }
                         stored
                     })
@@ -765,7 +804,8 @@ impl TuiBrokerService {
                     matches!(
                         stored.contribution.kind,
                         SurfaceKind::Panel {
-                            role: PanelRole::Activity
+                            role: PanelRole::Activity,
+                            ..
                         }
                     )
                 })
@@ -810,7 +850,8 @@ impl TuiBrokerService {
                 .bounds
                 .max_height
                 .min(measured.1.max(scene.bounds.min_height))
-                .max(1);
+                .max(1)
+                .saturating_add(stored.contribution.kind.chrome_size().1);
             selected.push(Selected {
                 owner: stored.owner,
                 generation: stored.generation,
@@ -827,7 +868,7 @@ impl TuiBrokerService {
             selected
                 .iter()
                 .filter(|surface| matches!(surface.placement, Placement::Side))
-                .map(|surface| surface.scene.bounds.preferred_width)
+                .map(|surface| surface.scene.bounds.preferred_width.saturating_add(4))
                 .max()
                 .map_or(0, |preferred| {
                     preferred
@@ -843,6 +884,39 @@ impl TuiBrokerService {
             width: width.saturating_sub(side_width),
             height,
         };
+
+        // Content-sized panels retain their space; fill panels share what is left.
+        // Compact placements never stretch into the composer.
+        let fills_height = |surface: &Selected| {
+            matches!(surface.placement, Placement::Side)
+                && matches!(
+                    surface.contribution.kind,
+                    SurfaceKind::Panel {
+                        fill_height: true,
+                        ..
+                    }
+                )
+        };
+        let mut fill_count = selected
+            .iter()
+            .filter(|surface| fills_height(surface))
+            .count() as u16;
+        let fixed_height = selected
+            .iter()
+            .filter(|surface| {
+                matches!(surface.placement, Placement::Side) && !fills_height(surface)
+            })
+            .fold(0u16, |total, surface| {
+                total.saturating_add(surface.desired_height)
+            });
+        let mut remaining = height.saturating_sub(fixed_height);
+        for surface in &mut selected {
+            if fills_height(surface) {
+                surface.allocated_height = remaining / fill_count;
+                remaining -= surface.allocated_height;
+                fill_count -= 1;
+            }
+        }
 
         let header_height = host.header_height.min(height);
         let bottom_reserved = host
@@ -893,7 +967,7 @@ impl TuiBrokerService {
                     height: transcript_bottom.saturating_sub(transcript_top),
                 },
                 Placement::Side => {
-                    let panel_height = surface.desired_height.min(height.saturating_sub(side_y));
+                    let panel_height = surface.allocated_height.min(height.saturating_sub(side_y));
                     let area = SceneRect {
                         x: host_view.width,
                         y: side_y,
@@ -939,7 +1013,13 @@ impl TuiBrokerService {
                     let overlay_height = surface
                         .desired_height
                         .min(safe_bottom.saturating_sub(header_height).max(1));
-                    let overlay_width = surface.scene.bounds.preferred_width.min(width).max(1);
+                    let overlay_width = surface
+                        .scene
+                        .bounds
+                        .preferred_width
+                        .saturating_add(surface.contribution.kind.chrome_size().0)
+                        .min(width)
+                        .max(1);
                     let area = SceneRect {
                         x: width.saturating_sub(overlay_width) / 2,
                         y: header_height
@@ -960,9 +1040,10 @@ impl TuiBrokerService {
             if area.width == 0 || area.height == 0 {
                 continue;
             }
-            let clipped = surface.measured.0 > area.width
+            let content_area = surface.contribution.kind.content_area(area);
+            let clipped = surface.measured.0 > content_area.width
                 || surface.desired_height > area.height
-                || surface.scene.bounds.min_width > area.width;
+                || surface.scene.bounds.min_width > content_area.width;
             surfaces.push(PreparedSurface {
                 owner: surface.owner,
                 generation: surface.generation,
@@ -1326,6 +1407,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Inspection,
+                        fill_height: false,
                     },
                 )],
                 Arc::clone(&visible),
@@ -1352,6 +1434,7 @@ mod tests {
                     -1,
                     SurfaceKind::Panel {
                         role: PanelRole::Navigation,
+                        fill_height: false,
                     },
                 )],
                 visible,
@@ -1380,6 +1463,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 )],
                 Arc::clone(&visible),
@@ -1391,6 +1475,7 @@ mod tests {
             0,
             SurfaceKind::Panel {
                 role: PanelRole::Activity,
+                fill_height: false,
             },
         );
         malformed.scenes.wide.bounds.preferred_width = 2;
@@ -1415,6 +1500,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 ),
                 visible,
@@ -1435,6 +1521,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 )],
                 Arc::clone(&visible),
@@ -1449,6 +1536,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 )],
                 Arc::clone(&visible),
@@ -1464,6 +1552,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 ),
                 visible,
@@ -1496,6 +1585,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 )],
                 visible,
@@ -1533,7 +1623,8 @@ mod tests {
         assert!(matches!(
             tiny.surfaces[0].kind,
             SurfaceKind::Panel {
-                role: PanelRole::Activity
+                role: PanelRole::Activity,
+                ..
             }
         ));
         assert_eq!(
@@ -1556,6 +1647,7 @@ mod tests {
                     0,
                     SurfaceKind::Panel {
                         role: PanelRole::Activity,
+                        fill_height: false,
                     },
                 )],
                 visible,
@@ -1569,6 +1661,7 @@ mod tests {
             0,
             SurfaceKind::Panel {
                 role: PanelRole::Activity,
+                fill_height: false,
             },
         );
         latest.scenes.wide = scene("latest", 40);
@@ -1601,6 +1694,7 @@ mod tests {
                         0,
                         SurfaceKind::Panel {
                             role: PanelRole::Activity,
+                            fill_height: false,
                         },
                     ),
                 }],
@@ -1818,6 +1912,38 @@ mod tests {
     }
 
     #[test]
+    fn fill_panels_share_remaining_side_height_without_overlap() {
+        let broker = TuiBrokerService::new();
+        let panels = [("first", true), ("content", false), ("last", true)]
+            .into_iter()
+            .enumerate()
+            .map(|(order, (id, fill_height))| {
+                surface(
+                    id,
+                    order as i32,
+                    SurfaceKind::Panel {
+                        role: PanelRole::Inspection,
+                        fill_height,
+                    },
+                )
+            })
+            .collect();
+        broker
+            .sync_owner(TuiOwner::guest("sidebar", "1"), panels)
+            .unwrap();
+        for height in [2, 12, 40, 60] {
+            let scene = broker.prepare(120, height, 0, HostFrame::default());
+            let mut bottom = 0;
+            for panel in &scene.surfaces {
+                assert_eq!(panel.area.y, bottom);
+                bottom += panel.area.height;
+                assert!(bottom <= height);
+            }
+            assert_eq!(bottom, height);
+        }
+    }
+
+    #[test]
     fn callback_references_and_measured_bounds_are_validated() {
         let broker = TuiBrokerService::new();
         let visible = Arc::new(AtomicBool::new(true));
@@ -1826,6 +1952,7 @@ mod tests {
             0,
             SurfaceKind::Panel {
                 role: PanelRole::Inspection,
+                fill_height: false,
             },
         );
         invalid.scenes.wide.blocks[0] = SceneBlock::Line(SceneLine {

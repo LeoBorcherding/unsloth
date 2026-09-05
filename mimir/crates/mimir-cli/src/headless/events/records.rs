@@ -19,6 +19,16 @@ pub(in crate::headless) fn event_record(
     state: &RunState,
 ) -> Value {
     match EventOutcome::from_event(event) {
+        EventOutcome::ToolApprovalRequested {
+            id,
+            name,
+            questions,
+        } => {
+            json!({"event": "tool_approval_requested", "id": id, "name": name, "questions": questions})
+        }
+        EventOutcome::ToolApprovalSettled { id } => {
+            json!({"event": "tool_approval_settled", "id": id})
+        }
         EventOutcome::ContentBlockStart {
             index,
             block_type,

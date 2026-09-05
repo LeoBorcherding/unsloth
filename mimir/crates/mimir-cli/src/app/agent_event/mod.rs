@@ -65,6 +65,20 @@ impl App {
             } => self.apply_input_json_delta(index, partial_json),
             EventOutcome::ContentBlockStop { index } => self.apply_content_block_stop(index),
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
+            EventOutcome::ToolApprovalRequested {
+                id,
+                name,
+                questions,
+            } => {
+                self.state
+                    .transcript
+                    .start_tool_approval(id, name, questions);
+                self.state.request_redraw();
+            }
+            EventOutcome::ToolApprovalSettled { id } => {
+                self.state.transcript.settle_tool_approval(id);
+                self.state.request_redraw();
+            }
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
 
             EventOutcome::ToolCompletionStatus { id, is_error } => {
@@ -659,6 +673,65 @@ mod tests {
 
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
+    }
+
+    #[test]
+    fn capability_tool_approval_projects_before_execution_and_settles_without_fake_tool() {
+        use mimir_tools::ask_user::{AskUserOption, AskUserQuestion};
+        let mut app = app();
+        for (index, answer) in [true, false].into_iter().enumerate() {
+            let id = format!("approval:call-{index}");
+            app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ApprovalRequested {
+                id: id.clone(),
+                name: "diagnostics".into(),
+                questions: vec![AskUserQuestion {
+                    id: "approve_tool_execution".into(),
+                    prompt: "Allow diagnostics for src/main.rs?".into(),
+                    allow_multiple: false,
+                    options: vec![
+                        AskUserOption {
+                            label: "Approve".into(),
+                            description: "Run once".into(),
+                        },
+                        AskUserOption {
+                            label: "Deny".into(),
+                            description: "Do not run".into(),
+                        },
+                    ],
+                }],
+            })));
+            assert_eq!(app.state.transcript.active_requests().len(), 1);
+            assert!(
+                app.state
+                    .transcript
+                    .active_user_request()
+                    .unwrap()
+                    .current_question_prompt()
+                    .unwrap()
+                    .contains("src/main.rs")
+            );
+            assert!(app.state.transcript.progressing_parts().is_empty());
+            if answer {
+                app.state
+                    .transcript
+                    .select_highlighted_user_request_option();
+                app.state.transcript.commit_current_user_request_answer();
+                let response = app
+                    .state
+                    .transcript
+                    .selected_user_request_response()
+                    .unwrap();
+                app.state.transcript.promote_answered_user_request(response);
+                assert!(app.state.transcript.active_requests().is_empty());
+            }
+            for _ in 0..2 {
+                app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ApprovalSettled {
+                    id: id.clone(),
+                })));
+                assert!(app.state.transcript.active_requests().is_empty());
+                assert!(app.state.transcript.progressing_parts().is_empty());
+            }
+        }
     }
     #[test]
     fn provisional_completion_changes_only_status_until_finished_hydrates_row() {

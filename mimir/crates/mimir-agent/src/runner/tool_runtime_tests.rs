@@ -2428,6 +2428,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_decisions_gate_effects_and_clear_the_pending_question() {
+        use mimir_tools::ask_user::{AskUserAnswer, AskUserResponse};
+
+        for choice in ["Approve", "Deny", "cancel", "drop"] {
+            let executions = Arc::new(AtomicUsize::new(0));
+            let interception = crate::AgentInterception::default();
+            let _registration = interception.intercept_tool_pre_execution(
+                crate::InterceptionOwner::native("approval-test"),
+                crate::InterceptionPlacement::Normal,
+                |input| async move {
+                    Ok(crate::ToolPreExecutionOutcome::Ask(
+                        input,
+                        "One call only".into(),
+                    ))
+                },
+            );
+            let agent = Agent::builder()
+                .provider(NoopProvider)
+                .tool(StrictSchemaTool(Arc::clone(&executions)))
+                .agent_interception(interception)
+                .build()
+                .expect("agent should build");
+            let state = tool_state(&agent);
+            let input = json!({"value": "approval-sentinel.txt"});
+            let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+            let _observation = agent.observation_broker().observe_matching(
+                crate::ObservationOwner::native("approval-events"),
+                |_, event| {
+                    matches!(
+                        event,
+                        crate::SessionEvent::Tool(
+                            crate::ToolEvent::ApprovalRequested { .. }
+                                | crate::ToolEvent::ApprovalSettled { .. }
+                        )
+                    )
+                },
+                move |observation| {
+                    let events_tx = events_tx.clone();
+                    async move {
+                        events_tx
+                            .send(observation.event)
+                            .map_err(|error| error.to_string())
+                    }
+                },
+            );
+            state.tool_ctx.extensions.insert(agent.event_emitter());
+            let blocks = [("approval-call".into(), "StrictSchema".into(), input.clone())];
+            let run = run_tools_parallel(
+                &agent,
+                &state.tool_ctx,
+                &blocks,
+                tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+            );
+            let answer = async {
+                let runtime = &state.tool_ctx.tool_runtime;
+                let Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalRequested {
+                    id,
+                    questions,
+                    ..
+                })) = events_rx.recv().await
+                else {
+                    panic!("approval must be published before waiting for input")
+                };
+                assert_eq!(id, "approval:approval-call");
+                assert_eq!(
+                    runtime.pending_ask_user_questions().as_ref(),
+                    Some(&questions)
+                );
+                assert_eq!(executions.load(Ordering::SeqCst), 0);
+                assert!(questions[0].prompt.contains("approval-sentinel.txt"));
+                match choice {
+                    "cancel" => state.tool_ctx.cancel_token.cancel(),
+                    "drop" => runtime.clear_ask_user(),
+                    _ => assert!(runtime.answer_ask_user(AskUserResponse {
+                        answers: vec![AskUserAnswer {
+                            question_id: questions[0].id.clone(),
+                            selected_options: vec![choice.into()],
+                            freeform_text: None,
+                            none_of_above: false,
+                        }],
+                    })),
+                }
+            };
+            let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(run, answer)
+            })
+            .await
+            .expect("approval must settle");
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].tool_input, input);
+            assert_eq!(
+                results[0].result.is_error,
+                choice != "Approve",
+                "{choice}: {}",
+                results[0].result.content
+            );
+            assert_eq!(
+                executions.load(Ordering::SeqCst),
+                usize::from(choice == "Approve")
+            );
+            if choice != "Approve" {
+                assert_eq!(
+                    results[0]
+                        .result
+                        .presentation
+                        .as_ref()
+                        .and_then(|presentation| presentation.completion_label(true)),
+                    Some("Blocked")
+                );
+            }
+            assert!(
+                state
+                    .tool_ctx
+                    .tool_runtime
+                    .pending_ask_user_questions()
+                    .is_none()
+            );
+            let settled = tokio::time::timeout(std::time::Duration::from_secs(5), events_rx.recv())
+                .await
+                .expect("settlement event must arrive");
+            assert!(
+                matches!(settled, Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalSettled { id })) if id == "approval:approval-call")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn pre_tool_allow_preserves_execution() {
         let calls = Arc::new(AtomicUsize::new(0));
         let interception = crate::AgentInterception::default();

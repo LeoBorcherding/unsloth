@@ -506,18 +506,14 @@ pub(super) fn lifecycle_title(tool: &ToolCall, fallback: &str) -> String {
 }
 
 pub(super) fn lifecycle_label(tool: &ToolCall) -> Option<&str> {
-    let labels = &tool.presentation.labels;
     match tool.status {
         ToolStatus::Preparing | ToolStatus::Running => None,
         ToolStatus::Interrupted => Some("Tool interrupted"),
-        ToolStatus::Error => labels.error.as_deref().or(Some("Tool failed")),
-        ToolStatus::Done => match tool.presentation.result_state {
-            ToolResultState::NoMatches => {
-                labels.no_matches.as_deref().or(labels.success.as_deref())
-            }
-            ToolResultState::Empty => labels.empty.as_deref().or(labels.success.as_deref()),
-            ToolResultState::Normal => labels.success.as_deref(),
-        },
+        ToolStatus::Error => tool
+            .presentation
+            .completion_label(true)
+            .or(Some("Tool failed")),
+        ToolStatus::Done => tool.presentation.completion_label(false),
     }
 }
 

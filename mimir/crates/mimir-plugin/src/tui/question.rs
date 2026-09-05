@@ -358,17 +358,18 @@ impl TuiBrokerService {
                 .iter()
                 .find(|surface| surface.generation == generation)
                 .and_then(|surface| {
-                    if *x < surface.area.x
-                        || *x >= surface.area.x.saturating_add(surface.area.width)
-                        || *y < surface.area.y
-                        || *y >= surface.area.y.saturating_add(surface.area.height)
+                    let content = surface.content_area();
+                    if *x < content.x
+                        || *x >= content.x.saturating_add(content.width)
+                        || *y < content.y
+                        || *y >= content.y.saturating_add(content.height)
                     {
                         return None;
                     }
                     surface
                         .scene
                         .blocks
-                        .get(usize::from(*y - surface.area.y))
+                        .get(usize::from(*y - content.y))
                         .and_then(|block| {
                             if let SceneBlock::Line(line) = block {
                                 line.callback.map(|id| id.0 as usize)
@@ -468,8 +469,8 @@ mod tests {
         let row = surface.scene.blocks.iter().position(|block| matches!(block, SceneBlock::Line(line) if line.callback == Some(InputHandlerId(1)))).unwrap();
         broker
             .route_input(TuiInput::Pointer {
-                x: surface.area.x,
-                y: surface.area.y + row as u16,
+                x: surface.content_area().x,
+                y: surface.content_area().y + row as u16,
                 action: PointerAction::Down,
                 button: 1,
                 modifiers: InputModifiers::default(),
@@ -536,7 +537,7 @@ mod tests {
             );
             let surface = &scene.surfaces[0];
             assert!(surface.area.y + surface.area.height <= height - 3);
-            assert!(surface.scene.blocks.iter().take(usize::from(surface.area.height)).any(|block| matches!(block, SceneBlock::Line(line) if line.spans.iter().any(|span| span.text.contains("Owl")))));
+            assert!(surface.scene.blocks.iter().take(usize::from(surface.content_area().height)).any(|block| matches!(block, SceneBlock::Line(line) if line.spans.iter().any(|span| span.text.contains("Owl")))));
         }
         key(&broker, InputKey::Enter).await;
         assert!(matches!(

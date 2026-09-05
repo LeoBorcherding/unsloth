@@ -380,6 +380,9 @@ interface session-observation {
         provider-data-json: string,
     }
     record tool-started { name: string, id: string, input-json: string, presentation: tool-presentation }
+    record approval-choice { label: string, description: string }
+    record approval-question { id: string, prompt: string, choices: list<approval-choice> }
+    record tool-approval { id: string, name: string, questions: list<approval-question> }
     record retrieval-anchor {
         label: option<string>,
         read-path: option<string>,
@@ -667,6 +670,8 @@ interface session-observation {
         input-json-delta(indexed-value),
         content-block-stop(indexed),
         tool-started(tool-started),
+        tool-approval-requested(tool-approval),
+        tool-approval-settled(string),
         tool-finished(tool-finished),
         tool-completion-status(tool-status),
         tool-terminal-attached(tool-terminal),
@@ -1231,7 +1236,8 @@ interface tui-broker {
     enum panel-role { navigation, inspection, activity }
     enum host-slot { above-transcript, below-transcript, above-composer }
     record view { title: string }
-    record panel { role: panel-role }
+    // Wide fill panels share remaining column height; compact scenes stay content-sized.
+    record panel { role: panel-role, fill-height: bool }
     record slot-child { slot: host-slot }
     record overlay { modal: bool }
     variant surface { view(view), panel(panel), host-slot(slot-child), overlay(overlay) }

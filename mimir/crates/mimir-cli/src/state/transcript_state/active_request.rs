@@ -11,6 +11,7 @@ pub struct ActiveRequest {
     answer_committed: Vec<bool>,
     freeform_answers: Vec<String>,
     notes_visible: bool,
+    pub(super) transient: bool,
 }
 
 impl ActiveRequest {
@@ -25,6 +26,7 @@ impl ActiveRequest {
             answer_committed: vec![false; question_count],
             freeform_answers: vec![String::new(); question_count],
             notes_visible: false,
+            transient: false,
         }
     }
 

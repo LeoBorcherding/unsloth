@@ -196,7 +196,7 @@ impl BrokerState {
             }
             let mut any = false;
             for (row, handler) in rows(&surface.scene) {
-                if row >= surface.area.height {
+                if row >= surface.content_area().height {
                     continue;
                 }
                 if surface.scene.callbacks.iter().any(|callback| {
@@ -690,10 +690,14 @@ impl TuiBrokerService {
                         && *y < surface.area.y.saturating_add(surface.area.height)
                 });
                 if let Some(surface) = hit {
+                    let content = surface.content_area();
                     let handler = rows(&surface.scene)
                         .into_iter()
                         .find(|(row, handler)| {
-                            surface.area.y.saturating_add(*row) == *y
+                            *x >= content.x
+                                && *x < content.x.saturating_add(content.width)
+                                && *row < content.height
+                                && content.y.saturating_add(*row) == *y
                                 && surface.scene.callbacks.iter().any(|callback| {
                                     callback.handler == *handler && callback.enabled
                                 })

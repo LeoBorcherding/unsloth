@@ -8,7 +8,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget},
+    widgets::{Block, Borders, Clear, Paragraph, Widget},
 };
 
 use crate::app::App;
@@ -224,6 +224,35 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
         return;
     }
     Clear.render(area, buffer);
+    let decorated = matches!(
+        surface.kind,
+        SurfaceKind::Overlay { .. } | SurfaceKind::Panel { .. }
+    );
+    let background = if decorated {
+        theme::modal_bg()
+    } else {
+        theme::app_bg()
+    };
+    buffer.set_style(
+        area,
+        Style::default().fg(theme::text_color()).bg(background),
+    );
+    if matches!(surface.kind, SurfaceKind::Overlay { .. }) && area.width >= 8 && area.height >= 5 {
+        super::overlays::render_modal_frame(area, buffer);
+        if area.height >= 7 {
+            super::overlays::render_dialog_header(
+                "Dialog",
+                Rect::new(area.x + 2, area.y + 1, area.width - 4, 1),
+                buffer,
+            );
+        }
+    } else if matches!(surface.kind, SurfaceKind::Panel { .. }) {
+        Block::default()
+            .borders(Borders::LEFT)
+            .border_style(theme::modal_border_style())
+            .render(area, buffer);
+    }
+    let content = absolute_rect(surface.content_area(), origin);
     let mut lines = Vec::new();
     for block in &surface.scene.blocks {
         match block {
@@ -254,15 +283,15 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
                 ));
                 lines.push(Line::from(spans));
             }
-            SceneBlock::Divider => lines.push(Line::from("─".repeat(usize::from(area.width)))),
+            SceneBlock::Divider => lines.push(Line::from("─".repeat(usize::from(content.width)))),
             SceneBlock::Spacer(rows) => {
                 lines.extend((0..*rows).map(|_| Line::default()));
             }
         }
     }
     Paragraph::new(lines)
-        .style(Style::default().fg(theme::text_color()).bg(theme::app_bg()))
-        .render(area, buffer);
+        .style(Style::default().fg(theme::text_color()).bg(background))
+        .render(content, buffer);
 }
 
 fn scene_line(line: &SceneLine) -> Line<'static> {
@@ -288,10 +317,7 @@ fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
             };
             Span::styled(
                 span.text.clone(),
-                Style::default()
-                    .fg(color)
-                    .bg(theme::app_bg())
-                    .add_modifier(modifier),
+                Style::default().fg(color).add_modifier(modifier),
             )
         })
         .collect()
@@ -304,4 +330,100 @@ fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
         rect.width.min(origin.width.saturating_sub(rect.x)),
         rect.height.min(origin.height.saturating_sub(rect.y)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimir_plugin::{HostFrame, PanelRole, Question, QuestionChoice, TuiBrokerService};
+
+    #[test]
+    fn capability_dialog_chrome_preserves_content_at_all_sizes() {
+        let broker = TuiBrokerService::new();
+        let _question = broker
+            .begin_question(
+                TuiOwner::guest("question", "1"),
+                Question {
+                    prompt: "Choose a route".into(),
+                    choices: vec![
+                        QuestionChoice {
+                            label: "Coast".into(),
+                            description: "Sea views".into(),
+                        },
+                        QuestionChoice {
+                            label: "Forest".into(),
+                            description: "Shaded path".into(),
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        for (width, height) in [(120, 40), (80, 24), (40, 12)] {
+            let area = Rect::new(0, 0, width, height);
+            let scene = broker.prepare(
+                width,
+                height,
+                0,
+                HostFrame {
+                    bottom_reserved: 4,
+                    ..HostFrame::default()
+                },
+            );
+            let surface = &scene.surfaces[0];
+            let mut buffer = Buffer::empty(area);
+            render_surface(surface, area, &mut buffer);
+            let outer = surface.area;
+            assert_eq!(buffer[(outer.x, outer.y)].symbol(), "┌");
+            assert!(surface.content_area().y > outer.y);
+            let text = buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(text.contains("Dialog ╱"));
+            assert!(text.contains("Coast"));
+            assert!(outer.y + outer.height <= height - 4);
+        }
+    }
+
+    #[test]
+    fn capability_panel_chrome_keeps_content_and_hides_tiny_inspection() {
+        let broker = TuiBrokerService::new();
+        let mut panel = contribution(
+            "sidebar",
+            0,
+            scene_from_lines(vec![Line::from("Session")], 32, 1),
+        );
+        panel.kind = SurfaceKind::Panel {
+            role: PanelRole::Inspection,
+            fill_height: true,
+        };
+        broker
+            .sync_owner(TuiOwner::guest("sidebar", "1"), vec![panel])
+            .unwrap();
+        for (width, height) in [(120, 40), (80, 24)] {
+            let area = Rect::new(0, 0, width, height);
+            let scene = broker.prepare(width, height, 0, HostFrame::default());
+            let surface = &scene.surfaces[0];
+            let mut buffer = Buffer::empty(area);
+            render_surface(surface, area, &mut buffer);
+            let content = surface.content_area();
+            assert_eq!(content.x, surface.area.x + 2);
+            assert_eq!(buffer[(content.x, content.y)].symbol(), "S");
+            assert_eq!(buffer[(content.x, content.y)].bg, theme::modal_bg());
+            if width == 120 {
+                assert_eq!(surface.area.height, height);
+                assert_eq!(buffer[(surface.area.x, height - 1)].symbol(), "│");
+                assert_eq!(buffer[(content.x, height - 1)].bg, theme::modal_bg());
+            } else {
+                assert!(surface.area.height < height);
+            }
+        }
+        assert!(
+            broker
+                .prepare(40, 12, 0, HostFrame::default())
+                .surfaces
+                .is_empty()
+        );
+    }
 }

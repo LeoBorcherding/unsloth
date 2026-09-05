@@ -62,7 +62,7 @@ pub(super) fn dialog_layout(
     }
 }
 
-pub(super) fn render_dialog_header(label: &'static str, area: Rect, buf: &mut Buffer) {
+pub(in crate::ui) fn render_dialog_header(label: &str, area: Rect, buf: &mut Buffer) {
     let mut spans = vec![Span::styled(label, theme::dialog_title_style())];
 
     let label_width = usize::from(label.cell_width());
@@ -144,7 +144,7 @@ pub(super) fn render_editor(
     (&textarea).render(input_area, buf);
 }
 
-pub(super) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
+pub(in crate::ui) fn render_modal_frame(modal: Rect, buf: &mut Buffer) -> Rect {
     Clear.render(modal, buf);
     buf.set_style(modal, Style::default().fg(text_color()).bg(modal_bg()));
     let block = modal_block();

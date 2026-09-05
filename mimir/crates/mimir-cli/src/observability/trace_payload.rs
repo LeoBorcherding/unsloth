@@ -107,6 +107,10 @@ fn content_block_start_payload(
 
 fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
     match event {
+        ToolEvent::ApprovalRequested { id, name, .. } => {
+            ("tool_approval_requested", json!({"id": id, "name": name}))
+        }
+        ToolEvent::ApprovalSettled { id } => ("tool_approval_settled", json!({"id": id})),
         ToolEvent::Started {
             name, id, input, ..
         } => (

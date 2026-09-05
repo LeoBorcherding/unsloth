@@ -109,6 +109,17 @@ impl ActiveRequests {
         true
     }
 
+    pub(super) fn start_approval(&mut self, update: ToolStartedUpdate) -> bool {
+        if !self.start_tool(update) {
+            return false;
+        }
+        self.requests
+            .last_mut()
+            .expect("just added approval")
+            .transient = true;
+        true
+    }
+
     pub(super) fn finish_tool(&mut self, id: &str) -> bool {
         if !self.ids.has_seen(id) || self.ids.is_completed(id) {
             return false;
