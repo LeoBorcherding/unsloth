@@ -207,7 +207,12 @@ pub(crate) fn validate_prompt_command(id: &str, command: &SessionPromptCommand) 
             "Prompt command entry '{id}' has an empty commandId"
         )));
     }
-    if command.text.trim().is_empty() && command.subagent_completions.is_empty() {
+    let goal_continuation = command.prompt_intent == mimir_types::PromptIntent::Continue
+        && matches!(&command.task_intent, mimir_types::TaskIntent::Goal { goal } if !goal.id.as_str().trim().is_empty());
+    if command.text.trim().is_empty()
+        && command.subagent_completions.is_empty()
+        && !goal_continuation
+    {
         return Err(MimirError::Config(format!(
             "Prompt command entry '{id}' has empty text"
         )));

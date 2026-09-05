@@ -1002,6 +1002,7 @@ fn contract_options_for_turn(
                         "cause": record.cause,
                         "reason": record.reason,
                         "workTurn": record.work_rounds_started,
+                        "checkFeedback": record.check_feedback,
                         "proposal": record.proposal,
                         "completion": record.completion,
                     })
@@ -1936,6 +1937,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::NaturalContinuation,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 2,
             proposal: None,
             completion: None,

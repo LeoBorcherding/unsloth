@@ -113,6 +113,7 @@ struct PreparedCheckpoint {
     usage: Usage,
     kind: CheckpointKind,
     represented_observation_sequence: Option<u64>,
+    status: Option<mimir_tools::status_update::StatusSnapshot>,
 }
 
 #[derive(Clone)]
@@ -171,7 +172,7 @@ async fn prepare_checkpoint(
         facts,
         usage,
         kind: CheckpointKind::CompletedRun,
-
+        status: mimir_tools::status_update::latest_status_from_messages(&snapshot.model_messages),
         represented_observation_sequence: None,
     })
 }
@@ -236,7 +237,12 @@ async fn prepare_active_checkpoint(
         facts,
         usage,
         kind: CheckpointKind::ActiveRun,
-
+        status: mimir_tools::status_update::latest_status_from_messages(
+            &snapshot.projected_entries[..=raw_start + cut_index]
+                .iter()
+                .map(ProjectedSessionEntry::message)
+                .collect::<Vec<_>>(),
+        ),
         represented_observation_sequence,
     }))
 }
@@ -766,10 +772,6 @@ impl HistoryProcessor {
         clippy::too_many_arguments,
         reason = "checkpoint commit orchestration keeps lifecycle diagnostics adjacent"
     )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "checkpoint application keeps persistence, publication, and acknowledgement ordering together"
-    )]
     async fn apply(
         &self,
         agent: &Agent,
@@ -799,13 +801,14 @@ impl HistoryProcessor {
                 usage,
                 kind,
                 represented_observation_sequence,
+                status,
             } = prepared;
-            let live_active_status = (kind == CheckpointKind::ActiveRun)
-                .then(|| agent.runtime.tool_runtime.get_status_update());
             let checkpoint_text = facts.render_for(trigger, kind);
             let mut checkpoint_details =
                 crate::runner::tool_output::checkpoint_artifact_details(&facts.artifacts);
             checkpoint_details["history_checkpoint"] = serde_json::Value::Bool(true);
+            checkpoint_details[mimir_tools::status_update::STATUS_SNAPSHOT_DETAILS_KEY] =
+                serde_json::json!(status);
 
             checkpoint_details[CHECKPOINT_ISSUE_UPDATES_KEY] =
                 serde_json::json!(facts.issue_updates(trigger));
@@ -848,11 +851,7 @@ impl HistoryProcessor {
                 .messages
                 .lock()
                 .clone_from(&projection.model_messages);
-            match live_active_status {
-                Some(Some(snapshot)) => agent.runtime.tool_runtime.set_status_update(snapshot),
-                Some(None) => agent.runtime.tool_runtime.clear_status_update(),
-                None => agent.restore_status_state(&projection.model_messages),
-            }
+            agent.restore_status_state(&projection.model_messages);
             crate::runner::history::restore_session_projection(agent, &projection).await?;
             agent.runtime.tool_runtime.clear_file_state();
 

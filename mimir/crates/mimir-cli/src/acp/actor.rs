@@ -1135,6 +1135,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Paused,
             cause: mimir_types::GoalCause::TimeLimit,
             reason: Some("Time expired".to_string()),
+            check_feedback: None,
             work_rounds_started: 4,
             proposal: None,
             completion: None,

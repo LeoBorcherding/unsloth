@@ -77,14 +77,6 @@ pub(super) fn assemble(
 }
 
 fn append_status_fact(text: &mut String, agent: &Agent) {
-    if agent
-        .runtime
-        .tool_extensions
-        .get::<mimir_types::GoalContext>()
-        .is_some()
-    {
-        return;
-    }
     let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
         return;
     };
@@ -133,6 +125,23 @@ fn append_status_fact(text: &mut String, agent: &Agent) {
         .collect::<Vec<_>>();
     if !blocked.is_empty() {
         let _ = write!(text, "; blocked: {}", blocked.join(" | "));
+    }
+    if let Some(next) = snapshot.next_step.as_deref() {
+        let _ = write!(text, "; next: {}", bounded_runtime_text(next));
+    }
+    let pending = snapshot
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.status == StatusItemStatus::Pending)
+        .map(|(index, item)| format!("#{} {}", index + 1, bounded_runtime_text(&item.step)))
+        .collect::<Vec<_>>();
+    if !pending.is_empty() {
+        let _ = write!(
+            text,
+            "; pending: {}",
+            bounded_runtime_text(&pending.join(" | "))
+        );
     }
     text.push('\n');
 }
@@ -638,7 +647,8 @@ mod tests {
         assert!(rendered.contains("active: #2 Implementing cadence | #3 Drafting docs"));
         assert!(rendered.contains("blocked: #4<-#2,#3"));
         assert!(!rendered.contains("current: Implement cadence"));
-        assert!(!rendered.contains("Patch the run loop"));
+        assert!(rendered.contains("Patch the run loop"));
+        assert!(rendered.contains("pending: #4 Run tests"));
         assert!(!rendered.contains("internal detail omitted"));
     }
 

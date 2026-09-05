@@ -144,10 +144,6 @@ pub async fn run_agent_streaming(
         input.goal_context().cloned(),
     );
 
-    if input.goal_context().is_some() {
-        agent.runtime.tool_runtime.clear_status_update();
-    }
-
     agent.flush_goal_changes().await?;
     let execution = ExecutionController::new(input.execution_window());
     emit_agent_event(
@@ -538,7 +534,7 @@ async fn settle_pending_goal_check(
     if record.phase != mimir_types::GoalPhase::Checking {
         return Ok(TurnAction::ContinueImmediately);
     }
-    let Some(proposal) = record.proposal.clone() else {
+    if record.proposal.is_none() {
         goal.controller
             .pause(
                 record.revision,
@@ -548,15 +544,14 @@ async fn settle_pending_goal_check(
             .map_err(MimirError::Config)?;
         agent.flush_goal_changes().await?;
         return Ok(TurnAction::Break);
-    };
+    }
 
     emit_status(agent, event_tx, "checking goal completion").await;
     let verification = crate::goal::verifier::verify(
         agent,
         execution,
         event_tx,
-        &record.objective,
-        &proposal,
+        &record,
         run_cancel,
         graceful_cancel,
     );
@@ -663,7 +658,6 @@ async fn settle_pending_goal_check(
                         Err(error) => return Err(MimirError::Config(error)),
                     }
                     agent.flush_goal_changes().await?;
-                    state.guidance.push_goal_retry(&reason);
                     emit_status(agent, event_tx, "completion check requested more work").await;
                     Ok(TurnAction::ContinueImmediately)
                 }
@@ -726,10 +720,16 @@ async fn preempt_goal_check_with_steering(
         return Ok(false);
     }
 
-    match goal.controller.retry(
-        checked.revision,
-        "Completion check preempted by user guidance".to_string(),
-    ) {
+    match goal.controller.change(checked.revision, |record| {
+        if record.phase != mimir_types::GoalPhase::Checking {
+            return Err("Only a checking goal can be preempted by guidance".to_string());
+        }
+        record.phase = mimir_types::GoalPhase::Active;
+        record.cause = mimir_types::GoalCause::UserInput;
+        record.reason = None;
+        record.proposal = None;
+        Ok(())
+    }) {
         Ok(_) => agent.flush_goal_changes().await?,
         Err(_) if !goal_check_is_current(goal, checked) => {}
         Err(error) => return Err(MimirError::Config(error)),
@@ -1054,7 +1054,16 @@ fn status_snapshot_kind(agent: &Agent) -> StatusSnapshotKind {
     }
 }
 
-fn terminal_status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
+fn status_boundary_for_run(agent: &Agent, input: &RunInput) -> bool {
+    if let Some(goal) = input.goal_context() {
+        return matches!(
+            input.prompt_intent(),
+            mimir_types::PromptIntent::Fresh | mimir_types::PromptIntent::Ask
+        ) && goal
+            .controller
+            .snapshot()
+            .is_some_and(|record| record.cause == mimir_types::GoalCause::Started);
+    }
     !input.visible_text().trim().is_empty()
         && input_targets_build(agent, input)
         && status_snapshot_kind(agent) == StatusSnapshotKind::Terminal
@@ -1514,7 +1523,7 @@ async fn load_context_for_run(
     mimir_types::Usage,
     mimir_tools::prompt_context::PromptContextSnapshot,
 )> {
-    let status_boundary = terminal_status_boundary_for_run(agent, &input);
+    let status_boundary = status_boundary_for_run(agent, &input);
     reconcile_interrupted_run(agent).await?;
     let starting_auxiliary_usage = agent.auxiliary_usage();
     let prompt_context = agent.prompt_context.snapshot();

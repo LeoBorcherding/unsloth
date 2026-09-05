@@ -110,6 +110,7 @@ impl GoalRuntime {
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 1,
             proposal: None,
             completion: None,

@@ -1567,6 +1567,7 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     phase: mimir_types::GoalPhase::Paused,
                     cause: mimir_types::GoalCause::UserPaused,
                     reason: None,
+                    check_feedback: None,
                     work_rounds_started: 1,
                     proposal: None,
                     completion: None,

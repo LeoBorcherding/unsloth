@@ -41,6 +41,12 @@ pub(crate) fn render(record: &mimir_types::GoalRecord) -> String {
         let _ = writeln!(text, "Reason: {reason}");
     }
 
+    if let Some(feedback) = &record.check_feedback
+        && record.reason.as_ref() != Some(feedback)
+    {
+        let _ = writeln!(text, "Completion feedback: {feedback}");
+    }
+
     if record.cause == mimir_types::GoalCause::Edited
         && matches!(
             record.phase,
@@ -193,6 +199,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 4,
             proposal: None,
             completion: None,
@@ -219,6 +226,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Paused,
             cause: mimir_types::GoalCause::TimeLimit,
             reason: Some("Configured time limit elapsed".to_string()),
+            check_feedback: None,
             work_rounds_started: 3,
             proposal: None,
             completion: None,

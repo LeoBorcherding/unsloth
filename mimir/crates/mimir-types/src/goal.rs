@@ -117,6 +117,9 @@ pub struct GoalRecord {
     pub phase: GoalPhase,
     pub cause: GoalCause,
     pub reason: Option<String>,
+    /// Latest completion-check gap, retained until the objective changes or completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_feedback: Option<String>,
     pub work_rounds_started: u32,
     pub proposal: Option<GoalCompletionProposal>,
     pub completion: Option<GoalCompletion>,
@@ -232,6 +235,7 @@ impl GoalController {
             }
             let remains_stopped = matches!(record.phase, GoalPhase::Paused | GoalPhase::Blocked);
             record.objective = objective;
+            record.check_feedback = None;
             if !remains_stopped {
                 record.phase = GoalPhase::Active;
                 record.reason = None;
@@ -342,6 +346,7 @@ impl GoalController {
                 .ok_or_else(|| "Completion proposal is unavailable".to_string())?;
             record.phase = GoalPhase::Complete;
             record.cause = GoalCause::CheckAccepted;
+            record.check_feedback = None;
             record.reason = None;
             record.completion = Some(GoalCompletion {
                 outcome: proposal.outcome,
@@ -362,6 +367,7 @@ impl GoalController {
             }
             record.phase = GoalPhase::Active;
             record.cause = GoalCause::CheckRejected;
+            record.check_feedback = Some(reason.clone());
             record.reason = Some(reason);
             record.proposal = None;
             Ok(())
@@ -379,6 +385,7 @@ impl GoalController {
             }
             record.phase = GoalPhase::Cleared;
             record.cause = GoalCause::Cleared;
+            record.check_feedback = None;
             record.reason = None;
             record.proposal = None;
 
@@ -500,6 +507,7 @@ mod tests {
             phase: GoalPhase::Active,
             cause: GoalCause::Started,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 1,
             proposal: None,
             completion: None,
@@ -583,5 +591,63 @@ mod tests {
         assert_eq!(restored, checking);
         assert_eq!(controller.snapshot().unwrap().phase, GoalPhase::Checking);
         assert!(controller.pending_changes().is_empty());
+    }
+    #[test]
+    fn check_feedback_survives_rounds_and_restoration_until_completion() {
+        let controller = GoalController::new(record());
+        let proposal = GoalCompletionProposal {
+            outcome: "implemented".into(),
+            verification: "tested".into(),
+        };
+        let checking = controller.propose(1, proposal.clone()).unwrap();
+        let retry = controller
+            .retry(checking.revision, "Verify the real entry point".into())
+            .unwrap();
+        let round = controller.start_round(retry.revision).unwrap();
+        assert!(round.reason.is_none());
+        assert_eq!(
+            round.check_feedback.as_deref(),
+            Some("Verify the real entry point")
+        );
+        let encoded = serde_json::to_value(&round).unwrap();
+        assert_eq!(encoded["checkFeedback"], "Verify the real entry point");
+        let restored = GoalController::restored(serde_json::from_value(encoded).unwrap());
+        let paused = restored
+            .pause(round.revision, GoalCause::Restart, None)
+            .unwrap();
+        let resumed = restored.resume(paused.revision, None).unwrap();
+        let checking = restored.propose(resumed.revision, proposal).unwrap();
+        assert_eq!(checking.check_feedback, round.check_feedback);
+        assert!(
+            restored
+                .accept(checking.revision)
+                .unwrap()
+                .check_feedback
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn feedback_defaults_absent_and_is_cleared_by_objective_replacement_or_clear() {
+        let encoded = serde_json::to_value(record()).unwrap();
+        assert!(encoded.get("checkFeedback").is_none());
+        assert!(
+            serde_json::from_value::<GoalRecord>(encoded)
+                .unwrap()
+                .check_feedback
+                .is_none()
+        );
+        let mut old = record();
+        old.check_feedback = Some("Old objective gap".into());
+        let controller = GoalController::new(old.clone());
+        assert!(
+            controller
+                .edit(1, "New objective".into())
+                .unwrap()
+                .check_feedback
+                .is_none()
+        );
+        let controller = GoalController::new(old);
+        assert!(controller.clear(1).unwrap().check_feedback.is_none());
     }
 }

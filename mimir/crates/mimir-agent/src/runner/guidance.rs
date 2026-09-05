@@ -33,12 +33,6 @@ impl GuidanceQueue {
         ));
     }
 
-    pub(super) fn push_goal_retry(&mut self, reason: &str) {
-        self.push(RequestGuidance::Custom(
-            crate::goal::prompt::retry_guidance(reason),
-        ));
-    }
-
     pub(super) fn push_goal_closing(&mut self, outcome: &str, verification: &str) {
         self.push(RequestGuidance::Custom(
             crate::goal::prompt::closing_guidance(outcome, verification),

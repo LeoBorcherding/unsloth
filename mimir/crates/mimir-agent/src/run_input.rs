@@ -423,36 +423,7 @@ impl RunInput {
         parent_turn_mode: mimir_types::TurnMode,
         history: &[mimir_types::Message],
     ) -> DelegationContextSnapshot {
-        let mut authored = Vec::new();
-        for message in history {
-            let mimir_types::Message::User(user) = message else {
-                continue;
-            };
-            let is_checkpoint = user
-                .details
-                .get("history_checkpoint")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            if is_checkpoint {
-                authored.extend(
-                    user.details
-                        .get(crate::history_compression::CHECKPOINT_ISSUE_UPDATES_KEY)
-                        .and_then(serde_json::Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(str::to_string),
-                );
-                continue;
-            }
-            if user.details.get("checkpoint_artifacts").is_none() {
-                let text = message.display_text();
-                if !text.trim().is_empty() && text != self.visible_text {
-                    authored.push(text);
-                }
-            }
-        }
-        let issue_updates = crate::history_compression::bounded_issue_updates(authored);
+        let issue_updates = authored_issue_updates(history, Some(&self.visible_text));
         let plan_artifact = match &self.task_intent {
             TaskIntent::PlanImplement { artifact, .. } | TaskIntent::PlanRefine { artifact } => {
                 Some(artifact.clone())
@@ -909,6 +880,43 @@ impl fmt::Display for ParseLineRangeError {
 }
 
 impl std::error::Error for ParseLineRangeError {}
+
+/// User-authored requests retained through structural checkpoints.
+pub(crate) fn authored_issue_updates(
+    history: &[mimir_types::Message],
+    current_request: Option<&str>,
+) -> Vec<String> {
+    let mut authored = Vec::new();
+    for message in history {
+        let mimir_types::Message::User(user) = message else {
+            continue;
+        };
+        let is_checkpoint = user
+            .details
+            .get("history_checkpoint")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        if is_checkpoint {
+            authored.extend(
+                user.details
+                    .get(crate::history_compression::CHECKPOINT_ISSUE_UPDATES_KEY)
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string),
+            );
+            continue;
+        }
+        if user.details.get("checkpoint_artifacts").is_none() {
+            let text = message.display_text();
+            if !text.trim().is_empty() && current_request != Some(text.as_str()) {
+                authored.push(text);
+            }
+        }
+    }
+    crate::history_compression::bounded_issue_updates(authored)
+}
 
 fn issue_description_text(text: &str) -> String {
     format!("<issue_description>\n{}\n</issue_description>", text.trim())

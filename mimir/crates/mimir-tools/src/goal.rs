@@ -193,7 +193,7 @@ impl Tool for FinishGoalTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Propose completion only after the objective is implemented and checked. Call it alone; the harness independently verifies the proposal before completing the goal.",
+            "Propose completion only after the objective is implemented and checked. Call it alone; a separate model reviews supplied evidence before completing the goal. Include relevant commands, observed results, and artifact references; the root must verify actual behavior.",
         )
     }
 
@@ -251,6 +251,7 @@ mod tests {
             phase: GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 1,
             proposal: None,
             completion: None,

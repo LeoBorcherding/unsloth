@@ -1073,12 +1073,8 @@ impl App {
     }
 
     pub(super) fn refresh_status_from_session(&mut self) {
-        if self.host.session.has_active_goal() {
-            self.state.set_status_items(Vec::new());
-        } else {
-            self.state
-                .set_status_items(self.host.session.status_items());
-        }
+        self.state
+            .set_status_items(self.host.session.status_items());
     }
 
     pub(super) fn restore_pending_follow_ups(

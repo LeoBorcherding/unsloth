@@ -65,15 +65,15 @@ fn terminal_status_boundary_preserves_snapshot_until_routing() {
         .runtime
         .tool_runtime
         .set_status_update(terminal.clone());
-    assert!(!terminal_status_boundary_for_run(
+    assert!(!status_boundary_for_run(
         &agent,
         &RunInput::new("")
     ));
-    assert!(!terminal_status_boundary_for_run(
+    assert!(!status_boundary_for_run(
         &agent,
         &RunInput::new("Draft a plan").with_task_intent(TaskIntent::PlanDraft),
     ));
-    assert!(terminal_status_boundary_for_run(
+    assert!(status_boundary_for_run(
         &agent,
         &RunInput::new("Start the next task")
     ));
@@ -174,4 +174,46 @@ async fn status_reminder_joins_the_existing_request_after_two_substantive_batche
     assert!(requests[2].instructions.request_local.as_deref().is_some_and(|system| {
         system.contains("Never replace an otherwise-ready final response")
     }));
+}
+
+#[test]
+fn goal_status_boundary_clears_only_new_goals() {
+    use mimir_tools::status_update::{StatusItem, StatusItemStatus, StatusSnapshot};
+
+    let agent = goal_agent(GoalScriptProvider::new([]));
+    for status in [StatusItemStatus::InProgress, StatusItemStatus::Completed] {
+        agent
+            .runtime
+            .tool_runtime
+            .set_status_update(StatusSnapshot {
+                items: vec![StatusItem {
+                    step: "Existing progress".into(),
+                    active_form: "Working".into(),
+                    status,
+                    blocked_by: vec![],
+                }],
+                ..Default::default()
+            });
+        let (input, controller) = goal_input();
+        assert!(status_boundary_for_run(&agent, &input));
+        assert!(!status_boundary_for_run(
+            &agent,
+            &input
+                .clone()
+                .with_prompt_intent(mimir_types::PromptIntent::Continue)
+        ));
+        assert!(!status_boundary_for_run(
+            &agent,
+            &input
+                .clone()
+                .with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp)
+        ));
+        controller.start_round(1).unwrap();
+        assert!(!status_boundary_for_run(&agent, &input));
+        controller
+            .pause(2, mimir_types::GoalCause::Manual, Some("pause".into()))
+            .unwrap();
+        controller.resume(3, None).unwrap();
+        assert!(!status_boundary_for_run(&agent, &input));
+    }
 }

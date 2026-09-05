@@ -9,6 +9,9 @@ use mimir_types::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Details key for the status snapshot retained at a structural checkpoint.
+pub const STATUS_SNAPSHOT_DETAILS_KEY: &str = "status_snapshot";
+
 const STATUS_BOUNDARY_DETAILS_KEY: &str = "status_boundary";
 
 /// One model-supplied status item.
@@ -80,6 +83,13 @@ pub fn latest_status_from_messages(messages: &[Message]) -> Option<StatusSnapsho
     let mut latest = None;
 
     for message in messages {
+        if let Message::User(user) = message
+            && let Some(snapshot) = user.details.get(STATUS_SNAPSHOT_DETAILS_KEY)
+        {
+            latest = serde_json::from_value::<Option<StatusSnapshot>>(snapshot.clone())
+                .ok()
+                .flatten();
+        }
         if matches!(message, Message::User(user) if user.details[STATUS_BOUNDARY_DETAILS_KEY].as_bool() == Some(true))
         {
             latest = None;
@@ -705,6 +715,55 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn checkpoint_status_replays_in_order_and_can_clear_previous_work() {
+        let snapshot = StatusSnapshot {
+            items: vec![StatusItem {
+                step: "Verify CLI".into(),
+                active_form: "Verifying CLI".into(),
+                status: StatusItemStatus::InProgress,
+                blocked_by: vec![],
+            }],
+            next_step: Some("Exercise mixed inputs".into()),
+            ..Default::default()
+        };
+        let checkpoint = Message::user_with_details(
+            "checkpoint",
+            serde_json::json!({
+                "history_checkpoint": true,
+                STATUS_SNAPSHOT_DETAILS_KEY: snapshot,
+            }),
+        );
+        let mut messages = vec![checkpoint.clone(), checkpoint];
+        assert_eq!(
+            latest_status_from_messages(&messages),
+            Some(snapshot.clone())
+        );
+        let completed = StatusSnapshot {
+            items: vec![StatusItem {
+                status: StatusItemStatus::Completed,
+                ..snapshot.items[0].clone()
+            }],
+            ..Default::default()
+        };
+        messages.push(Message::tool_result_with_details(
+            "status-tail",
+            crate::tool_names::UPDATE_STATUS,
+            ToolResultContent::Text("updated".into()),
+            false,
+            serde_json::json!({"tool": crate::tool_names::UPDATE_STATUS, "items": completed.items}),
+        ));
+        assert_eq!(latest_status_from_messages(&messages), Some(completed));
+        messages.push(Message::user_with_details(
+            "checkpoint",
+            serde_json::json!({
+                "history_checkpoint": true,
+                STATUS_SNAPSHOT_DETAILS_KEY: null,
+            }),
+        ));
+        assert!(latest_status_from_messages(&messages).is_none());
     }
 
     #[test]

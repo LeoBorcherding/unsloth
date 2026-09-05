@@ -793,10 +793,24 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         panic!("active checkpoint should apply");
     };
 
-    assert!(
-        mimir_tools::status_update::latest_status_from_messages(&projection.model_messages)
-            .is_none(),
-        "the old status tool round should be removed from the projection"
+    assert!(!projection.model_messages.iter().any(|message| {
+        message
+            .as_tool_result()
+            .is_some_and(|result| result.tool_name == mimir_tools::tool_names::UPDATE_STATUS)
+    }));
+    assert_eq!(
+        mimir_tools::status_update::latest_status_from_messages(&projection.model_messages),
+        Some(snapshot.clone()),
+        "the removed tool round must survive as checkpoint metadata"
+    );
+    let reopened = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .build()
+        .unwrap();
+    reopened.restore_session_projection(&projection);
+    assert_eq!(
+        reopened.runtime.tool_runtime.get_status_update(),
+        Some(snapshot.clone())
     );
     assert_eq!(
         agent.runtime.tool_runtime.get_status_update(),

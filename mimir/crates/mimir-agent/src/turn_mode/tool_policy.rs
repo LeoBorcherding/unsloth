@@ -19,10 +19,7 @@ pub fn model_visible_tool(
     let scope = tool.use_scope();
     if active_goal {
         return session_mode == SessionMode::Build
-            && !matches!(
-                tool.name(),
-                mimir_tools::tool_names::UPDATE_STATUS | mimir_tools::tool_names::ASK_USER
-            )
+            && tool.name() != mimir_tools::tool_names::ASK_USER
             && (scope == mimir_tools::ToolUseScope::GoalOnly || scope.visible_in_build_mode());
     }
     if scope == mimir_tools::ToolUseScope::GoalOnly {
@@ -154,14 +151,14 @@ mod tests {
     }
 
     #[test]
-    fn active_goal_keeps_build_tools_and_suppresses_generic_status() {
+    fn active_goal_keeps_build_tools_and_status_with_goal_pause_for_user_decisions() {
         let selection = selected(TurnMode::Build(BuildSubmode::Code));
         for (name, scope, expected) in [
             (tool_names::READ_FILE, ToolUseScope::AllModes, true),
             (tool_names::SHELL, ToolUseScope::AllModes, true),
             (tool_names::AGENT, ToolUseScope::AllModes, true),
             (tool_names::FINISH_GOAL, ToolUseScope::GoalOnly, true),
-            (tool_names::UPDATE_STATUS, ToolUseScope::AllModes, false),
+            (tool_names::UPDATE_STATUS, ToolUseScope::AllModes, true),
             (tool_names::ASK_USER, ToolUseScope::AllModes, false),
         ] {
             let tool = NamedTool {

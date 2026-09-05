@@ -111,6 +111,7 @@ fn goal_record() -> mimir_types::GoalRecord {
         phase: mimir_types::GoalPhase::Active,
         cause: mimir_types::GoalCause::Started,
         reason: None,
+        check_feedback: None,
         work_rounds_started: 1,
         proposal: None,
         completion: None,
@@ -303,6 +304,10 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
     let provider = GoalScriptProvider::new([
         finish_step(),
         verdict_step("retry", "show the focused regression"),
+        GoalProviderStep::Text {
+            text: "I will verify the regression",
+            usage: Usage::default(),
+        },
         finish_step(),
         verdict_step("accept", "regression is now visible"),
         closing_step(),
@@ -311,16 +316,38 @@ async fn goal_runtime_retry_continues_with_tagged_guidance_then_accepts() {
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    run_agent(&agent, input).await.expect("retried goal should complete");
+    run_agent(&agent, input)
+        .await
+        .expect("retried goal should complete");
 
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
+    let requests = captured.requests();
+    for index in [2, 3] {
+        assert!(
+            requests[index]
+                .instructions
+                .request_local
+                .as_deref()
+                .unwrap()
+                .contains("show the focused regression")
+        );
+    }
+    assert!(
+        requests[4].messages[0]
+            .display_text()
+            .contains("Previous check feedback:\nshow the focused regression")
+    );
+    assert!(controller.snapshot().unwrap().check_feedback.is_none());
     assert!(captured.requests().iter().any(|request| {
         request
             .instructions
             .request_local
             .as_deref()
             .is_some_and(|text| {
-                text.contains("[GOAL_CHECK_RETRY]") && text.contains("show the focused regression")
+                text.contains("checkFeedback") && text.contains("show the focused regression")
             })
     }));
 }
@@ -441,6 +468,12 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
     let captured = provider.clone();
     let agent = Arc::new(goal_agent(provider));
     let (input, controller) = goal_input();
+    controller
+        .change(1, |record| {
+            record.check_feedback = Some("verify the entry point".into());
+            Ok(())
+        })
+        .unwrap();
     let mut stream = agent.run_stream(input);
     wait_for_stream_event(&mut stream, "pending goal verifier", |event| {
         matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
@@ -452,12 +485,33 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
     let output = wait_for_stream_completion(&mut stream, "steered goal completion").await;
 
     assert!(output.goal_completion.is_some());
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    let requests = captured.requests();
+    assert!(
+        requests[2]
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap()
+            .contains("verify the entry point")
+    );
+    let recheck = requests[3].messages[0].display_text();
+    assert!(recheck.contains("Previous check feedback:\nverify the entry point"));
+    assert!(recheck.contains("also preserve the public API"));
+    assert_eq!(
+        controller.snapshot().unwrap().objective,
+        "Deliver the verified change"
+    );
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
     assert!(captured.requests().iter().any(|request| {
         request.messages.iter().any(|message| {
             message.role() == Role::User
                 && message.model_text().contains("<real_time_follow_up>")
-                && message.display_text().contains("also preserve the public API")
+                && message
+                    .display_text()
+                    .contains("also preserve the public API")
         })
     }));
 }
@@ -598,4 +652,53 @@ async fn goal_runtime_closing_makes_exactly_one_request_for_every_stop_reason() 
             assert!(output.text().contains("final closing response was interrupted"));
         }
     }
+}
+
+#[tokio::test]
+async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
+    let provider = GoalScriptProvider::new([
+        finish_step(),
+        verdict_step("accept", "entry point verified"),
+        closing_step(),
+    ]);
+    let captured = provider.clone();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+        .memory(memory.clone())
+        .session_id("hidden-goal-resume")
+        .build()
+        .unwrap();
+    let mut record = goal_record();
+    record.phase = mimir_types::GoalPhase::Paused;
+    record.check_feedback = Some("verify the entry point".into());
+    let controller = mimir_types::GoalController::restored(record.clone());
+    controller.resume(1, None).unwrap();
+    let input = RunInput::continue_task("").with_task_intent(TaskIntent::Goal {
+        goal: mimir_types::GoalContext::with_controller(record.id, None, controller.clone()),
+    });
+    let output = run_agent(&agent, input)
+        .await
+        .expect("hidden resume should persist and run");
+    assert!(output.goal_completion.is_some());
+    assert!(
+        captured.requests()[0]
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap()
+            .contains("verify the entry point")
+    );
+    let projection = memory
+        .project_session(
+            "hidden-goal-resume",
+            mimir_memory::SessionLeafTarget::Default,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        projection.goal.as_ref().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
 }

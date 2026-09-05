@@ -297,6 +297,32 @@ fn prompt_command_round_trips_subagent_completion_context() {
 }
 
 #[test]
+fn hidden_goal_continuation_is_valid_but_empty_ordinary_requests_are_not() {
+    let mut command = SessionPromptCommand {
+        command_id: "resume-goal".into(),
+        status: PromptCommandStatus::Started,
+        text: String::new(),
+        references: vec![],
+        skills: vec![],
+        subagents: vec![],
+        subagent_completions: vec![],
+        images: vec![],
+        prompt_intent: PromptIntent::Continue,
+        task_intent: TaskIntent::Goal {
+            goal: mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-1"), None),
+        },
+    };
+    validate_prompt_command("resume", &command).expect("typed goal resume has no visible text");
+    let restored = serde_json::from_value(serde_json::to_value(&command).unwrap()).unwrap();
+    validate_prompt_command("restored", &restored).unwrap();
+    command.prompt_intent = PromptIntent::Fresh;
+    assert!(validate_prompt_command("fresh", &command).is_err());
+    command.prompt_intent = PromptIntent::Continue;
+    command.task_intent = TaskIntent::AutoRoute;
+    assert!(validate_prompt_command("ordinary", &command).is_err());
+}
+
+#[test]
 fn started_subagent_completion_projects_one_typed_display_notice() {
     let completion = PromptCommandSubagentCompletion::new(
         "agent-42",

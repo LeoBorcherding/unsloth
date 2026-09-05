@@ -478,6 +478,7 @@ fn goal_json(record: &mimir_types::GoalRecord) -> Value {
         "phase": crate::goal::phase_label(record.phase),
         "cause": crate::goal::cause_label(record.cause),
         "reason": record.reason,
+        "checkFeedback": record.check_feedback,
         "workTurns": record.work_rounds_started,
         "timing": timing,
         "proposal": record.proposal,

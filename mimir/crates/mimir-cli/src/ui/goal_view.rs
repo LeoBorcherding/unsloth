@@ -141,6 +141,11 @@ fn body_lines(view: &GoalViewState, timing: Option<crate::goal::GoalTiming>) -> 
     if let Some(reason) = &record.reason {
         lines.push(Line::from(format!("Reason: {reason}")));
     }
+    if let Some(feedback) = &record.check_feedback
+        && record.reason.as_ref() != Some(feedback)
+    {
+        lines.push(Line::from(format!("Completion feedback: {feedback}")));
+    }
     if let Some(proposal) = &record.proposal {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -181,6 +186,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Blocked,
             cause: mimir_types::GoalCause::Blocked,
             reason: Some("Needs credentials".to_string()),
+            check_feedback: None,
             work_rounds_started: 2,
             proposal: None,
             completion: None,
@@ -210,6 +216,7 @@ mod tests {
             phase: mimir_types::GoalPhase::Active,
             cause: mimir_types::GoalCause::Started,
             reason: None,
+            check_feedback: None,
             work_rounds_started: 1,
             proposal: None,
             completion: None,
