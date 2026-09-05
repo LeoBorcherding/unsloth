@@ -5,8 +5,8 @@ use crate::state::{ToolCall, ToolStatus};
 
 use super::ToolOutputMode;
 
-// The normal transcript must stay compact; full transcript mode can be large,
-// but still needs a hard cap so pathological tool output does not stall draws.
+// Keep previews compact. Full agent responses use the model-delivered bounds;
+// other tool output retains a terminal rendering guardrail.
 pub(super) const PREVIEW_MAX_CHARS: usize = 600;
 const PREVIEW_MAX_LINES: usize = 40;
 const SHELL_PREVIEW_HEAD_LINES: usize = 2;
@@ -35,6 +35,11 @@ pub(super) fn display_text(
             let (max_chars, max_lines) = preview_bounds(kind);
             bounded_text(&raw, max_chars, max_lines, false)
         }
+        ToolOutputMode::Full if kind == ToolDisplayKind::Agent => DisplayText {
+            content: raw,
+            truncated: false,
+            clipped: false,
+        },
         ToolOutputMode::Full => bounded_text(&raw, FULL_MAX_CHARS, FULL_MAX_LINES, true),
     }
 }
@@ -54,6 +59,12 @@ fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
 }
 
 fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
+    if kind == ToolDisplayKind::Agent
+        && tool.status.is_finished()
+        && let Some(projection) = &tool.output_projection
+    {
+        return projection.model_text.clone();
+    }
     if kind == ToolDisplayKind::Status
         && let Some(text) = status_update_text(tool)
     {

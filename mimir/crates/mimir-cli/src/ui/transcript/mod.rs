@@ -2,6 +2,7 @@ mod cache;
 mod cell;
 mod compaction;
 mod formatting;
+mod subagent_notice;
 mod tool;
 mod turn;
 

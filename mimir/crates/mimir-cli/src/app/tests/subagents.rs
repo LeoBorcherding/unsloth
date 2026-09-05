@@ -1352,29 +1352,20 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
 }
 
 #[test]
-fn terminal_background_widget_keeps_a_deadline_until_it_expires() {
+fn terminal_background_widget_does_not_animate_or_retain_results() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
-
     app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.git_branch_refresh_in_flight = true;
-    let snapshot = completed_subagent_snapshot("background-agent", "Show completion");
-    app.host.subagents.insert_snapshot_for_test(snapshot);
-
-    app.refresh_scheduled_state();
-    assert!(app.subagent_animation_active);
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    assert!(schedule.deadline().is_some());
-
     app.host
         .subagents
-        .age_terminal_snapshots_for_test(Duration::from_secs(3));
+        .insert_snapshot_for_test(completed_subagent_snapshot(
+            "background-agent",
+            "Show completion",
+        ));
     app.refresh_scheduled_state();
     assert!(!app.subagent_animation_active);
-    let mut schedule = frame_schedule::FrameSchedule::default();
-    app.schedule_visual_deadline(&mut schedule);
-    assert_eq!(schedule.deadline(), None);
+    assert!(crate::ui::subagents::rendered_text_for_test(&app, 100, 24).is_empty());
 }
 
 #[tokio::test]
@@ -1458,4 +1449,93 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
     assert_eq!(app.state.view.status, "Session resume failed");
+}
+
+#[tokio::test]
+async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolling() {
+    use crate::state::{SubagentNotice, TurnPart};
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
+    let mut snapshot = completed_subagent_snapshot("waiting-child", "Inspect");
+    snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    app.host
+        .subagents
+        .insert_snapshot_for_test(snapshot.clone());
+    app.refresh_subagent_waiting();
+    assert!(!app.state.transcript.has_progressing_parts());
+    app.subagent_wait_eligible = true;
+    app.refresh_subagent_waiting();
+    app.refresh_subagent_waiting();
+    assert!(matches!(
+        app.state.transcript.progressing_parts(),
+        [TurnPart::SubagentNotice(SubagentNotice::Waiting(1))]
+    ));
+    app.state
+        .transcript
+        .transcript_scroll
+        .update_dimensions(300, 20);
+    app.state.transcript.transcript_scroll.scroll_up(60);
+    let offset = app.state.transcript.transcript_scroll.offset();
+    snapshot.status = crate::subagents::runs::SubagentStatus::Completed;
+    app.host.subagents.insert_snapshot_for_test(snapshot);
+    app.handle_subagent_completed(&app.host.session_config.id.clone(), "waiting-child");
+    app.start_next_follow_up_if_idle();
+    assert!(app.host.session.is_streaming());
+    let parts = app
+        .state
+        .transcript
+        .turns
+        .iter()
+        .flat_map(|turn| &turn.parts)
+        .chain(app.state.transcript.progressing_parts())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|part| matches!(part, TurnPart::SubagentNotice(SubagentNotice::Resuming(_))))
+            .count(),
+        1
+    );
+    assert!(
+        !parts
+            .iter()
+            .any(|part| matches!(part, TurnPart::SubagentNotice(SubagentNotice::Waiting(_))))
+    );
+    assert_eq!(app.state.transcript.transcript_scroll.offset(), offset);
+}
+
+#[tokio::test]
+async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
+    for plan_review in [true, false] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        attach_noop_agent(&mut app);
+        let mut child = completed_subagent_snapshot("child", "Inspect");
+        child.status = crate::subagents::runs::SubagentStatus::Running;
+        app.host.subagents.insert_snapshot_for_test(child);
+        app.subagent_wait_eligible = true;
+        app.refresh_subagent_waiting();
+        assert!(app.state.transcript.has_progressing_parts());
+        if plan_review {
+            open_plan_review(&mut app);
+        } else {
+            app.host
+                .session
+                .restore_goal_projection(Some(mimir_types::GoalRecord {
+                    id: mimir_types::GoalId::new("paused-goal"),
+                    revision: 1,
+                    objective: "Inspect".into(),
+                    phase: mimir_types::GoalPhase::Paused,
+                    cause: mimir_types::GoalCause::UserPaused,
+                    reason: None,
+                    work_rounds_started: 1,
+                    proposal: None,
+                    completion: None,
+                    requested_duration: None,
+                }));
+        }
+        app.refresh_subagent_waiting();
+        assert!(!app.state.transcript.has_progressing_parts());
+        assert!(!app.host.session.is_streaming());
+    }
 }

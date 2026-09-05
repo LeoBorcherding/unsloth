@@ -36,11 +36,6 @@ const MIN_TRUNCATED_METRICS_WIDTH: usize = 12;
 // Less space would show only truncation dots instead of a recognizable description.
 const MIN_DESCRIPTION_WIDTH: usize = 4;
 
-// Terminal outcomes remain visible long enough for a 60 FPS frame to render them.
-const TERMINAL_ROW_RETENTION: std::time::Duration = std::time::Duration::from_secs(2);
-// Keep requesting frames briefly after expiry so the final row is cleared.
-const TERMINAL_EXPIRY_REDRAW_GRACE: std::time::Duration = std::time::Duration::from_millis(32);
-
 #[derive(Debug, Clone)]
 pub(super) struct PreparedAgentsWidget {
     snapshots: Vec<SubagentSnapshot>,
@@ -61,7 +56,7 @@ pub(super) fn prepare(app: &App, terminal: Rect) -> Option<PreparedAgentsWidget>
     if !widget_surface_available(app, terminal) {
         return None;
     }
-    let snapshots = visible_widget_snapshots(app, TERMINAL_ROW_RETENTION);
+    let snapshots = visible_widget_snapshots(app);
     let references = snapshots.iter().collect::<Vec<_>>();
     let height = widget_height(&references, terminal.height)?;
     Some(PreparedAgentsWidget { snapshots, height })
@@ -96,21 +91,12 @@ fn snapshot_lines(snapshots: &[SubagentSnapshot], width: u16, height: u16) -> Ve
         .iter()
         .filter(|snapshot| snapshot.status == SubagentStatus::Running)
         .count();
-    let visible_terminal = visible
-        .iter()
-        .filter(|snapshot| snapshot.status.is_terminal())
-        .count();
     let hidden_running = snapshots
         .iter()
         .filter(|snapshot| snapshot.status == SubagentStatus::Running)
         .count()
         .saturating_sub(visible_running);
-    let hidden_terminal = snapshots
-        .iter()
-        .filter(|snapshot| snapshot.status.is_terminal())
-        .count()
-        .saturating_sub(visible_terminal);
-    let has_tail = queued > 0 || hidden_running > 0 || hidden_terminal > 0;
+    let has_tail = queued > 0 || hidden_running > 0;
 
     let width = usize::from(width);
     let mut lines = vec![Line::from(Span::styled(
@@ -127,14 +113,10 @@ fn snapshot_lines(snapshots: &[SubagentSnapshot], width: u16, height: u16) -> Ve
         } else {
             "└─"
         };
-        if snapshot.status == SubagentStatus::Running {
-            lines.push(run_summary_line(snapshot, connector, width));
-        } else {
-            lines.push(terminal_summary_line(snapshot, connector, width));
-        }
+        lines.push(run_summary_line(snapshot, connector, width));
     }
     if has_tail && lines.len() < usize::from(height) {
-        let summary = tail_summary(hidden_running, hidden_terminal, queued);
+        let summary = tail_summary(hidden_running, queued);
         let connector = "└─ ";
         let connector_width = usize::from(connector.cell_width());
         if connector_width >= width {
@@ -167,16 +149,11 @@ fn widget_height(snapshots: &[&SubagentSnapshot], terminal_height: u16) -> Optio
         .iter()
         .filter(|snapshot| snapshot.status == SubagentStatus::Queued)
         .count();
-    let terminal = snapshots
-        .iter()
-        .filter(|snapshot| snapshot.status.is_terminal())
-        .count();
-    if running == 0 && queued == 0 && terminal == 0 {
+    if running == 0 && queued == 0 {
         return None;
     }
     let desired_rows = 1usize
         .saturating_add(running)
-        .saturating_add(terminal)
         .saturating_add(usize::from(queued > 0));
     let available_height = terminal_height
         .saturating_sub(RESERVED_NON_WIDGET_HEIGHT)
@@ -199,7 +176,7 @@ fn visible_snapshots<'a>(
     let displayable = snapshots
         .iter()
         .copied()
-        .filter(|snapshot| snapshot.status != SubagentStatus::Queued)
+        .filter(|snapshot| snapshot.status == SubagentStatus::Running)
         .collect::<Vec<_>>();
     let available_content_rows = usize::from(height.saturating_sub(1));
     let required_rows = displayable.len();
@@ -219,17 +196,14 @@ fn visible_snapshots<'a>(
         .collect()
 }
 
-fn visible_widget_snapshots(
-    app: &App,
-    terminal_retention: std::time::Duration,
-) -> Vec<SubagentSnapshot> {
+fn visible_widget_snapshots(app: &App) -> Vec<SubagentSnapshot> {
     let Some(scope) = widget_scope(app.subagent_widget_mode()) else {
         return Vec::new();
     };
     app.subagents()
         .query_live(crate::subagents::runs::SubagentLiveQuery::snapshots(
             scope,
-            terminal_retention,
+            std::time::Duration::ZERO,
         ))
         .snapshots
 }
@@ -256,14 +230,10 @@ pub(crate) fn tick_snapshots(
     let widget_scope = widget_terminal.and_then(|_| widget_scope(app.subagent_widget_mode()));
     // Inline foreground tools need one terminal snapshot even when the widget is hidden or
     // scoped to background runs; otherwise parallel siblings leave a stale running row.
-    let snapshot_retention = TERMINAL_ROW_RETENTION;
+    let snapshot_retention = std::time::Duration::from_secs(2);
     let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, snapshot_retention);
     if let Some(scope) = widget_scope {
-        query = query.with_presence(
-            scope,
-            TERMINAL_ROW_RETENTION,
-            TERMINAL_ROW_RETENTION.saturating_add(TERMINAL_EXPIRY_REDRAW_GRACE),
-        );
+        query = query.with_presence(scope, std::time::Duration::ZERO, std::time::Duration::ZERO);
     }
     let result = app.subagents().query_live(query);
     let visible_ids = widget_terminal
@@ -271,7 +241,10 @@ pub(crate) fn tick_snapshots(
             let snapshots = result
                 .snapshots
                 .iter()
-                .filter(|snapshot| app.subagent_widget_mode().shows(snapshot.background))
+                .filter(|snapshot| {
+                    !snapshot.status.is_terminal()
+                        && app.subagent_widget_mode().shows(snapshot.background)
+                })
                 .collect::<Vec<_>>();
             let height = widget_height(&snapshots, terminal.height)?;
             Some(
@@ -306,33 +279,6 @@ pub(crate) fn widget_surface_available(app: &App, terminal: Rect) -> bool {
         && app.subagent_widget_mode() != AgentWidgetMode::Off
         && !app.state.mentions.is_active()
         && !app.state.view.overlay.is_open()
-}
-
-fn terminal_summary_line(
-    snapshot: &SubagentSnapshot,
-    connector: &str,
-    width: usize,
-) -> Line<'static> {
-    let symbol = match snapshot.status {
-        SubagentStatus::Completed => '✓',
-        SubagentStatus::Failed => '✗',
-        SubagentStatus::Deadline => '◷',
-        SubagentStatus::Stopped | SubagentStatus::Interrupted => '■',
-        SubagentStatus::Queued | SubagentStatus::Running => '•',
-    };
-    let prefix = format!("{connector} {symbol} ");
-    let suffix = format!(" · {}", snapshot.status.label());
-    let prefix_width = usize::from(prefix.as_str().cell_width());
-    let suffix_width = usize::from(suffix.as_str().cell_width());
-    let label_width = width
-        .saturating_sub(prefix_width)
-        .saturating_sub(suffix_width);
-    let mut spans = vec![Span::styled(prefix, Style::default().fg(accent_color()))];
-    spans.extend(agent_label_spans(snapshot, label_width));
-    if suffix_width <= width.saturating_sub(prefix_width) {
-        spans.push(Span::styled(suffix, Style::default().fg(muted_color())));
-    }
-    Line::from(spans)
 }
 
 fn run_summary_line(snapshot: &SubagentSnapshot, connector: &str, width: usize) -> Line<'static> {
@@ -497,13 +443,10 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
     spans
 }
 
-fn tail_summary(hidden_running: usize, hidden_terminal: usize, queued: usize) -> String {
+fn tail_summary(hidden_running: usize, queued: usize) -> String {
     let mut parts = Vec::new();
     if hidden_running > 0 {
         parts.push(format!("{hidden_running} more running"));
-    }
-    if hidden_terminal > 0 {
-        parts.push(format!("{hidden_terminal} recent outcome"));
     }
     if queued > 0 {
         parts.push(format!("{queued} queued"));
@@ -908,7 +851,7 @@ mod tests {
         assert!(!rendered.contains("Foreground inline task"));
     }
     #[test]
-    fn running_and_immediate_failure_render_in_launch_order_before_expiry() {
+    fn widget_keeps_only_active_work_after_immediate_failure() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -928,17 +871,12 @@ mod tests {
         failed.activity = "failed".to_string();
         insert(&app, failed);
 
-        assert_eq!(prepared_height(&app, 24), 3);
+        assert_eq!(prepared_height(&app, 24), 2);
         let rendered = rendered_text(&app, 100, 3);
-        let running = rendered.find("Still running").expect("running row");
-        let failed = rendered
-            .find("Failed immediately")
-            .expect("failed terminal row");
-        assert!(running < failed);
-        assert!(rendered.contains("✗"));
-        assert!(rendered.contains("failed"));
+        assert!(rendered.contains("Still running"));
+        assert!(!rendered.contains("Failed immediately"));
 
-        let after_expiry = visible_widget_snapshots(&app, std::time::Duration::ZERO);
+        let after_expiry = visible_widget_snapshots(&app);
         assert_eq!(after_expiry.len(), 1);
         assert_eq!(after_expiry[0].id, "running-first");
     }

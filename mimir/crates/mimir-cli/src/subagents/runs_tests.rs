@@ -1338,7 +1338,7 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     clippy::too_many_lines,
     reason = "the end-to-end scenario is clearer as one ordered orchestration test"
 )]
-async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_widget() {
+async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() {
     let temp = tempfile::tempdir().expect("temporary session root");
     let mut session = SessionConfig::with_id(temp.path(), "parent-session");
     session.dir = temp.path().join("sessions");
@@ -1478,12 +1478,8 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
     );
 
     app.replace_subagents_for_test(failing_runs.clone());
-    let lingering_widget = rendered_app_text(&app, 120, 24);
-    assert!(lingering_widget.contains("immediate builder failure"));
-    assert!(lingering_widget.contains("failed"));
-    failing_runs.age_terminal_snapshots_for_test(Duration::from_secs(3));
-    let expired_widget = rendered_app_text(&app, 120, 24);
-    assert!(!expired_widget.contains("immediate builder failure"));
+    let widget = rendered_app_text(&app, 120, 24);
+    assert!(!widget.contains("immediate builder failure"));
 }
 
 fn tool_call_input_stream(tool_name: &str, input: &serde_json::Value) -> CompletionStream {

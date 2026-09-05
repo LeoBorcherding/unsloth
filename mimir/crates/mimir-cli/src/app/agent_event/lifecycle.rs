@@ -36,6 +36,8 @@ impl App {
         }
         self.mark_agent_turn_cancelled();
         self.restore_plan_review_after_refinement_failure();
+        self.subagent_wait_eligible = false;
+        self.state.transcript.set_subagent_waiting(0);
         self.state.fail_stream(message);
     }
 
@@ -51,6 +53,7 @@ impl App {
     }
 
     async fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
+        self.subagent_wait_eligible = output.stop_reason == mimir_types::StopReason::EndTurn;
         self.settle_finished_goal();
 
         self.settle_stopped_goal();

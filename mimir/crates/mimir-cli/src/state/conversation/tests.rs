@@ -100,6 +100,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -115,6 +116,7 @@ fn shell_part(part: &TurnPart) -> &ShellTranscript {
         | TurnPart::PlanReady(_)
         | TurnPart::WorkDuration(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => panic!("expected shell part"),
     }
 }
@@ -1010,11 +1012,21 @@ fn typed_completion_updates_the_existing_background_launch() {
         ],
     );
 
-    assert_eq!(turns.len(), 1, "completion should fold into the launch row");
+    assert_eq!(
+        turns.len(),
+        2,
+        "delivery should appear after the launch row"
+    );
     let launch_tool = tool_part(&turns[0].parts[0]);
     assert_eq!(launch_tool.status, ToolStatus::Done);
     assert_eq!(launch_tool.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(launch_tool.output(), Some("Found the call graph".into()));
+    assert_eq!(
+        launch_tool.output(),
+        Some("Subagent started in background.".into())
+    );
+    assert!(
+        matches!(&turns[1].parts[0], TurnPart::SubagentNotice(SubagentNotice::Completion { completion, delivered: true, .. }) if completion.result_preview == "Found the call graph")
+    );
 }
 
 #[test]
@@ -1134,13 +1146,13 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         .expect("continuation call should be restored");
 
     assert_eq!(fresh.presentation.subagent.as_ref(), Some(&initial));
-    assert_eq!(fresh.output(), Some("Initial result".into()));
+    assert_eq!(fresh.output(), Some("completed".into()));
     assert_eq!(
         continuation.presentation.subagent.as_ref(),
         Some(&completed),
         "completion should remain on the latest continuation row"
     );
-    assert_eq!(continuation.output(), Some("Restore path verified".into()));
+    assert_eq!(continuation.output(), Some("running".into()));
 }
 
 #[test]
@@ -1195,7 +1207,7 @@ fn restored_completion_prefers_typed_identity_before_legacy_agent_fallback() {
 
     let exact = tool_part(&turns[0].parts[0]);
     assert_eq!(exact.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(exact.output(), Some("Restore path verified".into()));
+    assert_eq!(exact.output(), None);
     let legacy = tool_part(&turns[1].parts[0]);
     assert!(legacy.presentation.subagent.is_none());
     assert!(legacy.output().is_none());

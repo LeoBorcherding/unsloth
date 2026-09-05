@@ -238,6 +238,7 @@ mod tests {
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
+            | TurnPart::SubagentNotice(_)
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");
             }
@@ -270,6 +271,31 @@ mod tests {
             presentation,
             duration,
         )
+    }
+
+    #[test]
+    fn subagent_wait_does_not_resume_after_unsuccessful_parent_stop() {
+        for reason in [
+            StopReason::Cancelled,
+            StopReason::Deadline,
+            StopReason::Error,
+        ] {
+            let mut app = app();
+            app.subagent_wait_eligible = true;
+            app.state.transcript.set_subagent_waiting(2);
+            block_on_ready(app.handle_run_complete(None, &output(reason)));
+            app.refresh_subagent_waiting();
+            assert!(!app.subagent_wait_eligible);
+            assert!(!app.state.transcript.has_progressing_parts());
+            assert!(
+                app.state
+                    .transcript
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.parts)
+                    .all(|part| !matches!(part, TurnPart::SubagentNotice(_)))
+            );
+        }
     }
 
     #[test]

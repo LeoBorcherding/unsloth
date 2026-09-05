@@ -78,8 +78,12 @@ fn result_title(
         (ToolStatus::Preparing | ToolStatus::Running, Some(run)) => {
             format!("Checking {}", display_agent_name(&run.agent))
         }
-        (status, Some(run)) if status.is_finished() && run.status.is_terminal() => {
-            format!("{} {}", display_agent_name(&run.agent), run.status.as_str())
+        (ToolStatus::Done | ToolStatus::Error, Some(run)) if run.status.is_terminal() => {
+            format!(
+                "{} {} · result received",
+                display_agent_name(&run.agent),
+                run.status.as_str()
+            )
         }
         (status, Some(run)) if status.is_finished() => {
             format!(

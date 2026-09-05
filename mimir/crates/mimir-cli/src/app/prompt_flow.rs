@@ -107,12 +107,29 @@ impl App {
             return false;
         }
 
+        let completions = input.subagent_completions().to_vec();
         self.host.session.set_mode(self.session_mode());
         if let Err(error) = self.host.session.start(input) {
             self.state.fail_stream(error.to_string());
             return false;
         }
 
+        self.subagent_wait_eligible = false;
+        let was_waiting = self.state.transcript.set_subagent_waiting(0);
+        if was_waiting && !completions.is_empty() {
+            let names = completions
+                .iter()
+                .map(|completion| completion.run.description.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.state
+                .transcript
+                .push_subagent_notice(crate::state::SubagentNotice::Resuming(names));
+        }
+        let automatic_delivery = !completions.is_empty();
+        for completion in completions {
+            self.state.push_subagent_completion(completion);
+        }
         self.pending_turn_input_echo = pending_echo;
 
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
@@ -120,7 +137,11 @@ impl App {
             self.state.plan.mark_submit_pending();
         }
         self.state.begin_parent_agent_execution();
-        self.state.begin_stream();
+        if automatic_delivery {
+            self.state.view.begin_stream();
+        } else {
+            self.state.begin_stream();
+        }
         true
     }
 
@@ -385,6 +406,29 @@ impl App {
             ));
         });
     }
+    pub(super) fn refresh_subagent_waiting(&mut self) {
+        let eligible = self.subagent_wait_eligible
+            && !self.host.session.is_streaming()
+            && self.host.session.has_agent()
+            && self.pending_session_resume.is_none()
+            && self.pending_compression.is_none()
+            && !self.stream_control_blocks_idle_work()
+            && !self.host.session.has_pending_follow_ups()
+            && !(self.host.session.goal_record().is_some()
+                && !self.host.session.goal_phase_is_active())
+            && !self.state.plan.lifecycle().is_some_and(|lifecycle| {
+                lifecycle.status == mimir_memory::PlanLifecycleStatus::ReviewPending
+            });
+        let remaining = if eligible {
+            self.host.subagents.active_background_presentations().len()
+        } else {
+            0
+        };
+        if remaining > 0 || !eligible || self.pending_subagent_completions.is_empty() {
+            self.state.transcript.set_subagent_waiting(remaining);
+        }
+    }
+
     pub(super) fn start_next_follow_up_if_idle(&mut self) {
         if self.pending_session_resume.is_some()
             || self.pending_compression.is_some()
@@ -521,7 +565,10 @@ impl App {
         ) else {
             return;
         };
-        self.state.push_subagent_completion(completion);
+        self.state
+            .transcript
+            .record_subagent_completion(completion, false);
+        self.state.request_redraw();
         self.pending_subagent_completions.push(run_id.to_string());
         self.events.send(AppEvent::StartSubagentFollowUp);
     }

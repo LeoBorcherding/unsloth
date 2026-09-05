@@ -203,6 +203,9 @@ fn terminal_single_sections(
     output_mode: ToolOutputMode,
 ) -> Vec<DetailSection> {
     let run = entry.run;
+    if run.background {
+        return Vec::new();
+    }
     let mut sections = Vec::new();
     match output_mode {
         ToolOutputMode::Preview => {
@@ -301,6 +304,7 @@ fn parallel_member_candidates(entry: AgentRun<'_>, output_mode: ToolOutputMode) 
     let metrics = metric_variants(run);
     let mut candidates = Vec::new();
     if output_mode == ToolOutputMode::Preview
+        && !run.background
         && run.status.is_terminal()
         && let Some(preview) = result_preview(entry.tool)
     {
@@ -369,7 +373,9 @@ fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
                         .collect(),
                 )]
             };
-            if let Some(output) = retained_output(entry.tool) {
+            if !run.background
+                && let Some(output) = retained_output(entry.tool)
+            {
                 sections.push(DetailSection::Output(output));
             }
             sections
@@ -697,20 +703,14 @@ fn retained_output(tool: &ToolCall) -> Option<RetainedOutput> {
         mimir_tools::ToolDisplayKind::Agent,
         ToolOutputMode::Full,
     );
-    if display.content.trim().is_empty() && !display.clipped {
+    if display.content.trim().is_empty() {
         return None;
     }
-    let mut lines = display
+    let lines = display
         .content
         .lines()
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
-    if display.clipped {
-        lines.push(tool.restored_artifact_path.as_ref().map_or_else(
-            || "output clipped for terminal".to_string(),
-            |path| format!("output clipped; full raw output: {}", path.display()),
-        ));
-    }
     Some(RetainedOutput { lines })
 }
 

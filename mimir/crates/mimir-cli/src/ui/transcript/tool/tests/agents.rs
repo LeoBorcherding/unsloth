@@ -307,7 +307,7 @@ fn terminal_inline_presentations_suppress_spinner_before_tool_finish() {
 }
 
 #[test]
-fn correlated_agent_result_progress_is_folded_into_the_task_card() {
+fn subagent_retrieval_renders_waiting_at_the_call_position() {
     let presentation = RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_labels(
         ToolDisplayLabels::new()
             .success("Agent result")
@@ -326,12 +326,19 @@ fn correlated_agent_result_progress_is_folded_into_the_task_card() {
         presentation,
     );
 
-    assert!(tool_lines(&waiting, 80, ToolOutputMode::Preview).is_empty());
-    assert!(tool_lines(&checking, 80, ToolOutputMode::Preview).is_empty());
+    assert!(
+        tool_lines(&waiting, 80, ToolOutputMode::Preview)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .contains("Waiting for agent")
+    );
+    assert_eq!(tool_lines(&checking, 80, ToolOutputMode::Preview).len(), 1);
 }
 
 #[test]
-fn completed_agent_result_is_folded_into_the_task_card() {
+fn subagent_retrieval_expands_at_the_call_position() {
     let tool = tool_with_input_presentation(
         "get_subagent_result",
         RuntimeToolPresentation::new(ToolDisplayKind::Agent)
@@ -345,7 +352,15 @@ fn completed_agent_result_is_folded_into_the_task_card() {
         Some("Mapped the runtime contracts in crates/mimir-agent/src/contract.rs."),
     );
 
-    assert!(tool_lines(&tool, 100, ToolOutputMode::Preview).is_empty());
+    assert_eq!(tool_lines(&tool, 100, ToolOutputMode::Preview).len(), 1);
+    assert!(
+        tool_lines(&tool, 100, ToolOutputMode::Full)
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .contains("Mapped the runtime contracts")
+    );
 }
 
 #[test]
@@ -380,7 +395,7 @@ fn nonterminal_agent_check_is_compact_but_errors_remain_visible() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(running_rendered.is_empty());
+    assert_eq!(running_rendered.len(), 1);
     assert_eq!(error_rendered[0], "◆︎ Agent result failed");
     assert!(
         error_rendered
@@ -488,4 +503,46 @@ fn clipped_full_output_shows_verified_raw_artifact_path() {
 
     assert!(rendered.iter().any(|line| line.contains("full raw output")));
     assert!(rendered.iter().any(|line| line.contains(artifact_path)));
+}
+
+#[test]
+fn subagent_full_retrieval_renders_model_projection_without_another_cap() {
+    let delivered = "Exact delivered response line.\n".repeat(2_100);
+    let mut tool = tool_with_input_presentation(
+        "get_subagent_result",
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent),
+        json!({"agent_id":"run", "wait": true}),
+        Some("Longer raw response that was not delivered"),
+    );
+    tool.output_projection = Some(mimir_agent::ToolOutputProjection {
+        display: mimir_agent::ToolDisplayProjection {
+            text: "Longer raw response that was not delivered".into(),
+            availability: mimir_agent::ToolDisplayAvailability::Persisted,
+        },
+        model_text: delivered.clone(),
+        raw_artifact: None,
+        reductions: Vec::new(),
+        retention: mimir_agent::ToolRetentionFacts {
+            shell: None,
+            source_reads: Vec::new(),
+            file_changes: Vec::new(),
+            retrieval: None,
+            failure: mimir_agent::ToolFailureFacts {
+                is_error: false,
+                retry_policy: String::new(),
+                critical_lines: Vec::new(),
+            },
+        },
+    });
+    let full = tool_lines(&tool, 120, ToolOutputMode::Full)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        full.matches("Exact delivered response line.").count(),
+        2_100
+    );
+    assert!(!full.contains("Longer raw response"));
+    assert!(!full.contains("clipped"));
 }

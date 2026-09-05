@@ -203,6 +203,7 @@ pub(crate) struct App {
 
     pending_turn_input_echo: Option<crate::state::TextPart>,
     pending_subagent_completions: Vec<String>,
+    subagent_wait_eligible: bool,
     pending_retired_follow_up_cancellations:
         HashMap<(String, String), crate::session::QueuedFollowUp>,
     subagent_animation_active: bool,
@@ -431,6 +432,7 @@ impl App {
 
             pending_turn_input_echo: None,
             pending_subagent_completions: Vec::new(),
+            subagent_wait_eligible: false,
             pending_retired_follow_up_cancellations: HashMap::new(),
             subagent_animation_active: false,
             goal_view: None,
@@ -1277,13 +1279,12 @@ impl App {
     }
 
     fn refresh_inline_subagents(&mut self) -> bool {
+        self.refresh_subagent_waiting();
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
         for snapshot in snapshots {
             let shown_in_widget = widget_visibility.shows(&snapshot.id);
-            let outcome = snapshot
-                .status
-                .is_terminal()
+            let outcome = (snapshot.status.is_terminal() && !snapshot.background)
                 .then(|| self.host.subagents.outcome(&snapshot.id).ok().flatten())
                 .flatten();
             let terminal_output = outcome

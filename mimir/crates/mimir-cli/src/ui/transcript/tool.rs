@@ -55,13 +55,7 @@ pub(super) fn tool_lines(
         && (tool.status != ToolStatus::Error || tool.subagent_control_folded)
         && matches!(
             tool.input.subagent.as_ref(),
-            Some(
-                crate::state::SubagentToolInput::Result { .. }
-                    | crate::state::SubagentToolInput::Message { .. }
-            ) | Some(crate::state::SubagentToolInput::Launch {
-                handle: Some(_),
-                ..
-            })
+            Some(crate::state::SubagentToolInput::Message { .. })
         )
     {
         return Vec::new();

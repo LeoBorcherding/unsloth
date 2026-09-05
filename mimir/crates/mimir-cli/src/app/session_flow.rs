@@ -462,6 +462,7 @@ impl App {
             .await?;
 
         self.pending_subagent_completions.clear();
+        self.subagent_wait_eligible = false;
         self.state = crate::state::AppState::for_session(&self.host.session_config.id);
         self.state.view.overlay = Overlay::None;
         self.state
@@ -749,6 +750,7 @@ impl App {
             .await?;
 
         self.pending_subagent_completions.clear();
+        self.subagent_wait_eligible = false;
         let session_id = self.host.session_config.id.clone();
         self.state.plan.start_session(&session_id);
         self.apply_session_projection(&projection);
@@ -983,6 +985,7 @@ impl App {
             .await?;
 
         self.pending_subagent_completions.clear();
+        self.subagent_wait_eligible = false;
         let session_id = self.host.session_config.id.clone();
         self.state.plan.start_session(&session_id);
         self.apply_session_projection(&result.projection);
