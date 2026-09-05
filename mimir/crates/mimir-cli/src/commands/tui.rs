@@ -406,15 +406,18 @@ fn filtered_commands(snapshot: &CommandSnapshot, filter: &str) -> Vec<CommandIte
 }
 
 fn command_name_matches_filter(command: &CommandItem, filter: &str) -> bool {
-    std::iter::once(&command.name)
-        .chain(command.aliases.iter())
-        .any(|name| name.to_lowercase().starts_with(&filter.to_lowercase()))
+    command_names(command).any(|name| name.to_lowercase().starts_with(&filter.to_lowercase()))
+}
+
+fn command_names(command: &CommandItem) -> impl Iterator<Item = &str> {
+    std::iter::once(command.name.as_str())
+        .chain(command.aliases.iter().map(String::as_str))
+        .flat_map(|name| [name, name.split_once(':').map_or(name, |(_, local)| local)])
 }
 
 fn command_match_rank(command: &CommandItem, needle: &str) -> Option<u8> {
-    let names = std::iter::once(&command.name)
-        .chain(command.aliases.iter())
-        .map(|name| name.to_lowercase())
+    let names = command_names(command)
+        .map(str::to_lowercase)
         .collect::<Vec<_>>();
     if names.iter().any(|name| name == needle) {
         Some(0)
@@ -455,6 +458,51 @@ mod tests {
             filtered_commands(&registry.snapshot(), "exit")[0].name,
             "quit"
         );
+    }
+
+    #[tokio::test]
+    async fn palette_uses_short_names_and_disambiguates_plugin_collisions() {
+        let registry = tui_registry();
+        for plugin in ["com.example.alpha", "com.example.beta"] {
+            registry.add(
+                CommandOwner::guest(plugin, "activation-1"),
+                CommandDescriptor::new("remote", "Open browser", CommandArgument::optional("port"), 20)
+                    .aliases(["connect"]),
+                move |tail| async move { Ok(CommandOutcome::Display(format!("{plugin}:{tail}"))) },
+            ).unwrap();
+            let snapshot = registry.snapshot();
+            let items = filtered_commands(&snapshot, "/rem");
+            if plugin == "com.example.alpha" {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].display_name(), "/remote");
+                assert_eq!(filtered_commands(&snapshot, "/connect")[0].name, "remote");
+            } else {
+                assert_eq!(
+                    items
+                        .iter()
+                        .map(|item| item.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["com.example.alpha:remote", "com.example.beta:remote"]
+                );
+                assert_eq!(filtered_commands(&snapshot, "/remote 8080").len(), 2);
+                let mut palette = CommandPalette::inline(snapshot);
+                palette.filter.insert_str("remote");
+                assert!(matches!(
+                    palette.accept_filter(),
+                    Some(Err(CommandRegistryError::Ambiguous { .. }))
+                ));
+                assert_eq!(
+                    palette
+                        .accept_selected()
+                        .unwrap()
+                        .unwrap()
+                        .dispatch()
+                        .await
+                        .unwrap(),
+                    CommandOutcome::Display("com.example.alpha:".to_string())
+                );
+            }
+        }
     }
 
     #[test]

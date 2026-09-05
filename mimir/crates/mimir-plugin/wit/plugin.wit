@@ -134,7 +134,9 @@ interface human-commands {
     }
 
     /// Names are local to the contributing plugin; the host applies the
-    /// deterministic plugin namespace and owns generation identity.
+    /// deterministic plugin namespace and owns generation identity. Commands
+    /// and aliases are shown and accepted without the namespace when unambiguous.
+    /// Native names take priority; conflicting plugin names remain qualified.
     record descriptor {
         name: string,
         description: string,

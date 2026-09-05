@@ -940,7 +940,7 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
     clippy::too_many_lines,
     reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
 )]
-async fn guest_commands_share_namespaced_routing_and_typed_outcomes_in_every_frontend() {
+async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend() {
     let tempdir = tempfile::tempdir().unwrap();
     install_command_guest(tempdir.path(), "com.example.commands", HUMAN_COMMAND_GUEST);
     let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
@@ -978,26 +978,20 @@ async fn guest_commands_share_namespaced_routing_and_typed_outcomes_in_every_fro
             .descriptors()
             .map(|descriptor| descriptor.name.as_str())
             .collect::<Vec<_>>();
-        assert!(names.contains(&"com.example.commands:echo"), "{names:?}");
-        assert!(names.contains(&"com.example.commands:ask"), "{names:?}");
-
-        assert!(names.contains(&"com.example.commands:context"), "{names:?}");
-
-        assert!(
-            names.contains(&"com.example.commands:operation"),
-            "{names:?}"
-        );
+        for name in ["echo", "ask", "context", "operation"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
         for (input, expected) in [
             (
-                "/com.example.commands:echo hello",
+                "/echo hello",
                 crate::commands::CommandOutcome::Display("guest:hello".into()),
             ),
             (
-                "/com.example.commands:say alias",
+                "/say alias",
                 crate::commands::CommandOutcome::Display("guest:alias".into()),
             ),
             (
-                "/com.example.commands:ask task",
+                "/ask task",
                 crate::commands::CommandOutcome::Prompt("prompt:task".into()),
             ),
         ] {
@@ -1016,7 +1010,7 @@ async fn guest_commands_share_namespaced_routing_and_typed_outcomes_in_every_fro
 
         assert_eq!(
             snapshot
-                .accept("/com.example.commands:context")
+                .accept("/context")
                 .unwrap()
                 .unwrap()
                 .dispatch()
@@ -1027,7 +1021,7 @@ async fn guest_commands_share_namespaced_routing_and_typed_outcomes_in_every_fro
 
         let operation = |deadline| {
             snapshot
-                .accept("/com.example.commands:operation")
+                .accept("/operation")
                 .unwrap()
                 .unwrap()
                 .dispatch_with_deadline(deadline)
@@ -1598,7 +1592,7 @@ async fn installed_packages_keep_ponytail_exactly_once_and_preserve_memory() {
     ] {
         let outcome = host
             .command_snapshot()
-            .accept(&format!("/dev.mimir.ponytail:{command}"))
+            .accept(&format!("/{command}"))
             .unwrap()
             .unwrap()
             .dispatch()

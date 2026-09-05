@@ -45,8 +45,26 @@ mod tests {
         let registry = crate::commands::HumanCommandRegistry::new();
         crate::commands::register_native_commands(&registry, crate::runtime::SessionFrontend::Acp)
             .unwrap();
+        registry
+            .add(
+                crate::commands::CommandOwner::guest("com.example.browser", "activation-1"),
+                crate::commands::CommandDescriptor::new(
+                    "remote",
+                    "Open browser",
+                    CommandArgument::None,
+                    20,
+                ),
+                |_| async {
+                    Ok(crate::commands::CommandOutcome::Display(
+                        "opened".to_string(),
+                    ))
+                },
+            )
+            .unwrap();
         let snapshot = registry.snapshot();
         let projected = available_commands(&snapshot);
+        assert!(projected.iter().any(|command| command.name == "remote"));
+        assert!(projected.iter().all(|command| !command.name.contains(':')));
         let descriptors = snapshot.descriptors().collect::<Vec<_>>();
         assert_eq!(projected.len(), descriptors.len());
         for (command, descriptor) in projected.iter().zip(descriptors) {

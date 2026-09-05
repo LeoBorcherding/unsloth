@@ -142,6 +142,10 @@ impl CommandContribution {
 pub(crate) enum CommandRegistryError {
     InvalidDescriptor(String),
     Collision(String),
+    Ambiguous {
+        name: String,
+        candidates: Vec<String>,
+    },
     UnknownGeneration(CommandGeneration),
     WrongOwner(CommandGeneration),
     Retired(CommandGeneration),
@@ -154,6 +158,11 @@ impl fmt::Display for CommandRegistryError {
                 write!(formatter, "invalid command descriptor: {message}")
             }
             Self::Collision(name) => write!(formatter, "live command name `{name}` already exists"),
+            Self::Ambiguous { name, candidates } => write!(
+                formatter,
+                "Command /{name} is ambiguous. Use {}.",
+                candidates.join(" or ")
+            ),
             Self::UnknownGeneration(generation) => {
                 write!(formatter, "unknown command generation {}", generation.get())
             }
@@ -407,30 +416,12 @@ impl HumanCommandRegistry {
             .values()
             .copied()
             .collect::<std::collections::BTreeSet<_>>();
-        let mut entries = current
+        let entries = current
             .into_iter()
             .filter_map(|generation| state.entries.get(&generation).cloned())
             .filter(|entry| entry.is_accepting())
             .collect::<Vec<_>>();
-        entries.sort_by(|left, right| {
-            left.descriptor
-                .order
-                .cmp(&right.descriptor.order)
-                .then_with(|| left.descriptor.name.cmp(&right.descriptor.name))
-                .then_with(|| left.generation.0.cmp(&right.generation.0))
-        });
-        let names = state
-            .names
-            .iter()
-            .filter_map(|(name, generation)| {
-                state
-                    .entries
-                    .get(generation)
-                    .filter(|entry| entry.is_accepting())
-                    .map(|entry| (name.clone(), Arc::clone(entry)))
-            })
-            .collect();
-        CommandSnapshot { entries, names }
+        CommandSnapshot::new(entries)
     }
 
     pub(crate) async fn withdraw(
@@ -518,8 +509,8 @@ fn valid_local_name(name: &str) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct CommandSnapshot {
-    entries: Vec<Arc<CommandEntry>>,
-    names: BTreeMap<String, Arc<CommandEntry>>,
+    entries: Vec<(Arc<CommandEntry>, CommandDescriptor)>,
+    names: BTreeMap<String, Vec<Arc<CommandEntry>>>,
 }
 
 impl fmt::Debug for CommandSnapshot {
@@ -532,14 +523,70 @@ impl fmt::Debug for CommandSnapshot {
 }
 
 impl CommandSnapshot {
+    fn new(entries: Vec<Arc<CommandEntry>>) -> Self {
+        let mut names = BTreeMap::<String, Vec<Arc<CommandEntry>>>::new();
+        for entry in &entries {
+            for name in std::iter::once(&entry.descriptor.name).chain(&entry.effective_aliases) {
+                names
+                    .entry(name.clone())
+                    .or_default()
+                    .push(Arc::clone(entry));
+                if let Some((_, local_name)) = name.split_once(':') {
+                    names
+                        .entry(local_name.to_string())
+                        .or_default()
+                        .push(Arc::clone(entry));
+                }
+            }
+        }
+        // Native names and aliases retain priority over plugin short names.
+        for candidates in names.values_mut() {
+            if candidates
+                .iter()
+                .any(|entry| entry.owner.namespace.is_none())
+            {
+                candidates.retain(|entry| entry.owner.namespace.is_none());
+            }
+        }
+        let mut entries = entries
+            .into_iter()
+            .map(|entry| {
+                let display_name = |name: &str| {
+                    let local_name = name.split_once(':').map_or(name, |(_, local)| local);
+                    match names.get(local_name).map(Vec::as_slice) {
+                        Some([candidate]) if candidate.generation == entry.generation => {
+                            local_name.to_string()
+                        }
+                        _ => name.to_string(),
+                    }
+                };
+                let mut descriptor = entry.descriptor.clone();
+                descriptor.name = display_name(&descriptor.name);
+                descriptor.aliases = descriptor
+                    .aliases
+                    .iter()
+                    .map(|name| display_name(name))
+                    .collect();
+                (entry, descriptor)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|(left_entry, left), (right_entry, right)| {
+            left.order
+                .cmp(&right.order)
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left_entry.generation.0.cmp(&right_entry.generation.0))
+        });
+        Self { entries, names }
+    }
+
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = &CommandDescriptor> {
-        self.entries.iter().map(|entry| &entry.descriptor)
+        self.entries.iter().map(|(_, descriptor)| descriptor)
     }
 
     pub(crate) fn commands(&self) -> impl Iterator<Item = (CommandGeneration, &CommandDescriptor)> {
         self.entries
             .iter()
-            .map(|entry| (entry.generation, &entry.descriptor))
+            .map(|(entry, descriptor)| (entry.generation, descriptor))
     }
 
     pub(crate) fn accept(
@@ -551,12 +598,24 @@ impl CommandSnapshot {
         let (name, tail) = command
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(name, tail)| (name, tail.trim()));
-        let entry = self.names.get(name)?;
+        let candidates = self.names.get(name)?;
+        let [entry] = candidates.as_slice() else {
+            let mut candidates = candidates
+                .iter()
+                .map(|entry| format!("/{}", entry.descriptor.name))
+                .collect::<Vec<_>>();
+            candidates.sort();
+            return Some(Err(CommandRegistryError::Ambiguous {
+                name: name.to_string(),
+                candidates,
+            }));
+        };
         let Some((lease, activation_lease)) = entry.acquire() else {
             return Some(Err(CommandRegistryError::Retired(entry.generation)));
         };
         Some(Ok(AcceptedCommand {
             entry: Arc::clone(entry),
+            name: name.to_string(),
             tail: tail.to_string(),
             _lease: lease,
 
@@ -569,16 +628,17 @@ impl CommandSnapshot {
         generation: CommandGeneration,
         tail: impl Into<String>,
     ) -> Result<AcceptedCommand, CommandRegistryError> {
-        let entry = self
+        let (entry, descriptor) = self
             .entries
             .iter()
-            .find(|entry| entry.generation == generation)
+            .find(|(entry, _)| entry.generation == generation)
             .ok_or(CommandRegistryError::UnknownGeneration(generation))?;
         let (lease, activation_lease) = entry
             .acquire()
             .ok_or(CommandRegistryError::Retired(generation))?;
         Ok(AcceptedCommand {
             entry: Arc::clone(entry),
+            name: descriptor.name.clone(),
             tail: tail.into(),
             _lease: lease,
 
@@ -590,6 +650,7 @@ impl CommandSnapshot {
 #[derive(Clone)]
 pub(crate) struct AcceptedCommand {
     entry: Arc<CommandEntry>,
+    name: String,
     tail: String,
     _lease: Arc<UseLease>,
 
@@ -609,7 +670,7 @@ impl AcceptedCommand {
         {
             return Err(format!(
                 "Usage: /{} (this command takes no arguments)",
-                self.entry.descriptor.name
+                self.name
             ));
         }
         (self.entry.callback)(self.tail, deadline).await
@@ -726,7 +787,7 @@ mod tests {
             registry
                 .add(
                     CommandOwner::guest(plugin, "activation-1"),
-                    descriptor("status"),
+                    descriptor("status").aliases(["show"]),
                     |_| async { Ok(CommandOutcome::Display("guest".to_string())) },
                 )
                 .unwrap();
@@ -743,6 +804,120 @@ mod tests {
                 "com.example.beta:status",
                 "status"
             ]
+        );
+        for (input, expected) in [
+            ("/status", "native"),
+            ("/show", "native"),
+            ("/com.example.alpha:status", "guest"),
+            ("/com.example.beta:status", "guest"),
+            ("/com.example.beta:show", "guest"),
+        ] {
+            assert_eq!(
+                registry
+                    .snapshot()
+                    .accept(input)
+                    .unwrap()
+                    .unwrap()
+                    .dispatch()
+                    .await
+                    .unwrap(),
+                CommandOutcome::Display(expected.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unique_plugin_commands_expose_short_names_and_aliases() {
+        let registry = HumanCommandRegistry::new();
+        let registration = registry
+            .add(
+                CommandOwner::guest("com.example.browser", "activation-1"),
+                descriptor("remote").aliases(["connect"]),
+                |_| async { Ok(CommandOutcome::Display("opened".to_string())) },
+            )
+            .unwrap();
+        let snapshot = registry.snapshot();
+        let descriptor = snapshot.descriptors().next().unwrap();
+        assert_eq!(descriptor.name, "remote");
+        assert_eq!(descriptor.aliases, ["connect"]);
+        let selected = snapshot
+            .accept_generation(registration.generation(), "")
+            .unwrap();
+        for input in [
+            "/remote",
+            "/connect",
+            "/com.example.browser:remote",
+            "/com.example.browser:connect",
+        ] {
+            let accepted = snapshot.accept(input).unwrap().unwrap();
+            assert_eq!(accepted, selected);
+            assert_eq!(
+                accepted.dispatch().await.unwrap(),
+                CommandOutcome::Display("opened".to_string())
+            );
+        }
+        assert_eq!(
+            snapshot
+                .accept_generation(registration.generation(), "extra")
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap_err(),
+            "Usage: /remote (this command takes no arguments)"
+        );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_short_names_report_choices_and_preserve_accepted_ownership() {
+        let registry = HumanCommandRegistry::new();
+        registry
+            .add(
+                CommandOwner::guest("com.example.alpha", "activation-1"),
+                descriptor("remote").aliases(["connect"]),
+                |_| async { Ok(CommandOutcome::Display("alpha".to_string())) },
+            )
+            .unwrap();
+        let accepted = registry.snapshot().accept("/remote").unwrap().unwrap();
+        registry
+            .add(
+                CommandOwner::guest("com.example.beta", "activation-1"),
+                descriptor("browser").aliases(["remote", "connect"]),
+                |_| async { Ok(CommandOutcome::Display("beta".to_string())) },
+            )
+            .unwrap();
+        let snapshot = registry.snapshot();
+        for name in ["remote", "connect"] {
+            assert_eq!(
+                snapshot.accept(&format!("/{name}")).unwrap().unwrap_err(),
+                CommandRegistryError::Ambiguous {
+                    name: name.to_string(),
+                    candidates: vec![
+                        "/com.example.alpha:remote".to_string(),
+                        "/com.example.beta:browser".to_string()
+                    ],
+                }
+            );
+        }
+        assert_eq!(
+            snapshot
+                .descriptors()
+                .map(|descriptor| descriptor.name.as_str())
+                .collect::<Vec<_>>(),
+            ["browser", "com.example.alpha:remote"]
+        );
+        assert_eq!(
+            accepted.dispatch().await.unwrap(),
+            CommandOutcome::Display("alpha".to_string())
+        );
+        assert_eq!(
+            snapshot
+                .accept("/browser")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("beta".to_string())
         );
     }
 
@@ -803,11 +978,12 @@ mod tests {
                 .accept("/com.example.staged:staged")
                 .is_none()
         );
+        assert!(registry.snapshot().accept("/staged").is_none());
         publication.store(true, Ordering::Release);
         assert_eq!(
             registry
                 .snapshot()
-                .accept("/com.example.staged:staged")
+                .accept("/staged")
                 .unwrap()
                 .unwrap()
                 .dispatch()
@@ -820,7 +996,7 @@ mod tests {
     #[tokio::test]
     async fn replacement_switches_current_generation_and_preserves_accepted_dispatch() {
         let registry = HumanCommandRegistry::new();
-        let owner = CommandOwner::native("mimir.native");
+        let owner = CommandOwner::guest("com.example.plugin", "activation-1");
         let first = registry
             .add(owner.clone(), descriptor("replace"), |_| async {
                 Ok(CommandOutcome::Display("old".to_string()))
@@ -902,6 +1078,17 @@ mod tests {
         let snapshot = registry.snapshot();
         assert!(snapshot.accept("/com.example.first:run").is_none());
         assert!(snapshot.accept("/com.example.second:run").is_some());
+        assert_eq!(snapshot.descriptors().next().unwrap().name, "run");
+        assert_eq!(
+            snapshot
+                .accept("/run")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("second".to_string())
+        );
     }
 
     #[tokio::test]
