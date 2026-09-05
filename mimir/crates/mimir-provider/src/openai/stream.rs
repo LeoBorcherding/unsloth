@@ -388,6 +388,11 @@ fn cache_tokens_from_usage(usage: &serde_json::Map<String, serde_json::Value>) -
             .or_else(|| positive_token(usage.get("prompt_cache_hit_tokens")))
             .unwrap_or(0),
         write: positive_token(prompt_details.and_then(|details| details.get("cache_write_tokens")))
+            .or_else(|| {
+                positive_token(
+                    prompt_details.and_then(|details| details.get("created_cache_tokens")),
+                )
+            })
             .unwrap_or(0),
     }
 }
@@ -567,6 +572,34 @@ mod tests {
                 case.label
             );
         }
+    }
+
+    #[tokio::test]
+    async fn usage_chunk_counts_vllm_cache_creation_without_double_counting_input() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let payload = serde_json::json!({
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 200,
+                "completion_tokens": 4,
+                "prompt_tokens_details": {
+                    "cached_tokens": 160,
+                    "created_cache_tokens": 40
+                }
+            }
+        });
+        handle_chunk(&tx, &payload, &mut OpenAiStreamState::default()).await;
+        let Some(StreamEvent::MessageDelta {
+            usage: Some(usage), ..
+        }) = rx.recv().await
+        else {
+            panic!("usage delta should be emitted");
+        };
+        assert_eq!(usage.input_tokens, 200);
+        assert_eq!(usage.cache_read_tokens, 160);
+        assert_eq!(usage.cache_write_tokens, 40);
+        assert_eq!(usage.total_tokens, 204);
+        assert_eq!(usage.provider_usage["openai"], payload["usage"]);
     }
 
     #[tokio::test]

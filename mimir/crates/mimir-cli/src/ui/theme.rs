@@ -269,7 +269,7 @@ pub(super) fn thinking_shimmer_style(intensity: u8) -> Style {
         .add_modifier(Modifier::ITALIC)
 }
 
-fn blend_color(base: Color, highlight: Color, intensity: u8) -> Color {
+pub(crate) fn blend_color(base: Color, highlight: Color, intensity: u8) -> Color {
     let (Color::Rgb(base_r, base_g, base_b), Color::Rgb(high_r, high_g, high_b)) =
         (base, highlight)
     else {

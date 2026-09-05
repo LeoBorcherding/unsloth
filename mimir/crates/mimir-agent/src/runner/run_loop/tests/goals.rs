@@ -637,7 +637,10 @@ async fn goal_runtime_closing_makes_exactly_one_request_for_every_stop_reason() 
             .unwrap_or_else(|error| panic!("closing {stop_reason:?} should settle: {error}"));
 
         assert_eq!(captured.requests().len(), 3, "closing {stop_reason:?}");
-        assert!(captured.requests()[2].tools.is_empty(), "closing {stop_reason:?}");
+        let requests = captured.requests();
+        assert_eq!(requests[2].tools, requests[0].tools, "closing {stop_reason:?}");
+        assert_eq!(requests[2].instructions.stable, requests[0].instructions.stable);
+        assert_eq!(requests[2].options.tool_choice, mimir_provider::ToolChoice::None);
         assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
         assert!(output.goal_completion.is_some());
         if stop_reason == StopReason::EndTurn {
@@ -701,4 +704,28 @@ async fn hidden_goal_resume_persists_and_completes_with_retained_feedback() {
         projection.goal.as_ref().unwrap().phase,
         mimir_types::GoalPhase::Complete
     );
+}
+
+#[tokio::test]
+async fn goal_runtime_closing_does_not_execute_retained_tools() {
+    let mutations = Arc::new(AtomicUsize::new(0));
+    let provider = GoalScriptProvider::new([
+        finish_step(),
+        verdict_step("accept", "verified"),
+        GoalProviderStep::Tools(vec![("goal_mutation", serde_json::json!({}))]),
+    ]);
+    let captured = provider.clone();
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+        .tool(GoalMutationTool(Arc::clone(&mutations)))
+        .build()
+        .unwrap();
+    let (input, _) = goal_input();
+    let output = run_agent(&agent, input).await.unwrap();
+
+    assert_eq!(captured.requests().len(), 3);
+    assert_eq!(mutations.load(Ordering::SeqCst), 0);
+    assert!(output.goal_completion.is_some());
+    assert!(output.text().contains("Outcome: Delivered the change"));
 }

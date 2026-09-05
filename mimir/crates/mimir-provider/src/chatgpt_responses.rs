@@ -751,6 +751,8 @@ fn request_body_without_input(body: &serde_json::Value) -> serde_json::Value {
     if let Some(object) = copy.as_object_mut() {
         object.remove("input");
         object.remove("previous_response_id");
+        // Tool choice governs this response's calls, not the cached tool definitions.
+        object.remove("tool_choice");
     }
     copy
 }
@@ -1791,6 +1793,41 @@ mod tests {
         assert_eq!(cached["previous_response_id"], "resp-1");
         assert_eq!(cached["input"].as_array().unwrap().len(), 1);
         assert_eq!(cached["input"][0]["content"], "three");
+    }
+
+    #[test]
+    fn cached_websocket_body_can_disable_tools_without_replacing_the_prefix() {
+        let tool = serde_json::json!({
+            "type": "function", "name": "read_file", "parameters": {"type": "object"}
+        });
+        let previous = serde_json::json!({
+            "model": "gpt-5.6-luna",
+            "tools": [tool],
+            "tool_choice": "auto",
+            "input": [{"role": "user", "content": "Do the work"}]
+        });
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: previous.clone(),
+            response_id: "resp-work".to_string(),
+            response_items: Vec::new(),
+        };
+        let mut closing = previous;
+        closing["tool_choice"] = serde_json::json!("none");
+        closing["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "role": "user", "content": "Summarize the verified outcome"
+            }));
+
+        let cached = cached_websocket_body(&closing, &continuation).unwrap();
+        assert_eq!(cached["previous_response_id"], "resp-work");
+        assert_eq!(cached["tool_choice"], "none");
+        assert_eq!(cached["tools"], closing["tools"]);
+        assert_eq!(cached["input"].as_array().unwrap().len(), 1);
+
+        closing["tools"] = serde_json::json!([]);
+        assert!(cached_websocket_body(&closing, &continuation).is_none());
     }
 
     #[test]

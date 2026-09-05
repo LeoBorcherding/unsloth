@@ -13,7 +13,7 @@ use crate::state::{StatsOverlay, StatsPeriod, StatsTab};
 use super::super::{
     layout::centered_rect,
     text::width::truncate_to_width_with_ellipsis,
-    theme::{accent_color, modal_bg, muted_color, subtle_color, text_color},
+    theme::{accent_color, blend_color, modal_bg, muted_color, subtle_color, text_color},
 };
 use super::shell::{render_dialog_header, render_modal_frame};
 
@@ -355,13 +355,14 @@ fn heatmap_cell(tokens: u64, max_tokens: u64, width: usize) -> Span<'static> {
     let (symbol, color) = if tokens == 0 || max_tokens == 0 {
         ('·', subtle_color())
     } else {
-        let quartile = tokens.saturating_mul(4).saturating_sub(1) / max_tokens;
-        match quartile {
-            0 => ('░', muted_color()),
-            1 => ('▒', accent_color()),
-            2 => ('▓', accent_color()),
-            _ => ('█', accent_color()),
-        }
+        let quartile = (u128::from(tokens) * 4 - 1) / u128::from(max_tokens);
+        let intensity = match quartile {
+            0 => 64,
+            1 => 128,
+            2 => 192,
+            _ => 255,
+        };
+        ('█', blend_color(modal_bg(), accent_color(), intensity))
     };
     Span::styled(
         symbol.to_string().repeat(width),

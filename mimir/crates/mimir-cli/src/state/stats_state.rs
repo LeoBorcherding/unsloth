@@ -125,7 +125,7 @@ impl Default for StatsState {
 }
 
 const fn cache_hit_rate_tenths(read_tokens: u64, prompt_tokens: u64) -> Option<u64> {
-    if read_tokens == 0 || prompt_tokens == 0 {
+    if prompt_tokens == 0 {
         return None;
     }
     Some(
@@ -157,6 +157,7 @@ mod tests {
     #[test]
     fn records_latest_turn_cache_hit_separately_from_cumulative_usage() {
         let mut stats = StatsState::default();
+        assert_eq!(stats.last_cache_hit_rate_tenths(), None);
         stats.update_cumulative_usage(CumulativeUsage {
             input_tokens: 427_300,
             output_tokens: 3_200,
@@ -175,5 +176,12 @@ mod tests {
         assert_eq!(stats.cache_read_tokens, 113_700);
         assert_eq!(stats.cache_prompt_tokens, 541_000);
         assert_eq!(stats.last_cache_hit_rate_tenths(), Some(950));
+
+        stats.record_turn_usage(&Usage {
+            input_tokens: 100,
+            ..Default::default()
+        });
+        assert_eq!(stats.last_cache_hit_rate_tenths(), Some(0));
+        assert_eq!(stats.cache_read_tokens, 113_700);
     }
 }
