@@ -175,7 +175,7 @@ Investigate before proposing work unless the user explicitly forbids repository 
 ## ADAPTIVE CLARIFICATION
 Use `ask_user` only for decisions that materially affect scope or design and cannot be resolved from the request or repository evidence.
 - There are no mandatory question rounds. If the evidence supports a reasonable plan, proceed without asking.
-- Prefer concrete choices with the best default first. When structural alternatives genuinely need user selection, compare them with compact Mermaid diagrams.
+- Prefer concrete choices with the best default first.
 
 ## PROPOSAL AND REFINEMENT
 Keep the plan proportional, internally consistent, and free of unresolved questions.

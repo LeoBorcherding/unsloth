@@ -112,7 +112,7 @@ impl Tool for AskUserQuestionTool {
             "properties": {
                 "questions": {
                     "type": "array",
-                    "description": "One to three questions. Use options when the answer space is bounded.",
+                    "description": "Prefer one question; do not exceed three. Use options when the answer space is bounded.",
                     "minItems": 1,
                     "maxItems": 3,
                     "items": {
@@ -120,7 +120,7 @@ impl Tool for AskUserQuestionTool {
                         "additionalProperties": false,
                         "properties": {
                             "id": { "type": "string", "description": "Stable unique snake_case identifier for this question." },
-                            "prompt": { "type": "string", "description": "Single-sentence question." },
+                            "prompt": { "type": "string", "description": "One short, self-contained question in a single plain-text sentence." },
                             "allow_multiple": { "type": "boolean", "description": "Whether more than one option may be selected.", "default": false },
                             "options": {
                                 "type": "array",
@@ -132,7 +132,7 @@ impl Tool for AskUserQuestionTool {
                                     "additionalProperties": false,
                                     "properties": {
                                         "label": { "type": "string", "description": "Short 1-5 word label." },
-                                        "description": { "type": "string", "description": "One short sentence explaining the impact or trade-off. Architecture options may include a compact Mermaid diagram." }
+                                        "description": { "type": "string", "description": "One short sentence explaining the impact or trade-off if selected." }
                                     },
                                     "required": ["label", "description"]
                                 }
@@ -150,7 +150,7 @@ impl Tool for AskUserQuestionTool {
     fn contract(&self) -> ToolContract {
         crate::compact_contract(
             self,
-            "Ask up to three structured clarification questions only when the answer is not discoverable from the request or project context. Architecture choices require Mermaid diagrams.",
+            "Ask up to three short, self-contained clarification questions and wait for the response. Use only when the answer is not discoverable from the request or project context. Keep questions and options in plain text; put diagrams, code blocks, and longer explanations in a regular message before calling this tool.",
         )
     }
 
@@ -266,16 +266,6 @@ fn validate_input(input: &AskUserInput) -> std::result::Result<(), String> {
                 "ask_user options must not include Other/Something else choices".to_string(),
             );
         }
-        if is_architecture_choice(question)
-            && question
-                .options
-                .iter()
-                .any(|option| !contains_mermaid_diagram(&option.description))
-        {
-            return Err(
-                "ask_user architecture-choice options must include Mermaid diagrams".to_string(),
-            );
-        }
     }
 
     Ok(())
@@ -299,21 +289,6 @@ fn is_snake_case_identifier(value: &str) -> bool {
     saw_char && !previous_underscore
 }
 
-fn is_architecture_choice(question: &AskUserQuestion) -> bool {
-    let id = question.id.to_ascii_lowercase();
-    let prompt = question.prompt.to_ascii_lowercase();
-    id.contains("architecture") || prompt.contains("architecture")
-}
-
-fn contains_mermaid_diagram(value: &str) -> bool {
-    let normalized = value.to_ascii_lowercase();
-    normalized.contains("```mermaid")
-        || normalized.contains("graph td")
-        || normalized.contains("graph lr")
-        || normalized.contains("flowchart")
-        || normalized.contains("sequencediagram")
-}
-
 fn is_redundant_other_label(label: &str) -> bool {
     let normalized = label.trim().to_ascii_lowercase();
     matches!(
@@ -327,8 +302,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_requests_short_option_copy() {
+    fn schema_requests_short_question_and_option_copy() {
         let schema = AskUserQuestionTool.input_schema();
+        assert_eq!(
+            schema.pointer("/properties/questions/items/properties/prompt/description"),
+            Some(&serde_json::json!(
+                "One short, self-contained question in a single plain-text sentence."
+            ))
+        );
         assert_eq!(
             schema.pointer(
                 "/properties/questions/items/properties/options/items/properties/label/description"
@@ -337,7 +318,7 @@ mod tests {
         );
         assert_eq!(
             schema.pointer("/properties/questions/items/properties/options/items/properties/description/description"),
-            Some(&serde_json::json!("One short sentence explaining the impact or trade-off. Architecture options may include a compact Mermaid diagram."))
+            Some(&serde_json::json!("One short sentence explaining the impact or trade-off if selected."))
         );
     }
 
@@ -401,29 +382,21 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn ask_user_rejects_architecture_options_without_mermaid() {
-        let tool = AskUserQuestionTool;
-        let ctx = crate::test_support::tool_context(std::env::temp_dir());
+    #[test]
+    fn ask_user_accepts_plain_text_architecture_options() {
+        let input = serde_json::from_value(serde_json::json!({
+            "questions": [{
+                "id": "architecture_choice",
+                "prompt": "Which architecture should we use?",
+                "options": [
+                    {"label": "Single service", "description": "Keep one deployable."},
+                    {"label": "Split service", "description": "Split write and read paths."}
+                ]
+            }]
+        }))
+        .expect("valid ask_user input");
 
-        let result = tool
-            .execute(
-                serde_json::json!({
-                    "questions": [{
-                        "id": "architecture_choice",
-                        "prompt": "Which architecture should we use?",
-                        "options": [
-                            {"label": "Single service", "description": "Keep one deployable."},
-                            {"label": "Split service", "description": "Split write and read paths."}
-                        ]
-                    }]
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(result.is_error);
-        assert!(result.content.contains("Mermaid diagrams"));
+        assert_eq!(validate_input(&input), Ok(()));
     }
 
     #[tokio::test]
