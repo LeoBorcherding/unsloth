@@ -13,6 +13,7 @@ Usage:
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
+  mimir plugin install <directory>
   mimir plugin-state purge --scope project|global <plugin-id>
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
@@ -32,6 +33,7 @@ pub(crate) enum Command {
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
     PluginStatePurge(PluginStatePurgeArgs),
+    PluginInstall(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +127,18 @@ where
         "contract" => {
             let args = args.collect::<Vec<_>>();
             parse_contract_args(&args)
+        }
+        "plugin" => {
+            let args: Vec<_> = args.collect();
+            match args.as_slice() {
+                [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
+                [command, directory] if command == "install" => {
+                    Ok(Command::PluginInstall(directory.into()))
+                }
+                _ => Err(eyre!(
+                    "expected `mimir plugin install <directory>`\n\n{USAGE}"
+                )),
+            }
         }
         "plugin-state" => {
             let args = args.collect::<Vec<_>>();

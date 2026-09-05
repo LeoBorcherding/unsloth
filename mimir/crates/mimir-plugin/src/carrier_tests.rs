@@ -372,7 +372,7 @@ fn observation_import_requires_its_callback_before_initialization() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
     let source = r#"(component
-      (import "mimir:plugin-runtime/session-observation@1.0.0" (instance))
+      (import "mimir:plugin-runtime/session-observation@2.0.0" (instance))
       (core module $module
         (func $start unreachable) (start $start)
         (func (export "activate")))
@@ -809,7 +809,7 @@ async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery(
         &component(
             r#"
         (component
-          (import "mimir:plugin-runtime/session-observation@1.0.0" (instance))
+          (import "mimir:plugin-runtime/session-observation@2.0.0" (instance))
           (core module $module
             (func (export "activate"))
             (func (export "observe") (loop $spin br $spin)))

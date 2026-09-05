@@ -20,4 +20,4 @@
   (import "wasi:sockets/ip-name-lookup@0.2.12" (instance (type $service)))
   (import "wasi:http/types@0.2.12" (instance (type $service)))
   (import "wasi:http/outgoing-handler@0.2.12" (instance (type $service)))
-  (import "mimir:plugin-runtime/process@1.0.0" (instance (type $service))))
+  (import "mimir:plugin-runtime/process@2.0.0" (instance (type $service))))

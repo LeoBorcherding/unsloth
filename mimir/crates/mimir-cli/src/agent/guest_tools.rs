@@ -167,8 +167,7 @@ impl Tool for GuestTool {
             outcome = &mut invocation => outcome,
             () = self.gate.closed() => {
                 invocation_cancel.cancel();
-                self.guest.interrupt_call();
-                invocation.await
+                Err("Guest tool activation is retiring".to_string())
             }
         };
         match outcome.and_then(tool_result_from_wit) {

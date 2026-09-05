@@ -1,8 +1,8 @@
 //! Mcp host interface.
 
 use super::{
-    GuestStore, MCP_RUNTIME_MAX_OWNED_OPERATIONS, McpPull, McpRequest, McpResponse, McpTerminal,
-    Ordering, Resource, agent_types, host_mcp_runtime,
+    GuestStore, MCP_RUNTIME_MAX_OWNED_OPERATIONS, McpRequest, McpResponse, McpTerminal, Ordering,
+    Resource, agent_types, host_mcp_runtime,
 };
 
 impl host_mcp_runtime::Host for GuestStore {
@@ -29,107 +29,147 @@ impl host_mcp_runtime::Host for GuestStore {
             })
             .collect()
     }
+}
 
+impl host_mcp_runtime::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
     fn list_tools(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         cursor: Option<String>,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::ListTools { server, cursor })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::ListTools { server, cursor },
+        )
     }
     fn call_tool(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         name: String,
         arguments: agent_types::JsonValue,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::CallTool {
-            server,
-            name,
-            arguments,
-        })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::CallTool {
+                server,
+                name,
+                arguments,
+            },
+        )
     }
     fn list_resources(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         cursor: Option<String>,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::ListResources { server, cursor })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::ListResources { server, cursor },
+        )
     }
     fn list_resource_templates(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         cursor: Option<String>,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::ListResourceTemplates { server, cursor })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::ListResourceTemplates { server, cursor },
+        )
     }
     fn read_resource(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         uri: String,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::ReadResource { server, uri })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::ReadResource { server, uri },
+        )
     }
     fn subscribe_resource(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         uri: String,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::SubscribeResource { server, uri })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::SubscribeResource { server, uri },
+        )
     }
     fn unsubscribe_resource(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         uri: String,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::UnsubscribeResource { server, uri })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::UnsubscribeResource { server, uri },
+        )
     }
     fn list_prompts(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         cursor: Option<String>,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::ListPrompts { server, cursor })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::ListPrompts { server, cursor },
+        )
     }
     fn get_prompt(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         name: String,
         arguments: agent_types::JsonValue,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::GetPrompt {
-            server,
-            name,
-            arguments,
-        })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::GetPrompt {
+                server,
+                name,
+                arguments,
+            },
+        )
     }
     fn direct_call(
-        &mut self,
+        access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         server: String,
         method: String,
         parameters: agent_types::JsonValue,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.start_mcp_operation(McpRequest::Direct {
-            server,
-            method,
-            parameters,
-        })
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        GuestStore::start_mcp_operation(
+            access,
+            &call_context,
+            McpRequest::Direct {
+                server,
+                method,
+                parameters,
+            },
+        )
     }
 }
 
 impl host_mcp_runtime::HostOperation for GuestStore {
-    fn pull(
-        &mut self,
-        operation: Resource<host_mcp_runtime::Operation>,
-        limit: u32,
-    ) -> Result<host_mcp_runtime::OperationPoll, String> {
-        self.mcp_operations
-            .get(&operation.rep())
-            .ok_or_else(|| "unknown MCP Runtime operation resource".to_string())?
-            .pull(limit)
-            .map(host_mcp_pull)
-    }
-
     fn cancel(&mut self, operation: Resource<host_mcp_runtime::Operation>) {
         if let Some(operation) = self.mcp_operations.get(&operation.rep()) {
             operation.cancel();
@@ -149,16 +189,19 @@ impl host_mcp_runtime::HostOperation for GuestStore {
 
 impl GuestStore {
     pub(super) fn start_mcp_operation(
-        &mut self,
+        mut access: wasmtime::component::Access<GuestStore>,
+        call_context: &super::CallContext,
         request: McpRequest,
-    ) -> Result<Resource<host_mcp_runtime::Operation>, String> {
-        self.dropped_mcp_operations
+    ) -> Result<host_mcp_runtime::PendingOperation, String> {
+        let store = access.get();
+        store
+            .dropped_mcp_operations
             .retain(|operation| !operation.is_finished());
-        if self.mcp_operations.len() >= MCP_RUNTIME_MAX_OWNED_OPERATIONS {
+        if store.mcp_operations.len() >= MCP_RUNTIME_MAX_OWNED_OPERATIONS {
             return Err("MCP Runtime operation resource limit reached".to_string());
         }
-        let operation_context = self.operation_context().clone();
-        let activation = self.activation().clone();
+        let operation_context = store.call_context(call_context)?.operation.clone();
+        let activation = store.activation().clone();
         let service = activation
             .mcp_runtime
             .as_ref()
@@ -167,16 +210,29 @@ impl GuestStore {
         let context = operation_context.mcp_call(
             &activation.activation_id,
             sequence,
-            crate::McpCancellation::default(),
+            tokio_util::sync::CancellationToken::default(),
         );
-        let operation = service.start(request, context, &activation.runtime)?;
-        let rep = self.next_mcp_operation_rep;
-        self.next_mcp_operation_rep = self
+        let mut operation = service.start(request, context, &activation.runtime)?;
+        let rep = store.next_mcp_operation_rep;
+        store.next_mcp_operation_rep = store
             .next_mcp_operation_rep
             .checked_add(1)
             .ok_or_else(|| "MCP Runtime operation identity exhausted".to_string())?;
-        self.mcp_operations.insert(rep, operation);
-        Ok(Resource::new_own(rep))
+        let progress = operation.take_events();
+        let completion = operation.completion();
+        store.mcp_operations.insert(rep, operation);
+        let progress =
+            wasmtime::component::StreamReader::new(&mut access, super::stream::Events(progress))
+                .map_err(|error| error.to_string())?;
+        let completion = wasmtime::component::FutureReader::new(&mut access, async move {
+            Ok::<_, wasmtime::Error>(host_mcp_terminal(completion.await))
+        })
+        .map_err(|error| error.to_string())?;
+        Ok(host_mcp_runtime::PendingOperation {
+            operation: Resource::new_own(rep),
+            progress,
+            completion,
+        })
     }
 }
 
@@ -197,26 +253,13 @@ fn host_mcp_response(response: McpResponse) -> host_mcp_runtime::Response {
     }
 }
 
-fn host_mcp_pull(pull: McpPull) -> host_mcp_runtime::OperationPoll {
-    match pull {
-        McpPull::Pending => host_mcp_runtime::OperationPoll::Pending,
-        McpPull::Progress(events) => host_mcp_runtime::OperationPoll::ProgressEvents(
-            events
-                .into_iter()
-                .map(|event| host_mcp_runtime::Progress {
-                    progress: event.progress,
-                    total: event.total,
-                    message: event.message,
-                })
-                .collect(),
-        ),
-        McpPull::Terminal(terminal) => host_mcp_runtime::OperationPoll::Terminal(match terminal {
-            McpTerminal::Complete(response) => {
-                host_mcp_runtime::Terminal::Complete(host_mcp_response(response))
-            }
-            McpTerminal::Cancelled => host_mcp_runtime::Terminal::Cancelled,
-            McpTerminal::Deadline => host_mcp_runtime::Terminal::Deadline,
-            McpTerminal::Failed(error) => host_mcp_runtime::Terminal::Failed(error),
-        }),
+fn host_mcp_terminal(terminal: McpTerminal) -> host_mcp_runtime::Terminal {
+    match terminal {
+        McpTerminal::Complete(response) => {
+            host_mcp_runtime::Terminal::Complete(host_mcp_response(response))
+        }
+        McpTerminal::Cancelled => host_mcp_runtime::Terminal::Cancelled,
+        McpTerminal::Deadline => host_mcp_runtime::Terminal::Deadline,
+        McpTerminal::Failed(error) => host_mcp_runtime::Terminal::Failed(error),
     }
 }

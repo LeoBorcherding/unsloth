@@ -335,6 +335,7 @@ struct SuppressionEntry {
     owner: ToolOwner,
     name: String,
     gate: Arc<LeaseGate>,
+    publication: Option<Arc<AtomicBool>>,
 }
 
 struct FilterEntry {
@@ -770,6 +771,7 @@ impl ToolCatalog {
         &self,
         owner: ToolOwner,
         name: impl Into<String>,
+        publication: Option<Arc<AtomicBool>>,
     ) -> Result<ToolSuppression, ToolCatalogError> {
         let name = name.into();
         let mut state = self.inner.state.lock();
@@ -780,6 +782,7 @@ impl ToolCatalog {
                 owner: owner.clone(),
                 name: name.clone(),
                 gate: Arc::new(LeaseGate::new()),
+                publication,
             }),
         );
         Ok(ToolSuppression {
@@ -992,7 +995,12 @@ impl ToolCatalogView {
             let mut filters = Vec::new();
             let mut policy_leases = Vec::new();
             for entry in state.suppressions.values() {
-                if let Some(lease) = entry.gate.acquire() {
+                if entry
+                    .publication
+                    .as_ref()
+                    .is_none_or(|published| published.load(Ordering::Acquire))
+                    && let Some(lease) = entry.gate.acquire()
+                {
                     suppressions.insert(entry.name.clone());
                     policy_leases.push(lease);
                 }
@@ -1524,7 +1532,15 @@ mod tests {
         catalog
             .add(owner("foreign"), tool("write", "write"))
             .unwrap();
-        let suppression = catalog.suppress(owner("policy-a"), "read").unwrap();
+        let published = Arc::new(AtomicBool::new(false));
+        let suppression = catalog
+            .suppress(owner("policy-a"), "read", Some(published.clone()))
+            .unwrap();
+        assert!(
+            catalog.view().snapshot().get("read").is_some(),
+            "unpublished policy is invisible"
+        );
+        published.store(true, Ordering::Release);
         let filter = catalog
             .add_filter(
                 owner("policy-b"),

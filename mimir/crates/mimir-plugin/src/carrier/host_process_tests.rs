@@ -2,10 +2,10 @@ use super::*;
 
 mod process_guest_bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "../mimir-plugin-sdk/wit",
         world: "host-system-process-test",
         with: {
-            "mimir:plugin-runtime/process": super::super::bindings::mimir::plugin::process,
+            "mimir:plugin-runtime/process": super::super::bindings::mimir::plugin_runtime::process,
         },
     });
 }

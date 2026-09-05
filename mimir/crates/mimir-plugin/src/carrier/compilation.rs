@@ -2,12 +2,11 @@
 use super::AtomicUsize;
 
 use super::{
-    Arc, AtomicBool, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest,
-    Duration, Engine, GUEST_ACTOR_QUEUE_CAPACITY, GuestActivation, GuestBindings, GuestComponent,
-    GuestInstance, GuestInterrupt, GuestObserver, GuestPre, GuestStore, HashMap, HostImport,
-    InstanceFactory, MountFailure, MountRevision, Mutex, OptionalExports, Ordering, Package, Path,
-    PluginRuntime, RuntimeCounters, Sha256, Store, UpdateDeadline, component, fmt, fs,
-    inspect_imports, tui, validate_exports,
+    Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
+    Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
+    GuestStore, HashMap, HostImport, InstanceFactory, MountFailure, MountRevision, Mutex,
+    OptionalExports, Ordering, Package, Path, PluginRuntime, RuntimeCounters, Sha256, Store,
+    component, fmt, fs, inspect_imports, tui, validate_exports,
 };
 
 impl fmt::Debug for InstanceFactory {
@@ -53,15 +52,7 @@ impl InstanceFactory {
         &self,
         configuration: String,
     ) -> Result<GuestComponent, CarrierDiagnostic> {
-        let interrupted = Arc::new(AtomicBool::new(false));
         let instance = Arc::new(Mutex::new(None));
-
-        let actor_queue = Arc::new(tokio::sync::Semaphore::new(GUEST_ACTOR_QUEUE_CAPACITY));
-        let admission = Arc::new(tokio::sync::Mutex::new(()));
-        let interrupt = GuestInterrupt {
-            engine: self.engine.clone(),
-            interrupted,
-        };
 
         let mount_failure = MountFailure::default();
 
@@ -77,9 +68,6 @@ impl InstanceFactory {
             .contains(&HostImport::SessionObservation)
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
-                admission: Arc::clone(&admission),
-                interrupt: interrupt.clone(),
-                actor_queue: Arc::clone(&actor_queue),
                 mount_failure: mount_failure.clone(),
                 counters: Arc::clone(&self.counters),
             });
@@ -90,15 +78,12 @@ impl InstanceFactory {
             configuration: configuration.into(),
             activation_timeout: self.activation_timeout,
             instance,
-            admission,
-            actor_queue,
             mount_failure,
             revision,
 
             #[cfg(test)]
             admitted_interceptions,
             observer,
-            interrupt,
         })
     }
 
@@ -131,40 +116,30 @@ impl InstanceFactory {
         Ok(pre)
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the admission boundary accepts owned service and publication snapshots that are cloned into independently retained registrations"
-    )]
-    pub(super) fn create_instance(
+    pub(super) async fn create_instance(
         &self,
         configuration: String,
-        interrupted: Arc<AtomicBool>,
         activation: Option<GuestActivation>,
     ) -> Result<GuestInstance, CarrierDiagnostic> {
         let pre = self.preinstantiate()?;
-        let callback_interrupted = interrupted.clone();
         let mut store = Store::new(
             &self.engine,
             GuestStore::new(self.package.id.clone(), configuration, activation),
         );
         store.data_mut().callback_exports = OptionalExports::present(&pre);
         store.limiter(|state| &mut state.limits);
-        store.set_epoch_deadline(1);
-        store.epoch_deadline_callback(move |_| {
-            Ok(if callback_interrupted.load(Ordering::SeqCst) {
-                UpdateDeadline::Interrupt
-            } else {
-                UpdateDeadline::Continue(1)
-            })
-        });
-        let raw = pre.instantiate(&mut store).map_err(|error| {
+        store.set_fuel(u64::MAX).expect("fuel enabled");
+        store
+            .fuel_async_yield_interval(Some(10_000))
+            .expect("async fuel enabled");
+        let raw = pre.instantiate_async(&mut store).await.map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Instantiation,
                 format!("component instantiation failed: {error:#}"),
             )
         })?;
-        let bindings = GuestBindings::new(&pre, &mut store, &raw).map_err(|error| {
+        let mut bindings = GuestBindings::new(&pre, &mut store, &raw).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Instantiation,
@@ -175,7 +150,7 @@ impl InstanceFactory {
             .get_export(
                 &mut store,
                 None,
-                "mimir:plugin-runtime/tui-input-handler@1.0.0",
+                "mimir:plugin-runtime/tui-input-handler@2.0.0",
             )
             .is_some()
         {
@@ -192,11 +167,11 @@ impl InstanceFactory {
             None
         };
         store.data_mut().tui_resources.has_handler_export = tui_bindings.is_some();
+        bindings.tui = tui_bindings;
         self.counters.live_instances.fetch_add(1, Ordering::SeqCst);
         Ok(GuestInstance {
             store,
-            bindings,
-            tui_bindings,
+            bindings: Arc::new(bindings),
             counters: self.counters.clone(),
         })
     }
@@ -213,7 +188,11 @@ impl PluginRuntime {
 
     pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
         let mut config = Config::new();
-        config.wasm_component_model(true).epoch_interruption(true);
+        config
+            .wasm_component_model(true)
+            .wasm_component_model_async(true)
+            .concurrency_support(true)
+            .consume_fuel(true);
         let engine = Engine::new(&config).map_err(|error| error.to_string())?;
         Ok(Self {
             engine,
@@ -283,6 +262,11 @@ impl PluginRuntime {
         };
         factory.preinstantiate()?;
         Ok(factory)
+    }
+
+    /// Observe explicitly owned service work. Idle plugin activations do not count.
+    pub fn service_activity(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.counters.services.subscribe()
     }
 
     pub fn cached_artifact_count(&self) -> usize {

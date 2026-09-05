@@ -59,6 +59,16 @@ async fn run() -> color_eyre::Result<()> {
             Ok(())
         }
         headless::Command::Run(args) => headless::run(runtime, args).await,
+        headless::Command::PluginInstall(source) => {
+            let package = runtime.install_plugin(&source)?;
+            println!(
+                "Installed {} {} at {}.",
+                package.id,
+                package.version,
+                package.package_path.display()
+            );
+            Ok(())
+        }
         headless::Command::PluginStatePurge(args) => {
             headless::purge_plugin_state(runtime.config_store(), &args)
         }

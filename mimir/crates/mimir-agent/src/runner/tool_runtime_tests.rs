@@ -752,7 +752,11 @@ mod tests {
             )
             .expect("live generation should replace");
         catalog
-            .suppress(mimir_tools::ToolOwner::new("policy"), "GenerationTool")
+            .suppress(
+                mimir_tools::ToolOwner::new("policy"),
+                "GenerationTool",
+                None,
+            )
             .unwrap();
         assert!(catalog.view().snapshot().get("GenerationTool").is_none());
 

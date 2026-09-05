@@ -1073,7 +1073,7 @@ impl ClientEvents {
         Self { tools, progress }
     }
 
-    fn publish_progress(&self, params: &ProgressNotificationParam) {
+    async fn publish_progress(&self, params: &ProgressNotificationParam) {
         let target = lock(&self.progress).get(&params.progress_token).cloned();
         if let Some(target) = target {
             if let (Some(tool_call_id), Some(events)) = (target.tool_call_id, target.events) {
@@ -1085,11 +1085,13 @@ impl ClientEvents {
                 ));
             }
             if let Some(context) = target.plugin {
-                let _ = context.emit_progress(mimir_plugin::McpProgress {
-                    progress: params.progress,
-                    total: params.total,
-                    message: params.message.clone(),
-                });
+                let _ = context
+                    .emit_progress(mimir_plugin::McpProgress {
+                        progress: params.progress,
+                        total: params.total,
+                        message: params.message.clone(),
+                    })
+                    .await;
             }
         }
     }
@@ -1107,7 +1109,7 @@ impl ClientHandler for ClientEvents {
             mcp_total = params.total,
             "MCP request progress"
         );
-        self.publish_progress(&params);
+        self.publish_progress(&params).await;
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {

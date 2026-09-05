@@ -1,60 +1,249 @@
-//! Runtime host interface.
+//! Configuration and invocation-owned runtime authority.
 
-use super::{GuestStore, bindings};
+use super::{CallContext, GuestStore, Resource, bindings};
+use bindings::mimir::plugin_runtime::plugin_runtime as wit;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use wasmtime::component::{Accessor, HasSelf};
 
-impl bindings::mimir::plugin::plugin_runtime::Host for GuestStore {
+impl wit::Host for GuestStore {
+    fn start_service(
+        &mut self,
+        name: String,
+        input: super::agent_types::JsonValue,
+    ) -> Result<Resource<wit::Service>, String> {
+        if !self
+            .callback_exports
+            .contains("mimir:plugin-runtime/service-handler@2.0.0")
+        {
+            return Err("start-service requires a service-handler export".into());
+        }
+        let activation = self.activation().clone();
+        let endpoint = activation.interceptor().endpoint()?;
+        let rep = self.next_service_rep;
+        self.next_service_rep = rep.checked_add(1).ok_or("service identity exhausted")?;
+        self.dropped_services
+            .retain(|service| service.completion.borrow().is_none());
+        let cancel = CancellationToken::new();
+        let cancelled = cancel.clone();
+        let (finished, completion) = watch::channel(None);
+        let work = ServiceWork::new(activation.service_work.clone());
+        tokio::spawn(async move {
+            let _work = work;
+            let published = activation.published.notified();
+            if !activation.publication.load(super::Ordering::Acquire) {
+                tokio::select! {
+                    biased;
+                    () = cancelled.cancelled() => {
+                        finished.send_replace(Some(ServiceOutcome::Stopped));
+                        return;
+                    },
+                    () = activation.gate.closed() => {
+                        finished.send_replace(Some(ServiceOutcome::Stopped));
+                        return;
+                    },
+                    () = published => {},
+                }
+            }
+            let result = endpoint
+                .call(
+                    super::driver::Invocation {
+                        point: "service",
+                        cancel: cancelled.clone(),
+                        ..Default::default()
+                    },
+                    move |bindings, accessor, context| {
+                        Box::pin(async move {
+                            bindings
+                                .callbacks
+                                .service()?
+                                .call_run(accessor, context, name, input)
+                                .await
+                        })
+                    },
+                )
+                .await;
+            let outcome = if cancelled.is_cancelled() || !activation.gate.is_accepting() {
+                ServiceOutcome::Stopped
+            } else {
+                ServiceOutcome::Completed(result)
+            };
+            finished.send_replace(Some(outcome));
+        });
+        self.services
+            .insert(rep, OwnedService { cancel, completion });
+        Ok(Resource::new_own(rep))
+    }
+
     fn configuration(&mut self) -> String {
         self.configuration.clone()
     }
 
-    fn current_operation(&mut self) -> bindings::mimir::plugin::plugin_runtime::Operation {
-        let snapshot = self.operation_context().snapshot();
-        bindings::mimir::plugin::plugin_runtime::Operation {
+    fn request_revision(&mut self, reason: String) -> Result<(), String> {
+        self.activation().revision.request(&reason)
+    }
+}
+
+impl wit::HostCallContext for GuestStore {
+    fn snapshot(&mut self, context: CallContext) -> Result<wit::Operation, String> {
+        let snapshot = self.call_context(&context)?.operation.snapshot();
+        Ok(wit::Operation {
             frontend: match snapshot.frontend {
-                crate::Frontend::Tui => bindings::mimir::plugin::plugin_runtime::Frontend::Tui,
-                crate::Frontend::Headless => {
-                    bindings::mimir::plugin::plugin_runtime::Frontend::Headless
-                }
-                crate::Frontend::Acp => bindings::mimir::plugin::plugin_runtime::Frontend::Acp,
+                crate::Frontend::Tui => wit::Frontend::Tui,
+                crate::Frontend::Headless => wit::Frontend::Headless,
+                crate::Frontend::Acp => wit::Frontend::Acp,
             },
             session_id: snapshot.session_id,
             workspace_id: snapshot.workspace_id,
             operation_id: snapshot.operation_id,
             deadline_remaining_ms: snapshot.deadline_remaining_ms,
             cancelled: snapshot.cancelled,
-        }
+        })
     }
 
-    fn is_cancelled(&mut self) -> bool {
-        self.operation_context().is_cancelled()
+    fn is_cancelled(&mut self, context: CallContext) -> bool {
+        self.call_context(&context)
+            .map_or(true, |context| context.operation.is_cancelled())
     }
 
     fn emit_diagnostic(
         &mut self,
-        severity: bindings::mimir::plugin::plugin_runtime::Severity,
+        context: CallContext,
+        severity: wit::Severity,
         code: String,
         message: String,
-    ) {
+    ) -> Result<(), String> {
         let severity = match severity {
-            bindings::mimir::plugin::plugin_runtime::Severity::Info => {
-                crate::DiagnosticSeverity::Info
-            }
-            bindings::mimir::plugin::plugin_runtime::Severity::Warning => {
-                crate::DiagnosticSeverity::Warning
-            }
-            bindings::mimir::plugin::plugin_runtime::Severity::Error => {
-                crate::DiagnosticSeverity::Error
-            }
+            wit::Severity::Info => crate::DiagnosticSeverity::Info,
+            wit::Severity::Warning => crate::DiagnosticSeverity::Warning,
+            wit::Severity::Error => crate::DiagnosticSeverity::Error,
         };
-        let context = self.operation_context().clone();
+        let context = &self.call_context(&context)?.operation;
         self.activation()
             .diagnostics
             .as_ref()
-            .expect("declared Plugin Runtime service is available")
-            .emit(&context, severity, code, message);
+            .ok_or_else(|| "Plugin Runtime diagnostics are unavailable".to_string())?
+            .emit(context, severity, code, message);
+        Ok(())
     }
 
-    fn request_revision(&mut self, reason: String) -> Result<(), String> {
-        self.activation().revision.request(&reason)
+    fn drop(&mut self, context: CallContext) -> wasmtime::Result<()> {
+        self.finish_call(context.rep());
+        Ok(())
+    }
+}
+
+impl wit::HostCallContextWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn cancelled(accessor: &Accessor<GuestStore>, context: CallContext) {
+        let operation = accessor.with(|mut access| {
+            access
+                .get()
+                .call_context(&context)
+                .map(|context| context.operation.clone())
+                .ok()
+        });
+        if let Some(operation) = operation {
+            operation.cancelled().await;
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum ServiceOutcome {
+    Completed(Result<(), String>),
+    Stopped,
+}
+
+pub(super) struct OwnedService {
+    cancel: CancellationToken,
+    pub(super) completion: watch::Receiver<Option<ServiceOutcome>>,
+}
+
+impl OwnedService {
+    fn completion(&self) -> impl Future<Output = ServiceOutcome> + Send + 'static + use<> {
+        let mut completion = self.completion.clone();
+        async move {
+            loop {
+                if let Some(outcome) = completion.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if completion.changed().await.is_err() {
+                    return ServiceOutcome::Stopped;
+                }
+            }
+        }
+    }
+
+    pub(super) async fn shutdown(&self) {
+        self.cancel.cancel();
+        self.completion().await;
+    }
+}
+
+impl Drop for OwnedService {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+struct ServiceWork(watch::Sender<usize>);
+impl ServiceWork {
+    fn new(work: watch::Sender<usize>) -> Self {
+        work.send_modify(|active| *active += 1);
+        Self(work)
+    }
+}
+impl Drop for ServiceWork {
+    fn drop(&mut self) {
+        self.0.send_modify(|active| *active -= 1);
+    }
+}
+
+impl wit::HostService for GuestStore {
+    fn drop(&mut self, service: Resource<wit::Service>) -> wasmtime::Result<()> {
+        if let Some(service) = self.services.remove(&service.rep()) {
+            service.cancel.cancel();
+            self.dropped_services.push(service);
+        }
+        Ok(())
+    }
+}
+
+impl wit::HostServiceWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn wait(
+        accessor: &Accessor<GuestStore>,
+        service: Resource<wit::Service>,
+    ) -> Result<(), String> {
+        let completion = accessor.with(|mut access| {
+            access
+                .get()
+                .services
+                .get(&service.rep())
+                .map(OwnedService::completion)
+                .ok_or_else(|| "unknown service resource".to_string())
+        })?;
+        match completion.await {
+            ServiceOutcome::Completed(result) => result,
+            ServiceOutcome::Stopped => Err("service stopped".into()),
+        }
+    }
+
+    async fn stop(
+        accessor: &Accessor<GuestStore>,
+        service: Resource<wit::Service>,
+    ) -> Result<(), String> {
+        let completion = accessor.with(|mut access| {
+            let service = access
+                .get()
+                .services
+                .get(&service.rep())
+                .ok_or_else(|| "unknown service resource".to_string())?;
+            service.cancel.cancel();
+            Ok::<_, String>(service.completion())
+        })?;
+        match completion.await {
+            ServiceOutcome::Completed(result) => result,
+            ServiceOutcome::Stopped => Ok(()),
+        }
     }
 }

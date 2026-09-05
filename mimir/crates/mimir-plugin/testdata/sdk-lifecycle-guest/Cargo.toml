@@ -1,0 +1,11 @@
+[package]
+name = "mimir-sdk-lifecycle-test-guest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+mimir-plugin-sdk = { path = "../../../mimir-plugin-sdk" }
+wasip3 = "=0.8.0"
+[workspace]

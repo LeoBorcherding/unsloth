@@ -34,6 +34,10 @@ pub struct OperationSnapshot {
 }
 
 impl OperationContext {
+    pub(crate) fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
     pub(crate) fn agent_run_call(
         &self,
         activation_id: &str,
@@ -56,7 +60,7 @@ impl OperationContext {
         &self,
         activation_id: &str,
         sequence: u64,
-        cancellation: crate::McpCancellation,
+        cancellation: tokio_util::sync::CancellationToken,
     ) -> crate::McpCallContext {
         let operation_id = opaque_id(
             "operation",
@@ -140,7 +144,7 @@ pub(crate) struct OperationContext {
     owner: MountId,
     generation: u64,
     gate: UseGate,
-    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+    cancelled: Option<tokio_util::sync::CancellationToken>,
 
     deadline: Option<tokio::time::Instant>,
 }
@@ -176,7 +180,7 @@ impl OperationContext {
         kind: &str,
         sequence: u64,
         identity: Option<&str>,
-        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        cancelled: tokio_util::sync::CancellationToken,
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         let mut context = self.clone();
@@ -194,7 +198,7 @@ impl OperationContext {
         &self,
         activation_id: &str,
         sequence: u64,
-        cancellation: crate::ModelCancellation,
+        cancellation: tokio_util::sync::CancellationToken,
     ) -> crate::ModelCallContext {
         let operation_id = opaque_id(
             "operation",
@@ -240,8 +244,28 @@ impl OperationContext {
             || self
                 .cancelled
                 .as_ref()
-                .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
+                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
             || self.deadline_reached()
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let cancelled = async {
+            match &self.cancelled {
+                Some(cancelled) => cancelled.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        let expired = async {
+            match self.deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = self.gate.closed() => {},
+            () = cancelled => {},
+            () = expired => {},
+        }
     }
 }
 

@@ -4,7 +4,7 @@
     (instance
       (type $is-cancelled-type (func (result bool)))
       (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin-runtime/plugin-runtime@1.0.0"
+  (import "mimir:plugin-runtime/plugin-runtime@2.0.0"
     (instance $plugin-runtime (type $plugin-runtime-type)))
   (alias export $plugin-runtime "is-cancelled" (func $is-cancelled))
   (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))

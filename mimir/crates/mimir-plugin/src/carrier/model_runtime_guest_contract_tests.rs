@@ -2,17 +2,17 @@ use super::*;
 
 mod model_runtime_guest_bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "../mimir-plugin-sdk/wit",
         world: "model-runtime-test",
     });
 }
 
 mod production_guest_bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "../mimir-plugin-sdk/wit",
         world: "model-runtime-test",
         with: {
-            "mimir:plugin-runtime/model-runtime": super::super::bindings::mimir::plugin::model_runtime,
+            "mimir:plugin-runtime/model-runtime": super::super::bindings::mimir::plugin_runtime::model_runtime,
         },
     });
 }

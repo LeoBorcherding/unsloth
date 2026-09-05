@@ -1,10 +1,9 @@
 use super::{
     AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, AtomicUsize,
-    DiagnosticsService, GuestInstance, GuestInterceptor, GuestInterrupt, GuestLazySkillCallback,
-    GuestModelStreamNext, GuestObservation, GuestPromptContributions, GuestRecoveryLedger,
-    GuestToolExecutionNext, HumanCommandsService, McpRuntimeService, ModelRuntimeService,
-    MountFailure, MountRevision, OwnedProcess, PluginStateService, StateCursor, StoreLimits,
-    ToolCatalogService, TuiBrokerService,
+    DiagnosticsService, GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext,
+    GuestPromptContributions, GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService,
+    McpRuntimeService, ModelRuntimeService, MountFailure, MountRevision, OwnedProcess,
+    PluginStateService, StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestRegistration,
@@ -12,14 +11,45 @@ use super::{
     HumanCommandDescriptor, MAX_CORE_INSTANCES, MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES,
     MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
     OptionalExports, Ordering, Resource, StoreLimitsBuilder, ToolCatalogDescriptor,
-    ToolCatalogMutation, agent_types, bindings, component, host_process, human_commands,
-    tool_catalog, tui,
+    ToolCatalogMutation, agent_types, bindings, human_commands, tool_catalog, tui,
 };
 
 impl GuestStore {
-    pub(super) fn invalidate_tool_capabilities(&mut self) {
-        self.tool_snapshots.clear();
-        self.tool_predecessors.clear();
+    pub(super) fn begin_call(
+        &mut self,
+        operation: OperationContext,
+        tool_context: Option<mimir_tools::ToolContext>,
+        model_next: Option<GuestModelStreamNext>,
+        tool_next: Option<GuestToolExecutionNext>,
+    ) -> super::CallContext {
+        let rep = self.next_call_context;
+        self.next_call_context = rep.checked_add(1).expect("call context identity exhausted");
+        self.call_contexts.insert(
+            rep,
+            GuestCallContext {
+                operation,
+                tool_context,
+                model_next,
+                tool_next,
+            },
+        );
+        Resource::new_borrow(rep)
+    }
+
+    pub(super) fn finish_call(&mut self, rep: u32) {
+        self.call_contexts.remove(&rep);
+        self.tool_snapshots.retain(|_, (owner, _, _)| *owner != rep);
+        self.tool_predecessors
+            .retain(|_, (owner, _, _)| *owner != rep);
+    }
+
+    pub(super) fn call_context(
+        &self,
+        context: &super::CallContext,
+    ) -> Result<&GuestCallContext, String> {
+        self.call_contexts
+            .get(&context.rep())
+            .ok_or_else(|| "call context has expired".into())
     }
 
     pub(super) fn register_command(
@@ -144,28 +174,6 @@ impl GuestStore {
         });
         Ok(())
     }
-
-    pub(super) fn invoke_pinned_tool(
-        &self,
-        tool: mimir_tools::PinnedTool,
-        input: agent_types::JsonValue,
-    ) -> Result<agent_types::ToolResult, String> {
-        let activation = self.activation().clone();
-        let service = activation
-            .tool_catalog
-            .as_ref()
-            .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
-            .clone();
-        let context = activation
-            .current_tool_context
-            .lock()
-            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
-            .clone()
-            .ok_or_else(|| "Tool invocation requires an admitted callback".to_string())?;
-        activation
-            .runtime
-            .block_on((service.invoke)(tool, input, context))
-    }
 }
 
 impl GuestStore {
@@ -176,19 +184,24 @@ impl GuestStore {
     ) -> Self {
         let host_system = activation
             .as_ref()
-            .and_then(|activation| activation.host_system.as_ref())
-            .map(HostSystemService::store_state)
+            .and_then(|activation| {
+                activation
+                    .host_system
+                    .as_ref()
+                    .map(|host| host.store_state(&activation.context))
+            })
             .transpose()
             .expect("validated Host System configuration")
-            .unwrap_or_else(|| HostSystemState::unavailable(crate::Frontend::Headless));
-        let interrupted = activation
-            .as_ref()
-            .map(|activation| Arc::clone(&activation.interrupt.interrupted));
+            .unwrap_or_else(HostSystemState::unavailable);
 
         Self {
             host_system,
+            next_service_rep: 0,
+            services: HashMap::new(),
+            dropped_services: Vec::new(),
             next_process_rep: 0,
             processes: HashMap::new(),
+            dropped_processes: Vec::new(),
             next_callback_rep: 0,
             human_callbacks: HashSet::new(),
             tui_resources: tui::Resources::default(),
@@ -226,21 +239,16 @@ impl GuestStore {
                 .build(),
             plugin_id,
             configuration,
-            call_context: None,
-            interrupted,
+            next_call_context: 0,
+            call_contexts: HashMap::new(),
 
             activation,
         }
     }
-    pub(super) fn shutdown_owned_processes(&mut self) -> Vec<String> {
-        let processes = std::mem::take(&mut self.processes);
-        let mut errors = Vec::new();
-        for (rep, mut process) in processes {
-            if let Err(error) = process.cancel() {
-                errors.push(format!("process resource {rep} cleanup failed: {error}"));
-            }
-        }
-        errors
+    pub(super) fn take_processes(&mut self) -> Vec<OwnedProcess> {
+        let mut processes = std::mem::take(&mut self.dropped_processes);
+        processes.extend(self.processes.drain().map(|(_, process)| process));
+        processes
     }
 
     pub(super) fn require_interceptor_export(
@@ -277,10 +285,6 @@ impl GuestStore {
         runs
     }
 
-    pub(crate) fn host_resource_table(&mut self) -> &mut component::ResourceTable {
-        self.host_system.table()
-    }
-
     pub(super) fn next_callback_rep(&mut self) -> u32 {
         let rep = self.next_callback_rep;
         self.next_callback_rep = self.next_callback_rep.wrapping_add(1);
@@ -289,7 +293,7 @@ impl GuestStore {
 
     pub(super) fn new_human_callback(
         &mut self,
-    ) -> Resource<bindings::mimir::plugin::callback_handlers::HumanCommand> {
+    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand> {
         let rep = self.next_callback_rep();
         self.human_callbacks.insert(rep);
         Resource::new_own(rep)
@@ -297,7 +301,7 @@ impl GuestStore {
 
     pub(super) fn new_lazy_skill_callback(
         &mut self,
-    ) -> Resource<bindings::mimir::plugin::callback_handlers::LazySkill> {
+    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill> {
         let rep = self.next_callback_rep();
         self.lazy_skill_callbacks.insert(rep);
         Resource::new_own(rep)
@@ -306,7 +310,7 @@ impl GuestStore {
     pub(super) fn new_agent_callback(
         &mut self,
         id: String,
-    ) -> Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor> {
+    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor> {
         let rep = self.next_callback_rep();
         self.agent_callbacks.insert(rep, id);
         Resource::new_own(rep)
@@ -314,40 +318,12 @@ impl GuestStore {
 
     pub(super) fn agent_callback_id(
         &self,
-        callback: &Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+        callback: &Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
     ) -> Result<&str, String> {
         self.agent_callbacks
             .get(&callback.rep())
             .map(String::as_str)
             .ok_or_else(|| "unknown Agent Interceptor callback resource".to_string())
-    }
-
-    pub(super) fn process_interruption(&self) -> Option<host_process::ProcessError> {
-        if self
-            .interrupted
-            .as_ref()
-            .is_some_and(|interrupted| interrupted.load(Ordering::SeqCst))
-        {
-            return Some(host_process::ProcessError::Cancelled);
-        }
-        let context = self.call_context.as_ref().or_else(|| {
-            self.activation
-                .as_ref()
-                .map(|activation| &activation.context)
-        })?;
-        if context.deadline_reached() {
-            Some(host_process::ProcessError::Deadline)
-        } else if context.is_cancelled() {
-            Some(host_process::ProcessError::Cancelled)
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn operation_context(&self) -> &OperationContext {
-        self.call_context
-            .as_ref()
-            .unwrap_or(&self.activation().context)
     }
 
     pub(super) fn activation(&self) -> &GuestActivation {
@@ -358,9 +334,13 @@ impl GuestStore {
 }
 
 pub(crate) struct GuestStore {
+    pub(super) next_service_rep: u32,
+    pub(super) services: HashMap<u32, super::runtime::OwnedService>,
+    pub(super) dropped_services: Vec<super::runtime::OwnedService>,
     pub(super) host_system: HostSystemState,
     pub(super) next_process_rep: u32,
     pub(super) processes: HashMap<u32, OwnedProcess>,
+    pub(super) dropped_processes: Vec<OwnedProcess>,
     pub(super) next_callback_rep: u32,
     pub(super) human_callbacks: HashSet<u32>,
     pub(super) tui_resources: tui::Resources,
@@ -385,15 +365,23 @@ pub(crate) struct GuestStore {
     pub(super) state_cursors: HashMap<u32, StateCursor>,
 
     pub(super) next_tool_snapshot_rep: u32,
-    pub(super) tool_snapshots: HashMap<u32, mimir_tools::ToolCatalogSnapshot>,
+    pub(super) tool_snapshots: HashMap<
+        u32,
+        (
+            u32,
+            mimir_tools::ToolCatalogSnapshot,
+            mimir_tools::ToolContext,
+        ),
+    >,
     pub(super) next_tool_predecessor_rep: u32,
-    pub(super) tool_predecessors: HashMap<u32, mimir_tools::PinnedTool>,
+    pub(super) tool_predecessors:
+        HashMap<u32, (u32, mimir_tools::PinnedTool, mimir_tools::ToolContext)>,
     pub(super) limits: StoreLimits,
     pub(super) plugin_id: String,
     pub(super) configuration: String,
     pub(super) activation: Option<GuestActivation>,
-    pub(super) call_context: Option<OperationContext>,
-    pub(super) interrupted: Option<Arc<AtomicBool>>,
+    next_call_context: u32,
+    pub(super) call_contexts: HashMap<u32, GuestCallContext>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -412,10 +400,11 @@ pub(super) struct GuestActivation {
     pub(super) runtime: tokio::runtime::Handle,
     pub(super) gate: mimir_runtime::UseGate,
     pub(super) publication: Arc<AtomicBool>,
+    pub(super) published: Arc<tokio::sync::Notify>,
+    pub(super) service_work: tokio::sync::watch::Sender<usize>,
     pub(super) mount_failure: MountFailure,
     pub(super) revision: Arc<MountRevision>,
 
-    pub(super) current_observation: Arc<Mutex<Option<GuestObservation>>>,
     pub(super) diagnostics: Option<DiagnosticsService>,
     pub(super) host_system: Option<HostSystemService>,
     pub(super) model_runtime: Option<ModelRuntimeService>,
@@ -432,18 +421,13 @@ pub(super) struct GuestActivation {
     pub(super) agent_runtime: Option<AgentRuntimeService>,
 
     pub(super) interception: Option<AgentInterceptionService>,
-    pub(super) instance: Arc<Mutex<Option<GuestInstance>>>,
-    pub(super) admission: Arc<tokio::sync::Mutex<()>>,
+    pub(super) instance: Arc<Mutex<Option<super::driver::Driver>>>,
 
-    pub(super) actor_queue: Arc<tokio::sync::Semaphore>,
     pub(super) next_operation: Arc<AtomicU64>,
-    pub(super) interrupt: GuestInterrupt,
     #[cfg(test)]
     pub(super) admitted_interceptions: Arc<AtomicUsize>,
     pub(super) recovery_ledger: Arc<Mutex<GuestRecoveryLedger>>,
     pub(super) registered_interception_handlers: Arc<Mutex<HashSet<GuestAgentInterceptorCallback>>>,
-    pub(super) current_model_response_stream_next: Arc<Mutex<Option<GuestModelStreamNext>>>,
-    pub(super) current_tool_execution_next: Arc<Mutex<Option<GuestToolExecutionNext>>>,
 
     pub(super) human_commands: Option<HumanCommandsService>,
     pub(super) command_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
@@ -452,28 +436,35 @@ pub(super) struct GuestActivation {
     pub(super) tool_mutations: Arc<Mutex<Vec<ToolCatalogMutation>>>,
 
     pub(super) tool_checks: ToolChecks,
-    pub(super) current_tool_context: Arc<Mutex<Option<mimir_tools::ToolContext>>>,
 
     pub(super) active_callbacks: Arc<AtomicUsize>,
 }
 
 impl GuestActivation {
+    pub(super) fn tool_owner(&self) -> mimir_tools::ToolOwner {
+        mimir_tools::ToolOwner::new(format!(
+            "mimir.plugin.{}.{}",
+            self.context.plugin_id(),
+            self.activation_id
+        ))
+    }
+
     pub(super) fn interceptor(&self) -> GuestInterceptor {
         GuestInterceptor {
             mount_failure: self.mount_failure.clone(),
             instance: Arc::clone(&self.instance),
-            admission: Arc::clone(&self.admission),
-
-            actor_queue: Arc::clone(&self.actor_queue),
-
-            activation_id: self.activation_id.clone(),
 
             runtime: self.runtime.clone(),
-            gate: self.gate.clone(),
             #[cfg(test)]
             admitted_calls: Arc::clone(&self.admitted_interceptions),
-            next_operation: Arc::clone(&self.next_operation),
-            interrupt: self.interrupt.clone(),
         }
     }
+}
+
+/// Authority belongs to one invocation, including its downstream continuations.
+pub(super) struct GuestCallContext {
+    pub(super) operation: OperationContext,
+    pub(super) tool_context: Option<mimir_tools::ToolContext>,
+    pub(super) model_next: Option<GuestModelStreamNext>,
+    pub(super) tool_next: Option<GuestToolExecutionNext>,
 }

@@ -5,7 +5,7 @@ use super::{
     SceneBounds, SceneCallback, SceneLine, SceneSnapshot, SceneSpan, SurfaceContribution,
     SurfaceKind, Tone, TuiBrokerService, TuiInput, TuiOwner, TuiRegistration, bump_revision,
 };
-use std::sync::mpsc;
+use tokio::sync::oneshot;
 
 #[derive(Clone, Debug)]
 pub struct QuestionChoice {
@@ -28,19 +28,16 @@ pub enum QuestionAnswer {
 
 pub struct QuestionHandle {
     registration: TuiRegistration,
-    answer: mpsc::Receiver<QuestionAnswer>,
+    answer: oneshot::Receiver<QuestionAnswer>,
 }
 
 impl QuestionHandle {
+    /// Wait for an answer while the broker continues processing input.
     ///
     /// # Errors
-    ///
-    /// Returns `Timeout` if no answer arrives before the deadline, or `Disconnected` if the question sender is gone.
-    pub fn receive_timeout(
-        &self,
-        timeout: std::time::Duration,
-    ) -> Result<QuestionAnswer, mpsc::RecvTimeoutError> {
-        self.answer.recv_timeout(timeout)
+    /// Returns an error if the broker closes before delivering an answer.
+    pub async fn receive(&mut self) -> Result<QuestionAnswer, oneshot::error::RecvError> {
+        (&mut self.answer).await
     }
 }
 
@@ -57,7 +54,7 @@ pub(super) struct QuestionState {
     request: Question,
     selected: usize,
     custom: String,
-    answer: Option<mpsc::Sender<QuestionAnswer>>,
+    answer: Option<oneshot::Sender<QuestionAnswer>>,
 }
 
 impl QuestionState {
@@ -311,7 +308,7 @@ impl TuiBrokerService {
         {
             return Err("question text exceeds 8192 bytes".into());
         }
-        let (sender, answer) = mpsc::channel();
+        let (sender, answer) = oneshot::channel();
         let question = QuestionState {
             request,
             selected: 0,
@@ -412,7 +409,6 @@ impl TuiBrokerService {
 mod tests {
     use super::*;
     use crate::tui::{HostFocus, HostFrame, InputModifiers, InputOutcome};
-    use std::time::Duration;
 
     fn request() -> Question {
         Question {
@@ -448,17 +444,17 @@ mod tests {
         let broker = TuiBrokerService::new();
         broker.prepare(80, 24, 0, HostFrame::default());
         let owner = TuiOwner::guest("test.question", "episode-1");
-        let pending = broker.begin_question(owner, request()).unwrap();
+        let mut pending = broker.begin_question(owner, request()).unwrap();
         key(&broker, InputKey::Down).await;
         key(&broker, InputKey::Enter).await;
         assert_eq!(
-            pending.receive_timeout(Duration::ZERO).unwrap(),
+            pending.answer.try_recv().unwrap(),
             QuestionAnswer::Selected {
                 index: 1,
                 label: "Owl".into()
             }
         );
-        assert!(pending.receive_timeout(Duration::ZERO).is_err());
+        assert!(pending.answer.try_recv().is_err());
         drop(pending);
         assert_eq!(
             broker
@@ -476,7 +472,7 @@ mod tests {
     async fn pointer_custom_cancel_and_owner_retirement_have_distinct_outcomes() {
         let broker = TuiBrokerService::new();
         let owner = TuiOwner::guest("test.question", "episode-2");
-        let pending = broker.begin_question(owner.clone(), request()).unwrap();
+        let mut pending = broker.begin_question(owner.clone(), request()).unwrap();
         let scene = broker.prepare(80, 24, 0, HostFrame::default());
         let surface = &scene.surfaces[0];
         let row = surface.scene.blocks.iter().position(|block| matches!(block, SceneBlock::Line(line) if line.callback == Some(InputHandlerId(1)))).unwrap();
@@ -493,36 +489,36 @@ mod tests {
             .unwrap();
         key(&broker, InputKey::Enter).await;
         assert!(matches!(
-            pending.receive_timeout(Duration::ZERO).unwrap(),
+            pending.answer.try_recv().unwrap(),
             QuestionAnswer::Selected { index: 1, .. }
         ));
         drop(pending);
 
-        let pending = broker.begin_question(owner.clone(), request()).unwrap();
+        let mut pending = broker.begin_question(owner.clone(), request()).unwrap();
         broker
             .route_input(TuiInput::Paste("Copper heron".into()))
             .await
             .unwrap();
         key(&broker, InputKey::Enter).await;
         assert_eq!(
-            pending.receive_timeout(Duration::ZERO).unwrap(),
+            pending.answer.try_recv().unwrap(),
             QuestionAnswer::Custom("Copper heron".into())
         );
         drop(pending);
 
-        let pending = broker.begin_question(owner.clone(), request()).unwrap();
+        let mut pending = broker.begin_question(owner.clone(), request()).unwrap();
         key(&broker, InputKey::Escape).await;
         assert_eq!(
-            pending.receive_timeout(Duration::ZERO).unwrap(),
+            pending.answer.try_recv().unwrap(),
             QuestionAnswer::Cancelled
         );
         drop(pending);
 
-        let pending = broker.begin_question(owner.clone(), request()).unwrap();
+        let mut pending = broker.begin_question(owner.clone(), request()).unwrap();
         broker.retire_owner(&owner).unwrap();
         assert_eq!(
-            pending.receive_timeout(Duration::ZERO),
-            Err(mpsc::RecvTimeoutError::Disconnected)
+            pending.answer.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
         );
         assert!(broker.inner.state.lock().unwrap().questions.is_empty());
     }
@@ -534,7 +530,7 @@ mod tests {
         request.prompt = "Long question about choosing a useful mascot. ".repeat(4);
         request.choices[1].description =
             "A long description with Unicode 鳥 and wrapped text. ".repeat(5);
-        let pending = broker
+        let mut pending = broker
             .begin_question(TuiOwner::guest("test.question", "episode-3"), request)
             .unwrap();
         broker.prepare(120, 40, 0, HostFrame::default());
@@ -555,7 +551,7 @@ mod tests {
         }
         key(&broker, InputKey::Enter).await;
         assert!(matches!(
-            pending.receive_timeout(Duration::ZERO).unwrap(),
+            pending.answer.try_recv().unwrap(),
             QuestionAnswer::Selected { index: 1, .. }
         ));
     }

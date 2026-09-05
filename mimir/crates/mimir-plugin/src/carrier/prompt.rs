@@ -1,13 +1,13 @@
 use super::{GuestStore, bindings, guest_skill_loader, track_prompt_recovery};
 
 fn wit_prompt_stability(
-    stability: bindings::mimir::plugin::prompt_context::SectionStability,
+    stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
 ) -> mimir_tools::prompt_context::PromptStability {
     match stability {
-        bindings::mimir::plugin::prompt_context::SectionStability::Stable => {
+        bindings::mimir::plugin_runtime::prompt_context::SectionStability::Stable => {
             mimir_tools::prompt_context::PromptStability::Stable
         }
-        bindings::mimir::plugin::prompt_context::SectionStability::RequestLocal => {
+        bindings::mimir::plugin_runtime::prompt_context::SectionStability::RequestLocal => {
             mimir_tools::prompt_context::PromptStability::RequestLocal
         }
     }
@@ -16,7 +16,7 @@ fn wit_prompt_stability(
 fn guest_section(
     name: String,
     content: String,
-    stability: bindings::mimir::plugin::prompt_context::SectionStability,
+    stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
     order: i32,
 ) -> mimir_tools::prompt_context::PromptSectionSpec {
     mimir_tools::prompt_context::PromptSectionSpec {
@@ -43,12 +43,12 @@ fn guest_skill(
     }
 }
 
-impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::prompt_context::Host for GuestStore {
     fn add_section(
         &mut self,
         name: String,
         content: String,
-        stability: bindings::mimir::plugin::prompt_context::SectionStability,
+        stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
         order: i32,
     ) -> Result<u64, String> {
         let owner = self.activation().prompt_owner.clone();
@@ -74,7 +74,7 @@ impl bindings::mimir::plugin::prompt_context::Host for GuestStore {
         expected_generation: u64,
         name: String,
         content: String,
-        stability: bindings::mimir::plugin::prompt_context::SectionStability,
+        stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
         order: i32,
     ) -> Result<u64, String> {
         let owner = self.activation().prompt_owner.clone();

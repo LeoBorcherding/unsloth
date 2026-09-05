@@ -7,10 +7,10 @@ use super::{
     ServiceKey, SessionObservationService, agent_types, bindings, host_agent_runtime,
 };
 
-impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::agent_runtime::Host for GuestStore {
     fn contribute_profile(
         &mut self,
-        profile: bindings::mimir::plugin::agent_runtime::Profile,
+        profile: bindings::mimir::plugin_runtime::agent_runtime::Profile,
     ) -> Result<(), String> {
         let activation = self.activation().clone();
         if activation.publication.load(Ordering::Acquire) {
@@ -30,21 +30,21 @@ impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
             timeout_seconds: profile.timeout_seconds,
             skills: profile.skills,
             background: match profile.background {
-                bindings::mimir::plugin::agent_runtime::BackgroundHint::Either => {
+                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::Either => {
                     GuestAgentBackgroundHint::Either
                 }
-                bindings::mimir::plugin::agent_runtime::BackgroundHint::PreferForeground => {
+                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::PreferForeground => {
                     GuestAgentBackgroundHint::PreferForeground
                 }
-                bindings::mimir::plugin::agent_runtime::BackgroundHint::PreferBackground => {
+                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::PreferBackground => {
                     GuestAgentBackgroundHint::PreferBackground
                 }
             },
             isolation: match profile.isolation {
-                bindings::mimir::plugin::agent_runtime::Isolation::SharedWorkspace => {
+                bindings::mimir::plugin_runtime::agent_runtime::Isolation::SharedWorkspace => {
                     GuestAgentIsolation::SharedWorkspace
                 }
-                bindings::mimir::plugin::agent_runtime::Isolation::IsolatedWorkspace => {
+                bindings::mimir::plugin_runtime::agent_runtime::Isolation::IsolatedWorkspace => {
                     GuestAgentIsolation::IsolatedWorkspace
                 }
             },
@@ -77,6 +77,7 @@ impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
 
     fn start(
         &mut self,
+        call_context: super::CallContext,
         request: host_agent_runtime::StartRequest,
     ) -> Result<Resource<host_agent_runtime::Run>, String> {
         self.dropped_agent_runs.retain(|run| {
@@ -85,7 +86,7 @@ impl bindings::mimir::plugin::agent_runtime::Host for GuestStore {
                 .flatten()
                 .is_some_and(|outcome| outcome.status.terminal())
         });
-        let operation = self.operation_context().clone();
+        let operation = self.call_context(&call_context)?.operation.clone();
         let activation = self.activation().clone();
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let context = operation.agent_run_call(&activation.activation_id, sequence);
@@ -193,9 +194,10 @@ impl host_agent_runtime::HostRun for GuestStore {
     fn continue_run(
         &mut self,
         run: Resource<host_agent_runtime::Run>,
+        call_context: super::CallContext,
         request: host_agent_runtime::Continuation,
     ) -> Result<(), String> {
-        let operation = self.operation_context().clone();
+        let operation = self.call_context(&call_context)?.operation.clone();
         let activation = self.activation().clone();
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
         let context = operation.agent_run_call(&activation.activation_id, sequence);
@@ -230,17 +232,6 @@ impl host_agent_runtime::HostRun for GuestStore {
             .cancel()
     }
 
-    fn collect(
-        &mut self,
-        run: Resource<host_agent_runtime::Run>,
-    ) -> Result<Option<host_agent_runtime::Outcome>, String> {
-        self.agent_runs
-            .get(&run.rep())
-            .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
-            .collect()
-            .map(|outcome| outcome.map(host_agent_outcome))
-    }
-
     fn drop(&mut self, run: Resource<host_agent_runtime::Run>) -> wasmtime::Result<()> {
         let run = self
             .agent_runs
@@ -249,6 +240,23 @@ impl host_agent_runtime::HostRun for GuestStore {
         let _ = run.cancel();
         self.dropped_agent_runs.push(run);
         Ok(())
+    }
+}
+
+impl host_agent_runtime::HostRunWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
+    async fn wait(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        run: Resource<host_agent_runtime::Run>,
+    ) -> Result<host_agent_runtime::Outcome, String> {
+        let completion = accessor.with(|mut access| {
+            access
+                .get()
+                .agent_runs
+                .get(&run.rep())
+                .map(AgentRun::wait)
+                .ok_or_else(|| "unknown Agent Runtime run resource".to_string())
+        })?;
+        completion.await.map(host_agent_outcome)
     }
 }
 
@@ -490,10 +498,10 @@ impl AgentRuntimeService {
 pub const AGENT_RUNTIME_SERVICE: ServiceKey<AgentRuntimeService> =
     ServiceKey::new("mimir.agent-runtime");
 
-impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::agent_interception::Host for GuestStore {
     fn register(
         &mut self,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
         point: agent_types::Point,
         placement: agent_types::Placement,
     ) -> Result<(), String> {
@@ -542,41 +550,58 @@ impl bindings::mimir::plugin::agent_interception::Host for GuestStore {
         handlers.insert(callback);
         Ok(())
     }
+}
 
-    fn run_next_model_response_stream(&mut self) -> Result<agent_types::ModelStreamPoll, String> {
-        let activation = self.activation();
-        let mut current = activation
-            .current_model_response_stream_next
-            .lock()
-            .map_err(|_| "guest model-stream downstream authority is unavailable".to_string())?;
-        let Some(next) = current.take() else {
-            let message =
-                "run-next-model-response-stream is valid exactly once during model-response-stream interception"
-                    .to_string();
-            activation.mount_failure.report(message.clone());
-            return Err(message);
-        };
-        drop(current);
-        next()
+impl bindings::mimir::plugin_runtime::agent_interception::HostWithStore<GuestStore>
+    for wasmtime::component::HasSelf<GuestStore>
+{
+    async fn run_next_model_response_stream(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        context: super::CallContext,
+    ) -> Result<agent_types::ModelResponseStream, String> {
+        let next = accessor
+            .with(|mut access| {
+                access
+                    .get()
+                    .call_contexts
+                    .get_mut(&context.rep())
+                    .and_then(|context| context.model_next.take())
+            })
+            .ok_or_else(|| "model continuation is unavailable or already called".to_string())?;
+        let response = next().await?;
+        accessor.with(|mut access| {
+            let events = wasmtime::component::StreamReader::new(
+                &mut access,
+                super::stream::Events(response.events),
+            )
+            .map_err(|error| error.to_string())?;
+            let completion = wasmtime::component::FutureReader::new(&mut access, async move {
+                Ok::<_, wasmtime::Error>(
+                    response
+                        .completion
+                        .await
+                        .unwrap_or_else(|_| Err("downstream model response cancelled".to_string())),
+                )
+            })
+            .map_err(|error| error.to_string())?;
+            Ok(agent_types::ModelResponseStream { events, completion })
+        })
     }
 
-    fn run_next_tool_execution(
-        &mut self,
+    async fn run_next_tool_execution(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        context: super::CallContext,
         input: agent_types::ToolExecution,
     ) -> Result<agent_types::ToolResult, String> {
-        let activation = self.activation();
-        let mut current = activation
-            .current_tool_execution_next
-            .lock()
-            .map_err(|_| "guest downstream authority is unavailable".to_string())?;
-        let Some(next) = current.take() else {
-            let message =
-                "run-next-tool-execution is valid exactly once during tool-execution interception"
-                    .to_string();
-            activation.mount_failure.report(message.clone());
-            return Err(message);
-        };
-        drop(current);
-        next(input)
+        let next = accessor
+            .with(|mut access| {
+                access
+                    .get()
+                    .call_contexts
+                    .get_mut(&context.rep())
+                    .and_then(|context| context.tool_next.take())
+            })
+            .ok_or_else(|| "tool continuation is unavailable or already called".to_string())?;
+        next(input).await
     }
 }

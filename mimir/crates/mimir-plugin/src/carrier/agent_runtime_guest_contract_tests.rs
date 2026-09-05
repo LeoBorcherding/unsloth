@@ -2,7 +2,7 @@ use super::*;
 
 mod guest_bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "../mimir-plugin-sdk/wit",
         world: "agent-runtime-test",
     });
 }

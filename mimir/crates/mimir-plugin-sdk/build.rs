@@ -1,0 +1,106 @@
+use std::{env, fmt::Write as _, fs, path::PathBuf};
+
+use wit_bindgen_core::{
+    Files, WorldGenerator,
+    wit_parser::{Resolve, WorldItem},
+};
+
+fn main() {
+    println!("cargo:rerun-if-changed=wit");
+    let mut resolve = Resolve::default();
+    let (package, _) = resolve.push_dir("wit").expect("SDK contract parses");
+    let world = resolve
+        .select_world(&[package], Some("component-full"))
+        .expect("SDK world exists");
+    let exports = resolve.worlds[world].exports.clone();
+    resolve.worlds[world].exports.clear();
+    resolve.packages[package]
+        .worlds
+        .shift_remove("component-full");
+    resolve.worlds[world].name = "sdk-bindings".into();
+    resolve.packages[package]
+        .worlds
+        .insert("sdk-bindings".into(), world);
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let mut files = Files::default();
+    let mut options = wit_bindgen_rust::Opts {
+        pub_export_macro: true,
+        generate_unused_types: true,
+        ..Default::default()
+    };
+    options
+        .clone()
+        .build()
+        .generate(&mut resolve, world, &mut files)
+        .expect("SDK bindings generate");
+    for (name, contents) in files.iter() {
+        fs::write(output.join(name), contents).expect("write SDK bindings");
+    }
+
+    for (key, item) in &resolve.worlds[world].imports {
+        if let WorldItem::Interface { id, .. } = item {
+            let name = resolve.interfaces[*id]
+                .name
+                .as_ref()
+                .expect("named SDK interface");
+            options.with.push((
+                resolve.name_world_key(key),
+                wit_bindgen_rust::WithOption::Path(format!(
+                    "crate::bindings::mimir::plugin_runtime::{}",
+                    name.replace('-', "_")
+                )),
+            ));
+        }
+    }
+    let mut modules = String::new();
+    let mut aliases = String::new();
+    let mut rules = String::from(
+        "#[macro_export]\nmacro_rules! export_raw {\n($plugin:ident $(, $domain:ident)* $(,)?) => {\n$crate::__exports::lifecycle::export!($plugin with_types_in $crate::__exports::lifecycle);\n$($crate::export_raw!(@domain $plugin, $domain);)*\n};\n",
+    );
+    for (key, item) in exports {
+        let name = match &item {
+            WorldItem::Interface { id, .. } => resolve.interfaces[*id]
+                .name
+                .clone()
+                .expect("named callback"),
+            WorldItem::Function(function) => function.name.clone(),
+            WorldItem::Type { .. } => continue,
+        };
+        let domain = name.replace('-', "_");
+        resolve.packages[package]
+            .worlds
+            .shift_remove(&resolve.worlds[world].name);
+        resolve.worlds[world].name = format!("sdk-{name}");
+        resolve.packages[package]
+            .worlds
+            .insert(format!("sdk-{name}"), world);
+        resolve.worlds[world].exports.clear();
+        resolve.worlds[world].exports.insert(key, item);
+        let mut files = Files::default();
+        options
+            .clone()
+            .build()
+            .generate(&mut resolve, world, &mut files)
+            .expect("SDK callback generates");
+        for (file, contents) in files.iter() {
+            fs::write(output.join(file), contents).expect("write SDK callback");
+            writeln!(
+                modules,
+                "pub mod {domain} {{ include!(concat!(env!(\"OUT_DIR\"), \"/{file}\")); }}"
+            )
+            .expect("format callback module");
+        }
+        writeln!(
+            aliases,
+            "pub use crate::__exports::{domain}::exports::mimir::plugin_runtime::{domain};"
+        )
+        .expect("format callback alias");
+        if domain != "lifecycle" {
+            writeln!(rules, "(@domain $plugin:ident, {domain}) => {{ $crate::__exports::{domain}::export!($plugin with_types_in $crate::__exports::{domain}); }};").expect("format export rule");
+        }
+    }
+    rules.push_str("}\n");
+    fs::write(output.join("export-aliases.rs"), aliases).expect("write callback aliases");
+    fs::write(output.join("exports.rs"), modules).expect("write export modules");
+    fs::write(output.join("export-macro.rs"), rules).expect("write export macro");
+}

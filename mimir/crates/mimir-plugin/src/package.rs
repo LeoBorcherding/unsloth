@@ -439,14 +439,6 @@ fn validate_package(path: &Path) -> PackageValidation {
             "package must be an ordinary directory",
         );
     }
-    let Some(directory_id) = path.file_name().and_then(|name| name.to_str()) else {
-        return invalid(
-            DiagnosticStage::Manifest,
-            path,
-            None,
-            "package directory name must be UTF-8",
-        );
-    };
     let manifest_path = path.join(MANIFEST_FILE_NAME);
     let manifest_metadata = match fs::symlink_metadata(&manifest_path) {
         Ok(metadata) => metadata,
@@ -454,7 +446,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             return invalid(
                 DiagnosticStage::Manifest,
                 path,
-                Some(directory_id),
+                None,
                 format!("cannot inspect {}: {error}", manifest_path.display()),
             );
         }
@@ -463,7 +455,7 @@ fn validate_package(path: &Path) -> PackageValidation {
         return invalid(
             DiagnosticStage::Manifest,
             path,
-            Some(directory_id),
+            None,
             format!("{} must be an ordinary file", manifest_path.display()),
         );
     }
@@ -473,7 +465,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             return invalid(
                 DiagnosticStage::Manifest,
                 path,
-                Some(directory_id),
+                None,
                 format!("cannot read {}: {error}", manifest_path.display()),
             );
         }
@@ -484,7 +476,7 @@ fn validate_package(path: &Path) -> PackageValidation {
             return invalid(
                 DiagnosticStage::Manifest,
                 path,
-                Some(directory_id),
+                None,
                 format!("invalid strict manifest: {error}"),
             );
         }
@@ -496,14 +488,6 @@ fn validate_package(path: &Path) -> PackageValidation {
             path,
             Some(id),
             "id must be a lowercase reverse-DNS identity with at least two labels",
-        );
-    }
-    if directory_id != id {
-        return invalid(
-            DiagnosticStage::Manifest,
-            path,
-            Some(id),
-            format!("directory identity {directory_id:?} does not match manifest identity"),
         );
     }
     if manifest.manifest_version != SUPPORTED_MANIFEST_VERSION {
@@ -813,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn directory_mismatch_and_artifact_escape_are_rejected() {
+    fn manifest_names_packages_and_artifact_escape_is_rejected() {
         let temp = tempfile::tempdir().unwrap();
         install(
             temp.path(),
@@ -833,12 +817,8 @@ mod tests {
 
         let scan = CatalogScan::scan(temp.path());
 
-        assert!(scan.packages.is_empty());
-        assert!(
-            scan.diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("does not match"))
-        );
+        assert_eq!(scan.packages.len(), 1);
+        assert_eq!(scan.packages[0].id, "com.example.other");
         assert!(
             scan.diagnostics
                 .iter()

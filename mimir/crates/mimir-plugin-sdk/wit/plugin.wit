@@ -1,9 +1,10 @@
-package mimir:plugin-runtime@1.0.0;
+package mimir:plugin-runtime@2.0.0;
 
 /// Activation-scoped access to immutable effective configuration, opaque
 /// operation identity, coherent cancellation/deadline state, attributed
 /// diagnostics, and explicit lifecycle revision.
 interface plugin-runtime {
+    use agent-types.{json-value};
     enum frontend {
         tui,
         headless,
@@ -26,10 +27,30 @@ interface plugin-runtime {
     }
 
     configuration: func() -> string;
-    current-operation: func() -> operation;
-    is-cancelled: func() -> bool;
-    emit-diagnostic: func(severity: severity, code: string, message: string);
+    resource call-context {
+        snapshot: func() -> result<operation, string>;
+        is-cancelled: func() -> bool;
+        /// Completes when this invocation is cancelled, expires, or retires.
+        /// Async callbacks must stop their work and return when this completes.
+        cancelled: async func();
+        emit-diagnostic: func(severity: severity, code: string, message: string) -> result<_, string>;
+    }
     request-revision: func(reason: string) -> result<_, string>;
+
+    /// Explicit work owned by this activation. Retain the resource to keep the
+    /// service running after the initiating callback returns. Dropping it stops
+    /// the service. Services created during activation start after publication.
+    resource service {
+        wait: async func() -> result<_, string>;
+        stop: async func() -> result<_, string>;
+    }
+    start-service: func(name: string, input: json-value) -> result<service, string>;
+}
+
+interface service-handler {
+    use plugin-runtime.{call-context};
+    use agent-types.{json-value};
+    run: async func(context: borrow<call-context>, name: string, input: json-value) -> result<_, string>;
 }
 
 /// Private transactional state isolated by durable plugin identity and explicit scope.
@@ -153,17 +174,19 @@ interface human-commands {
 
 /// Optional lazy-skill callback exported by one Activation.
 interface lazy-skill-handler {
+    use plugin-runtime.{call-context};
     use callback-handlers.{lazy-skill};
     record prompt-request {
         name: string,
         path: option<string>,
     }
     get-handler: func() -> lazy-skill;
-    load-skill: func(handler: borrow<lazy-skill>, request: prompt-request) -> result<string, string>;
+    load-skill: async func(handler: borrow<lazy-skill>, context: borrow<call-context>, request: prompt-request) -> result<string, string>;
 }
 
 /// Optional Human Command callback exported by one Activation.
 interface human-command-handler {
+    use plugin-runtime.{call-context};
     use callback-handlers.{human-command};
     record command-request {
         name: string,
@@ -176,7 +199,7 @@ interface human-command-handler {
     }
 
     get-handler: func() -> human-command;
-    execute-command: func(handler: borrow<human-command>, request: command-request) -> result<command-outcome, string>;
+    execute-command: async func(handler: borrow<human-command>, context: borrow<call-context>, request: command-request) -> result<command-outcome, string>;
 }
 
 
@@ -184,6 +207,7 @@ interface human-command-handler {
 /// Mimir assigns run identity, resolves effective capabilities, persists work,
 /// and normalizes every terminal outcome.
 interface agent-runtime {
+    use plugin-runtime.{call-context};
     enum background-hint { either, prefer-foreground, prefer-background }
     enum isolation { shared-workspace, isolated-workspace }
 
@@ -269,19 +293,21 @@ interface agent-runtime {
     resource run {
         id: func() -> string;
         observe: func() -> result<observation, string>;
-        continue-run: func(request: continuation) -> result<_, string>;
+        continue-run: func(context: borrow<call-context>, request: continuation) -> result<_, string>;
         steer: func(message: string) -> result<_, string>;
         cancel: func() -> result<_, string>;
-        collect: func() -> result<option<outcome>, string>;
+        /// Wait cancellation leaves the run alive; cancel or drop stops its work.
+        wait: async func() -> result<outcome, string>;
     }
 
     contribute-profile: func(profile: profile) -> result<_, string>;
-    start: func(request: start-request) -> result<run, string>;
+    start: func(context: borrow<call-context>, request: start-request) -> result<run, string>;
 }
 
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
+    use plugin-runtime.{call-context};
     use agent-types.{json-value, tool-result};
     use callback-handlers.{agent-interceptor};
 
@@ -307,21 +333,26 @@ interface tool-catalog {
     }
 
     resource snapshot {
-        invoke: func(name: string, input: json-value) -> result<tool-result, string>;
+        invoke: async func(name: string, input: json-value) -> result<tool-result, string>;
     }
 
     resource predecessor {
-        invoke: func(input: json-value) -> result<tool-result, string>;
+        invoke: async func(input: json-value) -> result<tool-result, string>;
     }
 
     inspect: func(name: string) -> option<inspection>;
     add: func(callback: agent-interceptor, descriptor: descriptor) -> result<_, string>;
     takeover: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor, pin-predecessor: bool) -> result<_, string>;
 
+    /// Suppresses this exact tool name for the activation's lifetime. Available
+    /// during activation; publishes with its other contributions. Retirement or
+    /// revision removes this owner's suppression and preserves other owners.
+    suppress: func(name: string) -> result<_, string>;
+
     /// Operation-scoped capabilities. Handles are invalidated when their
     /// admitted callback returns and never resolve live names on invocation.
-    snapshot-current: func() -> result<snapshot, string>;
-    pinned-predecessor: func() -> result<option<predecessor>, string>;
+    snapshot-current: func(context: borrow<call-context>) -> result<snapshot, string>;
+    pinned-predecessor: func(context: borrow<call-context>) -> result<option<predecessor>, string>;
 }
 
 
@@ -714,7 +745,6 @@ interface session-observation {
         event: event,
     }
 
-    current: func() -> option<observation>;
 }
 
 
@@ -935,12 +965,10 @@ interface agent-types {
         error(provider-failure),
         ping,
     }
-    /// One pull from a live model response. Around middleware may invoke the
-    /// downstream pull exactly once, transform or replace its events, reject,
-    /// or deliberately produce events without invoking downstream.
-    variant model-stream-poll {
-        events(list<model-stream-event>),
-        end,
+    /// A live response and its independently observable terminal result.
+    record model-response-stream {
+        events: stream<model-stream-event>,
+        completion: future<result<_, string>>,
     }
 
     record tool-pre-execution {
@@ -1009,44 +1037,52 @@ interface agent-types {
 
 /// Independently optional typed callbacks, all on the same owning Activation.
 interface turn-input-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{turn-input, turn-input-outcome};
     use callback-handlers.{agent-interceptor};
-    intercept-turn-input: func(callback: borrow<agent-interceptor>, input: turn-input) -> result<turn-input-outcome, string>;
+    intercept-turn-input: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: turn-input) -> result<turn-input-outcome, string>;
 }
 interface model-request-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{model-request, model-request-outcome};
     use callback-handlers.{agent-interceptor};
-    intercept-model-request: func(callback: borrow<agent-interceptor>, input: model-request) -> result<model-request-outcome, string>;
+    intercept-model-request: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: model-request) -> result<model-request-outcome, string>;
 }
 interface model-response-stream-handler {
-    use agent-types.{model-stream-poll};
+    use plugin-runtime.{call-context};
+    use agent-types.{model-response-stream};
     use callback-handlers.{agent-interceptor};
-    intercept-model-response-stream: func(callback: borrow<agent-interceptor>) -> result<model-stream-poll, string>;
+    intercept-model-response-stream: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>) -> result<model-response-stream, string>;
 }
 interface tool-pre-execution-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{tool-pre-execution, tool-pre-execution-outcome};
     use callback-handlers.{agent-interceptor};
-    intercept-tool-pre-execution: func(callback: borrow<agent-interceptor>, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
+    intercept-tool-pre-execution: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
 }
 interface tool-execution-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{tool-execution, tool-result};
     use callback-handlers.{agent-interceptor};
-    intercept-tool-execution: func(callback: borrow<agent-interceptor>, input: tool-execution) -> result<tool-result, string>;
+    intercept-tool-execution: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: tool-execution) -> result<tool-result, string>;
 }
 interface tool-post-execution-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{tool-post-execution};
     use callback-handlers.{agent-interceptor};
-    intercept-tool-post-execution: func(callback: borrow<agent-interceptor>, input: tool-post-execution) -> result<tool-post-execution, string>;
+    intercept-tool-post-execution: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: tool-post-execution) -> result<tool-post-execution, string>;
 }
 interface turn-stopping-handler {
+    use plugin-runtime.{call-context};
     use agent-types.{turn-stopping, turn-stopping-outcome};
     use callback-handlers.{agent-interceptor};
-    intercept-turn-stopping: func(callback: borrow<agent-interceptor>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
+    intercept-turn-stopping: async func(callback: borrow<agent-interceptor>, context: borrow<call-context>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
 }
 
 /// Typed registration and explicit downstream authority for mutable agent boundaries.
 interface agent-interception {
-    use agent-types.{point, placement, model-stream-poll, tool-execution, tool-result};
+    use plugin-runtime.{call-context};
+    use agent-types.{point, placement, model-response-stream, tool-execution, tool-result};
     use callback-handlers.{agent-interceptor};
 
     /// Declares one independently identified callback contribution during
@@ -1054,18 +1090,18 @@ interface agent-interception {
     /// number of listeners at the same point.
     register: func(callback: agent-interceptor, point: point, placement: placement) -> result<_, string>;
 
-    /// Pulls the next around listener or provider stream exactly once while the
-    /// guest-produced model response stream remains live.
-    run-next-model-response-stream: func() -> result<model-stream-poll, string>;
+    /// Opens the next around listener or provider stream exactly once.
+    run-next-model-response-stream: async func(context: borrow<call-context>) -> result<model-response-stream, string>;
 
     /// Calls the next around listener or canonical tool implementation. This is
     /// valid exactly once while the guest's tool-execution callback is active.
-    run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
+    run-next-tool-execution: async func(context: borrow<call-context>, input: tool-execution) -> result<tool-result, string>;
 }
 
 /// Host-owned MCP discovery and typed cancellable operations. Connections,
 /// transports, OAuth, credentials, and provider registration remain host-owned.
 interface mcp-runtime {
+    use plugin-runtime.{call-context};
     use agent-types.{json-value};
 
     record capabilities {
@@ -1109,34 +1145,30 @@ interface mcp-runtime {
         message: option<string>,
     }
 
-    variant operation-poll {
-        pending,
-        progress-events(list<progress>),
-        terminal(terminal),
-    }
-
-    resource operation {
-        /// Pull at most limit events; limit must be in 1..=64.
-        pull: func(limit: u32) -> result<operation-poll, string>;
-        cancel: func();
+    resource operation { cancel: func(); }
+    record pending-operation {
+        operation: operation,
+        progress: stream<progress>,
+        completion: future<terminal>,
     }
 
     servers: func() -> list<server>;
-    list-tools: func(server: string, cursor: option<string>) -> result<operation, string>;
-    call-tool: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
-    list-resources: func(server: string, cursor: option<string>) -> result<operation, string>;
-    list-resource-templates: func(server: string, cursor: option<string>) -> result<operation, string>;
-    read-resource: func(server: string, uri: string) -> result<operation, string>;
-    subscribe-resource: func(server: string, uri: string) -> result<operation, string>;
-    unsubscribe-resource: func(server: string, uri: string) -> result<operation, string>;
-    list-prompts: func(server: string, cursor: option<string>) -> result<operation, string>;
-    get-prompt: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
-    direct-call: func(server: string, method: string, parameters: json-value) -> result<operation, string>;
+    list-tools: func(context: borrow<call-context>, server: string, cursor: option<string>) -> result<pending-operation, string>;
+    call-tool: func(context: borrow<call-context>, server: string, name: string, arguments: json-value) -> result<pending-operation, string>;
+    list-resources: func(context: borrow<call-context>, server: string, cursor: option<string>) -> result<pending-operation, string>;
+    list-resource-templates: func(context: borrow<call-context>, server: string, cursor: option<string>) -> result<pending-operation, string>;
+    read-resource: func(context: borrow<call-context>, server: string, uri: string) -> result<pending-operation, string>;
+    subscribe-resource: func(context: borrow<call-context>, server: string, uri: string) -> result<pending-operation, string>;
+    unsubscribe-resource: func(context: borrow<call-context>, server: string, uri: string) -> result<pending-operation, string>;
+    list-prompts: func(context: borrow<call-context>, server: string, cursor: option<string>) -> result<pending-operation, string>;
+    get-prompt: func(context: borrow<call-context>, server: string, name: string, arguments: json-value) -> result<pending-operation, string>;
+    direct-call: func(context: borrow<call-context>, server: string, method: string, parameters: json-value) -> result<pending-operation, string>;
 }
 
 /// Host-owned model discovery and cancellable inference. Provider credentials,
 /// configuration, registration, and raw response bodies never cross this boundary.
 interface model-runtime {
+    use plugin-runtime.{call-context};
     use agent-types.{model-request, model-stream-event, provider-failure, stop-reason, usage};
 
     record capabilities {
@@ -1160,25 +1192,23 @@ interface model-runtime {
         end(stop-reason),
         cancelled,
         deadline,
-        lagged,
         failed(provider-failure),
     }
 
-    variant stream-poll {
-        pending,
-        events(list<model-stream-event>),
-        terminal(terminal),
+    record outcome {
+        terminal: terminal,
+        usage: option<usage>,
     }
 
-    resource inference {
-        /// Pull at most limit events; limit must be in 1..=32.
-        pull: func(limit: u32) -> result<stream-poll, string>;
-        cancel: func();
-        usage: func() -> option<usage>;
+    resource inference { cancel: func(); }
+    record response {
+        inference: inference,
+        events: stream<model-stream-event>,
+        completion: future<outcome>,
     }
 
     catalog: func() -> list<model>;
-    infer: func(request: model-request) -> result<inference, string>;
+    infer: func(context: borrow<call-context>, request: model-request) -> result<response, string>;
 }
 
 
@@ -1192,7 +1222,7 @@ interface tui-broker {
 
     /// Waits for one broker-owned question. Native input completes the answer
     /// without requiring another callback into the waiting guest Activation.
-    ask: func(question: question) -> result<question-answer, string>;
+    ask: async func(question: question) -> result<question-answer, string>;
 
     resource input-handler { constructor(); }
     resource surface-handle;
@@ -1269,8 +1299,9 @@ interface tui-broker {
 
 /// Present only on Components which contribute interactive TUI scenes.
 interface tui-input-handler {
+    use plugin-runtime.{call-context};
     use tui-broker.{input-handler, surface-handle, input-event, disposition};
-    input: func(handler: borrow<input-handler>, surface: borrow<surface-handle>, event: input-event) -> result<disposition, string>;
+    input: async func(handler: borrow<input-handler>, context: borrow<call-context>, surface: borrow<surface-handle>, event: input-event) -> result<disposition, string>;
 }
 
 world tui-callback {
@@ -1286,8 +1317,9 @@ world tui-input-test {
 
 
 /// Host-owned local process execution. Process resources are Activation-owned;
-/// dropping one kills and reaps it unless handoff transferred real ownership.
+/// dropping one kills and reaps its work.
 interface process {
+    use plugin-runtime.{call-context};
     record environment-variable {
         name: string,
         value: string,
@@ -1305,14 +1337,7 @@ interface process {
         cancelled,
         deadline,
         limit-exhausted,
-        handoff-unsupported(string),
         failed(string),
-    }
-
-    variant stream-read {
-        data(list<u8>),
-        pending,
-        closed,
     }
 
     record exit-status {
@@ -1321,23 +1346,39 @@ interface process {
     }
 
     resource child {
-        /// Admits the entire buffer in order, waiting cancellably for bounded
-        /// host-side queue space. Success reports bytes queued, not delivery or
-        /// child acknowledgement. Cancellation/deadline kills and reaps the
-        /// process: a partially admitted frame is never left reusable.
-        write-stdin: func(bytes: list<u8>) -> result<u64, process-error>;
-        close-stdin: func() -> result<_, process-error>;
-        read-stdout: func(max-bytes: u64) -> result<stream-read, process-error>;
-        read-stderr: func(max-bytes: u64) -> result<stream-read, process-error>;
-        try-wait: func() -> result<option<exit-status>, process-error>;
-        wait: func() -> result<exit-status, process-error>;
-        cancel: func() -> result<_, process-error>;
-        handoff: func() -> result<_, process-error>;
+        status: func() -> option<result<exit-status, process-error>>;
+        cancel: async func() -> result<_, process-error>;
     }
 
-    start: func(options: start-options) -> result<child, process-error>;
+    record output {
+        data: stream<u8>,
+        completion: future<result<_, process-error>>,
+    }
+
+    record running {
+        child: child,
+        stdout: output,
+        stderr: output,
+        stdin-completion: future<result<_, process-error>>,
+        completion: future<result<exit-status, process-error>>,
+    }
+
+    start: func(context: borrow<call-context>, options: start-options, stdin: option<stream<u8>>) -> result<running, process-error>;
+
 }
 
+
+/// Activation and observation callbacks use the same explicit invocation authority.
+interface lifecycle {
+    use plugin-runtime.{call-context};
+    activate: async func(context: borrow<call-context>);
+}
+
+interface session-observer {
+    use plugin-runtime.{call-context};
+    use session-observation.{observation};
+    observe: async func(context: borrow<call-context>, observation: observation);
+}
 
 /// The current Mimir plugin contract. Its executable imports are the sole
 /// declarations of required host Services. Only activate is a required export;
@@ -1367,12 +1408,12 @@ world component {
 
     import process;
 
-    export activate: func();
+    export lifecycle;
 }
 
 world component-observer {
     include component;
-    export observe: func();
+    export session-observer;
 }
 
 world component-commands {
@@ -1389,7 +1430,9 @@ world component-tools {
 /// domain still dispatches to the same Activation instance.
 world component-full {
     include component;
-    export observe: func();
+    export service-handler;
+    export tui-input-handler;
+    export session-observer;
     export human-command-handler;
     export lazy-skill-handler;
     export turn-input-handler;

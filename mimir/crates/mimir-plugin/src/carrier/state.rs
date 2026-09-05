@@ -4,26 +4,28 @@ use super::{
     GuestStore, Resource, StateError, StateMutation, StateMutationResult, StateScope, bindings,
 };
 
-fn wit_state_scope(scope: bindings::mimir::plugin::plugin_state::StateScope) -> StateScope {
+fn wit_state_scope(scope: bindings::mimir::plugin_runtime::plugin_state::StateScope) -> StateScope {
     match scope {
-        bindings::mimir::plugin::plugin_state::StateScope::Session => StateScope::Session,
-        bindings::mimir::plugin::plugin_state::StateScope::TrustedProject => {
+        bindings::mimir::plugin_runtime::plugin_state::StateScope::Session => StateScope::Session,
+        bindings::mimir::plugin_runtime::plugin_state::StateScope::TrustedProject => {
             StateScope::TrustedProject
         }
-        bindings::mimir::plugin::plugin_state::StateScope::Global => StateScope::Global,
+        bindings::mimir::plugin_runtime::plugin_state::StateScope::Global => StateScope::Global,
     }
 }
 
-fn wit_state_entry(entry: crate::StateEntry) -> bindings::mimir::plugin::plugin_state::Entry {
-    bindings::mimir::plugin::plugin_state::Entry {
+fn wit_state_entry(
+    entry: crate::StateEntry,
+) -> bindings::mimir::plugin_runtime::plugin_state::Entry {
+    bindings::mimir::plugin_runtime::plugin_state::Entry {
         key: entry.key,
         revision: entry.revision,
         value: entry.value,
     }
 }
 
-fn wit_state_error(error: StateError) -> bindings::mimir::plugin::plugin_state::StateError {
-    use bindings::mimir::plugin::plugin_state as wit;
+fn wit_state_error(error: StateError) -> bindings::mimir::plugin_runtime::plugin_state::StateError {
+    use bindings::mimir::plugin_runtime::plugin_state as wit;
     match error {
         StateError::InvalidKey => wit::StateError::InvalidKey,
         StateError::InvalidPrefix => wit::StateError::InvalidPrefix,
@@ -37,8 +39,10 @@ fn wit_state_error(error: StateError) -> bindings::mimir::plugin::plugin_state::
     }
 }
 
-fn host_state_mutation(mutation: bindings::mimir::plugin::plugin_state::Mutation) -> StateMutation {
-    use bindings::mimir::plugin::plugin_state::Mutation;
+fn host_state_mutation(
+    mutation: bindings::mimir::plugin_runtime::plugin_state::Mutation,
+) -> StateMutation {
+    use bindings::mimir::plugin_runtime::plugin_state::Mutation;
     match mutation {
         Mutation::Put(put) => StateMutation::Put {
             key: put.key,
@@ -58,30 +62,30 @@ fn host_state_mutation(mutation: bindings::mimir::plugin::plugin_state::Mutation
 )]
 fn wit_state_mutation_result(
     result: StateMutationResult,
-) -> bindings::mimir::plugin::plugin_state::MutationResult {
+) -> bindings::mimir::plugin_runtime::plugin_state::MutationResult {
     match result {
         StateMutationResult::Put(revision) => {
-            bindings::mimir::plugin::plugin_state::MutationResult::Put(revision)
+            bindings::mimir::plugin_runtime::plugin_state::MutationResult::Put(revision)
         }
         StateMutationResult::Deleted => {
-            bindings::mimir::plugin::plugin_state::MutationResult::Deleted
+            bindings::mimir::plugin_runtime::plugin_state::MutationResult::Deleted
         }
     }
 }
 
-impl bindings::mimir::plugin::plugin_state::HostCursor for GuestStore {
+impl bindings::mimir::plugin_runtime::plugin_state::HostCursor for GuestStore {
     fn next(
         &mut self,
-        cursor: Resource<bindings::mimir::plugin::plugin_state::Cursor>,
+        cursor: Resource<bindings::mimir::plugin_runtime::plugin_state::Cursor>,
         limit: u32,
     ) -> Result<
-        Vec<bindings::mimir::plugin::plugin_state::Entry>,
-        bindings::mimir::plugin::plugin_state::StateError,
+        Vec<bindings::mimir::plugin_runtime::plugin_state::Entry>,
+        bindings::mimir::plugin_runtime::plugin_state::StateError,
     > {
         self.state_cursors
             .get_mut(&cursor.rep())
             .ok_or_else(|| {
-                bindings::mimir::plugin::plugin_state::StateError::Unavailable(
+                bindings::mimir::plugin_runtime::plugin_state::StateError::Unavailable(
                     "unknown Plugin State cursor".to_string(),
                 )
             })?
@@ -92,7 +96,7 @@ impl bindings::mimir::plugin::plugin_state::HostCursor for GuestStore {
 
     fn drop(
         &mut self,
-        cursor: Resource<bindings::mimir::plugin::plugin_state::Cursor>,
+        cursor: Resource<bindings::mimir::plugin_runtime::plugin_state::Cursor>,
     ) -> wasmtime::Result<()> {
         self.state_cursors
             .remove(&cursor.rep())
@@ -101,14 +105,14 @@ impl bindings::mimir::plugin::plugin_state::HostCursor for GuestStore {
     }
 }
 
-impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::plugin_state::Host for GuestStore {
     fn get(
         &mut self,
-        scope: bindings::mimir::plugin::plugin_state::StateScope,
+        scope: bindings::mimir::plugin_runtime::plugin_state::StateScope,
         key: Vec<u8>,
     ) -> Result<
-        Option<bindings::mimir::plugin::plugin_state::Entry>,
-        bindings::mimir::plugin::plugin_state::StateError,
+        Option<bindings::mimir::plugin_runtime::plugin_state::Entry>,
+        bindings::mimir::plugin_runtime::plugin_state::StateError,
     > {
         self.activation()
             .plugin_state
@@ -121,11 +125,11 @@ impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
 
     fn put(
         &mut self,
-        scope: bindings::mimir::plugin::plugin_state::StateScope,
+        scope: bindings::mimir::plugin_runtime::plugin_state::StateScope,
         key: Vec<u8>,
         expected_revision: Option<u64>,
         value: Vec<u8>,
-    ) -> Result<u64, bindings::mimir::plugin::plugin_state::StateError> {
+    ) -> Result<u64, bindings::mimir::plugin_runtime::plugin_state::StateError> {
         self.activation()
             .plugin_state
             .as_ref()
@@ -142,10 +146,10 @@ impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
 
     fn delete(
         &mut self,
-        scope: bindings::mimir::plugin::plugin_state::StateScope,
+        scope: bindings::mimir::plugin_runtime::plugin_state::StateScope,
         key: Vec<u8>,
         expected_revision: u64,
-    ) -> Result<(), bindings::mimir::plugin::plugin_state::StateError> {
+    ) -> Result<(), bindings::mimir::plugin_runtime::plugin_state::StateError> {
         self.activation()
             .plugin_state
             .as_ref()
@@ -161,11 +165,11 @@ impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
 
     fn batch(
         &mut self,
-        scope: bindings::mimir::plugin::plugin_state::StateScope,
-        mutations: Vec<bindings::mimir::plugin::plugin_state::Mutation>,
+        scope: bindings::mimir::plugin_runtime::plugin_state::StateScope,
+        mutations: Vec<bindings::mimir::plugin_runtime::plugin_state::Mutation>,
     ) -> Result<
-        Vec<bindings::mimir::plugin::plugin_state::MutationResult>,
-        bindings::mimir::plugin::plugin_state::StateError,
+        Vec<bindings::mimir::plugin_runtime::plugin_state::MutationResult>,
+        bindings::mimir::plugin_runtime::plugin_state::StateError,
     > {
         self.activation()
             .plugin_state
@@ -182,11 +186,11 @@ impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
 
     fn scan(
         &mut self,
-        scope: bindings::mimir::plugin::plugin_state::StateScope,
+        scope: bindings::mimir::plugin_runtime::plugin_state::StateScope,
         prefix: Vec<u8>,
     ) -> Result<
-        Resource<bindings::mimir::plugin::plugin_state::Cursor>,
-        bindings::mimir::plugin::plugin_state::StateError,
+        Resource<bindings::mimir::plugin_runtime::plugin_state::Cursor>,
+        bindings::mimir::plugin_runtime::plugin_state::StateError,
     > {
         let cursor = self
             .activation()
@@ -198,7 +202,7 @@ impl bindings::mimir::plugin::plugin_state::Host for GuestStore {
         let rep = self.next_state_cursor_rep;
         self.next_state_cursor_rep =
             self.next_state_cursor_rep.checked_add(1).ok_or_else(|| {
-                bindings::mimir::plugin::plugin_state::StateError::Unavailable(
+                bindings::mimir::plugin_runtime::plugin_state::StateError::Unavailable(
                     "Plugin State cursor identity exhausted".to_string(),
                 )
             })?;

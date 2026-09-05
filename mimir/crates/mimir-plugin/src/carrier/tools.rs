@@ -2,10 +2,42 @@
 
 use super::{
     Arc, AtomicBool, Future, GuestAgentInterceptorCallback, GuestInterceptor, GuestStore, Mutex,
-    Ordering, Pin, Resource, ServiceKey, agent_types, bindings, tool_catalog,
+    Pin, Resource, ServiceKey, agent_types, bindings, tool_catalog,
 };
 
-impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
+    fn suppress(&mut self, name: String) -> Result<(), String> {
+        let activation = self.activation();
+        if activation.publication.load(super::Ordering::Acquire) {
+            return Err("tool suppression is only available during activation".into());
+        }
+        let catalog = activation
+            .tool_catalog
+            .as_ref()
+            .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
+            .catalog
+            .clone();
+        let owner = activation.tool_owner();
+        let mut ledger = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable")?;
+        let suppression = catalog
+            .suppress(owner.clone(), name, Some(activation.publication.clone()))
+            .map_err(|error| error.to_string())?;
+        let generation = suppression.generation();
+        ledger.push(
+            format!("tool suppression {generation}"),
+            move || async move {
+                catalog
+                    .withdraw_suppression(&owner, generation)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+        );
+        Ok(())
+    }
+
     fn inspect(&mut self, name: String) -> Option<tool_catalog::Inspection> {
         let activation = self.activation();
         let inspection = activation
@@ -29,7 +61,7 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
 
     fn add(
         &mut self,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
@@ -45,7 +77,7 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
     fn takeover(
         &mut self,
         expected_generation: u64,
-        callback: Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
         pin_predecessor: bool,
     ) -> Result<(), String> {
@@ -61,22 +93,15 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
 
     fn snapshot_current(
         &mut self,
-    ) -> Result<Resource<bindings::mimir::plugin::tool_catalog::Snapshot>, String> {
-        let activation = self.activation();
-        if activation.active_callbacks.load(Ordering::Acquire) == 0 {
-            return Err(
-                "Tool Catalog snapshots are only available during an admitted callback".to_string(),
-            );
-        }
-        if activation
-            .current_tool_context
-            .lock()
-            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
-            .is_none()
-        {
-            return Err("Tool Catalog snapshots require a tool operation context".to_string());
-        }
-        let snapshot = activation
+        context: super::CallContext,
+    ) -> Result<Resource<tool_catalog::Snapshot>, String> {
+        let tool_context = self
+            .call_context(&context)?
+            .tool_context
+            .clone()
+            .ok_or_else(|| "Tool Catalog snapshots require a tool operation context".to_string())?;
+        let snapshot = self
+            .activation()
             .tool_catalog
             .as_ref()
             .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
@@ -84,87 +109,109 @@ impl bindings::mimir::plugin::tool_catalog::Host for GuestStore {
             .view()
             .snapshot();
         let rep = self.next_tool_snapshot_rep;
-        self.next_tool_snapshot_rep = self
-            .next_tool_snapshot_rep
+        self.next_tool_snapshot_rep = rep
             .checked_add(1)
-            .ok_or_else(|| "Tool Catalog snapshot identity exhausted".to_string())?;
-        self.tool_snapshots.insert(rep, snapshot);
+            .ok_or_else(|| "snapshot identity exhausted".to_string())?;
+        self.tool_snapshots
+            .insert(rep, (context.rep(), snapshot, tool_context));
         Ok(Resource::new_own(rep))
     }
 
     fn pinned_predecessor(
         &mut self,
-    ) -> Result<Option<Resource<bindings::mimir::plugin::tool_catalog::Predecessor>>, String> {
-        let activation = self.activation();
-        if activation.active_callbacks.load(Ordering::Acquire) == 0 {
-            return Err(
-                "predecessor pins are only available during an admitted callback".to_string(),
-            );
-        }
-        let predecessor = activation
-            .current_tool_context
-            .lock()
-            .map_err(|_| "guest tool invocation context is unavailable".to_string())?
-            .as_ref()
-            .and_then(|context| context.extensions.get::<mimir_tools::PinnedTool>());
-        let Some(predecessor) = predecessor else {
+        context: super::CallContext,
+    ) -> Result<Option<Resource<tool_catalog::Predecessor>>, String> {
+        let tool_context = self
+            .call_context(&context)?
+            .tool_context
+            .clone()
+            .ok_or_else(|| "predecessors require a tool operation context".to_string())?;
+        let Some(predecessor) = tool_context.extensions.get::<mimir_tools::PinnedTool>() else {
             return Ok(None);
         };
         let rep = self.next_tool_predecessor_rep;
-        self.next_tool_predecessor_rep = self
-            .next_tool_predecessor_rep
+        self.next_tool_predecessor_rep = rep
             .checked_add(1)
-            .ok_or_else(|| "predecessor resource identity exhausted".to_string())?;
-        self.tool_predecessors.insert(rep, (*predecessor).clone());
+            .ok_or_else(|| "predecessor identity exhausted".to_string())?;
+        self.tool_predecessors
+            .insert(rep, (context.rep(), (*predecessor).clone(), tool_context));
         Ok(Some(Resource::new_own(rep)))
     }
 }
 
-impl bindings::mimir::plugin::tool_catalog::HostSnapshot for GuestStore {
-    fn invoke(
-        &mut self,
-        snapshot: Resource<bindings::mimir::plugin::tool_catalog::Snapshot>,
-        name: String,
-        input: agent_types::JsonValue,
-    ) -> Result<agent_types::ToolResult, String> {
-        let tool = self
-            .tool_snapshots
-            .get(&snapshot.rep())
-            .and_then(|snapshot| snapshot.get(&name))
-            .cloned()
-            .ok_or_else(|| format!("snapshot does not contain tool `{name}`"))?;
-        self.invoke_pinned_tool(tool, input)
-    }
-
+impl bindings::mimir::plugin_runtime::tool_catalog::HostSnapshot for GuestStore {
     fn drop(
         &mut self,
-        snapshot: Resource<bindings::mimir::plugin::tool_catalog::Snapshot>,
+        snapshot: Resource<bindings::mimir::plugin_runtime::tool_catalog::Snapshot>,
     ) -> wasmtime::Result<()> {
         self.tool_snapshots.remove(&snapshot.rep());
         Ok(())
     }
 }
 
-impl bindings::mimir::plugin::tool_catalog::HostPredecessor for GuestStore {
-    fn invoke(
-        &mut self,
-        predecessor: Resource<bindings::mimir::plugin::tool_catalog::Predecessor>,
-        input: agent_types::JsonValue,
-    ) -> Result<agent_types::ToolResult, String> {
-        let tool = self
-            .tool_predecessors
-            .get(&predecessor.rep())
-            .cloned()
-            .ok_or_else(|| "unknown predecessor resource".to_string())?;
-        self.invoke_pinned_tool(tool, input)
-    }
-
+impl bindings::mimir::plugin_runtime::tool_catalog::HostPredecessor for GuestStore {
     fn drop(
         &mut self,
-        predecessor: Resource<bindings::mimir::plugin::tool_catalog::Predecessor>,
+        predecessor: Resource<bindings::mimir::plugin_runtime::tool_catalog::Predecessor>,
     ) -> wasmtime::Result<()> {
         self.tool_predecessors.remove(&predecessor.rep());
         Ok(())
+    }
+}
+
+impl tool_catalog::HostSnapshotWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
+    async fn invoke(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        snapshot: Resource<tool_catalog::Snapshot>,
+        name: String,
+        input: agent_types::JsonValue,
+    ) -> Result<agent_types::ToolResult, String> {
+        let (tool, context, invoke) = accessor.with(|mut access| {
+            let store = access.get();
+            let (_, snapshot, context) = store
+                .tool_snapshots
+                .get(&snapshot.rep())
+                .ok_or_else(|| "unknown or expired tool snapshot".to_string())?;
+            let tool = snapshot
+                .get(&name)
+                .ok_or_else(|| format!("snapshot does not contain tool `{name}`"))?;
+            let invoke = store
+                .activation()
+                .tool_catalog
+                .as_ref()
+                .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
+                .invoke
+                .clone();
+            Ok::<_, String>((tool.clone(), context.clone(), invoke))
+        })?;
+        invoke(tool, input, context).await
+    }
+}
+
+impl tool_catalog::HostPredecessorWithStore<GuestStore>
+    for wasmtime::component::HasSelf<GuestStore>
+{
+    async fn invoke(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        predecessor: Resource<tool_catalog::Predecessor>,
+        input: agent_types::JsonValue,
+    ) -> Result<agent_types::ToolResult, String> {
+        let (tool, context, invoke) = accessor.with(|mut access| {
+            let store = access.get();
+            let (_, tool, context) = store
+                .tool_predecessors
+                .get(&predecessor.rep())
+                .ok_or_else(|| "unknown or expired predecessor".to_string())?;
+            let invoke = store
+                .activation()
+                .tool_catalog
+                .as_ref()
+                .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
+                .invoke
+                .clone();
+            Ok::<_, String>((tool.clone(), context.clone(), invoke))
+        })?;
+        invoke(tool, input, context).await
     }
 }
 

@@ -1,8 +1,8 @@
 //! Model host interface.
 
 use super::{
-    GuestStore, MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, ModelInference, ModelPull, ModelTerminal,
-    Ordering, Resource, agent_types, host_model_runtime,
+    GuestStore, MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, ModelTerminal, Ordering, Resource,
+    agent_types, host_model_runtime,
 };
 
 impl host_model_runtime::Host for GuestStore {
@@ -29,63 +29,64 @@ impl host_model_runtime::Host for GuestStore {
             })
             .collect()
     }
+}
 
+impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
     fn infer(
-        &mut self,
+        mut access: wasmtime::component::Access<GuestStore>,
+        call_context: super::CallContext,
         request: agent_types::ModelRequest,
-    ) -> Result<Resource<host_model_runtime::Inference>, String> {
-        self.dropped_model_inferences
+    ) -> Result<host_model_runtime::Response, String> {
+        let store = access.get();
+        store
+            .dropped_model_inferences
             .retain(|inference| !inference.is_finished());
 
-        if self.model_inferences.len() >= MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
+        if store.model_inferences.len() >= MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES {
             return Err("Model Runtime inference resource limit reached".to_string());
         }
-        let operation = self.operation_context().clone();
-        let activation = self.activation().clone();
+        let operation = store.call_context(&call_context)?.operation.clone();
+        let activation = store.activation().clone();
         let service = activation
             .model_runtime
             .as_ref()
             .expect("declared Model Runtime service is available");
         let sequence = activation.next_operation.fetch_add(1, Ordering::Relaxed);
-        let cancellation = crate::ModelCancellation::default();
+        let cancellation = tokio_util::sync::CancellationToken::default();
         let context = operation.model_call(&activation.activation_id, sequence, cancellation);
-        let inference = service.infer(request, context, &activation.runtime)?;
-        let rep = self.next_model_inference_rep;
-        self.next_model_inference_rep = self
+        let mut inference = service.infer(request, context, &activation.runtime)?;
+        let rep = store.next_model_inference_rep;
+        store.next_model_inference_rep = store
             .next_model_inference_rep
             .checked_add(1)
             .ok_or_else(|| "Model Runtime inference identity exhausted".to_string())?;
-        self.model_inferences.insert(rep, inference);
-        Ok(Resource::new_own(rep))
+        let events = inference.take_events();
+        let completion = inference.completion();
+        store.model_inferences.insert(rep, inference);
+        let events =
+            wasmtime::component::StreamReader::new(&mut access, super::stream::Events(events))
+                .map_err(|error| error.to_string())?;
+        let completion = wasmtime::component::FutureReader::new(&mut access, async move {
+            let outcome = completion.await;
+            Ok::<_, wasmtime::Error>(host_model_runtime::Outcome {
+                terminal: host_terminal(outcome.terminal),
+                usage: outcome.usage,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+        Ok(host_model_runtime::Response {
+            inference: Resource::new_own(rep),
+            events,
+            completion,
+        })
     }
 }
 
 impl host_model_runtime::HostInference for GuestStore {
-    fn pull(
-        &mut self,
-        inference: Resource<host_model_runtime::Inference>,
-        limit: u32,
-    ) -> Result<host_model_runtime::StreamPoll, String> {
-        let inference = self
-            .model_inferences
-            .get(&inference.rep())
-            .ok_or_else(|| "unknown Model Runtime inference resource".to_string())?;
-        inference.pull(limit).map(host_model_pull)
-    }
-
     fn cancel(&mut self, inference: Resource<host_model_runtime::Inference>) {
         if let Some(inference) = self.model_inferences.get(&inference.rep()) {
             inference.cancel();
         }
-    }
-
-    fn usage(
-        &mut self,
-        inference: Resource<host_model_runtime::Inference>,
-    ) -> Option<agent_types::Usage> {
-        self.model_inferences
-            .get(&inference.rep())
-            .and_then(ModelInference::usage)
     }
 
     fn drop(&mut self, inference: Resource<host_model_runtime::Inference>) -> wasmtime::Result<()> {
@@ -99,16 +100,11 @@ impl host_model_runtime::HostInference for GuestStore {
     }
 }
 
-fn host_model_pull(pull: ModelPull) -> host_model_runtime::StreamPoll {
-    match pull {
-        ModelPull::Pending => host_model_runtime::StreamPoll::Pending,
-        ModelPull::Events(events) => host_model_runtime::StreamPoll::Events(events),
-        ModelPull::Terminal(terminal) => host_model_runtime::StreamPoll::Terminal(match terminal {
-            ModelTerminal::End(reason) => host_model_runtime::Terminal::End(reason),
-            ModelTerminal::Cancelled => host_model_runtime::Terminal::Cancelled,
-            ModelTerminal::Deadline => host_model_runtime::Terminal::Deadline,
-            ModelTerminal::Lagged => host_model_runtime::Terminal::Lagged,
-            ModelTerminal::Failed(failure) => host_model_runtime::Terminal::Failed(failure),
-        }),
+fn host_terminal(terminal: ModelTerminal) -> host_model_runtime::Terminal {
+    match terminal {
+        ModelTerminal::End(reason) => host_model_runtime::Terminal::End(reason),
+        ModelTerminal::Cancelled => host_model_runtime::Terminal::Cancelled,
+        ModelTerminal::Deadline => host_model_runtime::Terminal::Deadline,
+        ModelTerminal::Failed(failure) => host_model_runtime::Terminal::Failed(failure),
     }
 }

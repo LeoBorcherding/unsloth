@@ -91,7 +91,7 @@ pub struct AgentRunCallContext {
     pub activation_id: String,
     pub operation_id: String,
     pub deadline: Option<tokio::time::Instant>,
-    pub(crate) parent_cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) parent_cancelled: Option<tokio_util::sync::CancellationToken>,
     pub(crate) gate: Option<UseGate>,
 }
 
@@ -100,7 +100,7 @@ impl AgentRunCallContext {
     pub fn is_cancelled(&self) -> bool {
         self.parent_cancelled
             .as_ref()
-            .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
             || self.gate.as_ref().is_some_and(|gate| !gate.is_accepting())
     }
 }
@@ -195,6 +195,17 @@ impl AgentRun {
 
     pub(crate) fn collect(&self) -> Result<Option<AgentRunOutcome>, String> {
         (self.collect)()
+    }
+
+    pub(crate) fn wait(
+        &self,
+    ) -> impl Future<Output = Result<AgentRunOutcome, String>> + Send + 'static + use<> {
+        let completion = (self.wait)();
+        let collect = self.collect.clone();
+        async move {
+            completion.await?;
+            collect()?.ok_or_else(|| "Agent Runtime completed without an outcome".to_string())
+        }
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), String> {

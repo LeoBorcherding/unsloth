@@ -20,26 +20,9 @@ use crate::{
 /// One exact executable Service import accepted by the current Component carrier.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum HostImport {
-    WasiIoError,
-    WasiIoPoll,
-    WasiIoStreams,
-    WasiWallClock,
-    WasiMonotonicClock,
-    WasiRandom,
-    WasiInsecureRandom,
-    WasiInsecureSeed,
-    WasiEnvironment,
-    WasiFilesystemTypes,
-    WasiFilesystemPreopens,
-    WasiNetwork,
-    WasiInstanceNetwork,
-    WasiTcp,
-    WasiTcpCreateSocket,
-    WasiUdp,
-    WasiUdpCreateSocket,
-    WasiIpNameLookup,
-    WasiHttpTypes,
-    WasiHttpOutgoingHandler,
+    WasiP2,
+    WasiP3,
+    WasiHttpP3,
     Process,
     PluginRuntime,
     PluginState,
@@ -75,179 +58,75 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
     }
 }
 
-const HOST_SYSTEM_FIXTURE: &str = "src/host_system_imports.wat";
-
-/// Sole inventory of every exact Component import accepted by the carrier.
-/// Callback resources are structural rather than semantic Service requirements,
-/// but their exact import still owns its selective linker binding here.
-const IMPORT_REGISTRY: [ImportEntry; 34] = [
+/// Mimir interfaces declare semantic services; WASI families use the runtime linker.
+const IMPORT_REGISTRY: [ImportEntry; 14] = [
     entry(
-        "wasi:io/error@0.2.12",
-        HostImport::WasiIoError,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:io/poll@0.2.12",
-        HostImport::WasiIoPoll,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:io/streams@0.2.12",
-        HostImport::WasiIoStreams,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:clocks/wall-clock@0.2.12",
-        HostImport::WasiWallClock,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:clocks/monotonic-clock@0.2.12",
-        HostImport::WasiMonotonicClock,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:random/random@0.2.12",
-        HostImport::WasiRandom,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:random/insecure@0.2.12",
-        HostImport::WasiInsecureRandom,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:random/insecure-seed@0.2.12",
-        HostImport::WasiInsecureSeed,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:cli/environment@0.2.12",
-        HostImport::WasiEnvironment,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:filesystem/types@0.2.12",
-        HostImport::WasiFilesystemTypes,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:filesystem/preopens@0.2.12",
-        HostImport::WasiFilesystemPreopens,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/network@0.2.12",
-        HostImport::WasiNetwork,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/instance-network@0.2.12",
-        HostImport::WasiInstanceNetwork,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/tcp@0.2.12",
-        HostImport::WasiTcp,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/tcp-create-socket@0.2.12",
-        HostImport::WasiTcpCreateSocket,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/udp@0.2.12",
-        HostImport::WasiUdp,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/udp-create-socket@0.2.12",
-        HostImport::WasiUdpCreateSocket,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:sockets/ip-name-lookup@0.2.12",
-        HostImport::WasiIpNameLookup,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:http/types@0.2.12",
-        HostImport::WasiHttpTypes,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "wasi:http/outgoing-handler@0.2.12",
-        HostImport::WasiHttpOutgoingHandler,
-        HOST_SYSTEM_FIXTURE,
-    ),
-    entry(
-        "mimir:plugin-runtime/process@1.0.0",
+        "mimir:plugin-runtime/process@2.0.0",
         HostImport::Process,
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-runtime@1.0.0",
+        "mimir:plugin-runtime/plugin-runtime@2.0.0",
         HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-state@1.0.0",
+        "mimir:plugin-runtime/plugin-state@2.0.0",
         HostImport::PluginState,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/prompt-context@1.0.0",
+        "mimir:plugin-runtime/prompt-context@2.0.0",
         HostImport::PromptContext,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/human-commands@1.0.0",
+        "mimir:plugin-runtime/human-commands@2.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/session-observation@1.0.0",
+        "mimir:plugin-runtime/session-observation@2.0.0",
         HostImport::SessionObservation,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/agent-runtime@1.0.0",
+        "mimir:plugin-runtime/agent-runtime@2.0.0",
         HostImport::AgentRuntime,
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/agent-interception@1.0.0",
+        "mimir:plugin-runtime/agent-interception@2.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-catalog@1.0.0",
+        "mimir:plugin-runtime/tool-catalog@2.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/model-runtime@1.0.0",
+        "mimir:plugin-runtime/model-runtime@2.0.0",
         HostImport::ModelRuntime,
         "src/model_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/mcp-runtime@1.0.0",
+        "mimir:plugin-runtime/mcp-runtime@2.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tui-broker@1.0.0",
+        "mimir:plugin-runtime/tui-broker@2.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:plugin-runtime/callback-handlers@1.0.0",
+        "mimir:plugin-runtime/callback-handlers@2.0.0",
         HostImport::CallbackHandlers,
         "src/human_command_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/agent-types@1.0.0",
+        interface: "mimir:plugin-runtime/agent-types@2.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },
@@ -257,27 +136,7 @@ impl HostImport {
     pub(crate) const fn is_host_system(self) -> bool {
         matches!(
             self,
-            Self::WasiIoError
-                | Self::WasiIoPoll
-                | Self::WasiIoStreams
-                | Self::WasiWallClock
-                | Self::WasiMonotonicClock
-                | Self::WasiRandom
-                | Self::WasiInsecureRandom
-                | Self::WasiInsecureSeed
-                | Self::WasiEnvironment
-                | Self::WasiFilesystemTypes
-                | Self::WasiFilesystemPreopens
-                | Self::WasiNetwork
-                | Self::WasiInstanceNetwork
-                | Self::WasiTcp
-                | Self::WasiTcpCreateSocket
-                | Self::WasiUdp
-                | Self::WasiUdpCreateSocket
-                | Self::WasiIpNameLookup
-                | Self::WasiHttpTypes
-                | Self::WasiHttpOutgoingHandler
-                | Self::Process
+            Self::WasiP2 | Self::WasiP3 | Self::WasiHttpP3 | Self::Process
         )
     }
 
@@ -325,205 +184,98 @@ impl HostImport {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the sole import registry exhaustively maps supported interfaces to their typed linker bindings"
-    )]
     pub(crate) fn add_to_linker(
         self,
         linker: &mut component::Linker<GuestStore>,
     ) -> Result<(), String> {
-        use wasmtime_wasi::{
-            cli::{WasiCli, WasiCliView},
-            clocks::{WasiClocks, WasiClocksView},
-            filesystem::{WasiFilesystem, WasiFilesystemView},
-            random::{WasiRandom, WasiRandomView},
-            sockets::{WasiSockets, WasiSocketsView},
-        };
-
-        struct WasiIo;
-        impl component::HasData for WasiIo {
-            type Data<'a> = &'a mut component::ResourceTable;
-        }
-
         let result = match self {
-            Self::WasiIoError => wasmtime_wasi_io::bindings::wasi::io::error::add_to_linker::<
-                _,
-                WasiIo,
-            >(linker, GuestStore::host_resource_table),
-            Self::WasiIoPoll => wasmtime_wasi::p2::bindings::sync::io::poll::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::WasiIoStreams => wasmtime_wasi::p2::bindings::sync::io::streams::add_to_linker::<
+            Self::WasiP2 => wasmtime_wasi::p2::add_to_linker_async(linker),
+            Self::WasiP3 => wasmtime_wasi::p3::add_to_linker(linker),
+            Self::WasiHttpP3 => wasmtime_wasi_http::p3::add_to_linker(linker),
+            Self::Process => bindings::mimir::plugin_runtime::process::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
-            Self::WasiWallClock => {
-                wasmtime_wasi::p2::bindings::clocks::wall_clock::add_to_linker::<_, WasiClocks>(
-                    linker,
-                    WasiClocksView::clocks,
-                )
-            }
-            Self::WasiMonotonicClock => {
-                wasmtime_wasi::p2::bindings::clocks::monotonic_clock::add_to_linker::<_, WasiClocks>(
-                    linker,
-                    WasiClocksView::clocks,
-                )
-            }
-            Self::WasiRandom => wasmtime_wasi::p2::bindings::random::random::add_to_linker::<
-                _,
-                WasiRandom,
-            >(linker, WasiRandomView::random),
-            Self::WasiInsecureRandom => {
-                wasmtime_wasi::p2::bindings::random::insecure::add_to_linker::<_, WasiRandom>(
-                    linker,
-                    WasiRandomView::random,
-                )
-            }
-            Self::WasiInsecureSeed => {
-                wasmtime_wasi::p2::bindings::random::insecure_seed::add_to_linker::<_, WasiRandom>(
-                    linker,
-                    WasiRandomView::random,
-                )
-            }
-            Self::WasiEnvironment => {
-                wasmtime_wasi::p2::bindings::cli::environment::add_to_linker::<_, WasiCli>(
-                    linker,
-                    WasiCliView::cli,
-                )
-            }
-            Self::WasiFilesystemTypes => {
-                wasmtime_wasi::p2::bindings::sync::filesystem::types::add_to_linker::<
-                    _,
-                    WasiFilesystem,
-                >(linker, WasiFilesystemView::filesystem)
-            }
-            Self::WasiFilesystemPreopens => {
-                wasmtime_wasi::p2::bindings::filesystem::preopens::add_to_linker::<_, WasiFilesystem>(
-                    linker,
-                    WasiFilesystemView::filesystem,
-                )
-            }
-            Self::WasiNetwork => {
-                let options = wasmtime_wasi::p2::bindings::sockets::network::LinkOptions::default();
-                wasmtime_wasi::p2::bindings::sockets::network::add_to_linker::<_, WasiSockets>(
-                    linker,
-                    &options,
-                    WasiSocketsView::sockets,
-                )
-            }
-            Self::WasiInstanceNetwork => {
-                wasmtime_wasi::p2::bindings::sockets::instance_network::add_to_linker::<
-                    _,
-                    WasiSockets,
-                >(linker, WasiSocketsView::sockets)
-            }
-            Self::WasiTcp => wasmtime_wasi::p2::bindings::sync::sockets::tcp::add_to_linker::<
-                _,
-                WasiSockets,
-            >(linker, WasiSocketsView::sockets),
-            Self::WasiTcpCreateSocket => {
-                wasmtime_wasi::p2::bindings::sockets::tcp_create_socket::add_to_linker::<
-                    _,
-                    WasiSockets,
-                >(linker, WasiSocketsView::sockets)
-            }
-            Self::WasiUdp => wasmtime_wasi::p2::bindings::sync::sockets::udp::add_to_linker::<
-                _,
-                WasiSockets,
-            >(linker, WasiSocketsView::sockets),
-            Self::WasiUdpCreateSocket => {
-                wasmtime_wasi::p2::bindings::sync::sockets::udp_create_socket::add_to_linker::<
-                    _,
-                    WasiSockets,
-                >(linker, WasiSocketsView::sockets)
-            }
-            Self::WasiIpNameLookup => {
-                wasmtime_wasi::p2::bindings::sockets::ip_name_lookup::add_to_linker::<_, WasiSockets>(
-                    linker,
-                    WasiSocketsView::sockets,
-                )
-            }
-            Self::WasiHttpTypes => {
-                let options = wasmtime_wasi_http::p2::bindings::LinkOptions::default();
-                wasmtime_wasi_http::p2::bindings::sync::http::types::add_to_linker::<
-                    _,
-                    wasmtime_wasi_http::WasiHttp,
-                >(
-                    linker,
-                    &options.into(),
-                    wasmtime_wasi_http::WasiHttpView::http,
-                )
-            }
-            Self::WasiHttpOutgoingHandler => {
-                wasmtime_wasi_http::p2::bindings::sync::http::outgoing_handler::add_to_linker::<
-                    _,
-                    wasmtime_wasi_http::WasiHttp,
-                >(linker, wasmtime_wasi_http::WasiHttpView::http)
-            }
-            Self::Process => bindings::mimir::plugin::process::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::PluginRuntime => bindings::mimir::plugin::plugin_runtime::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::PluginState => bindings::mimir::plugin::plugin_state::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::PromptContext => bindings::mimir::plugin::prompt_context::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::HumanCommands => bindings::mimir::plugin::human_commands::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::SessionObservation => {
-                bindings::mimir::plugin::session_observation::add_to_linker::<
+            Self::PluginRuntime => {
+                bindings::mimir::plugin_runtime::plugin_runtime::add_to_linker::<
                     _,
                     component::HasSelf<GuestStore>,
                 >(linker, |store| store)
             }
-            Self::AgentRuntime => bindings::mimir::plugin::agent_runtime::add_to_linker::<
+            Self::PluginState => bindings::mimir::plugin_runtime::plugin_state::add_to_linker::<
+                _,
+                component::HasSelf<GuestStore>,
+            >(linker, |store| store),
+            Self::PromptContext => {
+                bindings::mimir::plugin_runtime::prompt_context::add_to_linker::<
+                    _,
+                    component::HasSelf<GuestStore>,
+                >(linker, |store| store)
+            }
+            Self::HumanCommands => {
+                bindings::mimir::plugin_runtime::human_commands::add_to_linker::<
+                    _,
+                    component::HasSelf<GuestStore>,
+                >(linker, |store| store)
+            }
+            Self::SessionObservation => {
+                bindings::mimir::plugin_runtime::session_observation::add_to_linker::<
+                    _,
+                    component::HasSelf<GuestStore>,
+                >(linker, |store| store)
+            }
+            Self::AgentRuntime => bindings::mimir::plugin_runtime::agent_runtime::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
 
             Self::AgentInterception => {
-                bindings::mimir::plugin::agent_interception::add_to_linker::<
+                bindings::mimir::plugin_runtime::agent_interception::add_to_linker::<
                     _,
                     component::HasSelf<GuestStore>,
                 >(linker, |store| store)
             }
-            Self::ToolCatalog => bindings::mimir::plugin::tool_catalog::add_to_linker::<
+            Self::ToolCatalog => bindings::mimir::plugin_runtime::tool_catalog::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
-            Self::ModelRuntime => bindings::mimir::plugin::model_runtime::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-
-            Self::McpRuntime => bindings::mimir::plugin::mcp_runtime::add_to_linker::<
+            Self::ModelRuntime => bindings::mimir::plugin_runtime::model_runtime::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
 
-            Self::TuiBroker => bindings::mimir::plugin::tui_broker::add_to_linker::<
+            Self::McpRuntime => bindings::mimir::plugin_runtime::mcp_runtime::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
 
-            Self::CallbackHandlers => bindings::mimir::plugin::callback_handlers::add_to_linker::<
+            Self::TuiBroker => bindings::mimir::plugin_runtime::tui_broker::add_to_linker::<
                 _,
                 component::HasSelf<GuestStore>,
             >(linker, |store| store),
+
+            Self::CallbackHandlers => {
+                bindings::mimir::plugin_runtime::callback_handlers::add_to_linker::<
+                    _,
+                    component::HasSelf<GuestStore>,
+                >(linker, |store| store)
+            }
         };
         result.map_err(|error| error.to_string())
+    }
+}
+
+fn wasi_import(name: &str) -> Option<HostImport> {
+    let (interface, version) = name.strip_prefix("wasi:")?.rsplit_once('@')?;
+    let version = semver::Version::parse(version).ok()?;
+    if version.major != 0 || !version.pre.is_empty() {
+        return None;
+    }
+    match (version.minor, interface.starts_with("http/")) {
+        (2, false) => Some(HostImport::WasiP2),
+        (3, false) => Some(HostImport::WasiP3),
+        (3, true) => Some(HostImport::WasiHttpP3),
+        _ => None,
     }
 }
 
@@ -533,9 +285,13 @@ pub(crate) fn inspect_imports(
 ) -> Result<Vec<HostImport>, String> {
     let mut imports = BTreeSet::new();
     for (name, _) in component.component_type().imports(engine) {
+        if let Some(import) = wasi_import(name) {
+            imports.insert(import);
+            continue;
+        }
         let Some(entry) = IMPORT_REGISTRY.iter().find(|entry| entry.interface == name) else {
             return Err(format!(
-                "unsupported Component import {name:?}; only exact registered interface versions are accepted"
+                "unsupported Component import {name:?}; expected a registered Mimir interface or a supported WASI family"
             ));
         };
         if let Some(service) = entry.service {
@@ -569,12 +325,8 @@ mod tests {
             .filter_map(|entry| entry.service)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 33);
-        assert!(
-            interfaces
-                .iter()
-                .all(|name| { name.ends_with("@1.0.0") || name.ends_with("@0.2.12") })
-        );
+        assert_eq!(services.len(), 13);
+        assert!(interfaces.iter().all(|name| { name.ends_with("@1.0.0") }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| {
@@ -638,17 +390,16 @@ mod tests {
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
         assert!(error.contains("plugin-runtime@0.9.0"));
-        assert!(error.contains("only exact registered interface versions are accepted"));
+        assert!(error.contains("expected a registered Mimir interface or a supported WASI family"));
     }
 
     #[test]
-    fn excluded_ambient_wasi_interfaces_are_rejected() {
+    fn unsupported_wasi_versions_are_rejected() {
         let engine = Engine::default();
         for interface in [
-            "wasi:cli/stdin@0.2.12",
-            "wasi:cli/run@0.2.12",
-            "wasi:cli/terminal-input@0.2.12",
-            "wasi:http/incoming-handler@0.2.12",
+            "wasi:cli/stdin@0.1.0",
+            "wasi:cli/run@1.0.0",
+            "wasi:sockets/tcp@0.3.0-rc.1",
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance)) (import {interface:?} (instance (type $service))))"

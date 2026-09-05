@@ -7,7 +7,8 @@ use mimir_agent::{
 };
 use mimir_plugin::{
     AgentInterceptionRegistration, AgentInterceptionService, GuestAgentInterceptorCallback,
-    GuestInterceptor, GuestModelStreamNext, GuestToolExecutionNext, agent_types as wit,
+    GuestInterceptor, GuestModelStream, GuestModelStreamNext, GuestToolExecutionNext,
+    agent_types as wit,
 };
 
 use mimir_provider::CompletionStream;
@@ -97,67 +98,55 @@ fn register(
                     let generation = invocation.generation();
                     let downstream_failure =
                         Arc::new(Mutex::new(None::<(String, InterceptionFailure)>));
-                    let poll_cancel = tokio_util::sync::CancellationToken::new();
-                    let pull = guest_model_stream_next(
-                        invocation,
-                        poll_cancel.clone(),
-                        Arc::clone(&downstream_failure),
-                    );
-                    let poll_guard = poll_cancel.clone().drop_guard();
-                    let first = guest
-                        .intercept_model_response_stream(callback, pull.clone())
+                    let next = guest_model_stream_next(invocation, Arc::clone(&downstream_failure));
+                    let mut response = guest
+                        .intercept_model_response_stream(callback, next)
                         .await
                         .map_err(|error| guest_model_stream_error(error, &downstream_failure))?;
-                    let first = model_stream_poll_events(first)?;
-                    let Some(first) = first else {
-                        return Ok::<CompletionStream, ModelStreamError>(
-                            completion_stream_from_events(Vec::new()),
-                        );
-                    };
-
                     let (sender, receiver) = tokio::sync::mpsc::channel(64);
                     tokio::spawn(async move {
-                        let _poll_guard = poll_guard;
-                        if !send_model_stream_events(&sender, first).await {
-                            return;
-                        }
                         loop {
-                            let call =
-                                guest.intercept_model_response_stream(callback, pull.clone());
-                            tokio::pin!(call);
-                            let poll = tokio::select! {
+                            let event = tokio::select! {
                                 biased;
-                                () = sender.closed() => {
-                                    poll_cancel.cancel();
-                                    return;
-                                }
-                                poll = &mut call => poll,
+                                () = sender.closed() => return,
+                                event = response.events.recv() => event,
                             };
-                            let poll = match poll {
-                                Ok(poll) => poll,
+                            let Some(event) = event else {
+                                break;
+                            };
+                            match stream_event_from_wit(event) {
+                                Ok(event) => {
+                                    if sender.send(event).await.is_err() {
+                                        return;
+                                    }
+                                }
                                 Err(error) => {
-                                    let failure =
-                                        guest_model_stream_error(error, &downstream_failure);
-                                    send_model_stream_error(&sender, &owner, generation, failure)
-                                        .await;
+                                    send_model_stream_error(
+                                        &sender,
+                                        &owner,
+                                        generation,
+                                        ModelStreamError::Listener(error),
+                                    )
+                                    .await;
                                     return;
                                 }
-                            };
-                            let events = match model_stream_poll_events(poll) {
-                                Ok(Some(events)) => events,
-                                Ok(None) => return,
-                                Err(error) => {
-                                    send_model_stream_error(&sender, &owner, generation, error)
-                                        .await;
-                                    return;
-                                }
-                            };
-                            if !send_model_stream_events(&sender, events).await {
-                                return;
                             }
                         }
+                        let result = response
+                            .completion
+                            .await
+                            .unwrap_or_else(|_| Err("guest model response cancelled".into()));
+                        if let Err(error) = result {
+                            send_model_stream_error(
+                                &sender,
+                                &owner,
+                                generation,
+                                guest_model_stream_error(error, &downstream_failure),
+                            )
+                            .await;
+                        }
                     });
-                    Ok(CompletionStream::new(receiver))
+                    Ok::<CompletionStream, ModelStreamError>(CompletionStream::new(receiver))
                 }
             })
         }
@@ -197,25 +186,25 @@ fn register(
                     let downstream_failure =
                         Arc::new(Mutex::new(None::<(String, InterceptionFailure)>));
                     let next_failure = Arc::clone(&downstream_failure);
-                    let handle = tokio::runtime::Handle::current();
-                    let next: GuestToolExecutionNext = Arc::new(move |effective| {
-                        let effective = tool_execution_from_wit(effective, &template)?;
-                        let result = match handle.block_on(next.run(effective)) {
-                            Ok(result) => result,
-                            Err(ToolExecutionError::Downstream(failure)) => {
-                                let marker = downstream_failure_marker(&failure);
-                                *next_failure.lock().map_err(|_| {
-                                    "guest downstream failure state is unavailable".to_string()
-                                })? = Some((marker.clone(), failure));
-                                return Err(marker);
-                            }
-                            Err(ToolExecutionError::Listener(message)) => return Err(message),
-                        };
-                        *next_result
-                            .lock()
-                            .map_err(|_| "guest tool result state is unavailable".to_string())? =
-                            Some(result.clone());
-                        tool_result_to_wit(&result)
+                    let next: GuestToolExecutionNext = Box::new(move |effective| {
+                        Box::pin(async move {
+                            let effective = tool_execution_from_wit(effective, &template)?;
+                            let result = match next.run(effective).await {
+                                Ok(result) => result,
+                                Err(ToolExecutionError::Downstream(failure)) => {
+                                    let marker = downstream_failure_marker(&failure);
+                                    *next_failure.lock().map_err(|_| {
+                                        "guest downstream failure state is unavailable".to_string()
+                                    })? = Some((marker.clone(), failure));
+                                    return Err(marker);
+                                }
+                                Err(ToolExecutionError::Listener(message)) => return Err(message),
+                            };
+                            *next_result.lock().map_err(|_| {
+                                "guest tool result state is unavailable".to_string()
+                            })? = Some(result.clone());
+                            tool_result_to_wit(&result)
+                        })
                     });
                     let effective = match guest
                         .intercept_tool_execution(callback, projected, next)
@@ -288,41 +277,14 @@ fn register(
     }
 }
 
-fn completion_stream_from_events(events: Vec<StreamEvent>) -> CompletionStream {
-    let (sender, receiver) = tokio::sync::mpsc::channel(events.len().max(1));
-    for event in events {
-        sender
-            .try_send(event)
-            .expect("model stream replacement channel has exact capacity");
-    }
-    drop(sender);
-    CompletionStream::new(receiver)
-}
-
 fn guest_model_stream_next(
     invocation: mimir_agent::ModelResponseStreamInvocation,
-    cancel: tokio_util::sync::CancellationToken,
     downstream_failure: Arc<Mutex<Option<(String, InterceptionFailure)>>>,
 ) -> GuestModelStreamNext {
-    let next = invocation.into_next();
-    let source = Arc::new(Mutex::new(None::<CompletionStream>));
-    let handle = tokio::runtime::Handle::current();
-    Arc::new(move || {
-        let mut source = source
-            .lock()
-            .map_err(|_| "guest model-stream source is unavailable".to_string())?;
-        if source.is_none() {
-            let opened = handle.block_on(async {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => Err(ModelStreamError::Listener(
-                        "model-stream interception was cancelled".to_string(),
-                    )),
-                    opened = next.run() => opened,
-                }
-            });
-            match opened {
-                Ok(opened) => *source = Some(opened),
+    Box::new(move || {
+        Box::pin(async move {
+            let mut source = match invocation.into_next().run().await {
+                Ok(source) => source,
                 Err(ModelStreamError::Downstream(failure)) => {
                     let marker = downstream_failure_marker(&failure);
                     *downstream_failure.lock().map_err(|_| {
@@ -331,24 +293,29 @@ fn guest_model_stream_next(
                     return Err(marker);
                 }
                 Err(ModelStreamError::Listener(message)) => return Err(message),
-            }
-        }
-        let event = handle.block_on(async {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => None,
-                event = source
-                    .as_mut()
-                    .expect("guest model-stream source initialized above")
-                    .recv() => event,
-            }
-        });
-        match event {
-            Some(event) => Ok(wit::ModelStreamPoll::Events(vec![stream_event_to_wit(
-                &event,
-            )?])),
-            None => Ok(wit::ModelStreamPoll::End),
-        }
+            };
+            let (events, receiver) = tokio::sync::mpsc::channel(64);
+            let (finished, completion) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let result = async {
+                loop {
+                    let event = tokio::select! {
+                        biased;
+                        () = events.closed() => return Err("downstream model stream consumer closed".into()),
+                        event = source.recv() => event,
+                    };
+                    let Some(event) = event else { return Ok(()); };
+                    let event = stream_event_to_wit(&event)?;
+                    if events.send(event).await.is_err() { return Err("downstream model stream consumer closed".into()); }
+                }
+            }.await;
+                let _ = finished.send(result);
+            });
+            Ok(GuestModelStream {
+                events: receiver,
+                completion,
+            })
+        })
     })
 }
 
@@ -375,32 +342,6 @@ fn guest_model_stream_error(
         return ModelStreamError::Downstream(failure);
     }
     ModelStreamError::Listener(error)
-}
-
-fn model_stream_poll_events(
-    poll: wit::ModelStreamPoll,
-) -> Result<Option<Vec<StreamEvent>>, ModelStreamError> {
-    match poll {
-        wit::ModelStreamPoll::Events(events) => events
-            .into_iter()
-            .map(stream_event_from_wit)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
-            .map_err(ModelStreamError::Listener),
-        wit::ModelStreamPoll::End => Ok(None),
-    }
-}
-
-async fn send_model_stream_events(
-    sender: &tokio::sync::mpsc::Sender<StreamEvent>,
-    events: Vec<StreamEvent>,
-) -> bool {
-    for event in events {
-        if sender.send(event).await.is_err() {
-            return false;
-        }
-    }
-    true
 }
 
 async fn send_model_stream_error(

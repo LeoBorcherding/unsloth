@@ -1,0 +1,291 @@
+//! One concurrent Wasmtime execution scope for an activation's lifetime.
+
+use super::{
+    Arc, CallContext, GuestBindings, GuestInstance, GuestModelStreamNext, GuestStore,
+    GuestToolExecutionNext, MountFailure, Ordering,
+};
+use std::{future::Future, pin::Pin};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use wasmtime::component::{Accessor, AccessorTask};
+
+pub(super) type CallFuture<'a, T> = Pin<Box<dyn Future<Output = wasmtime::Result<T>> + Send + 'a>>;
+type Action = Box<
+    dyn for<'a> FnOnce(
+            &'a GuestBindings,
+            &'a Accessor<GuestStore>,
+            CallContext,
+        ) -> CallFuture<'a, ()>
+        + Send,
+>;
+
+#[derive(Clone)]
+pub(super) struct Endpoint {
+    sender: mpsc::Sender<Call>,
+}
+
+pub(super) struct Driver {
+    pub(super) endpoint: Endpoint,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<Vec<String>>,
+}
+
+#[derive(Default)]
+pub(super) struct Invocation {
+    pub(super) point: &'static str,
+    pub(super) model_next: Option<GuestModelStreamNext>,
+    pub(super) tool_next: Option<GuestToolExecutionNext>,
+    pub(super) tool_context: Option<mimir_tools::ToolContext>,
+    pub(super) deadline: Option<tokio::time::Instant>,
+    pub(super) cancel: CancellationToken,
+}
+
+struct Call {
+    invocation: Invocation,
+    action: Action,
+}
+
+struct Task {
+    call: Call,
+    bindings: Arc<GuestBindings>,
+    failure: MountFailure,
+    stop: CancellationToken,
+}
+
+impl Driver {
+    pub(super) fn start(mut instance: GuestInstance, failure: MountFailure) -> Self {
+        let (sender, mut receiver) = mpsc::channel::<Call>(super::GUEST_ACTOR_QUEUE_CAPACITY);
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let bindings = instance.bindings.clone();
+        let gate = instance.store.data().activation().gate.clone();
+        let task = tokio::spawn(async move {
+            // Cancellation must surround run_concurrent: a guest holding the
+            // store can prevent selects inside an AccessorTask from advancing.
+            let execution = tokio::select! {
+                biased;
+                () = stopped.cancelled() => Ok(Ok(())),
+                () = gate.closed() => Ok(Ok(())),
+                result = instance.store.run_concurrent(async |accessor| -> wasmtime::Result<()> {
+                    while let Some(call) = receiver.recv().await {
+                        accessor.spawn(Task { call, bindings: bindings.clone(), failure: failure.clone(), stop: stopped.clone() })?;
+                    }
+                    Ok(())
+                }) => result,
+            };
+            if let Err(error) = execution.and_then(|result| result) {
+                failure.report(format!("guest execution failed: {error:#}"));
+            }
+            let store = instance.store.data_mut();
+            let mut services = std::mem::take(&mut store.dropped_services);
+            services.extend(store.services.drain().map(|(_, service)| service));
+            let inferences = store.take_model_inferences();
+            let operations = store.take_mcp_operations();
+            let runs = store.take_agent_runs();
+            let processes = store.take_processes();
+            let mut errors = Vec::new();
+            for process in &processes {
+                if let Err(error) = process.cancel() {
+                    errors.push(format!("process cancellation failed: {error:?}"));
+                }
+            }
+            // Drop guest tasks and their gate leases before awaiting recovery.
+            drop(instance);
+            drop(receiver);
+            for service in services {
+                service.shutdown().await;
+            }
+            for inference in inferences {
+                inference.shutdown().await;
+            }
+            for operation in operations {
+                operation.shutdown().await;
+            }
+            for run in runs {
+                if let Err(error) = run.shutdown().await {
+                    errors.push(error);
+                }
+            }
+            for process in processes {
+                if let Err(error) = process.shutdown().await {
+                    errors.push(format!("process cleanup failed: {error:?}"));
+                }
+            }
+            errors
+        });
+        Self {
+            endpoint: Endpoint { sender },
+            stop,
+            task,
+        }
+    }
+
+    pub(super) async fn stop(self) -> Result<Vec<String>, String> {
+        self.stop.cancel();
+        self.task
+            .await
+            .map_err(|error| format!("guest execution task failed: {error}"))
+    }
+}
+
+impl Endpoint {
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.sender.capacity()
+    }
+
+    pub(super) async fn call<T, F>(
+        &self,
+        mut invocation: Invocation,
+        action: F,
+    ) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a GuestBindings,
+                &'a Accessor<GuestStore>,
+                CallContext,
+            ) -> CallFuture<'a, Result<T, String>>
+            + Send
+            + 'static,
+    {
+        invocation.deadline = invocation.deadline.or_else(|| {
+            invocation
+                .tool_context
+                .as_ref()
+                .and_then(|context| context.invocation_deadline)
+                .map(mimir_tools::InvocationDeadline::instant)
+        });
+        let point = invocation.point;
+        let deadline = invocation.deadline;
+        let (reply, result) = oneshot::channel();
+        let cancel = invocation.cancel.clone();
+        let cancel_on_drop = cancel.clone().drop_guard();
+        let call = Call {
+            invocation,
+            action: Box::new(move |bindings, accessor, context| {
+                Box::pin(async move {
+                    match action(bindings, accessor, context).await {
+                        Ok(value) => {
+                            let _ = reply.send(value);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(format!("guest {point} trapped: {error:#}")));
+                            Err(error)
+                        }
+                    }
+                })
+            }),
+        };
+        let receive = async {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(format!("guest {point} cancelled")),
+                result = self.sender.send(call) => result.map_err(|_| "guest activation has retired".to_string())?,
+            }
+            result
+                .await
+                .map_err(|_| format!("guest {point} cancelled or retired"))?
+        };
+        let response = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, receive)
+                .await
+                .map_err(|_| format!("guest {point} deadline reached"))?,
+            None => receive.await,
+        };
+        cancel_on_drop.disarm();
+        response
+    }
+}
+
+impl AccessorTask<GuestStore> for Task {
+    async fn run(self, accessor: &Accessor<GuestStore>) -> wasmtime::Result<()> {
+        let Self {
+            call,
+            bindings,
+            failure,
+            stop,
+        } = self;
+        let Call {
+            invocation: call,
+            action,
+        } = call;
+        let activation = accessor.with(|mut access| access.get().activation().clone());
+        if call.cancel.is_cancelled() {
+            return Ok(());
+        }
+        let Ok(_lease) = activation.gate.acquire() else {
+            return Ok(());
+        };
+        let cancelled = CancellationToken::new();
+        let deadline = call.deadline;
+        let operation = activation.context.call(
+            call.point,
+            activation.next_operation.fetch_add(1, Ordering::Relaxed),
+            call.tool_context
+                .as_ref()
+                .and_then(|context| context.tool_call_id.as_deref()),
+            cancelled.clone(),
+            deadline,
+        );
+        let context = accessor.with(|mut access| {
+            access.get().begin_call(
+                operation,
+                call.tool_context.clone(),
+                call.model_next,
+                call.tool_next,
+            )
+        });
+        let rep = context.rep();
+        #[cfg(test)]
+        activation
+            .admitted_interceptions
+            .fetch_add(1, Ordering::SeqCst);
+        let _active = super::GuestCallbackGuard::new(activation.active_callbacks.clone());
+        let completed = CancellationToken::new();
+        let completion_guard = completed.clone().drop_guard();
+        let watchdog_failure = failure.clone();
+        // Wasmtime cannot cancel one concurrent guest task by dropping its
+        // host future. Signal the invocation and keep its authority alive until
+        // the guest returns. Run the deadline outside the store event loop so a
+        // spinning guest cannot starve it.
+        tokio::spawn(async move {
+            let deadline_expired = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let tool_cancelled = async {
+                match &call.tool_context {
+                    Some(context) => context.cancel_token.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = completed.cancelled() => return,
+                () = call.cancel.cancelled() => {},
+                () = deadline_expired => {},
+                () = tool_cancelled => {},
+            }
+            cancelled.cancel();
+            tokio::select! {
+                biased;
+                () = completed.cancelled() => {},
+                () = tokio::time::sleep(super::Duration::from_secs(1)) => {
+                    watchdog_failure.report(format!("guest {} did not return after cancellation", call.point));
+                    stop.cancel();
+                },
+            }
+        });
+        let outcome = action(&bindings, accessor, context).await;
+        drop(completion_guard);
+        accessor.with(|mut access| access.get().finish_call(rep));
+        if let Err(error) = outcome {
+            failure.report(format!("guest {} trapped: {error:#}", call.point));
+        }
+        Ok(())
+    }
+}

@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({
-    path: "../../wit",
+    path: "../../../mimir-plugin-sdk/wit",
     world: "agent-runtime-test",
 });
 

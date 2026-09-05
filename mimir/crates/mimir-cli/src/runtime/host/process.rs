@@ -23,6 +23,16 @@ impl RuntimeHost {
         &self.config_store
     }
 
+    pub(crate) fn install_plugin(&self, source: &std::path::Path) -> Result<mimir_plugin::Package> {
+        let engine = self
+            .plugin_runtime
+            .as_ref()
+            .map_err(|error| eyre!("{error}"))?;
+        engine
+            .install_or_update(source, &self.config_store.agent_dir().join("plugins"))
+            .map_err(|error| eyre!("{error}"))
+    }
+
     fn swap_catalog_bound_resources(left: &mut SessionHost, right: &mut SessionHost) {
         std::mem::swap(&mut left.subagents, &mut right.subagents);
         std::mem::swap(&mut left.mcp, &mut right.mcp);

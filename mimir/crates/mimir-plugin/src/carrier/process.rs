@@ -1,350 +1,29 @@
-//! Process host interface.
-
-use super::{
-    Command, Duration, ExitStatus, GuestStore, MAX_OWNED_PROCESSES, OwnedProcess,
-    PROCESS_IO_CHUNK_BYTES, ProcessPipe, Resource, Stdio, TrySendError, component, host_process,
-    process_input,
+//! Owned processes with component streams and independently observable completion.
+use super::{GuestStore, Resource, host_process as wit};
+use std::{
+    pin::Pin,
+    process::Stdio,
+    task::{Context, Poll},
 };
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    process::Command,
+    sync::{oneshot, watch},
+};
+use tokio_util::sync::CancellationToken;
+use wasmtime::{
+    AsContextMut, StoreContextMut,
+    component::{
+        Access, Accessor, Destination, FutureReader, HasSelf, Source, StreamConsumer,
+        StreamProducer, StreamReader, StreamResult, VecBuffer,
+    },
+};
+
+type ProcessResult<T> = Result<T, wit::ProcessError>;
 
 impl wasmtime_wasi::WasiView for GuestStore {
     fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
         wasmtime_wasi::WasiView::ctx(&mut self.host_system)
-    }
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::poll::Host for GuestStore {
-    fn poll(
-        &mut self,
-        pollables: Vec<Resource<wasmtime_wasi_io::poll::DynPollable>>,
-    ) -> wasmtime::Result<Vec<u32>> {
-        if pollables.is_empty() {
-            return Err(wasmtime::Error::msg("cannot poll an empty pollable list"));
-        }
-        loop {
-            if let Some(error) = self.process_interruption() {
-                return Err(wasmtime::Error::msg(format!(
-                    "Host System operation interrupted: {error:?}"
-                )));
-            }
-            let mut ready = Vec::new();
-            for (index, pollable) in pollables.iter().enumerate() {
-                if <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::ready(
-                    self.host_resource_table(),
-                    Resource::new_borrow(pollable.rep()),
-                )? {
-                    ready.push(u32::try_from(index)?);
-                }
-            }
-            if !ready.is_empty() {
-                return Ok(ready);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable for GuestStore {
-    fn ready(
-        &mut self,
-        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
-    ) -> wasmtime::Result<bool> {
-        if let Some(error) = self.process_interruption() {
-            return Err(wasmtime::Error::msg(format!(
-                "Host System operation interrupted: {error:?}"
-            )));
-        }
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::ready(
-            self.host_resource_table(),
-            pollable,
-        )
-    }
-
-    fn block(
-        &mut self,
-        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
-    ) -> wasmtime::Result<()> {
-        loop {
-            if self.ready(Resource::new_borrow(pollable.rep()))? {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn drop(
-        &mut self,
-        pollable: Resource<wasmtime_wasi_io::poll::DynPollable>,
-    ) -> wasmtime::Result<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::drop(
-            self.host_resource_table(),
-            pollable,
-        )
-    }
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-)]
-fn interrupted_stream_error(
-    error: host_process::ProcessError,
-) -> wasmtime_wasi_io::streams::StreamError {
-    wasmtime_wasi_io::streams::StreamError::trap(&format!(
-        "Host System operation interrupted: {error:?}"
-    ))
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::streams::Host for GuestStore {
-    fn convert_stream_error(
-        &mut self,
-        error: wasmtime_wasi_io::streams::StreamError,
-    ) -> wasmtime::Result<wasmtime_wasi::p2::bindings::sync::io::streams::StreamError> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::Host>::convert_stream_error(
-            self.host_resource_table(),
-            error,
-        )
-    }
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream for GuestStore {
-    fn read(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<Vec<u8>> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::read(
-            self.host_resource_table(), stream, len,
-        )
-    }
-
-    fn blocking_read(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<Vec<u8>> {
-        if len == 0 {
-            return self.read(stream, len);
-        }
-        loop {
-            if let Some(error) = self.process_interruption() {
-                return Err(interrupted_stream_error(error));
-            }
-            let bytes = self.read(Resource::new_borrow(stream.rep()), len)?;
-            if !bytes.is_empty() {
-                return Ok(bytes);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn skip(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::skip(
-            self.host_resource_table(), stream, len,
-        )
-    }
-
-    fn blocking_skip(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
-        if len == 0 {
-            return self.skip(stream, len);
-        }
-        loop {
-            if let Some(error) = self.process_interruption() {
-                return Err(interrupted_stream_error(error));
-            }
-            let skipped = self.skip(Resource::new_borrow(stream.rep()), len)?;
-            if skipped != 0 {
-                return Ok(skipped);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn subscribe(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-    ) -> wasmtime::Result<Resource<wasmtime_wasi_io::poll::DynPollable>> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::subscribe(
-            self.host_resource_table(), stream,
-        )
-    }
-
-    fn drop(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-    ) -> wasmtime::Result<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostInputStream>::drop(
-            self.host_resource_table(), stream,
-        )
-    }
-}
-
-impl wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream for GuestStore {
-    fn check_write(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::check_write(
-            self.host_resource_table(), stream,
-        )
-    }
-
-    fn write(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        contents: Vec<u8>,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::write(
-            self.host_resource_table(), stream, contents,
-        )
-    }
-
-    fn blocking_write_and_flush(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        contents: Vec<u8>,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        if contents.len() > 4096 {
-            return Err(wasmtime_wasi_io::streams::StreamError::trap(
-                "Buffer too large for blocking-write-and-flush (expected at most 4096)",
-            ));
-        }
-        let mut offset = 0;
-        while offset < contents.len() {
-            if let Some(error) = self.process_interruption() {
-                return Err(interrupted_stream_error(error));
-            }
-            let permit = usize::try_from(self.check_write(Resource::new_borrow(stream.rep()))?)
-                .unwrap_or(usize::MAX);
-            if permit == 0 {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-            let end = contents.len().min(offset.saturating_add(permit));
-            self.write(
-                Resource::new_borrow(stream.rep()),
-                contents[offset..end].to_vec(),
-            )?;
-            offset = end;
-        }
-        self.blocking_flush(stream)
-    }
-
-    fn flush(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::flush(
-            self.host_resource_table(), stream,
-        )
-    }
-
-    fn blocking_flush(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        self.flush(Resource::new_borrow(stream.rep()))?;
-        let pollable = self
-            .subscribe(Resource::new_borrow(stream.rep()))
-            .map_err(wasmtime_wasi_io::streams::StreamError::Trap)?;
-        let wait = <Self as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::block(
-            self,
-            Resource::new_borrow(pollable.rep()),
-        )
-        .map_err(wasmtime_wasi_io::streams::StreamError::Trap);
-        let drop = <Self as wasmtime_wasi::p2::bindings::sync::io::poll::HostPollable>::drop(
-            self, pollable,
-        )
-        .map_err(wasmtime_wasi_io::streams::StreamError::Trap);
-        wait?;
-        drop
-    }
-
-    fn subscribe(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-    ) -> wasmtime::Result<Resource<wasmtime_wasi_io::poll::DynPollable>> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::subscribe(
-            self.host_resource_table(), stream,
-        )
-    }
-
-    fn write_zeroes(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::write_zeroes(
-            self.host_resource_table(), stream, len,
-        )
-    }
-
-    fn blocking_write_zeroes_and_flush(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<()> {
-        if len > 4096 {
-            return Err(wasmtime_wasi_io::streams::StreamError::trap(
-                "Buffer too large for blocking-write-zeroes-and-flush (expected at most 4096)",
-            ));
-        }
-        self.blocking_write_and_flush(
-            stream,
-            vec![0; usize::try_from(len).expect("value is within the supported range")],
-        )
-    }
-
-    fn splice(
-        &mut self,
-        destination: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        source: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::splice(
-            self.host_resource_table(), destination, source, len,
-        )
-    }
-
-    fn blocking_splice(
-        &mut self,
-        destination: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-        source: Resource<wasmtime_wasi_io::streams::DynInputStream>,
-        len: u64,
-    ) -> wasmtime_wasi_io::streams::StreamResult<u64> {
-        if len == 0 {
-            return Ok(0);
-        }
-        loop {
-            if let Some(error) = self.process_interruption() {
-                return Err(interrupted_stream_error(error));
-            }
-            let transferred = self.splice(
-                Resource::new_borrow(destination.rep()),
-                Resource::new_borrow(source.rep()),
-                len,
-            )?;
-            if transferred != 0 {
-                return Ok(transferred);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn drop(
-        &mut self,
-        stream: Resource<wasmtime_wasi_io::streams::DynOutputStream>,
-    ) -> wasmtime::Result<()> {
-        <component::ResourceTable as wasmtime_wasi::p2::bindings::sync::io::streams::HostOutputStream>::drop(
-            self.host_resource_table(), stream,
-        )
     }
 }
 
@@ -354,252 +33,397 @@ impl wasmtime_wasi_http::WasiHttpView for GuestStore {
     }
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
-)]
-fn process_error(error: impl ToString) -> host_process::ProcessError {
-    host_process::ProcessError::Failed(error.to_string())
+fn failed(error: impl std::fmt::Display) -> wit::ProcessError {
+    wit::ProcessError::Failed(error.to_string())
 }
 
-fn process_status(status: ExitStatus) -> host_process::ExitStatus {
-    host_process::ExitStatus {
-        success: status.success(),
-        code: status.code(),
+pub(super) struct OwnedProcess {
+    cancel: CancellationToken,
+    completion: watch::Receiver<Option<ProcessResult<wit::ExitStatus>>>,
+    #[cfg(unix)]
+    group: std::sync::Arc<std::sync::Mutex<Option<nix::unistd::Pid>>>,
+}
+
+impl OwnedProcess {
+    fn new(mut child: tokio::process::Child, context: super::OperationContext) -> Self {
+        let cancel = CancellationToken::new();
+        let cancelled = cancel.clone();
+        let (finished, completion) = watch::channel(None);
+        #[cfg(unix)]
+        let group = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .map(nix::unistd::Pid::from_raw);
+        #[cfg(unix)]
+        let group = std::sync::Arc::new(std::sync::Mutex::new(group));
+        #[cfg(unix)]
+        let task_group = group.clone();
+        tokio::spawn(async move {
+            let outcome = tokio::select! {
+                biased;
+                () = cancelled.cancelled() => None,
+                () = context.cancelled() => None,
+                status = child.wait() => Some(status),
+            };
+            let result = if let Some(status) = outcome {
+                status
+                    .map(|status| wit::ExitStatus {
+                        success: status.success(),
+                        code: status.code(),
+                    })
+                    .map_err(failed)
+            } else {
+                cancelled.cancel();
+                #[cfg(unix)]
+                let group_result = stop_group(&task_group);
+                #[cfg(not(unix))]
+                let group_result: ProcessResult<()> = Ok(());
+                let reaped = child.kill().await.map_err(failed);
+                group_result
+                    .and(reaped)
+                    .and(Err(if context.deadline_reached() {
+                        wit::ProcessError::Deadline
+                    } else {
+                        wit::ProcessError::Cancelled
+                    }))
+            };
+            finished.send_replace(Some(result));
+        });
+        Self {
+            cancel,
+            completion,
+            #[cfg(unix)]
+            group,
+        }
+    }
+
+    fn completion(
+        &self,
+    ) -> impl Future<Output = ProcessResult<wit::ExitStatus>> + Send + 'static + use<> {
+        let mut completion = self.completion.clone();
+        async move {
+            loop {
+                if let Some(outcome) = completion.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if completion.changed().await.is_err() {
+                    return Err(wit::ProcessError::Cancelled);
+                }
+            }
+        }
+    }
+
+    pub(super) fn cancel(&self) -> ProcessResult<()> {
+        self.cancel.cancel();
+        #[cfg(unix)]
+        stop_group(&self.group)?;
+        Ok(())
+    }
+
+    pub(super) async fn shutdown(&self) -> ProcessResult<()> {
+        let cancelled = self.cancel();
+        match self.completion().await {
+            Ok(_) | Err(wit::ProcessError::Cancelled) => cancelled,
+            Err(error) => Err(error),
+        }
     }
 }
 
-impl host_process::Host for GuestStore {
-    fn start(
-        &mut self,
-        options: host_process::StartOptions,
-    ) -> Result<Resource<host_process::Child>, host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
-        }
-        if self.processes.len() >= MAX_OWNED_PROCESSES {
-            return Err(host_process::ProcessError::LimitExhausted);
-        }
+impl Drop for OwnedProcess {
+    fn drop(&mut self) {
+        let _ = self.cancel();
+    }
+}
 
-        let rep = self.next_process_rep;
-        self.next_process_rep = self
-            .next_process_rep
-            .checked_add(1)
-            .ok_or(host_process::ProcessError::LimitExhausted)?;
-        let mut command = Command::new(options.program);
-        command
-            .args(options.arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command.current_dir(
+impl wit::Host for GuestStore {}
+
+#[cfg(unix)]
+fn stop_group(group: &std::sync::Mutex<Option<nix::unistd::Pid>>) -> ProcessResult<()> {
+    let Some(group) = group.lock().map_err(failed)?.take() else {
+        return Ok(());
+    };
+
+    match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+fn spawn_process(
+    store: &mut GuestStore,
+    context: &super::CallContext,
+    options: wit::StartOptions,
+    piped_stdin: bool,
+) -> ProcessResult<(tokio::process::Child, u32, super::OperationContext)> {
+    let context = store
+        .call_context(context)
+        .map_err(failed)?
+        .operation
+        .clone();
+    if context.is_cancelled() {
+        return Err(wit::ProcessError::Cancelled);
+    }
+    store
+        .dropped_processes
+        .retain(|process| process.completion.borrow().is_none());
+    if store.processes.len() >= super::MAX_OWNED_PROCESSES {
+        return Err(wit::ProcessError::LimitExhausted);
+    }
+    let rep = store.next_process_rep;
+    store.next_process_rep = rep
+        .checked_add(1)
+        .ok_or(wit::ProcessError::LimitExhausted)?;
+    let mut command = Command::new(options.program);
+    command
+        .args(options.arguments)
+        .current_dir(
             options
                 .working_directory
                 .as_deref()
-                .map_or_else(|| self.host_system.workspace(), std::path::Path::new),
-        );
-        command.envs(
+                .map_or_else(|| store.host_system.workspace(), std::path::Path::new),
+        )
+        .envs(
             options
                 .environment
                 .into_iter()
                 .map(|variable| (variable.name, variable.value)),
-        );
-        let mut child = command.spawn().map_err(process_error)?;
-        #[cfg(unix)]
-        let process_group = nix::unistd::Pid::from_raw(
-            i32::try_from(child.id()).map_err(|_| process_error("process id overflow"))?,
-        );
-        let (stdin, stdin_worker) = child
-            .stdin
-            .take()
-            .map(process_input)
-            .ok_or_else(|| process_error("process stdin unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| process_error("process stdout unavailable"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| process_error("process stderr unavailable"))?;
-        self.processes.insert(
-            rep,
-            OwnedProcess {
-                child,
-                stdin: Some(stdin),
-                stdin_worker: Some(stdin_worker),
-                stdout: ProcessPipe::new(stdout),
-                stderr: ProcessPipe::new(stderr),
-                terminal: None,
-                #[cfg(unix)]
-                process_group: Some(process_group),
-            },
-        );
-        Ok(Resource::new_own(rep))
+        )
+        .stdin(if piped_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = command.spawn().map_err(failed)?;
+    Ok((child, rep, context))
+}
+
+impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
+    fn start(
+        mut access: Access<GuestStore>,
+        context: super::CallContext,
+        options: wit::StartOptions,
+        stdin: Option<StreamReader<u8>>,
+    ) -> ProcessResult<wit::Running> {
+        let prepared = spawn_process(access.get(), &context, options, stdin.is_some());
+        let (mut child, rep, context) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(mut stdin) = stdin {
+                    stdin.close(&mut access).map_err(failed)?;
+                }
+                return Err(error);
+            }
+        };
+        let input = child.stdin.take();
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let process = OwnedProcess::new(child, context);
+        let input_cancelled = process.cancel.clone();
+        let completion = process.completion();
+        access.get().processes.insert(rep, process);
+        let stdout = output(&mut access, stdout)?;
+        let stderr = output(&mut access, stderr)?;
+        let (input_result, input_done) = oneshot::channel();
+        match (stdin, input) {
+            (Some(stream), Some(writer)) => stream
+                .pipe(
+                    &mut access,
+                    Input {
+                        writer,
+                        completion: Some(input_result),
+                        cancelled: input_cancelled,
+                    },
+                )
+                .map_err(failed)?,
+            (None, None) => {
+                let _ = input_result.send(Ok(()));
+            }
+            _ => unreachable!("stdin configuration matches child pipe"),
+        }
+        let stdin_completion = FutureReader::new(&mut access, async move {
+            Ok::<_, wasmtime::Error>(
+                input_done
+                    .await
+                    .unwrap_or(Err(wit::ProcessError::Cancelled)),
+            )
+        })
+        .map_err(failed)?;
+        let completion = FutureReader::new(&mut access, async move {
+            Ok::<_, wasmtime::Error>(completion.await)
+        })
+        .map_err(failed)?;
+        Ok(wit::Running {
+            child: Resource::new_own(rep),
+            stdout,
+            stderr,
+            stdin_completion,
+            completion,
+        })
     }
 }
 
-impl host_process::HostChild for GuestStore {
-    fn write_stdin(
-        &mut self,
-        child: Resource<host_process::Child>,
-        bytes: Vec<u8>,
-    ) -> Result<u64, host_process::ProcessError> {
-        let byte_count = bytes.len() as u64;
-        // The guest submits one logical frame. Queue bounds and admission belong
-        // to the host, not to author retry loops that can leave half a frame sent.
-        let mut chunks = bytes.chunks(PROCESS_IO_CHUNK_BYTES);
-        let mut pending = chunks.next().map(<[u8]>::to_vec);
-        loop {
-            if let Some(error) = self.process_interruption() {
-                self.processes
-                    .get_mut(&child.rep())
-                    .ok_or_else(|| process_error("unknown process resource"))?
-                    .cancel()
-                    .map_err(process_error)?;
-                return Err(error);
-            }
-            let process = self
-                .processes
-                .get_mut(&child.rep())
-                .ok_or_else(|| process_error("unknown process resource"))?;
-            let stdin = process
-                .stdin
-                .as_ref()
-                .ok_or_else(|| process_error("process stdin is closed"))?;
-            let Some(chunk) = pending.take() else {
-                return Ok(byte_count);
-            };
-            match stdin.try_send(chunk) {
-                Ok(()) => pending = chunks.next().map(<[u8]>::to_vec),
-                Err(TrySendError::Full(bytes)) => {
-                    pending = Some(bytes);
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    process.stdin.take();
-                    return Err(process_error("process stdin is closed"));
-                }
-            }
-        }
+impl wit::HostChild for GuestStore {
+    fn status(&mut self, child: Resource<wit::Child>) -> Option<ProcessResult<wit::ExitStatus>> {
+        self.processes
+            .get(&child.rep())
+            .and_then(|process| process.completion.borrow().clone())
     }
 
-    fn close_stdin(
-        &mut self,
-        child: Resource<host_process::Child>,
-    ) -> Result<(), host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
+    fn drop(&mut self, child: Resource<wit::Child>) -> wasmtime::Result<()> {
+        if let Some(process) = self.processes.remove(&child.rep()) {
+            let result = process.cancel();
+            self.dropped_processes.push(process);
+            result.map_err(|error| wasmtime::Error::msg(format!("{error:?}")))?;
         }
-        let process = self
-            .processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?;
-        process.stdin.take();
         Ok(())
     }
+}
 
-    fn read_stdout(
-        &mut self,
-        child: Resource<host_process::Child>,
-        max_bytes: u64,
-    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
+impl wit::HostChildWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn cancel(
+        accessor: &Accessor<GuestStore>,
+        child: Resource<wit::Child>,
+    ) -> ProcessResult<()> {
+        let completion = accessor.with(|mut access| {
+            let process = access
+                .get()
+                .processes
+                .get(&child.rep())
+                .ok_or(wit::ProcessError::Cancelled)?;
+            process.cancel()?;
+            Ok(process.completion())
+        })?;
+        match completion.await {
+            Ok(_) | Err(wit::ProcessError::Cancelled) => Ok(()),
+            Err(error) => Err(error),
         }
-        let process = self
-            .processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?;
-        process.stdout.read(max_bytes)
     }
+}
 
-    fn read_stderr(
-        &mut self,
-        child: Resource<host_process::Child>,
-        max_bytes: u64,
-    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
+fn output(
+    mut store: impl AsContextMut<Data = GuestStore>,
+    reader: impl AsyncRead + Send + Sync + Unpin + 'static,
+) -> ProcessResult<wit::Output> {
+    let (completion, done) = oneshot::channel();
+    let data = StreamReader::new(
+        &mut store,
+        Output {
+            reader,
+            completion: Some(completion),
+        },
+    )
+    .map_err(failed)?;
+    let completion = FutureReader::new(&mut store, async move {
+        Ok::<_, wasmtime::Error>(done.await.unwrap_or(Err(wit::ProcessError::Cancelled)))
+    })
+    .map_err(failed)?;
+    Ok(wit::Output { data, completion })
+}
+
+struct Output<R> {
+    reader: R,
+    completion: Option<oneshot::Sender<ProcessResult<()>>>,
+}
+
+impl<R: AsyncRead + Send + Sync + Unpin + 'static> StreamProducer<GuestStore> for Output<R> {
+    type Item = u8;
+    type Buffer = VecBuffer<u8>;
+    fn poll_produce<'a>(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut store: StoreContextMut<'a, GuestStore>,
+        mut destination: Destination<'a, u8, Self::Buffer>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        if destination.remaining(store.as_context_mut()) == Some(0) {
+            return Poll::Ready(Ok(StreamResult::Completed));
         }
-        let process = self
-            .processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?;
-        process.stderr.read(max_bytes)
-    }
-
-    fn try_wait(
-        &mut self,
-        child: Resource<host_process::Child>,
-    ) -> Result<Option<host_process::ExitStatus>, host_process::ProcessError> {
-        if let Some(error) = self.process_interruption() {
-            return Err(error);
-        }
-        let process = self
-            .processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?;
-        process
-            .try_wait()
-            .map(|status| status.map(process_status))
-            .map_err(process_error)
-    }
-
-    fn wait(
-        &mut self,
-        child: Resource<host_process::Child>,
-    ) -> Result<host_process::ExitStatus, host_process::ProcessError> {
-        loop {
-            if let Some(error) = self.process_interruption() {
-                let process = self
-                    .processes
-                    .get_mut(&child.rep())
-                    .ok_or_else(|| process_error("unknown process resource"))?;
-                process.cancel().map_err(process_error)?;
-                return Err(error);
+        let this = self.get_mut();
+        let mut bytes = vec![0; 8192];
+        let mut buffer = ReadBuf::new(&mut bytes);
+        match Pin::new(&mut this.reader).poll_read(cx, &mut buffer) {
+            Poll::Ready(Ok(())) => {
+                let count = buffer.filled().len();
+                if count == 0 {
+                    if let Some(done) = this.completion.take() {
+                        let _ = done.send(Ok(()));
+                    }
+                    Poll::Ready(Ok(StreamResult::Dropped))
+                } else {
+                    bytes.truncate(count);
+                    destination.set_buffer(bytes.into());
+                    Poll::Ready(Ok(StreamResult::Completed))
+                }
             }
-            if let Some(status) = self.try_wait(Resource::new_borrow(child.rep()))? {
-                return Ok(status);
+            Poll::Ready(Err(error)) => {
+                if let Some(done) = this.completion.take() {
+                    let _ = done.send(Err(failed(error)));
+                }
+                Poll::Ready(Ok(StreamResult::Dropped))
             }
-            std::thread::sleep(Duration::from_millis(10));
+            Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
+            Poll::Pending => Poll::Pending,
         }
     }
+}
 
-    fn cancel(
-        &mut self,
-        child: Resource<host_process::Child>,
-    ) -> Result<(), host_process::ProcessError> {
-        self.processes
-            .get_mut(&child.rep())
-            .ok_or_else(|| process_error("unknown process resource"))?
-            .cancel()
-            .map_err(process_error)
+struct Input<W> {
+    writer: W,
+    cancelled: CancellationToken,
+    completion: Option<oneshot::Sender<ProcessResult<()>>>,
+}
+
+impl<W> Drop for Input<W> {
+    fn drop(&mut self) {
+        if let Some(done) = self.completion.take() {
+            let result = if self.cancelled.is_cancelled() {
+                Err(wit::ProcessError::Cancelled)
+            } else {
+                Ok(())
+            };
+            let _ = done.send(result);
+        }
     }
+}
 
-    fn handoff(
-        &mut self,
-        _child: Resource<host_process::Child>,
-    ) -> Result<(), host_process::ProcessError> {
-        Err(host_process::ProcessError::HandoffUnsupported(format!(
-            "{} frontend has no process ownership transfer; {}",
-            self.host_system.frontend.as_str(),
-            crate::HOST_SYSTEM_RECOVERY_LIMITATIONS
-        )))
-    }
-
-    fn drop(&mut self, child: Resource<host_process::Child>) -> wasmtime::Result<()> {
-        let mut process = self
-            .processes
-            .remove(&child.rep())
-            .ok_or_else(|| wasmtime::Error::msg("unknown process resource"))?;
-        process
-            .cancel()
-            .map_err(|error| wasmtime::Error::msg(error.to_string()))
+impl<W: AsyncWrite + Send + Sync + Unpin + 'static> StreamConsumer<GuestStore> for Input<W> {
+    type Item = u8;
+    fn poll_consume(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        store: StoreContextMut<GuestStore>,
+        source: Source<u8>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        let this = self.get_mut();
+        let mut source = source.as_direct(store);
+        if source.remaining().is_empty() {
+            return Poll::Ready(Ok(StreamResult::Completed));
+        }
+        match Pin::new(&mut this.writer).poll_write(cx, source.remaining()) {
+            Poll::Ready(Ok(0)) => {
+                if let Some(done) = this.completion.take() {
+                    let _ = done.send(Err(failed("process stdin closed")));
+                }
+                Poll::Ready(Ok(StreamResult::Dropped))
+            }
+            Poll::Ready(Ok(count)) => {
+                source.mark_read(count);
+                Poll::Ready(Ok(StreamResult::Completed))
+            }
+            Poll::Ready(Err(error)) => {
+                if let Some(done) = this.completion.take() {
+                    let _ = done.send(Err(failed(error)));
+                }
+                Poll::Ready(Ok(StreamResult::Dropped))
+            }
+            Poll::Pending if finish => Poll::Ready(Ok(StreamResult::Cancelled)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }

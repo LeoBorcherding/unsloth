@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn callback_resources_do_not_require_exports_but_registration_requires_its_exact_handler() {
     use agent_types::{Placement, Point};
-    use bindings::mimir::plugin::agent_interception::Host as _;
+    use bindings::mimir::plugin_runtime::agent_interception::Host as _;
 
     let mut store = GuestStore::new("fixture".into(), "{}".into(), None);
     for (point, name) in [
@@ -41,11 +41,14 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
         presentation: value,
     };
     let callback = store.new_agent_callback("add".into());
-    let add =
-        bindings::mimir::plugin::tool_catalog::Host::add(&mut store, callback, descriptor.clone())
-            .unwrap_err();
+    let add = bindings::mimir::plugin_runtime::tool_catalog::Host::add(
+        &mut store,
+        callback,
+        descriptor.clone(),
+    )
+    .unwrap_err();
     let callback = store.new_agent_callback("takeover".into());
-    let takeover = bindings::mimir::plugin::tool_catalog::Host::takeover(
+    let takeover = bindings::mimir::plugin_runtime::tool_catalog::Host::takeover(
         &mut store, 1, callback, descriptor, false,
     )
     .unwrap_err();
@@ -54,7 +57,7 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
 
     store
         .callback_exports
-        .insert("mimir:plugin-runtime/tool-execution-handler@1.0.0");
+        .insert("mimir:plugin-runtime/tool-execution-handler@2.0.0");
     assert!(
         store
             .require_interceptor_export(Point::ToolExecution)

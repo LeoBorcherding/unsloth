@@ -5,7 +5,7 @@ use super::{
     Pin, ServiceKey, bindings, human_commands,
 };
 
-impl bindings::mimir::plugin::human_commands::Host for GuestStore {
+impl bindings::mimir::plugin_runtime::human_commands::Host for GuestStore {
     fn add(&mut self, descriptor: human_commands::Descriptor) -> Result<u64, String> {
         let callback = self
             .activation()

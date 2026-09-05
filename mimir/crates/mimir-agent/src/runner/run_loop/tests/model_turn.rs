@@ -914,6 +914,7 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
         .suppress(
             mimir_tools::ToolOwner::new("policy"),
             "CatalogTool",
+            None,
         )
         .unwrap();
     assert!(catalog.view().snapshot().get("CatalogTool").is_none());

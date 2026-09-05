@@ -1,16 +1,12 @@
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fmt, fs,
     future::Future,
-    io::{Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
-    process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc, Condvar, Mutex, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     time::Duration,
 };
@@ -22,7 +18,7 @@ use mimir_runtime::{
 };
 use sha2::{Digest, Sha256};
 use wasmtime::{
-    Config, Engine, Store, StoreLimits, StoreLimitsBuilder, UpdateDeadline,
+    Config, Engine, Store, StoreLimits, StoreLimitsBuilder,
     component::{self, Resource},
 };
 
@@ -38,11 +34,11 @@ use crate::{
     },
     host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
     mcp_runtime::{
-        MCP_RUNTIME_MAX_OWNED_OPERATIONS, MCP_RUNTIME_SERVICE, McpOperation, McpPull, McpRequest,
+        MCP_RUNTIME_MAX_OWNED_OPERATIONS, MCP_RUNTIME_SERVICE, McpOperation, McpRequest,
         McpResponse, McpRuntimeService, McpTerminal,
     },
     model_runtime::{
-        MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference, ModelPull,
+        MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference,
         ModelRuntimeService, ModelTerminal,
     },
     service_registry::{HostImport, inspect_imports, requirements},
@@ -57,7 +53,9 @@ use crate::tui::{
     Tone, TuiBrokerService, TuiOwner,
 };
 
+mod driver;
 mod store;
+mod stream;
 mod tui;
 pub(crate) use store::GuestStore;
 use store::{GuestActivation, GuestContributionHandlers};
@@ -78,6 +76,7 @@ pub use tools::{
 };
 mod observation;
 mod process;
+use process::OwnedProcess;
 mod runtime;
 pub use observation::{SessionObservationRegistration, SessionObservationService};
 mod agent;
@@ -89,43 +88,42 @@ pub use agent::{
     GuestAgentProfile,
 };
 
-mod generated_bindings;
-pub(crate) use generated_bindings::contract as bindings;
+pub(crate) mod bindings;
 /// Owned types from the exact current Session Observation WIT contract.
 pub mod session_observation {
-    pub use super::bindings::mimir::plugin::session_observation::*;
+    pub use super::bindings::mimir::plugin_runtime::session_observation::*;
 }
 
 /// Owned Tool Catalog values from the exact current WIT contract.
 pub mod tool_catalog {
-    pub use super::bindings::mimir::plugin::tool_catalog::*;
+    pub use super::bindings::mimir::plugin_runtime::tool_catalog::*;
 }
 
 /// Owned Human Command descriptor values from the exact current WIT contract.
 pub mod human_commands {
-    pub use super::bindings::mimir::plugin::human_commands::*;
+    pub use super::bindings::mimir::plugin_runtime::human_commands::*;
 }
 
 /// Owned values returned by guest Human Command callbacks.
 pub mod human_command_handler {
-    pub use super::bindings::exports::mimir::plugin::human_command_handler::{
+    pub use super::bindings::exports::mimir::plugin_runtime::human_command_handler::{
         CommandOutcome as Outcome, CommandRequest as Request,
     };
 }
 
 /// Owned values passed to guest lazy-skill callbacks.
 pub mod prompt_context_handler {
-    pub use super::bindings::exports::mimir::plugin::lazy_skill_handler::PromptRequest as Request;
+    pub use super::bindings::exports::mimir::plugin_runtime::lazy_skill_handler::PromptRequest as Request;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
 
 /// Owned values from the exact Agent Interception WIT contract.
 pub mod agent_types {
-    pub use super::bindings::mimir::plugin::agent_types::*;
+    pub use super::bindings::mimir::plugin_runtime::agent_types::*;
 }
 
-use bindings::mimir::plugin::{
+use bindings::mimir::plugin_runtime::{
     agent_runtime as host_agent_runtime, mcp_runtime as host_mcp_runtime,
     model_runtime as host_model_runtime, process as host_process,
 };
@@ -207,12 +205,23 @@ impl fmt::Display for CarrierDiagnostic {
 
 impl std::error::Error for CarrierDiagnostic {}
 
-#[derive(Default)]
 struct RuntimeCounters {
     compilations: AtomicUsize,
     live_instances: AtomicUsize,
 
     delivered_observations: AtomicUsize,
+    services: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for RuntimeCounters {
+    fn default() -> Self {
+        Self {
+            compilations: AtomicUsize::new(0),
+            live_instances: AtomicUsize::new(0),
+            delivered_observations: AtomicUsize::new(0),
+            services: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 /// Process-owned Wasmtime state and behaviorless compiled-artifact cache.
@@ -258,8 +267,9 @@ macro_rules! optional_exports {
     ($($field:ident $(($point:ident))?: $module:ident = $interface:literal {
         $($function:literal: $params:ty => $result:ty),+ $(,)?
     }),+ $(,)?) => {
+        #[derive(Clone)]
         struct OptionalExports {
-            $($field: Option<bindings::exports::mimir::plugin::$module::Guest>,)+
+            $($field: Option<bindings::exports::mimir::plugin_runtime::$module::Guest>,)+
         }
         impl OptionalExports {
             fn interceptor_name(point: agent_types::Point) -> &'static str {
@@ -277,52 +287,57 @@ macro_rules! optional_exports {
             fn new(pre: &GuestPre, store: &mut Store<GuestStore>, raw: &component::Instance) -> wasmtime::Result<Self> {
                 Ok(Self {
                     $($field: has_export(pre, $interface)
-                        .then(|| bindings::exports::mimir::plugin::$module::GuestIndices::new(pre)?.load(&mut *store, raw))
+                        .then(|| bindings::exports::mimir::plugin_runtime::$module::GuestIndices::new(pre)?.load(&mut *store, raw))
                         .transpose()?,)+
                 })
             }
-            $(fn $field(&self) -> wasmtime::Result<&bindings::exports::mimir::plugin::$module::Guest> {
+            $(fn $field(&self) -> wasmtime::Result<&bindings::exports::mimir::plugin_runtime::$module::Guest> {
                 self.$field.as_ref().ok_or_else(|| wasmtime::format_err!("missing callback export `{}`", $interface))
             })+
         }
     };
 }
 
-type AgentCallback = Resource<bindings::mimir::plugin::callback_handlers::AgentInterceptor>;
-type CommandCallback = Resource<bindings::mimir::plugin::callback_handlers::HumanCommand>;
-type SkillCallback = Resource<bindings::mimir::plugin::callback_handlers::LazySkill>;
+type CallContext = Resource<bindings::mimir::plugin_runtime::plugin_runtime::CallContext>;
+
+type AgentCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>;
+type CommandCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand>;
+type SkillCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill>;
 optional_exports! {
-    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@1.0.0" {
+    service: service_handler = "mimir:plugin-runtime/service-handler@2.0.0" {
+        "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
+    },
+    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@2.0.0" {
         "get-handler": () => (CommandCallback,),
-        "execute-command": (CommandCallback, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
+        "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@1.0.0" {
+    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@2.0.0" {
         "get-handler": () => (SkillCallback,),
-        "load-skill": (SkillCallback, prompt_context_handler::Request) => (Result<String, String>,),
+        "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@1.0.0" {
-        "intercept-turn-input": (AgentCallback, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
+    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@2.0.0" {
+        "intercept-turn-input": (AgentCallback, CallContext, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@1.0.0" {
-        "intercept-model-request": (AgentCallback, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
+    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@2.0.0" {
+        "intercept-model-request": (AgentCallback, CallContext, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@1.0.0" {
-        "intercept-model-response-stream": (AgentCallback,) => (Result<agent_types::ModelStreamPoll, String>,),
+    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@2.0.0" {
+        "intercept-model-response-stream": (AgentCallback, CallContext) => (Result<agent_types::ModelResponseStream, String>,),
     },
-    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@1.0.0" {
-        "intercept-tool-pre-execution": (AgentCallback, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
+    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@2.0.0" {
+        "intercept-tool-pre-execution": (AgentCallback, CallContext, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@1.0.0" {
-        "intercept-tool-execution": (AgentCallback, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
+    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@2.0.0" {
+        "intercept-tool-execution": (AgentCallback, CallContext, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@1.0.0" {
-        "intercept-tool-post-execution": (AgentCallback, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
+    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@2.0.0" {
+        "intercept-tool-post-execution": (AgentCallback, CallContext, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@1.0.0" {
-        "intercept-turn-stopping": (AgentCallback, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
+    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@2.0.0" {
+        "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
-const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@1.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@2.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()
@@ -364,15 +379,26 @@ where
 }
 
 fn validate_exports(pre: &GuestPre, imports: &[HostImport]) -> Result<(), String> {
-    check_export::<(), ()>(pre, None, "activate")?;
-    if has_export(pre, "observe") || imports.contains(&HostImport::SessionObservation) {
-        check_export::<(), ()>(pre, None, "observe")?;
+    check_export::<(CallContext,), ()>(
+        pre,
+        Some("mimir:plugin-runtime/lifecycle@2.0.0"),
+        "activate",
+    )?;
+    if has_export(pre, "mimir:plugin-runtime/session-observer@2.0.0")
+        || imports.contains(&HostImport::SessionObservation)
+    {
+        check_export::<(CallContext, GuestObservation), ()>(
+            pre,
+            Some("mimir:plugin-runtime/session-observer@2.0.0"),
+            "observe",
+        )?;
     }
     OptionalExports::validate(pre)?;
     if has_export(pre, TUI_INPUT_EXPORT) {
         check_export::<
             (
                 Resource<tui::wit::InputHandler>,
+                CallContext,
                 Resource<tui::wit::SurfaceHandle>,
                 tui::wit::InputEvent,
             ),
@@ -382,13 +408,25 @@ fn validate_exports(pre: &GuestPre, imports: &[HostImport]) -> Result<(), String
     Ok(())
 }
 
-/// Synchronous downstream pull available only during one guest model-stream callback.
-pub type GuestModelStreamNext =
-    Arc<dyn Fn() -> Result<agent_types::ModelStreamPoll, String> + Send + Sync>;
+/// Carrier-neutral live model events and their terminal result.
+#[derive(Debug)]
+pub struct GuestModelStream {
+    pub events: tokio::sync::mpsc::Receiver<agent_types::ModelStreamEvent>,
+    pub completion: tokio::sync::oneshot::Receiver<Result<(), String>>,
+}
 
-/// Synchronous downstream authority available only during a guest tool-execution callback.
-pub type GuestToolExecutionNext = Arc<
-    dyn Fn(agent_types::ToolExecution) -> Result<agent_types::ToolResult, String> + Send + Sync,
+/// Once-only asynchronous authority to open the downstream model response.
+pub type GuestModelStreamNext = Box<
+    dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<GuestModelStream, String>> + Send>> + Send,
+>;
+
+/// Once-only asynchronous downstream authority for one tool callback.
+pub type GuestToolExecutionNext = Box<
+    dyn FnOnce(
+            agent_types::ToolExecution,
+        )
+            -> Pin<Box<dyn Future<Output = Result<agent_types::ToolResult, String>> + Send>>
+        + Send,
 >;
 
 #[derive(Clone, Default)]
@@ -558,115 +596,16 @@ impl MountRevision {
     }
 }
 
-struct GuestInvocation<T> {
-    outcome: Result<T, String>,
-    trap: Option<String>,
-}
-
-impl<T> GuestInvocation<T> {
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
-    )]
-    fn trapped(point: &str, error: wasmtime::Error) -> Self {
-        let message = format!("guest {point} trapped: {error:#}");
-        Self {
-            outcome: Err(message.clone()),
-            trap: Some(message),
-        }
-    }
-}
-
-thread_local! {
-    static ACTIVE_GUEST_ACTIVATIONS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-struct GuestActivationGuard(String);
-
-impl GuestActivationGuard {
-    fn is_active(activation_id: &str) -> bool {
-        ACTIVE_GUEST_ACTIVATIONS.with(|active| active.borrow().contains(activation_id))
-    }
-
-    fn enter(activation_id: String) -> Result<Self, String> {
-        let inserted = ACTIVE_GUEST_ACTIVATIONS
-            .with(|active| active.borrow_mut().insert(activation_id.clone()));
-        inserted
-            .then_some(Self(activation_id))
-            .ok_or_else(|| "same-Activation synchronous re-entry is not allowed".to_string())
-    }
-}
-
-impl Drop for GuestActivationGuard {
-    fn drop(&mut self) {
-        ACTIVE_GUEST_ACTIVATIONS.with(|active| {
-            active.borrow_mut().remove(&self.0);
-        });
-    }
-}
-
 /// Cloneable callback handle for one mounted guest interceptor.
 #[derive(Clone)]
 pub struct GuestInterceptor {
     mount_failure: MountFailure,
-    instance: Arc<Mutex<Option<GuestInstance>>>,
-
-    activation_id: String,
+    instance: Arc<Mutex<Option<driver::Driver>>>,
 
     runtime: tokio::runtime::Handle,
 
-    admission: Arc<tokio::sync::Mutex<()>>,
-
-    actor_queue: Arc<tokio::sync::Semaphore>,
-
-    gate: mimir_runtime::UseGate,
-
     #[cfg(test)]
     admitted_calls: Arc<AtomicUsize>,
-    next_operation: Arc<AtomicU64>,
-
-    interrupt: GuestInterrupt,
-}
-
-struct GuestCallCompletion {
-    done: Mutex<bool>,
-    settled: Condvar,
-}
-
-impl GuestCallCompletion {
-    fn new() -> Self {
-        Self {
-            done: Mutex::new(false),
-            settled: Condvar::new(),
-        }
-    }
-
-    fn complete(&self) {
-        if let Ok(mut done) = self.done.lock() {
-            *done = true;
-            self.settled.notify_all();
-        }
-    }
-
-    fn wait(&self) {
-        let Ok(mut done) = self.done.lock() else {
-            return;
-        };
-        while !*done {
-            let Ok(next) = self.settled.wait(done) else {
-                return;
-            };
-            done = next;
-        }
-    }
-}
-
-struct GuestCallWorkerGuard(Arc<GuestCallCompletion>);
-
-impl Drop for GuestCallWorkerGuard {
-    fn drop(&mut self) {
-        self.0.complete();
-    }
 }
 
 struct GuestCallbackGuard(Arc<AtomicUsize>);
@@ -681,27 +620,6 @@ impl GuestCallbackGuard {
 impl Drop for GuestCallbackGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-struct GuestCallGuard {
-    interrupt: GuestInterrupt,
-    completion: Arc<GuestCallCompletion>,
-    armed: bool,
-}
-
-impl GuestCallGuard {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for GuestCallGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.interrupt.interrupt();
-            self.completion.wait();
-        }
     }
 }
 
@@ -774,168 +692,6 @@ struct GuestRegistration {
 }
 
 const MAX_OWNED_PROCESSES: usize = 64;
-const PROCESS_IO_CHUNK_BYTES: usize = 8 * 1024;
-const MAX_PROCESS_IO_BYTES: usize = 64 * 1024;
-const MAX_PROCESS_OUTPUT_BYTES: usize = 1024 * 1024;
-const PROCESS_STDIN_QUEUE_CAPACITY: usize = 8;
-
-enum ProcessOutput {
-    Data(Vec<u8>),
-    LimitExhausted,
-}
-
-struct ProcessPipe {
-    receiver: Receiver<ProcessOutput>,
-    pending: VecDeque<u8>,
-    closed: bool,
-    limit_exhausted: bool,
-    worker: Option<std::thread::JoinHandle<()>>,
-}
-
-impl ProcessPipe {
-    fn new(reader: impl Read + Send + 'static) -> Self {
-        let (sender, receiver) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let mut reader = reader;
-            let mut retained = 0usize;
-            let mut limit_reported = false;
-            loop {
-                let mut chunk = vec![0; PROCESS_IO_CHUNK_BYTES];
-                match reader.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        if retained.saturating_add(read) <= MAX_PROCESS_OUTPUT_BYTES {
-                            retained += read;
-                            chunk.truncate(read);
-                            if sender.send(ProcessOutput::Data(chunk)).is_err() {
-                                break;
-                            }
-                        } else if !limit_reported {
-                            limit_reported = true;
-                            if sender.send(ProcessOutput::LimitExhausted).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        Self {
-            receiver,
-            pending: VecDeque::new(),
-            closed: false,
-            limit_exhausted: false,
-            worker: Some(worker),
-        }
-    }
-
-    fn read(
-        &mut self,
-        max_bytes: u64,
-    ) -> Result<host_process::StreamRead, host_process::ProcessError> {
-        let maximum = usize::try_from(max_bytes)
-            .unwrap_or(usize::MAX)
-            .min(MAX_PROCESS_IO_BYTES);
-        while self.pending.len() < maximum && !self.closed && !self.limit_exhausted {
-            match self.receiver.try_recv() {
-                Ok(ProcessOutput::Data(chunk)) => self.pending.extend(chunk),
-                Ok(ProcessOutput::LimitExhausted) => self.limit_exhausted = true,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => self.closed = true,
-            }
-        }
-        if maximum > 0 && !self.pending.is_empty() {
-            let count = maximum.min(self.pending.len());
-            Ok(host_process::StreamRead::Data(
-                self.pending.drain(..count).collect(),
-            ))
-        } else if self.limit_exhausted {
-            Err(host_process::ProcessError::LimitExhausted)
-        } else if self.closed {
-            Ok(host_process::StreamRead::Closed)
-        } else {
-            Ok(host_process::StreamRead::Pending)
-        }
-    }
-
-    fn join(&mut self) -> std::io::Result<()> {
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| std::io::Error::other("process output worker panicked"))?;
-        }
-        Ok(())
-    }
-}
-
-fn process_input(
-    stdin: impl Write + Send + 'static,
-) -> (SyncSender<Vec<u8>>, std::thread::JoinHandle<()>) {
-    let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(PROCESS_STDIN_QUEUE_CAPACITY);
-    let worker = std::thread::spawn(move || {
-        let mut stdin = stdin;
-        for bytes in receiver {
-            if stdin.write_all(&bytes).is_err() {
-                break;
-            }
-        }
-    });
-    (sender, worker)
-}
-
-struct OwnedProcess {
-    child: Child,
-    stdin: Option<SyncSender<Vec<u8>>>,
-    stdin_worker: Option<std::thread::JoinHandle<()>>,
-    stdout: ProcessPipe,
-    stderr: ProcessPipe,
-    terminal: Option<ExitStatus>,
-    #[cfg(unix)]
-    process_group: Option<nix::unistd::Pid>,
-}
-
-impl OwnedProcess {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        if self.terminal.is_none() {
-            self.terminal = self.child.try_wait()?;
-        }
-        Ok(self.terminal)
-    }
-
-    fn cancel(&mut self) -> std::io::Result<()> {
-        self.stdin.take();
-        #[cfg(unix)]
-        if let Some(process_group) = self.process_group {
-            match nix::sys::signal::killpg(process_group, nix::sys::signal::Signal::SIGKILL) {
-                Ok(()) | Err(nix::errno::Errno::ESRCH) => self.process_group = None,
-                Err(error) => return Err(std::io::Error::other(error)),
-            }
-        }
-        #[cfg(not(unix))]
-        if self.try_wait()?.is_none() {
-            self.child.kill()?;
-        }
-        if self.terminal.is_none() {
-            self.terminal = Some(self.child.wait()?);
-        }
-        if let Some(worker) = self.stdin_worker.take() {
-            worker
-                .join()
-                .map_err(|_| std::io::Error::other("process input worker panicked"))?;
-        }
-        self.stdout.join()?;
-        self.stderr.join()?;
-
-        Ok(())
-    }
-}
-
-impl Drop for OwnedProcess {
-    fn drop(&mut self) {
-        let _ = self.cancel();
-    }
-}
-
 fn guest_skill_loader(
     callback: GuestLazySkillCallback,
     name: String,
@@ -1036,9 +792,10 @@ fn track_prompt_recovery(
 
 /// Optional typed export domains loaded from the Activation's sole instance.
 struct GuestBindings {
-    activate: component::TypedFunc<(), ()>,
-    observe: Option<component::TypedFunc<(), ()>>,
+    activate: bindings::exports::mimir::plugin_runtime::lifecycle::Guest,
+    observe: Option<bindings::exports::mimir::plugin_runtime::session_observer::Guest>,
     callbacks: OptionalExports,
+    tui: Option<tui::callback::TuiCallback>,
 }
 
 impl GuestBindings {
@@ -1048,49 +805,26 @@ impl GuestBindings {
         raw: &component::Instance,
     ) -> wasmtime::Result<Self> {
         Ok(Self {
-            activate: raw.get_typed_func(&mut *store, "activate")?,
-            observe: has_export(pre, "observe")
-                .then(|| raw.get_typed_func(&mut *store, "observe"))
+            activate: bindings::exports::mimir::plugin_runtime::lifecycle::GuestIndices::new(pre)?
+                .load(&mut *store, raw)?,
+            observe: has_export(pre, "mimir:plugin-runtime/session-observer@2.0.0")
+                .then(|| {
+                    bindings::exports::mimir::plugin_runtime::session_observer::GuestIndices::new(
+                        pre,
+                    )?
+                    .load(&mut *store, raw)
+                })
                 .transpose()?,
             callbacks: OptionalExports::new(pre, store, raw)?,
+            tui: None,
         })
-    }
-
-    fn call_activate(&self, store: &mut Store<GuestStore>) -> wasmtime::Result<()> {
-        self.activate.call(store, ())
-    }
-
-    fn call_observe(&self, store: &mut Store<GuestStore>) -> wasmtime::Result<()> {
-        let observe = self.observe.as_ref().ok_or_else(|| {
-            wasmtime::format_err!("Session Observation import requires the observe export")
-        })?;
-        observe.call(store, ())
     }
 }
 
 struct GuestInstance {
     store: Store<GuestStore>,
-    bindings: GuestBindings,
-    tui_bindings: Option<tui::callback::TuiCallback>,
+    bindings: Arc<GuestBindings>,
     counters: Arc<RuntimeCounters>,
-}
-
-impl GuestInstance {
-    fn shutdown_host_resources(&mut self) -> Vec<String> {
-        self.store.data_mut().shutdown_owned_processes()
-    }
-
-    fn take_model_inferences(&mut self) -> Vec<ModelInference> {
-        self.store.data_mut().take_model_inferences()
-    }
-
-    fn take_mcp_operations(&mut self) -> Vec<McpOperation> {
-        self.store.data_mut().take_mcp_operations()
-    }
-
-    fn take_agent_runs(&mut self) -> Vec<AgentRun> {
-        self.store.data_mut().take_agent_runs()
-    }
 }
 
 impl Drop for GuestInstance {
@@ -1109,9 +843,7 @@ pub struct GuestComponent {
     configuration: Arc<str>,
     activation_timeout: Option<Duration>,
 
-    instance: Arc<Mutex<Option<GuestInstance>>>,
-    admission: Arc<tokio::sync::Mutex<()>>,
-    actor_queue: Arc<tokio::sync::Semaphore>,
+    instance: Arc<Mutex<Option<driver::Driver>>>,
     mount_failure: MountFailure,
     revision: Arc<MountRevision>,
 
@@ -1119,25 +851,6 @@ pub struct GuestComponent {
     admitted_interceptions: Arc<AtomicUsize>,
 
     observer: Option<GuestObserver>,
-
-    interrupt: GuestInterrupt,
-}
-
-#[derive(Clone)]
-struct GuestInterrupt {
-    engine: Engine,
-    interrupted: Arc<AtomicBool>,
-}
-
-impl GuestInterrupt {
-    fn prepare(&self) {
-        self.interrupted.store(false, Ordering::SeqCst);
-    }
-
-    fn interrupt(&self) {
-        self.interrupted.store(true, Ordering::SeqCst);
-        self.engine.increment_epoch();
-    }
 }
 
 impl fmt::Debug for GuestComponent {
@@ -1159,10 +872,7 @@ impl GuestComponent {
 /// Cloneable callback handle for one mounted guest observer.
 #[derive(Clone)]
 pub struct GuestObserver {
-    instance: Arc<Mutex<Option<GuestInstance>>>,
-    admission: Arc<tokio::sync::Mutex<()>>,
-    interrupt: GuestInterrupt,
-    actor_queue: Arc<tokio::sync::Semaphore>,
+    instance: Arc<Mutex<Option<driver::Driver>>>,
     mount_failure: MountFailure,
 
     counters: Arc<RuntimeCounters>,
@@ -1176,205 +886,103 @@ impl GuestObserver {
 
     pub async fn observe(&self, observation: GuestObservation) -> Result<(), String> {
         self.mount_failure.ensure_healthy()?;
-        let actor_slot = Arc::clone(&self.actor_queue)
-            .try_acquire_owned()
-            .map_err(|_| {
-                let message = "guest observation actor queue is full".to_string();
-                self.mount_failure.report(message.clone());
-                message
-            })?;
-        let admission = Arc::clone(&self.admission).lock_owned().await;
-        self.interrupt.prepare();
-        let completion = Arc::new(GuestCallCompletion::new());
-        let worker_completion = Arc::clone(&completion);
-        let instance = Arc::clone(&self.instance);
-        let counters = Arc::clone(&self.counters);
-        let task = tokio::task::spawn_blocking(move || {
-            let _worker = GuestCallWorkerGuard(worker_completion);
-            let _admission = admission;
-            let _actor_slot = actor_slot;
-            let activation = instance
-                .lock()
-                .map_err(|_| "guest instance is unavailable".to_string())?
-                .as_ref()
-                .and_then(|instance| instance.store.data().activation.clone())
-                .ok_or_else(|| "guest observer is not active".to_string())?;
-            let operation = activation.context.call(
-                "observation",
-                activation.next_operation.fetch_add(1, Ordering::Relaxed),
-                None,
-                Arc::clone(&activation.interrupt.interrupted),
-                None,
-            );
-
-            *activation
-                .current_observation
-                .lock()
-                .map_err(|_| "guest observation state is unavailable".to_string())? =
-                Some(observation);
-            let outcome = {
-                let _callback = GuestCallbackGuard::new(Arc::clone(&activation.active_callbacks));
-
-                let mut instance = instance
-                    .lock()
-                    .map_err(|_| "guest instance is unavailable".to_string())?;
-                let instance = instance
-                    .as_mut()
-                    .ok_or_else(|| "guest instance has retired".to_string())?;
-                instance.store.data_mut().call_context = Some(operation);
-
-                let invocation = match instance.bindings.call_observe(&mut instance.store) {
-                    Ok(()) => GuestInvocation {
-                        outcome: Ok(()),
-                        trap: None,
-                    },
-                    Err(error) => GuestInvocation::trapped("observation", error),
-                };
-                instance.store.data_mut().call_context = None;
-                invocation
-            };
-            *activation
-                .current_observation
-                .lock()
-                .map_err(|_| "guest observation state is unavailable".to_string())? = None;
-            Ok::<_, String>(outcome)
-        });
-        let mut guard = GuestCallGuard {
-            interrupt: self.interrupt.clone(),
-            completion,
-            armed: true,
-        };
-        let outcome = task.await;
-        guard.disarm();
-        let outcome =
-            outcome.map_err(|error| format!("guest observation task failed: {error}"))??;
-        let trapped = outcome.trap.is_some();
-        if let Some(trap) = outcome.trap {
-            self.mount_failure.report(trap);
-        }
-        match outcome.outcome {
-            Ok(()) => {
-                counters
-                    .delivered_observations
-                    .fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-            Err(error) => {
-                if !trapped {
-                    self.mount_failure
-                        .report(format!("guest observation handler failed: {error}"));
-                }
-                Err(error)
-            }
-        }
+        let endpoint = self
+            .instance
+            .lock()
+            .map_err(|_| "guest observer unavailable".to_string())?
+            .as_ref()
+            .map(|driver| driver.endpoint.clone())
+            .ok_or_else(|| "guest observer retired".to_string())?;
+        endpoint
+            .call(
+                driver::Invocation {
+                    point: "observation",
+                    ..Default::default()
+                },
+                move |bindings, accessor, context| {
+                    Box::pin(async move {
+                        let observe = bindings
+                            .observe
+                            .as_ref()
+                            .ok_or_else(|| wasmtime::format_err!("missing observe export"))?;
+                        observe.call_observe(accessor, context, observation).await?;
+                        Ok(Ok(()))
+                    })
+                },
+            )
+            .await?;
+        self.counters
+            .delivered_observations
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
 struct GuestLease {
-    instance: Arc<Mutex<Option<GuestInstance>>>,
+    instance: Arc<Mutex<Option<driver::Driver>>>,
     factory: InstanceFactory,
     configuration: Arc<str>,
-    interrupt: GuestInterrupt,
 }
 
 impl GuestLease {
-    fn ensure_instance(&self, activation: Option<GuestActivation>) -> Result<(), BoxError> {
-        if self
-            .instance
-            .lock()
-            .map_err(|_| {
-                Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
-            })?
-            .is_some()
-        {
-            return Ok(());
-        }
+    async fn initialize(
+        &self,
+        activation: GuestActivation,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(), BoxError> {
+        let failure = activation.mount_failure.clone();
         let instance = self
             .factory
-            .create_instance(
-                self.configuration.to_string(),
-                self.interrupt.interrupted.clone(),
-                activation,
-            )
-            .map_err(|error| {
-                Box::new(std::io::Error::other(format!(
-                    "cannot recreate guest instance: {error}"
-                ))) as BoxError
-            })?;
-        let mut slot = self.instance.lock().map_err(|_| {
-            Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
-        })?;
-        if slot.is_none() {
-            *slot = Some(instance);
-        }
-        Ok(())
-    }
-
-    fn prepare(&self, activation: GuestActivation) -> Result<(), BoxError> {
-        let mut instance = self.instance.lock().map_err(|_| {
-            Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
-        })?;
-        let instance = instance.as_mut().ok_or_else(|| {
-            Box::new(std::io::Error::other("guest instance has retired")) as BoxError
-        })?;
-        instance.store.data_mut().activation = Some(activation);
-        Ok(())
-    }
-
-    fn activate(&self) -> Result<(), BoxError> {
-        let mut instance = self.instance.lock().map_err(|_| {
-            Box::new(std::io::Error::other("guest instance is unavailable")) as BoxError
-        })?;
-        let instance = instance.as_mut().ok_or_else(|| {
-            Box::new(std::io::Error::other("guest instance has retired")) as BoxError
-        })?;
-
-        let mut discover = || -> wasmtime::Result<GuestContributionHandlers> {
-            let lazy_skill = instance
-                .bindings
-                .callbacks
-                .lazy_skill
-                .as_ref()
-                .map(|guest| guest.call_get_handler(&mut instance.store))
-                .transpose()?
-                .map(|handler| GuestLazySkillCallback(handler.rep()));
-            let human_command = instance
-                .bindings
-                .callbacks
-                .human_command
-                .as_ref()
-                .map(|guest| guest.call_get_handler(&mut instance.store))
-                .transpose()?
-                .map(|handler| GuestHumanCommandCallback(handler.rep()));
-            Ok(GuestContributionHandlers {
-                lazy_skill,
-                human_command,
-            })
-        };
-        let handlers = discover().map_err(|error| {
-            Box::new(std::io::Error::other(format!(
-                "guest handler discovery trapped: {error:#}"
-            ))) as BoxError
-        })?;
-        *instance
-            .store
-            .data()
-            .activation()
-            .contribution_handlers
+            .create_instance(self.configuration.to_string(), Some(activation))
+            .await?;
+        let driver = driver::Driver::start(instance, failure);
+        let endpoint = driver.endpoint.clone();
+        *self
+            .instance
             .lock()
-            .map_err(|_| {
-                Box::new(std::io::Error::other(
-                    "guest contribution handlers are unavailable",
-                )) as BoxError
-            })? = handlers;
-        instance
-            .bindings
-            .call_activate(&mut instance.store)
-            .map_err(|error| {
-                Box::new(std::io::Error::other(format!(
-                    "guest activation trapped: {error:#}"
-                ))) as BoxError
-            })
+            .map_err(|_| std::io::Error::other("guest execution unavailable"))? = Some(driver);
+        endpoint
+            .call(
+                driver::Invocation {
+                    point: "activation",
+                    deadline,
+                    ..Default::default()
+                },
+                move |bindings, accessor, context| {
+                    Box::pin(async move {
+                        let lazy_skill = if let Some(guest) = &bindings.callbacks.lazy_skill {
+                            Some(GuestLazySkillCallback(
+                                guest.call_get_handler(accessor).await?.rep(),
+                            ))
+                        } else {
+                            None
+                        };
+                        let human_command = if let Some(guest) = &bindings.callbacks.human_command {
+                            Some(GuestHumanCommandCallback(
+                                guest.call_get_handler(accessor).await?.rep(),
+                            ))
+                        } else {
+                            None
+                        };
+                        accessor.with(|mut access| {
+                            *access
+                                .get()
+                                .activation()
+                                .contribution_handlers
+                                .lock()
+                                .expect("guest contribution handlers available") =
+                                GuestContributionHandlers {
+                                    lazy_skill,
+                                    human_command,
+                                };
+                        });
+                        bindings.activate.call_activate(accessor, context).await?;
+                        Ok(Ok(()))
+                    })
+                },
+            )
+            .await
+            .map_err(|error| Box::new(std::io::Error::other(error)) as BoxError)
     }
 }
 

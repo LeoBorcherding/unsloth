@@ -1,15 +1,8 @@
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::{ServiceKey, UseGate};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason, Usage};
 
@@ -18,7 +11,6 @@ pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
 
 pub const MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES: usize = 4;
 pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
-pub const MODEL_RUNTIME_MAX_PULL_EVENTS: u32 = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[expect(
@@ -48,49 +40,13 @@ pub enum ModelTerminal {
     End(StopReason),
     Cancelled,
     Deadline,
-    Lagged,
     Failed(ProviderFailure),
 }
 
 #[derive(Clone, Debug)]
-pub enum ModelPull {
-    Pending,
-    Events(Vec<ModelStreamEvent>),
-    Terminal(ModelTerminal),
-}
-
-#[derive(Clone, Default)]
-pub struct ModelCancellation {
-    inner: Arc<ModelCancellationInner>,
-}
-
-#[derive(Default)]
-struct ModelCancellationInner {
-    cancelled: AtomicBool,
-    notify: Notify,
-}
-
-impl ModelCancellation {
-    pub fn cancel(&self) {
-        if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
-            self.inner.notify.notify_waiters();
-        }
-    }
-
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::Acquire)
-    }
-
-    pub async fn cancelled(&self) {
-        loop {
-            let notified = self.inner.notify.notified();
-            if self.is_cancelled() {
-                return;
-            }
-            notified.await;
-        }
-    }
+pub(crate) struct ModelOutcome {
+    pub(crate) terminal: ModelTerminal,
+    pub(crate) usage: Option<Usage>,
 }
 
 #[derive(Clone)]
@@ -99,8 +55,8 @@ pub struct ModelCallContext {
     pub activation_id: String,
     pub operation_id: String,
     pub deadline: Option<tokio::time::Instant>,
-    pub cancellation: ModelCancellation,
-    pub(crate) parent_cancelled: Option<Arc<AtomicBool>>,
+    pub cancellation: CancellationToken,
+    pub(crate) parent_cancelled: Option<tokio_util::sync::CancellationToken>,
     pub(crate) gate: Option<UseGate>,
 }
 
@@ -110,20 +66,24 @@ impl ModelCallContext {
             || self
                 .parent_cancelled
                 .as_ref()
-                .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
+                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
             || self.gate.as_ref().is_some_and(|gate| !gate.is_accepting())
     }
 
     async fn cancelled(&self) {
-        loop {
-            if self.is_cancelled() {
-                return;
+        if self.is_cancelled() {
+            return;
+        }
+        let parent_cancelled = async {
+            match &self.parent_cancelled {
+                Some(parent) => parent.cancelled().await,
+                None => std::future::pending().await,
             }
-            tokio::select! {
-                () = self.cancellation.cancelled() => return,
-                () = self.gate_closed() => return,
-                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-            }
+        };
+        tokio::select! {
+            () = self.cancellation.cancelled() => {},
+            () = parent_cancelled => {},
+            () = self.gate_closed() => {},
         }
     }
 
@@ -225,94 +185,64 @@ impl ModelRuntimeService {
         let permit = Arc::clone(&self.concurrency)
             .try_acquire_owned()
             .map_err(|_| "Model Runtime inference limit reached".to_string())?;
-        let state = Arc::new(Mutex::new(InferenceState::default()));
-        let completion = Arc::new(InferenceCompletion::default());
+        let (events, receiver) = mpsc::channel(MODEL_RUNTIME_STREAM_CAPACITY);
+        let (finished, completion) = watch::channel(None);
         let inference = ModelInference {
-            state: Arc::clone(&state),
+            events: Some(receiver),
             cancellation: context.cancellation.clone(),
-            completion: Arc::clone(&completion),
+            completion,
         };
-        let start = Arc::clone(&self.start);
         runtime.spawn(run_inference(
-            request, context, start, permit, state, completion,
+            request,
+            context,
+            Arc::clone(&self.start),
+            permit,
+            events,
+            finished,
         ));
         Ok(inference)
     }
 }
 
-#[derive(Default)]
-struct InferenceState {
-    events: VecDeque<ModelStreamEvent>,
-    usage: Option<Usage>,
-    terminal: Option<ModelTerminal>,
-}
-#[derive(Default)]
-struct InferenceCompletion {
-    finished: AtomicBool,
-    notify: Notify,
-}
-
-impl InferenceCompletion {
-    fn finish(&self) {
-        self.finished.store(true, Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    async fn wait(&self) {
-        while !self.finished.load(Ordering::Acquire) {
-            let notified = self.notify.notified();
-            if self.finished.load(Ordering::Acquire) {
-                break;
-            }
-            notified.await;
-        }
-    }
-}
-
 pub(crate) struct ModelInference {
-    state: Arc<Mutex<InferenceState>>,
-    cancellation: ModelCancellation,
-    completion: Arc<InferenceCompletion>,
+    events: Option<mpsc::Receiver<ModelStreamEvent>>,
+    cancellation: CancellationToken,
+    completion: watch::Receiver<Option<ModelOutcome>>,
 }
 
 impl ModelInference {
-    pub(crate) fn pull(&self, limit: u32) -> Result<ModelPull, String> {
-        if limit == 0 || limit > MODEL_RUNTIME_MAX_PULL_EVENTS {
-            return Err(format!(
-                "model stream pull limit must be between 1 and {MODEL_RUNTIME_MAX_PULL_EVENTS}"
-            ));
+    pub(crate) fn take_events(&mut self) -> mpsc::Receiver<ModelStreamEvent> {
+        self.events
+            .take()
+            .expect("inference stream transferred exactly once")
+    }
+
+    pub(crate) fn completion(&self) -> impl Future<Output = ModelOutcome> + Send + 'static + use<> {
+        let mut completion = self.completion.clone();
+        async move {
+            loop {
+                if let Some(outcome) = completion.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if completion.changed().await.is_err() {
+                    return ModelOutcome {
+                        terminal: ModelTerminal::Cancelled,
+                        usage: None,
+                    };
+                }
+            }
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| "model inference state is unavailable".to_string())?;
-        let count = usize::try_from(limit)
-            .unwrap_or(usize::MAX)
-            .min(state.events.len());
-        if count != 0 {
-            return Ok(ModelPull::Events(state.events.drain(..count).collect()));
-        }
-        Ok(state
-            .terminal
-            .clone()
-            .map_or(ModelPull::Pending, ModelPull::Terminal))
     }
 
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
     }
-
-    pub(crate) fn usage(&self) -> Option<Usage> {
-        self.state.lock().ok().and_then(|state| state.usage.clone())
-    }
-
     pub(crate) fn is_finished(&self) -> bool {
-        self.completion.finished.load(Ordering::Acquire)
+        self.completion.borrow().is_some()
     }
-
     pub(crate) async fn shutdown(&self) {
         self.cancel();
-        self.completion.wait().await;
+        self.completion().await;
     }
 }
 
@@ -327,13 +257,13 @@ async fn run_inference(
     context: ModelCallContext,
     start: Arc<StartInference>,
     _permit: OwnedSemaphorePermit,
-    state: Arc<Mutex<InferenceState>>,
-    completion: Arc<InferenceCompletion>,
+    events: mpsc::Sender<ModelStreamEvent>,
+    finished: watch::Sender<Option<ModelOutcome>>,
 ) {
+    let mut usage = None;
     let terminal = async {
         let mut stream = select_with_context(&context, start(request, context.clone())).await??;
         let mut stop_reason = StopReason::EndTurn;
-
         loop {
             let Some(event) = (match select_with_context(&context, stream.next()).await? {
                 Some(event) => sanitize_event(event),
@@ -343,48 +273,42 @@ async fn run_inference(
             };
             match &event {
                 ModelStreamEvent::MessageDelta(delta) => {
-                    if let Some(reason) = &delta.stop_reason {
-                        stop_reason = *reason;
+                    if let Some(reason) = delta.stop_reason {
+                        stop_reason = reason;
                     }
-                    if let Some(usage) = &delta.usage
-                        && let Ok(mut state) = state.lock()
-                    {
-                        state.usage = Some(usage.clone());
+                    if let Some(value) = &delta.usage {
+                        usage = Some(value.clone());
                     }
                 }
                 ModelStreamEvent::Error(failure) => {
                     return Ok(ModelTerminal::Failed(failure.clone()));
                 }
-                ModelStreamEvent::MessageStop => {
-                    push_event(&state, event, &context.cancellation)?;
-                    return Ok(ModelTerminal::End(stop_reason));
-                }
                 _ => {}
             }
-            push_event(&state, event, &context.cancellation)?;
+            let stopped = matches!(event, ModelStreamEvent::MessageStop);
+            // Dropping events does not lose the independent final outcome.
+            let _ = select_with_context(&context, events.send(event)).await?;
+            if stopped {
+                return Ok(ModelTerminal::End(stop_reason));
+            }
         }
     }
     .await;
-
     let terminal = match terminal {
         Ok(terminal) => terminal,
         Err(ContextOutcome::Cancelled) => ModelTerminal::Cancelled,
         Err(ContextOutcome::Deadline) => ModelTerminal::Deadline,
-        Err(ContextOutcome::Lagged) => ModelTerminal::Lagged,
         Err(ContextOutcome::Failed(failure)) => ModelTerminal::Failed(failure),
     };
-    let terminal = sanitize_terminal(terminal);
-    if let Ok(mut state) = state.lock() {
-        state.terminal = Some(terminal);
-    }
-
-    completion.finish();
+    finished.send_replace(Some(ModelOutcome {
+        terminal: sanitize_terminal(terminal),
+        usage,
+    }));
 }
 
 enum ContextOutcome {
     Cancelled,
     Deadline,
-    Lagged,
     Failed(ProviderFailure),
 }
 
@@ -456,30 +380,17 @@ fn sanitize_failure(mut failure: ProviderFailure) -> ProviderFailure {
     failure
 }
 
-fn push_event(
-    state: &Arc<Mutex<InferenceState>>,
-    event: ModelStreamEvent,
-    cancellation: &ModelCancellation,
-) -> Result<(), ContextOutcome> {
-    let mut state = state.lock().map_err(|_| {
-        ContextOutcome::Failed(ProviderFailure {
-            kind: crate::agent_types::ProviderFailureKind::Fatal,
-            message: "model inference state is unavailable".to_string(),
-            retry_after_ms: None,
-        })
-    })?;
-    if state.events.len() >= MODEL_RUNTIME_STREAM_CAPACITY {
-        cancellation.cancel();
-        return Err(ContextOutcome::Lagged);
-    }
-    state.events.push_back(event);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent_types::{CacheAffinity, OpenaiOptions, ProviderOptions, ToolChoice};
+    use std::{
+        collections::VecDeque,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     fn request(model: &str) -> ModelRequest {
         ModelRequest {
@@ -535,7 +446,7 @@ mod tests {
             activation_id: "mount:1".to_string(),
             operation_id: "operation-1".to_string(),
             deadline,
-            cancellation: ModelCancellation::default(),
+            cancellation: CancellationToken::default(),
 
             parent_cancelled: None,
             gate: None,
@@ -543,16 +454,10 @@ mod tests {
     }
 
     async fn terminal(inference: &ModelInference) -> ModelTerminal {
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                match inference.pull(MODEL_RUNTIME_MAX_PULL_EVENTS).unwrap() {
-                    ModelPull::Pending | ModelPull::Events(_) => tokio::task::yield_now().await,
-                    ModelPull::Terminal(terminal) => return terminal,
-                }
-            }
-        })
-        .await
-        .unwrap()
+        tokio::time::timeout(std::time::Duration::from_secs(1), inference.completion())
+            .await
+            .unwrap()
+            .terminal
     }
 
     #[tokio::test]
@@ -616,7 +521,11 @@ mod tests {
             terminal(&inference).await,
             ModelTerminal::End(StopReason::EndTurn)
         ));
-        let observed = inference.usage().expect("usage should be retained");
+        let observed = inference
+            .completion()
+            .await
+            .usage
+            .expect("usage should be retained");
         assert_eq!(observed.input_tokens, usage.input_tokens);
         assert_eq!(observed.output_tokens, usage.output_tokens);
         assert_eq!(observed.total_tokens, usage.total_tokens);
@@ -692,7 +601,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_deadline_and_lag_are_terminal_and_bounded() {
+    async fn cancellation_and_deadlines_interrupt_idle_and_backpressured_streams() {
         let pending = || ModelEventStream::new(std::future::pending);
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], move |_, _| {
             let stream = pending();
@@ -737,8 +646,18 @@ mod tests {
                 &tokio::runtime::Handle::current(),
             )
             .unwrap();
-        assert!(matches!(terminal(&inference).await, ModelTerminal::Lagged));
-        assert!(inference.pull(0).is_err());
+        let mut inference = inference;
+        let events = inference.take_events();
+        // The producer fills its bounded channel and then suspends. Cancellation
+        // must still complete without the consumer having to drain that channel.
+        tokio::task::yield_now().await;
+        assert_eq!(events.len(), MODEL_RUNTIME_STREAM_CAPACITY);
+        assert!(!inference.is_finished());
+        inference.cancel();
+        assert!(matches!(
+            terminal(&inference).await,
+            ModelTerminal::Cancelled
+        ));
     }
 
     #[tokio::test]
@@ -795,13 +714,13 @@ mod tests {
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], |_, _| async {
             Ok(ModelEventStream::new(std::future::pending))
         });
-        let parent_cancelled = Arc::new(AtomicBool::new(false));
+        let parent_cancelled = CancellationToken::new();
         let mut call = context(None);
-        call.parent_cancelled = Some(Arc::clone(&parent_cancelled));
+        call.parent_cancelled = Some(parent_cancelled.clone());
         let inference = service
             .infer(request("p/m"), call, &tokio::runtime::Handle::current())
             .unwrap();
-        parent_cancelled.store(true, Ordering::Release);
+        parent_cancelled.cancel();
         assert!(matches!(
             terminal(&inference).await,
             ModelTerminal::Cancelled

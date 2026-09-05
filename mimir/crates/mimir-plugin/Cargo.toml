@@ -27,10 +27,10 @@ unicode-width.workspace = true
 toml.workspace = true
 
 tokio.workspace = true
+tokio-util.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
-wasmtime-wasi-io.workspace = true
 
 [dev-dependencies]
 wat.workspace = true

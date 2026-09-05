@@ -9,6 +9,7 @@ default-members = [
     "crates/mimir-hooks",
     "crates/mimir-runtime",
     "crates/mimir-plugin",
+    "crates/mimir-plugin-sdk",
     "crates/mimir-cli",
 ]
 members = [
@@ -20,6 +21,7 @@ members = [
     "crates/mimir-hooks",
     "crates/mimir-runtime",
     "crates/mimir-plugin",
+    "crates/mimir-plugin-sdk",
     "crates/mimir-cli",
 ]
 
@@ -88,10 +90,9 @@ crossbeam-channel = "0.5.15"
 base64 = "0.22"
 sha2 = "0.11"
 
-wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }
-wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2"] }
-wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p2"] }
-wasmtime-wasi-io = { version = "48.0.1", default-features = false, features = ["std"] }
+wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2", "p3"] }
+wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p3"] }
 wat = "1"
 
 fs2 = "0.4"

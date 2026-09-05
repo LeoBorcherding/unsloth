@@ -17,7 +17,8 @@ use crate::{
 pub const HOST_SYSTEM_SERVICE: ServiceKey<HostSystemService> = ServiceKey::new("mimir.host-system");
 
 /// Effects already observed outside Wasm cannot be rolled back during recovery.
-pub const HOST_SYSTEM_RECOVERY_LIMITATIONS: &str = "file mutations, process output, packets, requests, accepted traffic, and handed-off processes are not rolled back; a handed-off process has no rediscovery or later control guarantee";
+pub const HOST_SYSTEM_RECOVERY_LIMITATIONS: &str =
+    "file mutations, process output, packets, requests, accepted traffic are not rolled back";
 /// Session-owned configuration for the trusted plugin Host System Service.
 #[derive(Clone)]
 pub struct HostSystemService {
@@ -65,10 +66,22 @@ impl HostSystemService {
         );
     }
 
-    pub(crate) fn store_state(&self) -> Result<HostSystemState, String> {
+    pub(crate) fn store_state(
+        &self,
+        context: &OperationContext,
+    ) -> Result<HostSystemState, String> {
         let mut builder = WasiCtxBuilder::new();
         builder
-            .allow_blocking_current_thread(true)
+            .stdout(DiagnosticOutput {
+                diagnostics: self.diagnostics.clone(),
+                context: context.clone(),
+                code: "guest.stdout",
+            })
+            .stderr(DiagnosticOutput {
+                diagnostics: self.diagnostics.clone(),
+                context: context.clone(),
+                code: "guest.stderr",
+            })
             .envs(&self.environment)
             .initial_cwd(self.workspace.to_string_lossy())
             .inherit_network()
@@ -86,14 +99,61 @@ impl HostSystemService {
             .map_err(|error| format!("cannot preopen workspace: {error}"))?;
 
         Ok(HostSystemState {
-            frontend: self.frontend,
-
             workspace: self.workspace.clone(),
             wasi: builder.build(),
             table: resource_table(),
             http: WasiHttpCtx::new(),
             http_hooks: [],
         })
+    }
+}
+
+#[derive(Clone)]
+struct DiagnosticOutput {
+    diagnostics: DiagnosticsService,
+    context: OperationContext,
+    code: &'static str,
+}
+
+impl wasmtime_wasi::cli::IsTerminal for DiagnosticOutput {
+    fn is_terminal(&self) -> bool {
+        false
+    }
+}
+
+impl wasmtime_wasi::cli::StdoutStream for DiagnosticOutput {
+    fn async_stream(&self) -> Box<dyn tokio::io::AsyncWrite + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+impl tokio::io::AsyncWrite for DiagnosticOutput {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if !bytes.is_empty() {
+            self.diagnostics.emit(
+                &self.context,
+                DiagnosticSeverity::Info,
+                self.code.into(),
+                String::from_utf8_lossy(bytes).into_owned(),
+            );
+        }
+        std::task::Poll::Ready(Ok(bytes.len()))
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
     }
 }
 
@@ -116,8 +176,6 @@ fn resource_table() -> ResourceTable {
 }
 
 pub(crate) struct HostSystemState {
-    pub(crate) frontend: Frontend,
-
     workspace: PathBuf,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -126,10 +184,8 @@ pub(crate) struct HostSystemState {
 }
 
 impl HostSystemState {
-    pub(crate) fn unavailable(frontend: Frontend) -> Self {
+    pub(crate) fn unavailable() -> Self {
         Self {
-            frontend,
-
             workspace: PathBuf::from("."),
             wasi: WasiCtxBuilder::new().build(),
             table: resource_table(),
@@ -147,6 +203,7 @@ impl HostSystemState {
         &self.workspace
     }
 
+    #[cfg(test)]
     pub(crate) fn table(&mut self) -> &mut ResourceTable {
         &mut self.table
     }

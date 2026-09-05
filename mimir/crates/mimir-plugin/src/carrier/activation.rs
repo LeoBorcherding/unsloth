@@ -1,9 +1,9 @@
 use super::{
     AGENT_RUNTIME_SERVICE, ActivationScope, AppliedEffect, Arc, AtomicBool, AtomicU64, AtomicUsize,
     BoxError, Component, ComponentResult, Effect, GuestActivation, GuestComponent,
-    GuestContributionHandlers, GuestInstance, GuestLease, GuestPromptContributions,
-    GuestRecoveryLedger, GuestRegistration, HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet,
-    HostImport, MCP_RUNTIME_SERVICE, MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering,
+    GuestContributionHandlers, GuestLease, GuestPromptContributions, GuestRecoveryLedger,
+    GuestRegistration, HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet, HostImport,
+    MCP_RUNTIME_SERVICE, MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering,
     PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE,
     TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
 };
@@ -136,11 +136,10 @@ impl Component for GuestComponent {
         let recovery_ledger = Arc::new(Mutex::new(GuestRecoveryLedger::default()));
         let registered_interception_handlers = Arc::new(Mutex::new(HashSet::new()));
         let publication = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(tokio::sync::Notify::new());
         if let Some(registry) = &prompt_context {
             registry.begin_activation(prompt_owner.clone(), Arc::clone(&publication));
         }
-        let current_model_response_stream_next = Arc::new(Mutex::new(None));
-        let current_tool_execution_next = Arc::new(Mutex::new(None));
         let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
         let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
         let tool_mutations = Arc::new(Mutex::new(Vec::<ToolCatalogMutation>::new()));
@@ -150,17 +149,18 @@ impl Component for GuestComponent {
             host_system.emit_recovery_boundary(&operation_context);
         }
 
-        let activation = Some(GuestActivation {
+        let activation = GuestActivation {
             prompt_owner: prompt_owner.clone(),
             context: operation_context,
             activation_id: activation_id.clone(),
             runtime: tokio::runtime::Handle::current(),
             gate: gate.clone(),
             publication: Arc::clone(&publication),
+            published: published.clone(),
+            service_work: self.factory.counters.services.clone(),
             mount_failure: self.mount_failure.clone(),
             revision: Arc::clone(&self.revision),
 
-            current_observation: Arc::new(Mutex::new(None)),
             host_system,
             diagnostics,
             plugin_state,
@@ -177,17 +177,12 @@ impl Component for GuestComponent {
 
             interception: interception_service,
             instance: Arc::clone(&self.instance),
-            admission: Arc::clone(&self.admission),
 
-            actor_queue: Arc::clone(&self.actor_queue),
             next_operation: Arc::new(AtomicU64::new(1)),
-            interrupt: self.interrupt.clone(),
             #[cfg(test)]
             admitted_interceptions: Arc::clone(&self.admitted_interceptions),
             recovery_ledger: Arc::clone(&recovery_ledger),
             registered_interception_handlers,
-            current_model_response_stream_next,
-            current_tool_execution_next,
 
             human_commands,
 
@@ -198,17 +193,15 @@ impl Component for GuestComponent {
             tool_mutations: Arc::clone(&tool_mutations),
 
             tool_checks: Arc::clone(&tool_checks),
-            current_tool_context: Arc::new(Mutex::new(None)),
 
             active_callbacks: Arc::new(AtomicUsize::new(0)),
-        });
+        };
 
         let committed_activation = activation.clone();
 
         let instance = self.instance.clone();
         let factory = self.factory.clone();
         let configuration = self.configuration.clone();
-        let interrupt = self.interrupt.clone();
         let guest = scope
             .install(Effect::new(move |_| async move {
                 let instance_for_recovery = instance.clone();
@@ -217,54 +210,17 @@ impl Component for GuestComponent {
                         instance,
                         factory,
                         configuration,
-                        interrupt,
                     },
                     move || async move {
                         let mut errors = Vec::new();
 
-                        let model_inferences =
-                            if let Ok(mut instance) = instance_for_recovery.lock() {
-                                instance
-                                    .as_mut()
-                                    .map_or_else(Vec::new, GuestInstance::take_model_inferences)
-                            } else {
-                                errors.push("guest instance teardown is unavailable".to_string());
-                                Vec::new()
-                            };
-                        for inference in &model_inferences {
-                            inference.shutdown().await;
+                        let driver = instance_for_recovery
+                            .lock()
+                            .map_err(|_| std::io::Error::other("guest execution unavailable"))?
+                            .take();
+                        if let Some(driver) = driver {
+                            errors.extend(driver.stop().await.map_err(std::io::Error::other)?);
                         }
-                        drop(model_inferences);
-
-                        let mcp_operations = if let Ok(mut instance) = instance_for_recovery.lock()
-                        {
-                            instance
-                                .as_mut()
-                                .map_or_else(Vec::new, GuestInstance::take_mcp_operations)
-                        } else {
-                            errors.push("guest instance teardown is unavailable".to_string());
-                            Vec::new()
-                        };
-                        for operation in &mcp_operations {
-                            operation.shutdown().await;
-                        }
-                        drop(mcp_operations);
-
-                        let agent_runs = if let Ok(mut instance) = instance_for_recovery.lock() {
-                            instance
-                                .as_mut()
-                                .map_or_else(Vec::new, GuestInstance::take_agent_runs)
-                        } else {
-                            errors.push("guest instance teardown is unavailable".to_string());
-                            Vec::new()
-                        };
-                        for run in &agent_runs {
-                            if let Err(error) = run.shutdown().await {
-                                errors.push(error);
-                            }
-                        }
-                        drop(agent_runs);
-
                         let mut recoveries = if let Ok(mut ledger) = recovery_ledger.lock() {
                             std::mem::take(&mut ledger.entries)
                         } else {
@@ -277,18 +233,6 @@ impl Component for GuestComponent {
                             }
                         }
 
-                        match instance_for_recovery.lock() {
-                            Ok(mut instance) => {
-                                if let Some(guest) = instance.as_mut() {
-                                    errors.extend(guest.shutdown_host_resources());
-                                }
-                                instance.take();
-                            }
-                            Err(_) => {
-                                errors.push("guest instance teardown is unavailable".to_string());
-                            }
-                        }
-
                         if errors.is_empty() {
                             Ok(())
                         } else {
@@ -298,48 +242,20 @@ impl Component for GuestComponent {
                 ))
             }))
             .await?;
-        let call = gate.acquire()?;
-        guest.interrupt.prepare();
-        let cancellation = guest.interrupt.clone();
-        let mut execution = tokio::task::spawn_blocking(move || {
-            let _call = call;
-            guest.ensure_instance(activation.clone())?;
-            if let Some(activation) = activation {
-                guest.prepare(activation)?;
-            }
-            guest.activate()
-        });
-        let outcome = if let Some(deadline) = deadline {
-            tokio::select! {
-                biased;
-                outcome = &mut execution => outcome,
-                () = scope.cancelled() => {
-                    cancellation.interrupt();
-                    execution.await
-                }
-                () = tokio::time::sleep_until(deadline) => {
-                    cancellation.interrupt();
-                    let _ = execution.await;
-                    Ok(Err(Box::new(std::io::Error::other(
-                        "guest activation deadline exceeded",
-                    )) as BoxError))
-                }
-            }
-        } else {
-            tokio::select! {
-                biased;
-                outcome = &mut execution => outcome,
-                () = scope.cancelled() => {
-                    cancellation.interrupt();
-                    execution.await
-                }
+        let _call = gate.acquire()?;
+        let execution = guest.initialize(activation, deadline);
+        tokio::pin!(execution);
+        let expired = async {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
             }
         };
-        let activation_outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => Err(Box::new(std::io::Error::other(format!(
-                "guest activation task failed: {error}"
-            ))) as BoxError),
+        let activation_outcome = tokio::select! {
+            biased;
+            () = scope.cancelled() => Err(Box::new(std::io::Error::other("guest activation cancelled")) as BoxError),
+            () = expired => Err(Box::new(std::io::Error::other("guest activation deadline reached")) as BoxError),
+            result = &mut execution => result,
         };
         if let Some(registry) = &prompt_context {
             registry.end_activation(&prompt_owner);
@@ -347,9 +263,8 @@ impl Component for GuestComponent {
 
         activation_outcome?;
 
-        if let Some(activation) = committed_activation
-            && let Some(service) = &activation.tool_catalog
-        {
+        let activation = committed_activation;
+        if let Some(service) = &activation.tool_catalog {
             let mutations =
                 std::mem::take(&mut *activation.tool_mutations.lock().map_err(|_| {
                     Box::new(std::io::Error::other(
@@ -362,10 +277,7 @@ impl Component for GuestComponent {
                     "guest Tool Catalog checks are unavailable",
                 )) as BoxError
             })?);
-            let owner = mimir_tools::ToolOwner::new(format!(
-                "mimir.plugin.{}.{}",
-                self.plugin_id, activation.activation_id
-            ));
+            let owner = activation.tool_owner();
             let registrations = service
                 .commit(
                     owner,
@@ -412,6 +324,7 @@ impl Component for GuestComponent {
                 .await?;
         }
         publication.store(true, Ordering::Release);
+        published.notify_waiters();
 
         revision_activation.succeed();
 

@@ -1,6 +1,5 @@
 use super::{
-    Arc, Duration, Emphasis, GuestActivationGuard, GuestCallbackGuard, GuestInterceptor,
-    GuestInterrupt, GuestInvocation, GuestStore, HashMap, HashSet, HostSlot, Ordering, PanelRole,
+    Arc, Emphasis, GuestInterceptor, GuestStore, HashMap, HashSet, HostSlot, Ordering, PanelRole,
     Resource, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine, SceneSnapshot, SceneSpan,
     SurfaceContribution, SurfaceKind, SurfaceRefresh, Tone, TuiBrokerService, TuiOwner,
     async_trait, bindings,
@@ -9,13 +8,14 @@ use crate::tui::{
     ContributionGeneration, InputDisposition, InputHandlerId, InputKey, InputModifiers,
     PointerAction, SceneCallback, TuiInput, TuiInputHandler,
 };
-pub use bindings::mimir::plugin::tui_broker as wit;
+pub use bindings::mimir::plugin_runtime::tui_broker as wit;
 
 pub(super) mod callback {
     wasmtime::component::bindgen!({
-        path: "wit",
+        path: "../mimir-plugin-sdk/wit",
         world: "tui-callback",
-        with: { "mimir:plugin-runtime/tui-broker@1.0.0": super::wit },
+        exports: { default: async | store },
+        with: { "mimir:plugin-runtime/tui-broker@2.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
     });
 }
 
@@ -161,53 +161,47 @@ impl wit::HostSurfaceHandle for GuestStore {
     }
 }
 
-impl wit::Host for GuestStore {
-    fn ask(&mut self, question: wit::Question) -> Result<wit::QuestionAnswer, String> {
-        if !self.activation().publication.load(Ordering::Acquire) {
-            return Err("questions require an admitted post-Activation operation".into());
-        }
-        self.bind_tui()?;
-        let pending = self.tui_service()?.begin_question(
-            self.tui_owner(),
-            crate::tui::Question {
-                prompt: question.prompt,
-                choices: question
-                    .choices
-                    .into_iter()
-                    .map(|choice| crate::tui::QuestionChoice {
-                        label: choice.label,
-                        description: choice.description,
-                    })
-                    .collect(),
-            },
-        )?;
-        loop {
-            if let Some(error) = self.process_interruption() {
-                return Err(format!("question interrupted: {error:?}"));
+impl wit::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
+    async fn ask(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        question: wit::Question,
+    ) -> Result<wit::QuestionAnswer, String> {
+        let mut pending = accessor.with(|mut access| {
+            let store = access.get();
+            if !store.activation().publication.load(Ordering::Acquire) {
+                return Err("questions require a published Activation".to_string());
             }
-            if !self.activation().gate.is_accepting() {
-                return Err("question Activation is retiring".into());
-            }
-            match pending.receive_timeout(Duration::from_millis(20)) {
-                Ok(answer) => {
-                    return Ok(match answer {
-                        crate::tui::QuestionAnswer::Selected { index, label } => {
-                            wit::QuestionAnswer::Selected(wit::SelectedAnswer { index, label })
-                        }
-                        crate::tui::QuestionAnswer::Custom(text) => {
-                            wit::QuestionAnswer::Custom(text)
-                        }
-                        crate::tui::QuestionAnswer::Cancelled => wit::QuestionAnswer::Cancelled,
-                    });
+            store.bind_tui()?;
+            store.tui_service()?.begin_question(
+                store.tui_owner(),
+                crate::tui::Question {
+                    prompt: question.prompt,
+                    choices: question
+                        .choices
+                        .into_iter()
+                        .map(|choice| crate::tui::QuestionChoice {
+                            label: choice.label,
+                            description: choice.description,
+                        })
+                        .collect(),
+                },
+            )
+        })?;
+        pending
+            .receive()
+            .await
+            .map(|answer| match answer {
+                crate::tui::QuestionAnswer::Selected { index, label } => {
+                    wit::QuestionAnswer::Selected(wit::SelectedAnswer { index, label })
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("question surface retired".into());
-                }
-            }
-        }
+                crate::tui::QuestionAnswer::Custom(text) => wit::QuestionAnswer::Custom(text),
+                crate::tui::QuestionAnswer::Cancelled => wit::QuestionAnswer::Cancelled,
+            })
+            .map_err(|_| "question closed".to_string())
     }
+}
 
+impl wit::Host for GuestStore {
     fn commit(
         &mut self,
         contributions: Vec<wit::Contribution>,
@@ -299,19 +293,6 @@ impl wit::Host for GuestStore {
     }
 }
 
-struct InputCancellation(Option<GuestInterrupt>);
-impl Drop for InputCancellation {
-    fn drop(&mut self) {
-        if let Some(interrupt) = &self.0 {
-            interrupt.interrupt();
-        }
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
-)]
 #[async_trait]
 impl TuiInputHandler for GuestInterceptor {
     async fn input(
@@ -320,122 +301,64 @@ impl TuiInputHandler for GuestInterceptor {
         handler: InputHandlerId,
         input: TuiInput,
     ) -> Result<InputDisposition, String> {
-        self.mount_failure.ensure_healthy()?;
-        if GuestActivationGuard::is_active(&self.activation_id) {
-            return Err("same-Activation synchronous re-entry is not allowed".to_string());
-        }
-        let queue = tokio::select! {
-            slot = Arc::clone(&self.actor_queue).acquire_owned() => slot.map_err(|_| "TUI actor queue closed".to_string())?,
-            () = self.gate.closed() => return Err("TUI Activation is retiring".to_string()),
-        };
-        let admission = tokio::select! {
-            admission = Arc::clone(&self.admission).lock_owned() => admission,
-            () = self.gate.closed() => return Err("TUI Activation is retiring".to_string()),
-        };
-        let lease = self.gate.acquire().map_err(|error| error.to_string())?;
-        self.interrupt.prepare();
-        let mut cancellation = InputCancellation(Some(self.interrupt.clone()));
-        let actor = self.clone();
-        let task = tokio::task::spawn_blocking(move || {
-            let _lease = lease;
-            let _queue = queue;
-            let _admission = admission;
-            let _activation = GuestActivationGuard::enter(actor.activation_id.clone())?;
-            actor.mount_failure.ensure_healthy()?;
-            let mut slot = actor
-                .instance
-                .lock()
-                .map_err(|_| "TUI instance unavailable".to_string())?;
-            let instance = slot
-                .as_mut()
-                .ok_or_else(|| "TUI instance retired".to_string())?;
-            let activation = instance.store.data().activation().clone();
-            let broker = activation
-                .tui_broker
-                .as_ref()
-                .ok_or_else(|| "TUI Broker unavailable".to_string())?;
-            let owner = TuiOwner::guest(
-                instance.store.data().plugin_id.clone(),
-                actor.activation_id.clone(),
-            );
-            broker
-                .check_current(&owner, generation)
-                .map_err(|error| error.to_string())?;
-            let surface_rep = instance
-                .store
-                .data()
-                .tui_resources
-                .surfaces
-                .iter()
-                .find_map(|(rep, current)| (*current == generation).then_some(*rep))
-                .ok_or_else(|| "TUI surface resource dropped".to_string())?;
-            if !instance
-                .store
-                .data()
-                .tui_resources
-                .callbacks
-                .contains(&handler.0)
-            {
-                return Err("TUI handler resource dropped".to_string());
-            }
-            let callback = instance
-                .tui_bindings
-                .as_ref()
-                .ok_or_else(|| "TUI input export missing".to_string())?;
-            let context = activation.context.call(
-                "tui-input",
-                actor.next_operation.fetch_add(1, Ordering::Relaxed),
-                None,
-                Arc::clone(&actor.interrupt.interrupted),
-                None,
-            );
-            instance.store.data_mut().call_context = Some(context);
-            let _callback = GuestCallbackGuard::new(activation.active_callbacks.clone());
-            #[cfg(test)]
-            actor.admitted_calls.fetch_add(1, Ordering::SeqCst);
-            let result = callback
-                .mimir_plugin_runtime_tui_input_handler()
-                .call_input(
-                    &mut instance.store,
-                    Resource::new_borrow(handler.0),
-                    Resource::new_borrow(surface_rep),
-                    &guest_input(input),
-                );
-            instance.store.data_mut().call_context = None;
-            Ok::<_, String>(match result {
-                Ok(outcome) => GuestInvocation {
-                    outcome: outcome.map(|outcome| match outcome {
-                        wit::Disposition::Consumed => InputDisposition::Consumed,
-                        wit::Disposition::Pass => InputDisposition::Pass,
-                    }),
-                    trap: None,
+        self.endpoint()?
+            .call(
+                super::driver::Invocation {
+                    point: "tui-input",
+                    ..Default::default()
                 },
-                Err(error) => GuestInvocation::trapped("tui-input", error),
-            })
-        });
-        let result = tokio::select! {
-            result = task => result,
-            () = self.gate.closed() => return Err("TUI Activation is retiring".to_string()),
-        };
-        cancellation.0 = None;
-        match result {
-            Ok(Ok(invocation)) => {
-                if let Some(trap) = invocation.trap {
-                    self.mount_failure.report(trap);
-                }
-                invocation.outcome
-            }
-            Ok(Err(error)) => {
-                self.mount_failure
-                    .report(format!("TUI callback carrier failed: {error}"));
-                Err(error)
-            }
-            Err(error) => {
-                let message = format!("TUI callback task failed: {error}");
-                self.mount_failure.report(message.clone());
-                Err(message)
-            }
-        }
+                move |bindings, accessor, context| {
+                    Box::pin(async move {
+                        let surface_rep = accessor.with(|mut access| -> Result<u32, String> {
+                            let store = access.get();
+                            let activation = store.activation();
+                            let broker = activation
+                                .tui_broker
+                                .as_ref()
+                                .ok_or_else(|| "TUI Broker unavailable".to_string())?;
+                            let owner = TuiOwner::guest(
+                                store.plugin_id.clone(),
+                                activation.activation_id.clone(),
+                            );
+                            broker
+                                .check_current(&owner, generation)
+                                .map_err(|error| error.to_string())?;
+                            if !store.tui_resources.callbacks.contains(&handler.0) {
+                                return Err("TUI handler resource dropped".into());
+                            }
+                            store
+                                .tui_resources
+                                .surfaces
+                                .iter()
+                                .find_map(|(rep, current)| (*current == generation).then_some(*rep))
+                                .ok_or_else(|| "TUI surface resource dropped".to_string())
+                        });
+                        let surface_rep = match surface_rep {
+                            Ok(rep) => rep,
+                            Err(error) => return Ok(Err(error)),
+                        };
+                        let callback = bindings
+                            .tui
+                            .as_ref()
+                            .ok_or_else(|| wasmtime::format_err!("TUI input export missing"))?;
+                        let outcome = callback
+                            .mimir_plugin_runtime_tui_input_handler()
+                            .call_input(
+                                accessor,
+                                Resource::new_borrow(handler.0),
+                                context,
+                                Resource::new_borrow(surface_rep),
+                                guest_input(input),
+                            )
+                            .await?;
+                        Ok(outcome.map(|outcome| match outcome {
+                            wit::Disposition::Consumed => InputDisposition::Consumed,
+                            wit::Disposition::Pass => InputDisposition::Pass,
+                        }))
+                    })
+                },
+            )
+            .await
     }
 }
 
@@ -507,8 +430,8 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
     }
 }
 
-fn host_tui_span(span: bindings::mimir::plugin::tui_broker::Span) -> SceneSpan {
-    use bindings::mimir::plugin::tui_broker as wit;
+fn host_tui_span(span: bindings::mimir::plugin_runtime::tui_broker::Span) -> SceneSpan {
+    use bindings::mimir::plugin_runtime::tui_broker as wit;
     SceneSpan {
         text: span.text,
         tone: match span.tone {
@@ -527,11 +450,11 @@ fn host_tui_span(span: bindings::mimir::plugin::tui_broker::Span) -> SceneSpan {
     }
 }
 
-fn host_tui_spans(spans: Vec<bindings::mimir::plugin::tui_broker::Span>) -> Vec<SceneSpan> {
+fn host_tui_spans(spans: Vec<bindings::mimir::plugin_runtime::tui_broker::Span>) -> Vec<SceneSpan> {
     spans.into_iter().map(host_tui_span).collect()
 }
 
-fn host_tui_line(line: bindings::mimir::plugin::tui_broker::Line) -> SceneLine {
+fn host_tui_line(line: bindings::mimir::plugin_runtime::tui_broker::Line) -> SceneLine {
     SceneLine {
         spans: host_tui_spans(line.spans),
         callback: line
@@ -540,8 +463,8 @@ fn host_tui_line(line: bindings::mimir::plugin::tui_broker::Line) -> SceneLine {
     }
 }
 
-fn host_tui_scene(scene: bindings::mimir::plugin::tui_broker::Scene) -> SceneSnapshot {
-    use bindings::mimir::plugin::tui_broker as wit;
+fn host_tui_scene(scene: bindings::mimir::plugin_runtime::tui_broker::Scene) -> SceneSnapshot {
+    use bindings::mimir::plugin_runtime::tui_broker as wit;
     SceneSnapshot {
         bounds: SceneBounds {
             min_width: scene.bounds.min_width,
@@ -584,9 +507,9 @@ fn host_tui_scene(scene: bindings::mimir::plugin::tui_broker::Scene) -> SceneSna
 }
 
 fn host_tui_contribution(
-    contribution: bindings::mimir::plugin::tui_broker::Contribution,
+    contribution: bindings::mimir::plugin_runtime::tui_broker::Contribution,
 ) -> SurfaceContribution {
-    use bindings::mimir::plugin::tui_broker as wit;
+    use bindings::mimir::plugin_runtime::tui_broker as wit;
     let kind = match contribution.surface {
         wit::Surface::View(view) => SurfaceKind::View { title: view.title },
         wit::Surface::Panel(panel) => SurfaceKind::Panel {

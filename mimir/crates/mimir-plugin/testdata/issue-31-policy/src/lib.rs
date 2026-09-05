@@ -4,13 +4,13 @@
 )]
 use std::fmt::Write as _;
 wit_bindgen::generate!({
-    path: "../../wit",
+    path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component-observer@1.0.0;
-            export mimir:plugin-runtime/turn-input-handler@1.0.0;
-            export mimir:plugin-runtime/model-request-handler@1.0.0;
-            export mimir:plugin-runtime/tool-post-execution-handler@1.0.0;
+            include mimir:plugin-runtime/component-observer@2.0.0;
+            export mimir:plugin-runtime/turn-input-handler@2.0.0;
+            export mimir:plugin-runtime/model-request-handler@2.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@2.0.0;
         }
     "#,
     world: "fixture",

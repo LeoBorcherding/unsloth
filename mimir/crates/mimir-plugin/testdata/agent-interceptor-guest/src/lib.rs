@@ -3,17 +3,17 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({
-    path: "../../wit",
+    path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@1.0.0;
-            export mimir:plugin-runtime/turn-input-handler@1.0.0;
-            export mimir:plugin-runtime/model-request-handler@1.0.0;
-            export mimir:plugin-runtime/model-response-stream-handler@1.0.0;
-            export mimir:plugin-runtime/tool-pre-execution-handler@1.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@1.0.0;
-            export mimir:plugin-runtime/tool-post-execution-handler@1.0.0;
-            export mimir:plugin-runtime/turn-stopping-handler@1.0.0;
+            include mimir:plugin-runtime/component@2.0.0;
+            export mimir:plugin-runtime/turn-input-handler@2.0.0;
+            export mimir:plugin-runtime/model-request-handler@2.0.0;
+            export mimir:plugin-runtime/model-response-stream-handler@2.0.0;
+            export mimir:plugin-runtime/tool-pre-execution-handler@2.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@2.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@2.0.0;
+            export mimir:plugin-runtime/turn-stopping-handler@2.0.0;
         }
     "#,
     world: "fixture",

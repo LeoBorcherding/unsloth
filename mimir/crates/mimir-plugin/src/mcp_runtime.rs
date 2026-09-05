@@ -1,22 +1,14 @@
-use std::{
-    collections::VecDeque,
-    future::Future,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::{ServiceKey, UseGate};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 pub const MCP_RUNTIME_SERVICE: ServiceKey<McpRuntimeService> = ServiceKey::new("mimir.mcp-runtime");
 
 pub const MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS: usize = 16;
 pub const MCP_RUNTIME_MAX_OWNED_OPERATIONS: usize = 32;
 
-pub const MCP_RUNTIME_MAX_PULL_EVENTS: u32 = 64;
 pub const MCP_RUNTIME_STREAM_CAPACITY: usize = 256;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -127,53 +119,7 @@ pub enum McpTerminal {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct McpProgress {
-    pub progress: f64,
-    pub total: Option<f64>,
-    pub message: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub enum McpPull {
-    Pending,
-    Progress(Vec<McpProgress>),
-    Terminal(McpTerminal),
-}
-
-#[derive(Clone, Default)]
-pub struct McpCancellation {
-    inner: Arc<McpCancellationInner>,
-}
-
-#[derive(Default)]
-struct McpCancellationInner {
-    cancelled: AtomicBool,
-    notify: Notify,
-}
-
-impl McpCancellation {
-    pub fn cancel(&self) {
-        if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
-            self.inner.notify.notify_waiters();
-        }
-    }
-
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::Acquire)
-    }
-
-    pub async fn cancelled(&self) {
-        loop {
-            let notified = self.inner.notify.notified();
-            if self.is_cancelled() {
-                return;
-            }
-            notified.await;
-        }
-    }
-}
+pub use crate::carrier::bindings::mimir::plugin_runtime::mcp_runtime::Progress as McpProgress;
 
 #[derive(Clone)]
 pub struct McpCallContext {
@@ -181,29 +127,28 @@ pub struct McpCallContext {
     pub activation_id: String,
     pub operation_id: String,
     pub deadline: Option<tokio::time::Instant>,
-    pub cancellation: McpCancellation,
-    pub(crate) parent_cancelled: Option<Arc<AtomicBool>>,
+    pub cancellation: CancellationToken,
+    pub(crate) parent_cancelled: Option<tokio_util::sync::CancellationToken>,
     pub(crate) gate: Option<UseGate>,
-    pub(crate) events: Option<Arc<Mutex<VecDeque<McpProgress>>>>,
+    pub(crate) events: Option<mpsc::Sender<McpProgress>>,
 }
 
 impl McpCallContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if the operation is cancelled or its progress receiver is no longer available.
-    pub fn emit_progress(&self, progress: McpProgress) -> Result<(), String> {
-        let Some(events) = &self.events else {
-            return Err("MCP operation stream is not active".to_string());
-        };
-        let mut events = events
-            .lock()
-            .map_err(|_| "MCP operation stream is unavailable".to_string())?;
-        if events.len() >= MCP_RUNTIME_STREAM_CAPACITY {
-            return Err("MCP operation stream capacity reached".to_string());
+    /// Returns an error if the operation is cancelled or has no active progress channel.
+    /// A caller may discard progress and still await the terminal result.
+    pub async fn emit_progress(&self, progress: McpProgress) -> Result<(), String> {
+        let events = self
+            .events
+            .as_ref()
+            .ok_or_else(|| "MCP operation stream is not active".to_string())?;
+        tokio::select! {
+            biased;
+            () = self.cancelled() => Err("MCP operation cancelled".into()),
+            _ = events.send(progress) => Ok(()),
         }
-        events.push_back(progress);
-        Ok(())
     }
 }
 
@@ -214,20 +159,24 @@ impl McpCallContext {
             || self
                 .parent_cancelled
                 .as_ref()
-                .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
+                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
             || self.gate.as_ref().is_some_and(|gate| !gate.is_accepting())
     }
 
     pub async fn cancelled(&self) {
-        loop {
-            if self.is_cancelled() {
-                return;
+        if self.is_cancelled() {
+            return;
+        }
+        let parent_cancelled = async {
+            match &self.parent_cancelled {
+                Some(parent) => parent.cancelled().await,
+                None => std::future::pending().await,
             }
-            tokio::select! {
-                () = self.cancellation.cancelled() => return,
-                () = self.gate_closed() => return,
-                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-            }
+        };
+        tokio::select! {
+            () = self.cancellation.cancelled() => {},
+            () = parent_cancelled => {},
+            () = self.gate_closed() => {},
         }
     }
 
@@ -306,95 +255,59 @@ impl McpRuntimeService {
         let permit = Arc::clone(&self.concurrency)
             .try_acquire_owned()
             .map_err(|_| "MCP Runtime operation limit reached".to_string())?;
-        let events = Arc::new(Mutex::new(VecDeque::new()));
-        context.events = Some(Arc::clone(&events));
-        let terminal = Arc::new(Mutex::new(None));
-        let completion = Arc::new(McpCompletion::default());
+        let (events, receiver) = mpsc::channel(MCP_RUNTIME_STREAM_CAPACITY);
+        context.events = Some(events);
+        let (finished, completion) = watch::channel(None);
         let operation = McpOperation {
-            events,
-            terminal: Arc::clone(&terminal),
+            events: Some(receiver),
             cancellation: context.cancellation.clone(),
-            completion: Arc::clone(&completion),
+            completion,
         };
         runtime.spawn(run_operation(
             request,
             context,
             Arc::clone(&self.start),
             permit,
-            terminal,
-            completion,
+            finished,
         ));
         Ok(operation)
     }
 }
 
-#[derive(Default)]
-struct McpCompletion {
-    finished: AtomicBool,
-    notify: Notify,
-}
-
-impl McpCompletion {
-    fn finish(&self) {
-        self.finished.store(true, Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    async fn wait(&self) {
-        while !self.finished.load(Ordering::Acquire) {
-            let notified = self.notify.notified();
-            if self.finished.load(Ordering::Acquire) {
-                break;
-            }
-            notified.await;
-        }
-    }
-}
-
 pub(crate) struct McpOperation {
-    events: Arc<Mutex<VecDeque<McpProgress>>>,
-    terminal: Arc<Mutex<Option<McpTerminal>>>,
-    cancellation: McpCancellation,
-    completion: Arc<McpCompletion>,
+    events: Option<mpsc::Receiver<McpProgress>>,
+    cancellation: CancellationToken,
+    completion: watch::Receiver<Option<McpTerminal>>,
 }
 
 impl McpOperation {
-    pub(crate) fn pull(&self, limit: u32) -> Result<McpPull, String> {
-        if limit == 0 || limit > MCP_RUNTIME_MAX_PULL_EVENTS {
-            return Err(format!(
-                "MCP operation pull limit must be between 1 and {MCP_RUNTIME_MAX_PULL_EVENTS}"
-            ));
-        }
-        let mut events = self
-            .events
-            .lock()
-            .map_err(|_| "MCP operation stream is unavailable".to_string())?;
-        let count = usize::try_from(limit)
-            .unwrap_or(usize::MAX)
-            .min(events.len());
-        if count != 0 {
-            return Ok(McpPull::Progress(events.drain(..count).collect()));
-        }
-        drop(events);
-        let terminal = self
-            .terminal
-            .lock()
-            .map_err(|_| "MCP operation state is unavailable".to_string())?
-            .clone();
-        Ok(terminal.map_or(McpPull::Pending, McpPull::Terminal))
+    pub(crate) fn take_events(&mut self) -> mpsc::Receiver<McpProgress> {
+        self.events
+            .take()
+            .expect("MCP progress transferred exactly once")
     }
-
+    pub(crate) fn completion(&self) -> impl Future<Output = McpTerminal> + Send + 'static + use<> {
+        let mut completion = self.completion.clone();
+        async move {
+            loop {
+                if let Some(terminal) = completion.borrow_and_update().clone() {
+                    return terminal;
+                }
+                if completion.changed().await.is_err() {
+                    return McpTerminal::Cancelled;
+                }
+            }
+        }
+    }
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
     }
-
     pub(crate) fn is_finished(&self) -> bool {
-        self.completion.finished.load(Ordering::Acquire)
+        self.completion.borrow().is_some()
     }
-
     pub(crate) async fn shutdown(&self) {
         self.cancel();
-        self.completion.wait().await;
+        self.completion().await;
     }
 }
 
@@ -409,8 +322,7 @@ async fn run_operation(
     context: McpCallContext,
     start: Arc<StartOperation>,
     _permit: OwnedSemaphorePermit,
-    terminal_state: Arc<Mutex<Option<McpTerminal>>>,
-    completion: Arc<McpCompletion>,
+    finished: watch::Sender<Option<McpTerminal>>,
 ) {
     let operation = start(request, context.clone());
     let terminal = if let Some(deadline) = context.deadline {
@@ -427,10 +339,7 @@ async fn run_operation(
             result = operation => result.map_or_else(McpTerminal::Failed, McpTerminal::Complete),
         }
     };
-    if let Ok(mut terminal_state) = terminal_state.lock() {
-        *terminal_state = Some(terminal);
-    }
-    completion.finish();
+    finished.send_replace(Some(terminal));
 }
 
 #[cfg(test)]
@@ -443,7 +352,7 @@ mod tests {
             activation_id: "mount:1".to_string(),
             operation_id: "operation-1".to_string(),
             deadline,
-            cancellation: McpCancellation::default(),
+            cancellation: CancellationToken::default(),
             parent_cancelled: None,
             gate: None,
 
@@ -459,17 +368,9 @@ mod tests {
     }
 
     async fn terminal(operation: &McpOperation) -> McpTerminal {
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                match operation.pull(MCP_RUNTIME_MAX_PULL_EVENTS).unwrap() {
-                    McpPull::Pending => tokio::task::yield_now().await,
-                    McpPull::Progress(_) => {}
-                    McpPull::Terminal(terminal) => return terminal,
-                }
-            }
-        })
-        .await
-        .unwrap()
+        tokio::time::timeout(std::time::Duration::from_secs(1), operation.completion())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -529,32 +430,30 @@ mod tests {
                 }]
             },
             |_, context| async move {
-                context.emit_progress(McpProgress {
-                    progress: 1.0,
-                    total: Some(2.0),
-                    message: Some("halfway".to_string()),
-                })?;
+                context
+                    .emit_progress(McpProgress {
+                        progress: 1.0,
+                        total: Some(2.0),
+                        message: Some("halfway".to_string()),
+                    })
+                    .await?;
                 Ok(McpResponse::Subscribed)
             },
         );
-        let operation = service
+        let mut operation = service
             .start(request(), context(None), &tokio::runtime::Handle::current())
             .unwrap();
-        let progress = loop {
-            match operation.pull(1).unwrap() {
-                McpPull::Pending => tokio::task::yield_now().await,
-                McpPull::Progress(progress) => break progress,
-                McpPull::Terminal(_) => panic!("terminal response overtook progress"),
-            }
-        };
-        assert_eq!(
-            progress,
-            vec![McpProgress {
-                progress: 1.0,
-                total: Some(2.0),
-                message: Some("halfway".to_string()),
-            }]
-        );
+        let mut events = operation.take_events();
+        // Completion stays observable independently of buffered progress.
+        assert!(matches!(
+            terminal(&operation).await,
+            McpTerminal::Complete(McpResponse::Subscribed)
+        ));
+        let progress = events.recv().await.unwrap();
+        assert_eq!(progress.progress, 1.0);
+        assert_eq!(progress.total, Some(2.0));
+        assert_eq!(progress.message.as_deref(), Some("halfway"));
+        assert!(events.recv().await.is_none());
         assert!(matches!(
             terminal(&operation).await,
             McpTerminal::Complete(McpResponse::Subscribed)

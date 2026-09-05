@@ -2,15 +2,7 @@
 
 use super::{Arc, Future, GuestObserver, GuestStore, Pin, bindings};
 
-impl bindings::mimir::plugin::session_observation::Host for GuestStore {
-    fn current(&mut self) -> Option<bindings::mimir::plugin::session_observation::Observation> {
-        self.activation()
-            .current_observation
-            .lock()
-            .expect("guest observation state")
-            .clone()
-    }
-}
+impl bindings::mimir::plugin_runtime::session_observation::Host for GuestStore {}
 
 type ObservationRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type ObservationRegistrar = Arc<
