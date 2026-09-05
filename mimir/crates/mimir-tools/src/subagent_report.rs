@@ -37,14 +37,22 @@ impl SubagentReportSink {
     }
 }
 
-pub struct ReportSubagentResultTool {
-    role: SubagentRole,
-}
+/// Per-agent authorization bound into [`ToolContext`] for the shared report tool.
+#[derive(Debug, Clone, Copy)]
+pub struct SubagentReportRole(pub SubagentRole);
+
+pub struct ReportSubagentResultTool;
 
 impl ReportSubagentResultTool {
     #[must_use]
-    pub const fn new(role: SubagentRole) -> Self {
-        Self { role }
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for ReportSubagentResultTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -63,7 +71,20 @@ impl Tool for ReportSubagentResultTool {
     }
 
     fn input_schema(&self) -> Value {
-        SubagentReport::input_schema(self.role)
+        json!({
+            "type": "object",
+            "properties": {
+                "role": {},
+                "summary": {},
+                "payload": {}
+            },
+            "anyOf": [
+                SubagentReport::input_schema(SubagentRole::GeneralPurpose),
+                SubagentReport::input_schema(SubagentRole::Explore),
+                SubagentReport::input_schema(SubagentRole::Plan),
+                SubagentReport::input_schema(SubagentRole::Review),
+            ]
+        })
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -75,8 +96,14 @@ impl Tool for ReportSubagentResultTool {
             Ok(report) => report,
             Err(error) => return rejected(format!("Invalid subagent report: {error}")),
         };
-        if report.role != self.role {
-            return rejected(format!("Report role must be '{}'", self.role.as_str()));
+        let Some(expected_role) = ctx.extensions.get::<SubagentReportRole>() else {
+            return ToolResult::error("Subagent report role is unavailable");
+        };
+        if report.role != expected_role.0 {
+            return rejected(format!(
+                "Report role must be '{}'",
+                expected_role.0.as_str()
+            ));
         }
         if let Err(error) = report.validate() {
             return rejected(error);
@@ -110,5 +137,13 @@ mod tests {
             assert!(schema["properties"]["payload"]["properties"]["kind"]["const"].is_string());
             assert_eq!(schema["additionalProperties"], false);
         }
+    }
+
+    #[test]
+    fn shared_schema_has_a_provider_compatible_root() {
+        let schema = ReportSubagentResultTool.input_schema();
+        assert_eq!(schema["type"], "object");
+        assert!(schema["anyOf"].is_array());
+        assert!(schema.get("oneOf").is_none());
     }
 }

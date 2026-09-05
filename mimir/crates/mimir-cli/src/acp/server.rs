@@ -32,15 +32,19 @@ pub(crate) struct ServerState {
 }
 
 impl ServerState {
-    fn new(args: AcpArgs) -> Self {
+    fn new(runtime: crate::runtime::RuntimeHost, args: AcpArgs) -> Self {
         Self {
             initialized: AtomicBool::new(false),
 
             terminal_supported: AtomicBool::new(false),
-            sessions: SessionRegistry::new(args),
+            sessions: SessionRegistry::new(runtime, args),
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+    )]
     fn initialize(
         &self,
         request: InitializeRequest,
@@ -97,9 +101,36 @@ pub(crate) fn initialize_response(protocol_version: ProtocolVersion) -> Initiali
         .auth_methods(Vec::new())
         .agent_info(Implementation::new("mimir", env!("CARGO_PKG_VERSION")).title("Mimir"))
 }
+async fn advertise_live_commands(
+    state: Arc<ServerState>,
+    connection: ConnectionTo<Client>,
+    session_id: agent_client_protocol::schema::v1::SessionId,
+) -> agent_client_protocol::Result<()> {
+    let mut updates = state.sessions.command_updates(&session_id).await?;
+    let snapshot = state.sessions.command_snapshot(&session_id).await?;
+    commands::advertise(&connection, session_id.clone(), &snapshot)?;
 
-pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
-    let state = Arc::new(ServerState::new(args));
+    let update_connection = connection.clone();
+    connection.spawn(async move {
+        while updates.changed().await.is_ok() {
+            let Ok(snapshot) = state.sessions.command_snapshot(&session_id).await else {
+                break;
+            };
+            commands::advertise(&update_connection, session_id.clone(), &snapshot)?;
+        }
+        Ok(())
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "ACP protocol registration lists all request handlers in one connection lifecycle"
+)]
+pub(crate) async fn run(
+    runtime: crate::runtime::RuntimeHost,
+    args: AcpArgs,
+) -> color_eyre::Result<()> {
+    let state = Arc::new(ServerState::new(runtime, args));
     let initialize_state = Arc::clone(&state);
     let new_state = Arc::clone(&state);
     let load_state = Arc::clone(&state);
@@ -140,7 +171,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                     .await?;
                 let session_id = response.session_id.clone();
                 responder.respond(response)?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&new_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -164,7 +195,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                     )
                     .await?;
                 responder.respond(LoadSessionResponse::new().config_options(options))?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&load_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -188,7 +219,7 @@ pub(crate) async fn run(args: AcpArgs) -> color_eyre::Result<()> {
                     )
                     .await?;
                 responder.respond(ResumeSessionResponse::new().config_options(options))?;
-                commands::advertise(&connection, session_id)
+                advertise_live_commands(Arc::clone(&resume_state), connection, session_id).await
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -311,9 +342,12 @@ mod tests {
 
     #[test]
     fn unsupported_client_version_negotiates_latest_stable_v1() {
-        let state = ServerState::new(AcpArgs {
-            project_trust_override: None,
-        });
+        let state = ServerState::new(
+            crate::runtime::RuntimeHost::new(crate::config::ConfigStore::for_test()),
+            AcpArgs {
+                project_trust_override: None,
+            },
+        );
         let request: InitializeRequest = serde_json::from_value(serde_json::json!({
             "protocolVersion": 77,
             "clientCapabilities": {}

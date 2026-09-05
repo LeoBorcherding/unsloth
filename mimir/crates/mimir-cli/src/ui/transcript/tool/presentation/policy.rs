@@ -18,7 +18,7 @@ pub(super) fn detail_policy(
     output_mode: ToolOutputMode,
 ) -> ToolDetailPolicy {
     if kind == ToolDisplayKind::Agent
-        && let Some(policy) = agent_detail_policy(tool)
+        && let Some(policy) = agent_detail_policy(tool, output_mode)
     {
         return policy;
     }
@@ -72,7 +72,7 @@ fn semantic_detail_policy(
     }
 }
 
-fn agent_detail_policy(tool: &ToolCall) -> Option<ToolDetailPolicy> {
+fn agent_detail_policy(tool: &ToolCall, output_mode: ToolOutputMode) -> Option<ToolDetailPolicy> {
     if tool.status == ToolStatus::Done
         && matches!(
             tool.input.subagent,
@@ -84,24 +84,28 @@ fn agent_detail_policy(tool: &ToolCall) -> Option<ToolDetailPolicy> {
     {
         return Some(ToolDetailPolicy::Hidden);
     }
+    if matches!(tool.input.subagent, Some(SubagentToolInput::Result { .. })) {
+        return Some(
+            if (output_mode == ToolOutputMode::Full || tool.status == ToolStatus::Error)
+                && tool.status.is_finished()
+            {
+                ToolDetailPolicy::DefaultOutput
+            } else {
+                ToolDetailPolicy::Hidden
+            },
+        );
+    }
     if !tool.status.is_finished() {
         return None;
     }
-    let substantive_result = match tool.input.subagent.as_ref() {
+    matches!(
+        tool.input.subagent,
         Some(SubagentToolInput::Launch {
-            background: false, ..
-        }) => true,
-        Some(SubagentToolInput::Result { wait, .. }) => {
-            *wait
-                || tool
-                    .presentation
-                    .subagent
-                    .as_ref()
-                    .is_some_and(|run| run.status.is_terminal())
-        }
-        _ => false,
-    };
-    substantive_result.then_some(ToolDetailPolicy::DefaultOutput)
+            background: false,
+            ..
+        })
+    )
+    .then_some(ToolDetailPolicy::DefaultOutput)
 }
 
 fn web_detail_policy(tool: &ToolCall, output_mode: ToolOutputMode) -> ToolDetailPolicy {

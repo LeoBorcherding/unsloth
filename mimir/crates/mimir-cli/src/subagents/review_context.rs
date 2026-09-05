@@ -1,5 +1,7 @@
 //! Launch-time Git evidence for review subagents.
 
+use std::fmt::Write as _;
+
 use std::path::Path;
 
 const PATCH_CHARS: usize = 24_000;
@@ -38,13 +40,14 @@ pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
         state.head,
     );
     for file in state.status.files.iter().take(STATUS_ITEMS) {
-        markdown.push_str(&format!("- {} {}\n", file.status, file.path));
+        let _ = writeln!(markdown, "- {} {}", file.status, file.path);
     }
     if state.status.files.len() > STATUS_ITEMS {
-        markdown.push_str(&format!(
-            "- [{} additional paths omitted]\n",
+        let _ = writeln!(
+            markdown,
+            "- [{} additional paths omitted]",
             state.status.files.len() - STATUS_ITEMS
-        ));
+        );
     }
     append_section(
         &mut markdown,
@@ -70,7 +73,7 @@ pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
         markdown.push_str("(none)\n");
     } else {
         for path in untracked {
-            markdown.push_str(&format!("- {path}\n"));
+            let _ = writeln!(markdown, "- {path}");
         }
         markdown.push_str("Untracked file contents were not injected.\n");
     }
@@ -112,14 +115,15 @@ async fn read_state(cwd: &Path) -> Result<ReviewState, String> {
 }
 
 fn append_section(output: &mut String, title: &str, text: &str, limit: usize) {
-    output.push_str(&format!("\n### {title}\n```diff\n"));
+    let _ = write!(output, "\n### {title}\n```diff\n");
     let rendered = mimir_types::text::take_chars(text, limit);
     output.push_str(&rendered);
     if rendered.chars().count() < text.chars().count() {
-        output.push_str(&format!(
+        let _ = write!(
+            output,
             "\n[{} characters omitted]\n",
             text.chars().count() - rendered.chars().count()
-        ));
+        );
     }
     output.push_str("\n```\n");
 }

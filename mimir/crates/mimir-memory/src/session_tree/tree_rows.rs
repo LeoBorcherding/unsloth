@@ -103,6 +103,10 @@ pub enum SessionTreeRowKind {
 
 impl SessionTranscript {
     /// Returns semantic rows in stable persisted/source order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target cannot be resolved to a valid active path in the session tree.
     pub fn tree_rows(&self, target: &SessionLeafTarget) -> Result<Vec<SessionTreeRow>> {
         let active_path = self.active_path_entries(target)?;
         Ok(tree_rows_from_entries(&self.entries, &active_path))
@@ -183,12 +187,10 @@ fn semantic_content(
                         name: normalized_tool_name(
                             invocation
                                 .as_ref()
-                                .map(|(_, name, _)| name.as_str())
-                                .unwrap_or(result.tool_name.as_str()),
+                                .map_or(result.tool_name.as_str(), |(_, name, _)| name.as_str()),
                         ),
                         arguments: invocation
-                            .map(|(_, _, arguments)| arguments)
-                            .unwrap_or(serde_json::Value::Null),
+                            .map_or(serde_json::Value::Null, |(_, _, arguments)| arguments),
                     }],
                     pending: false,
                 })

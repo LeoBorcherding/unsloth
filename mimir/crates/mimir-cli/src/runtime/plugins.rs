@@ -1,0 +1,586 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+#[cfg(test)]
+use mimir_plugin::DiagnosticStage;
+use mimir_plugin::{CatalogScan, DiagnosticSeverity, FoundationDiagnostic, Frontend, Package};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
+
+use crate::{config::ConfigStore, trust::ProjectResource};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SelectedPlugin {
+    pub(crate) package: Package,
+    pub(crate) config: Value,
+}
+
+/// Launch-fixed plugin selection computed from one fresh catalog scan.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PluginSelectionPlan {
+    selected: Vec<SelectedPlugin>,
+    diagnostics: Vec<String>,
+}
+
+impl PluginSelectionPlan {
+    pub(crate) fn selected(&self) -> &[SelectedPlugin] {
+        &self.selected
+    }
+
+    pub(crate) fn diagnostics(&self) -> &[String] {
+        &self.diagnostics
+    }
+}
+
+/// Keep lifecycle details available for debugging without turning informational
+/// service notes into user-facing startup warnings.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "startup drains owned diagnostics into frontend-attributed messages"
+)]
+pub(crate) fn startup_diagnostic(
+    diagnostic: FoundationDiagnostic,
+    frontend: Frontend,
+) -> Option<String> {
+    tracing::debug!(diagnostic = %diagnostic.attributed(frontend), "plugin startup diagnostic");
+    match diagnostic.severity {
+        DiagnosticSeverity::Info => None,
+        DiagnosticSeverity::Warning | DiagnosticSeverity::Error => Some(format!(
+            "{} {} ({}): {}",
+            diagnostic.plugin_id,
+            diagnostic.severity.as_str(),
+            diagnostic.code,
+            diagnostic.message,
+        )),
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsEnvelope {
+    enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_config")]
+    config: ConfigOverride,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PluginSettings {
+    entries: BTreeMap<String, SettingsEnvelope>,
+    invalid_ids: std::collections::BTreeSet<String>,
+    invalid_all: bool,
+}
+
+impl PluginSettings {
+    fn invalid_for(&self, id: &str) -> bool {
+        self.invalid_all || self.invalid_ids.contains(id)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ConfigOverride(Option<Value>);
+
+fn deserialize_config<'de, D>(deserializer: D) -> Result<ConfigOverride, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(|value| ConfigOverride(Some(value)))
+}
+
+pub(crate) fn select_plugins(
+    store: &ConfigStore,
+    cwd: &Path,
+    project_trusted: bool,
+    frontend: Frontend,
+) -> PluginSelectionPlan {
+    let catalog_root = store.agent_dir().join("plugins");
+    let CatalogScan {
+        packages,
+        diagnostics: catalog_diagnostics,
+    } = CatalogScan::scan(&catalog_root);
+    let mut diagnostics = catalog_diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.attributed(frontend))
+        .collect::<Vec<_>>();
+
+    let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
+    let project = if project_trusted {
+        {
+            read_plugin_settings(
+                &ProjectResource::Settings.path(cwd),
+                frontend,
+                &mut diagnostics,
+            )
+        }
+    } else {
+        PluginSettings::default()
+    };
+    let installed = packages
+        .iter()
+        .map(|package| package.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for (source, settings) in [("global", &global), ("project", &project)] {
+        for id in settings
+            .entries
+            .keys()
+            .filter(|id| !installed.contains(id.as_str()))
+        {
+            diagnostics.push(attributed(
+                id,
+                &catalog_root.join(id),
+                frontend,
+                "settings",
+                &format!("{source} settings reference an absent installed plugin ID"),
+            ));
+        }
+    }
+
+    let mut selected = Vec::new();
+    for package in packages {
+        if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
+            if !package.frontends.contains(&frontend) {
+                diagnostics.push(attributed(
+                    &package.id,
+                    &package.package_path,
+                    frontend,
+                    "selection",
+                    "package does not apply to this frontend",
+                ));
+            }
+            continue;
+        }
+        let global = global.entries.get(&package.id);
+        let project = project.entries.get(&package.id);
+        let globally_enabled = global.and_then(|settings| settings.enabled).unwrap_or(true);
+        let enabled = globally_enabled
+            && project
+                .and_then(|settings| settings.enabled)
+                .unwrap_or(true);
+        let mut config = Value::Object(Map::new());
+        if let Some(value) = global.and_then(|settings| settings.config.0.as_ref()) {
+            merge_json(&mut config, value);
+        }
+        if let Some(value) = project.and_then(|settings| settings.config.0.as_ref()) {
+            merge_json(&mut config, value);
+        }
+        canonicalize_json(&mut config);
+
+        if !enabled {
+            diagnostics.push(attributed(
+                &package.id,
+                &package.package_path,
+                frontend,
+                "selection",
+                "disabled by effective settings",
+            ));
+        } else if !package.frontends.contains(&frontend) {
+            diagnostics.push(attributed(
+                &package.id,
+                &package.package_path,
+                frontend,
+                "selection",
+                "package does not apply to this frontend",
+            ));
+        } else {
+            selected.push(SelectedPlugin { package, config });
+        }
+    }
+    selected.sort_by(|left, right| left.package.id.cmp(&right.package.id));
+    diagnostics.sort();
+    PluginSelectionPlan {
+        selected,
+        diagnostics,
+    }
+}
+
+fn read_plugin_settings(
+    path: &Path,
+    frontend: Frontend,
+    diagnostics: &mut Vec<String>,
+) -> PluginSettings {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return PluginSettings::default();
+        }
+        Err(error) => {
+            diagnostics.push(attributed(
+                "<unknown>",
+                path,
+                frontend,
+                "settings",
+                &format!("cannot read settings: {error}"),
+            ));
+            return PluginSettings {
+                invalid_all: true,
+                ..PluginSettings::default()
+            };
+        }
+    };
+    let root: Value = match serde_json::from_str(&source) {
+        Ok(root) => root,
+        Err(error) => {
+            diagnostics.push(attributed(
+                "<unknown>",
+                path,
+                frontend,
+                "settings",
+                &format!("invalid settings JSON: {error}"),
+            ));
+            return PluginSettings {
+                invalid_all: true,
+                ..PluginSettings::default()
+            };
+        }
+    };
+    let Some(entries) = root.get("plugins") else {
+        return PluginSettings::default();
+    };
+    let Some(entries) = entries.as_object() else {
+        diagnostics.push(attributed(
+            "<unknown>",
+            path,
+            frontend,
+            "settings",
+            "plugins must be an object keyed by plugin ID",
+        ));
+        return PluginSettings {
+            invalid_all: true,
+            ..PluginSettings::default()
+        };
+    };
+
+    let mut parsed = PluginSettings::default();
+    for (id, value) in entries {
+        if !mimir_plugin::valid_plugin_id(id) {
+            diagnostics.push(attributed(
+                id,
+                path,
+                frontend,
+                "settings",
+                "settings key is not a valid plugin ID",
+            ));
+            parsed.invalid_ids.insert(id.clone());
+            continue;
+        }
+        match serde_json::from_value::<SettingsEnvelope>(value.clone()) {
+            Ok(envelope) => {
+                parsed.entries.insert(id.clone(), envelope);
+            }
+            Err(error) => {
+                diagnostics.push(attributed(
+                    id,
+                    path,
+                    frontend,
+                    "settings",
+                    &format!("invalid enabled/config envelope: {error}"),
+                ));
+                parsed.invalid_ids.insert(id.clone());
+            }
+        }
+    }
+    parsed
+}
+
+fn merge_json(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base), Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                match base.get_mut(key) {
+                    Some(base_value) => merge_json(base_value, value),
+                    None => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, overlay) => base.clone_from(overlay),
+    }
+}
+
+fn canonicalize_json(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let mut ordered = object
+                .iter_mut()
+                .map(|(key, value)| {
+                    canonicalize_json(value);
+                    (key.clone(), value.clone())
+                })
+                .collect::<Vec<_>>();
+            ordered.sort_by(|left, right| left.0.cmp(&right.0));
+            object.clear();
+            object.extend(ordered);
+        }
+        Value::Array(values) => values.iter_mut().for_each(canonicalize_json),
+        _ => {}
+    }
+}
+
+fn attributed(id: &str, path: &Path, frontend: Frontend, stage: &str, message: &str) -> String {
+    format!(
+        "plugin={id} path={} frontend={} stage={stage}: {message}",
+        path.display(),
+        frontend.as_str()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn startup_diagnostics_hide_info_but_preserve_readable_warnings_and_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = mimir_runtime::Context::new();
+        let mount = context
+            .mount(std::sync::Arc::new(mimir_plugin::FoundationHost::new(
+                temp.path().to_path_buf(),
+                Frontend::Tui,
+                "session",
+                temp.path(),
+                mimir_tools::prompt_context::PromptContextRegistry::new(),
+            )))
+            .await
+            .unwrap();
+
+        for frontend in [Frontend::Tui, Frontend::Acp, Frontend::Headless] {
+            let warnings = [
+                (
+                    DiagnosticSeverity::Info,
+                    "host-system.recovery-boundary",
+                    "external effects are not rolled back",
+                ),
+                (DiagnosticSeverity::Warning, "quota", "cache is almost full"),
+                (DiagnosticSeverity::Error, "load", "cannot read source"),
+            ]
+            .into_iter()
+            .filter_map(|(severity, code, message)| {
+                startup_diagnostic(
+                    FoundationDiagnostic {
+                        plugin_id: "com.example.plugin".to_string(),
+                        owner: mount.id(),
+                        generation: 99,
+                        operation_id: "operation-opaque-id".to_string(),
+                        severity,
+                        code: code.to_string(),
+                        message: message.to_string(),
+                    },
+                    frontend,
+                )
+            })
+            .collect::<Vec<_>>();
+
+            assert_eq!(
+                warnings,
+                [
+                    "com.example.plugin warning (quota): cache is almost full",
+                    "com.example.plugin error (load): cannot read source",
+                ]
+            );
+        }
+        context.shutdown().await;
+    }
+
+    fn install(agent: &Path, id: &str, frontends: Option<&str>) {
+        let package = agent.join("plugins").join(id);
+        fs::create_dir_all(&package).unwrap();
+        let frontends =
+            frontends.map_or_else(String::new, |value| format!("frontends = [{value}]\n"));
+        fs::write(
+            package.join(mimir_plugin::MANIFEST_FILE_NAME),
+            format!(
+                "manifest_version = 1\nid = {id:?}\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n{frontends}",
+            ),
+        )
+        .unwrap();
+        fs::write(package.join("plugin.wasm"), b"component").unwrap();
+    }
+
+    #[test]
+    fn selection_layers_trusted_settings_and_recursively_merges_config() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+        fs::write(agent.join("settings.json"), r#"{"plugins":{"com.example.plugin":{"enabled":true,"config":{"nested":{"left":1},"array":[1]}}}}"#).unwrap();
+        fs::write(cwd.join(".mimir/settings.json"), r#"{"plugins":{"com.example.plugin":{"enabled":true,"config":{"nested":{"right":2},"array":[2],"value":null}}}}"#).unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            true,
+            Frontend::Tui,
+        );
+
+        assert_eq!(plan.selected.len(), 1);
+        assert_eq!(
+            plan.selected[0].config,
+            serde_json::json!({"array":[2],"nested":{"left":1,"right":2},"value":null})
+        );
+        assert!(plan.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn trusted_project_cannot_override_a_global_disable() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":false}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":true}}}"#,
+        )
+        .unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            true,
+            Frontend::Headless,
+        );
+
+        assert!(plan.selected.is_empty());
+        assert_eq!(plan.diagnostics.len(), 1);
+        assert!(plan.diagnostics[0].contains("disabled by effective settings"));
+    }
+
+    #[test]
+    fn untrusted_project_settings_are_ignored_and_absent_ids_are_diagnostic() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "com.example.plugin", None);
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.absent.plugin":{"enabled":true}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":false}}}"#,
+        )
+        .unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            &cwd,
+            false,
+            Frontend::Headless,
+        );
+
+        assert_eq!(plan.selected.len(), 1);
+        assert_eq!(plan.diagnostics.len(), 1);
+        assert!(plan.diagnostics[0].contains("com.absent.plugin"));
+        assert!(plan.diagnostics[0].contains("frontend=headless"));
+    }
+
+    #[test]
+    fn frontend_applicability_and_strict_settings_are_diagnostic() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        install(&agent, "com.example.tui", Some("\"tui\""));
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.tui":{"enabled":true,"unknown":1}}}"#,
+        )
+        .unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            Path::new("."),
+            false,
+            Frontend::Acp,
+        );
+
+        assert!(plan.selected.is_empty());
+        assert_eq!(plan.diagnostics.len(), 2);
+        assert!(
+            plan.diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.contains("frontend=acp"))
+        );
+    }
+
+    #[test]
+    fn invalid_plugin_envelope_is_diagnostic_and_isolates_that_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        install(&agent, "com.example.plugin", None);
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"com.example.plugin":{"enabled":"false"}}}"#,
+        )
+        .unwrap();
+
+        let plan = select_plugins(
+            &ConfigStore::from_agent_dir(&agent),
+            Path::new("."),
+            false,
+            Frontend::Tui,
+        );
+
+        assert!(plan.selected.is_empty());
+        assert_eq!(plan.diagnostics.len(), 1);
+        assert!(plan.diagnostics[0].contains("plugin=com.example.plugin"));
+        assert!(plan.diagnostics[0].contains("stage=settings"));
+    }
+
+    #[test]
+    fn malformed_settings_file_or_plugins_container_isolates_installed_packages() {
+        for source in ["{", r#"{"plugins":[]}"#] {
+            let temp = tempfile::tempdir().unwrap();
+            let agent = temp.path().join("agent");
+            install(&agent, "com.example.plugin", None);
+            fs::write(agent.join("settings.json"), source).unwrap();
+
+            let plan = select_plugins(
+                &ConfigStore::from_agent_dir(&agent),
+                Path::new("."),
+                false,
+                Frontend::Headless,
+            );
+
+            assert!(plan.selected.is_empty(), "{source}");
+            assert_eq!(plan.diagnostics.len(), 1, "{source}");
+            assert!(plan.diagnostics[0].contains("frontend=headless"));
+            assert!(plan.diagnostics[0].contains("stage=settings"));
+        }
+    }
+
+    #[test]
+    fn each_call_rescans_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let store = ConfigStore::from_agent_dir(&agent);
+        let first = select_plugins(&store, Path::new("."), false, Frontend::Tui);
+        install(&agent, "com.example.later", None);
+        let second = select_plugins(&store, Path::new("."), false, Frontend::Tui);
+
+        assert!(first.selected.is_empty());
+        assert_eq!(second.selected.len(), 1);
+        assert_eq!(second.selected[0].package.id, "com.example.later");
+    }
+
+    #[test]
+    fn attributed_diagnostic_keeps_path_identity_frontend_and_stage() {
+        let text = attributed(
+            "com.example.plugin",
+            &PathBuf::from("/catalog/plugin"),
+            Frontend::Tui,
+            DiagnosticStage::Manifest.as_str(),
+            "bad",
+        );
+        assert_eq!(
+            text,
+            "plugin=com.example.plugin path=/catalog/plugin frontend=tui stage=manifest: bad"
+        );
+    }
+}

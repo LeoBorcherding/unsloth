@@ -153,12 +153,9 @@ impl TextEditor {
         Self::with_lines(vec![String::new()], None)
     }
 
+    #[cfg(test)]
     pub fn with_text(text: &str) -> Self {
         Self::with_lines(lines_from_text(text), None)
-    }
-
-    pub fn masked(mask: char) -> Self {
-        Self::with_lines(vec![String::new()], Some(mask))
     }
 
     fn with_lines(lines: Vec<String>, mask: Option<char>) -> Self {
@@ -171,6 +168,7 @@ impl TextEditor {
         &self.textarea
     }
 
+    #[cfg(test)]
     pub fn mask_char(&self) -> Option<char> {
         self.textarea.mask_char()
     }
@@ -208,10 +206,6 @@ impl TextEditor {
 
     pub fn insert_str(&mut self, text: &str) {
         self.textarea.insert_str(text);
-    }
-
-    pub fn insert_newline(&mut self) {
-        self.textarea.insert_newline();
     }
 
     pub(crate) fn apply_edit(&mut self, edit: TextEdit) -> bool {

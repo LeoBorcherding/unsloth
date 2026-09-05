@@ -194,6 +194,10 @@ impl ConfigState {
         Ok(())
     }
 
+    #[expect(
+        clippy::similar_names,
+        reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+    )]
     pub(super) fn options(&self) -> Vec<SessionConfigOption> {
         let mode_value = match self.mode {
             SessionMode::Build => "mode-build",
@@ -316,13 +320,13 @@ impl ConfigState {
                     .model_values
                     .get(&value)
                     .cloned()
-                    .ok_or_else(|| invalid_params("unknown model selection"))?
+                    .ok_or_else(|| invalid_params("unknown model selection"))?;
             }
             REASONING_ID => {
                 self.reasoning = *self
                     .reasoning_values
                     .get(&value)
-                    .ok_or_else(|| invalid_params("unknown reasoning selection"))?
+                    .ok_or_else(|| invalid_params("unknown reasoning selection"))?;
             }
             _ => return Err(invalid_params("unknown session config option")),
         }
@@ -361,15 +365,17 @@ impl ConfigState {
         self.current_models()
             .iter()
             .find(|choice| choice.id == self.model)
-            .map(|choice| {
-                choice
-                    .reasoning
-                    .iter()
-                    .enumerate()
-                    .map(|(index, effort)| (format!("reasoning-{index}"), *effort))
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![("reasoning-0".into(), ThinkingEffort::Off)])
+            .map_or_else(
+                || vec![("reasoning-0".into(), ThinkingEffort::Off)],
+                |choice| {
+                    choice
+                        .reasoning
+                        .iter()
+                        .enumerate()
+                        .map(|(index, effort)| (format!("reasoning-{index}"), *effort))
+                        .collect()
+                },
+            )
     }
 }
 fn closest_supported_reasoning(

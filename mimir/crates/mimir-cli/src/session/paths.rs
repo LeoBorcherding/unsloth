@@ -192,6 +192,7 @@ pub struct SessionConfig {
     pub id: String,
     pub dir: PathBuf,
     pub cwd: PathBuf,
+    pub agent_dir: PathBuf,
     pub thinking_effort: ThinkingEffort,
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
@@ -253,6 +254,7 @@ impl SessionConfig {
     ) -> (Self, Vec<String>) {
         let cwd = cwd.into();
         let mut config = Self::with_id(&cwd, mimir_memory::new_session_id());
+        config.agent_dir = store.agent_dir().to_path_buf();
 
         let (mut settings, mut warnings) = store.load_global_settings();
         let trust_store = ProjectTrustStore::new(store.agent_dir());
@@ -281,6 +283,7 @@ impl SessionConfig {
             id: id.into(),
             dir,
             cwd,
+            agent_dir: ConfigStore::from_env().agent_dir().to_path_buf(),
             thinking_effort: ThinkingEffort::default(),
             default_provider: None,
             default_model: None,

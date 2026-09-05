@@ -1,12 +1,10 @@
 use std::fmt::Write as _;
 
-use crate::events::SessionEvent;
 use mimir_provider::{
     CompletionInstructions, CompletionRequest, CompletionResponse, CompletionStream,
     StreamAccumulator,
 };
 use mimir_types::{GoalCompletionProposal, Message, MimirError, StreamEvent};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Agent, ExecutionController};
@@ -29,7 +27,7 @@ pub(crate) async fn verify(
     agent: &Agent,
     execution: &ExecutionController,
 
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     objective: &str,
     proposal: &GoalCompletionProposal,
     run_cancel: &CancellationToken,
@@ -126,7 +124,7 @@ struct VerifierAttemptFailure {
 
 async fn collect_verifier_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     request: CompletionRequest,
 ) -> Result<CompletionResponse, VerifierAttemptFailure> {
     let attempt = match agent.provider.complete(request).await {
@@ -148,7 +146,7 @@ async fn collect_verifier_attempt(
 
 async fn collect_verifier_stream(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     stream: &mut CompletionStream,
 ) -> std::result::Result<CompletionResponse, crate::CompletionFailure> {
     let mut accumulator = StreamAccumulator::new();
@@ -339,7 +337,7 @@ mod tests {
             .root_session_id("root-session")
             .build()
             .expect("agent should build");
-        let (event_tx, _event_rx) = mpsc::channel(4);
+        let event_tx = agent.event_emitter();
 
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(StreamEvent::MessageDelta {

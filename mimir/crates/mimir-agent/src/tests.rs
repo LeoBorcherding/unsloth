@@ -26,6 +26,112 @@ impl Provider for NoopProvider {
     }
 }
 
+#[tokio::test]
+async fn frontend_stream_observers_receive_only_their_activity() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    let first = agent.event_emitter().new_activity();
+    let second = agent.event_emitter().new_activity();
+    let (first_tx, mut first_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _first_registration = agent.observe_stream(&first.activity_id(), first_tx);
+    let _second_registration = agent.observe_stream(&second.activity_id(), second_tx);
+
+    first.emit(crate::events::SessionEvent::Run(
+        crate::events::RunEvent::Status("first".to_string()),
+    ));
+    second.emit(crate::events::SessionEvent::Run(
+        crate::events::RunEvent::Error("second".to_string()),
+    ));
+    agent.observation_broker().drain().await;
+
+    assert!(matches!(
+        first_rx.try_recv(),
+        Ok(crate::events::SessionEvent::Run(crate::events::RunEvent::Status(status)))
+            if status == "first"
+    ));
+    assert!(first_rx.try_recv().is_err());
+    assert!(matches!(
+        second_rx.try_recv(),
+        Ok(crate::events::SessionEvent::Run(crate::events::RunEvent::Error(error)))
+            if error == "second"
+    ));
+    assert!(second_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn terminal_observation_closes_frontend_stream_with_registration_retained() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    let activity = agent.event_emitter().new_activity();
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _registration = agent.observe_stream(&activity.activity_id(), stream_tx);
+
+    activity.emit(crate::events::SessionEvent::Run(
+        crate::events::RunEvent::Error("terminal".to_string()),
+    ));
+    agent.observation_broker().drain().await;
+
+    assert!(matches!(
+        stream_rx.recv().await,
+        Some(crate::events::SessionEvent::Run(crate::events::RunEvent::Error(error)))
+            if error == "terminal"
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream_rx.recv())
+            .await
+            .expect("terminal frontend stream must disconnect")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn paused_frontend_stream_does_not_stall_other_observers_or_barrier() {
+    let agent = Agent::builder()
+        .provider(NoopProvider)
+        .build()
+        .expect("agent should build");
+    let activity = agent.event_emitter().new_activity();
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _stream_registration = agent.observe_stream(&activity.activity_id(), stream_tx);
+    let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let _healthy_registration =
+        agent
+            .observation_broker()
+            .observe(crate::ObservationOwner::native("healthy"), {
+                let observed = std::sync::Arc::clone(&observed);
+                move |_| {
+                    let observed = std::sync::Arc::clone(&observed);
+                    async move {
+                        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                }
+            });
+
+    for index in 0..600 {
+        activity.emit(crate::events::SessionEvent::Run(
+            crate::events::RunEvent::Status(format!("event-{index}")),
+        ));
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        agent.observation_broker().drain(),
+    )
+    .await
+    .expect("a paused frontend must not stall broker progress");
+
+    assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 600);
+    assert_eq!(
+        std::iter::from_fn(|| stream_rx.try_recv().ok()).count(),
+        600
+    );
+}
+
 #[test]
 fn session_mode_facade_is_agent_scoped() {
     let first = Agent::builder()

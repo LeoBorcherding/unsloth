@@ -203,7 +203,7 @@ mod tests {
         let stream = futures::stream::pending::<std::result::Result<Vec<u8>, String>>();
         let (tx, rx) = channel();
         drop(rx);
-        let mut reader = SseByteStream::new(stream, Duration::from_secs(60), "test");
+        let mut reader = SseByteStream::new(stream, Duration::from_mins(1), "test");
         assert!(matches!(reader.next_event(&tx).await, SseRead::Failed));
     }
 }

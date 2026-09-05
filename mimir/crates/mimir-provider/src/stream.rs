@@ -232,8 +232,9 @@ impl StreamAccumulator {
     fn take_thinking_duration_ms(&mut self, index: usize) -> u64 {
         self.thinking_started_at
             .remove(&index)
-            .map(|started_at| u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0)
+            .map_or(0, |started_at| {
+                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+            })
     }
 
     fn tool_call_id(&mut self, index: usize) -> String {
@@ -700,9 +701,12 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator
-            .thinking_started_at
-            .insert(0, Instant::now() - std::time::Duration::from_millis(1_250));
+        accumulator.thinking_started_at.insert(
+            0,
+            Instant::now()
+                .checked_sub(std::time::Duration::from_millis(1_250))
+                .unwrap(),
+        );
 
         let response = accumulator.into_response().unwrap();
         let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {
@@ -722,9 +726,12 @@ mod tests {
             thinking: "reasoning".into(),
             kind: ThinkingKind::Hidden,
         });
-        accumulator
-            .thinking_started_at
-            .insert(0, Instant::now() - std::time::Duration::from_millis(1_250));
+        accumulator.thinking_started_at.insert(
+            0,
+            Instant::now()
+                .checked_sub(std::time::Duration::from_millis(1_250))
+                .unwrap(),
+        );
 
         let response = accumulator.into_cancelled_response("test-model").unwrap();
         let MessageContent::Blocks(blocks) = response.message.content().unwrap() else {

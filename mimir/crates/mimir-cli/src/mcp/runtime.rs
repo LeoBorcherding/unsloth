@@ -11,11 +11,13 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessGroup;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest,
-    ListResourceTemplatesRequest, ListResourceTemplatesResult, ListResourcesRequest,
-    ListResourcesResult, ListToolsRequest, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
-    ReadResourceResult, ResourceContents, ServerResult, Tool,
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, GetPromptRequest,
+    GetPromptRequestParams, ListPromptsRequest, ListResourceTemplatesRequest,
+    ListResourceTemplatesResult, ListResourcesRequest, ListResourcesResult, ListToolsRequest,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProgressToken,
+    ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult, ResourceContents,
+    ServerResult, SubscribeRequest, SubscribeRequestParams, Tool, UnsubscribeRequest,
+    UnsubscribeRequestParams,
 };
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::transport::{
@@ -66,6 +68,13 @@ pub struct McpServerStatus {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct McpServerSnapshot {
+    pub(crate) name: String,
+    pub(crate) connected: bool,
+    pub(crate) capabilities: Option<rmcp::model::ServerCapabilities>,
+}
+
 #[derive(Clone)]
 pub(crate) struct McpRuntime {
     inner: Arc<RuntimeInner>,
@@ -110,20 +119,9 @@ impl McpRuntime {
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
-    #[must_use]
-    pub(crate) fn load(
-        agent_dir: impl Into<std::path::PathBuf>,
-        cwd: impl Into<std::path::PathBuf>,
-        project_trusted: bool,
-    ) -> (Self, Vec<String>) {
-        let source = ConfigSource {
-            agent_dir: agent_dir.into(),
-            cwd: cwd.into(),
-            project_trusted,
-        };
-        let loaded = config::load(&source);
-        (Self::from_servers(source, loaded.servers), loaded.warnings)
+    #[cfg(test)]
+    pub(crate) fn shares_runtime_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     pub(crate) fn load_for_session(
@@ -299,6 +297,166 @@ impl McpRuntime {
         read_lock(&self.inner.servers).contains_key(name)
     }
 
+    pub(crate) fn sanitized_servers(&self) -> Vec<McpServerSnapshot> {
+        read_lock(&self.inner.servers)
+            .values()
+            .map(|server| server.snapshot())
+            .collect()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the MCP request dispatcher exhaustively covers protocol operation families"
+    )]
+    pub(crate) async fn plugin_request(
+        &self,
+        request: mimir_plugin::McpRequest,
+        call_context: mimir_plugin::McpCallContext,
+        ctx: mimir_tools::ToolContext,
+    ) -> Result<mimir_plugin::McpResponse, String> {
+        ctx.extensions.insert(call_context);
+        match request {
+            mimir_plugin::McpRequest::ListTools { server, cursor } => {
+                let server = self.server(&server)?;
+                let client = server.client(&ctx).await?;
+                let params = PaginatedRequestParams::default().with_cursor(cursor);
+                match server
+                    .request(
+                        &client,
+                        ClientRequest::ListToolsRequest(ListToolsRequest::with_param(params)),
+                        &ctx,
+                    )
+                    .await?
+                {
+                    ServerResult::ListToolsResult(result) => {
+                        plugin_response(result, mimir_plugin::McpResponse::Tools)
+                    }
+                    _ => Err("MCP server returned an unexpected tools response".to_string()),
+                }
+            }
+            mimir_plugin::McpRequest::CallTool {
+                server,
+                name,
+                arguments,
+            } => {
+                let arguments = plugin_object(arguments)?;
+                plugin_response(
+                    self.call_tool(&server, name, arguments, &ctx).await?,
+                    mimir_plugin::McpResponse::Tool,
+                )
+            }
+            mimir_plugin::McpRequest::ListResources { server, cursor } => plugin_response(
+                self.list_resources(&server, cursor, &ctx).await?,
+                mimir_plugin::McpResponse::Resources,
+            ),
+            mimir_plugin::McpRequest::ListResourceTemplates { server, cursor } => plugin_response(
+                self.list_resource_templates(&server, cursor, &ctx).await?,
+                mimir_plugin::McpResponse::ResourceTemplates,
+            ),
+            mimir_plugin::McpRequest::ReadResource { server, uri } => plugin_response(
+                self.read_resource(&server, uri, &ctx).await?,
+                mimir_plugin::McpResponse::Resource,
+            ),
+            mimir_plugin::McpRequest::SubscribeResource { server, uri } => {
+                self.empty_request(
+                    &server,
+                    ClientRequest::SubscribeRequest(SubscribeRequest::new(
+                        SubscribeRequestParams::new(uri),
+                    )),
+                    &ctx,
+                )
+                .await?;
+                Ok(mimir_plugin::McpResponse::Subscribed)
+            }
+            mimir_plugin::McpRequest::UnsubscribeResource { server, uri } => {
+                self.empty_request(
+                    &server,
+                    ClientRequest::UnsubscribeRequest(UnsubscribeRequest::new(
+                        UnsubscribeRequestParams::new(uri),
+                    )),
+                    &ctx,
+                )
+                .await?;
+                Ok(mimir_plugin::McpResponse::Unsubscribed)
+            }
+            mimir_plugin::McpRequest::ListPrompts { server, cursor } => {
+                let server = self.server(&server)?;
+                let client = server.client(&ctx).await?;
+                let params = PaginatedRequestParams::default().with_cursor(cursor);
+                match server
+                    .request(
+                        &client,
+                        ClientRequest::ListPromptsRequest(ListPromptsRequest::with_param(params)),
+                        &ctx,
+                    )
+                    .await?
+                {
+                    ServerResult::ListPromptsResult(result) => {
+                        plugin_response(result, mimir_plugin::McpResponse::Prompts)
+                    }
+                    _ => Err("MCP server returned an unexpected prompts response".to_string()),
+                }
+            }
+            mimir_plugin::McpRequest::GetPrompt {
+                server,
+                name,
+                arguments,
+            } => {
+                let server = self.server(&server)?;
+                let client = server.client(&ctx).await?;
+                let params =
+                    GetPromptRequestParams::new(name).with_arguments(plugin_object(arguments)?);
+                match server
+                    .request(
+                        &client,
+                        ClientRequest::GetPromptRequest(GetPromptRequest::new(params)),
+                        &ctx,
+                    )
+                    .await?
+                {
+                    ServerResult::GetPromptResult(result) => {
+                        plugin_response(result, mimir_plugin::McpResponse::Prompt)
+                    }
+                    _ => Err("MCP server returned an unexpected prompt response".to_string()),
+                }
+            }
+            mimir_plugin::McpRequest::Direct {
+                server,
+                method,
+                parameters,
+            } => {
+                let server = self.server(&server)?;
+                let client = server.client(&ctx).await?;
+                let parameters = crate::agent::guest_interception_codec::json_from_wit(parameters)?;
+                let result = server
+                    .request(
+                        &client,
+                        ClientRequest::CustomRequest(rmcp::model::CustomRequest::new(
+                            method,
+                            Some(parameters),
+                        )),
+                        &ctx,
+                    )
+                    .await?;
+                plugin_response(result, mimir_plugin::McpResponse::Direct)
+            }
+        }
+    }
+
+    async fn empty_request(
+        &self,
+        name: &str,
+        request: ClientRequest,
+        ctx: &mimir_tools::ToolContext,
+    ) -> Result<(), String> {
+        let server = self.server(name)?;
+        let client = server.client(ctx).await?;
+        match server.request(&client, request, ctx).await? {
+            ServerResult::EmptyResult(_) => Ok(()),
+            _ => Err("MCP server returned an unexpected empty response".to_string()),
+        }
+    }
+
     pub(super) async fn tools(
         &self,
         name: &str,
@@ -396,6 +554,26 @@ impl McpRuntime {
     }
 }
 
+fn plugin_object(
+    value: mimir_plugin::agent_types::JsonValue,
+) -> Result<Map<String, Value>, String> {
+    crate::agent::guest_interception_codec::json_from_wit(value)?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "MCP operation arguments must be a JSON object".to_string())
+}
+
+fn plugin_response<T: serde::Serialize>(
+    value: T,
+    wrap: impl FnOnce(mimir_plugin::agent_types::JsonValue) -> mimir_plugin::McpResponse,
+) -> Result<mimir_plugin::McpResponse, String> {
+    let value = serde_json::to_value(value)
+        .map_err(|error| format!("MCP server returned an invalid response: {error}"))?;
+    Ok(wrap(crate::agent::guest_interception_codec::json_to_wit(
+        &value,
+    )?))
+}
+
 struct ServerState {
     name: String,
     config: ServerConfig,
@@ -426,6 +604,24 @@ impl ServerState {
             failure: Mutex::new(None),
             tools: Arc::new(Mutex::new(None)),
             retired: AtomicBool::new(false),
+        }
+    }
+
+    fn snapshot(&self) -> McpServerSnapshot {
+        let connection = self
+            .connection
+            .try_lock()
+            .ok()
+            .and_then(|connection| connection.clone())
+            .filter(|connection| !connection.peer.is_transport_closed());
+        let capabilities = connection
+            .as_ref()
+            .and_then(|connection| connection.peer.peer_info())
+            .map(|info| info.capabilities.clone());
+        McpServerSnapshot {
+            name: self.name.clone(),
+            connected: connection.is_some(),
+            capabilities,
         }
     }
 
@@ -880,15 +1076,21 @@ impl ClientEvents {
     fn publish_progress(&self, params: &ProgressNotificationParam) {
         let target = lock(&self.progress).get(&params.progress_token).cloned();
         if let Some(target) = target {
-            let text = progress_text(params);
-            let _ = target
-                .events
-                .try_send(mimir_agent::events::SessionEvent::Tool(
+            if let (Some(tool_call_id), Some(events)) = (target.tool_call_id, target.events) {
+                events.emit(mimir_agent::events::SessionEvent::Tool(
                     mimir_agent::events::ToolEvent::Progress {
-                        id: target.tool_call_id,
-                        text,
+                        id: tool_call_id,
+                        text: progress_text(params),
                     },
                 ));
+            }
+            if let Some(context) = target.plugin {
+                let _ = context.emit_progress(mimir_plugin::McpProgress {
+                    progress: params.progress,
+                    total: params.total,
+                    message: params.message.clone(),
+                });
+            }
         }
     }
 }
@@ -976,16 +1178,22 @@ type ProgressTargets = Arc<Mutex<HashMap<ProgressToken, RequestProgress>>>;
 
 #[derive(Clone)]
 struct RequestProgress {
-    tool_call_id: String,
-    events: Arc<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>,
+    tool_call_id: Option<String>,
+    events: Option<Arc<mimir_agent::SessionEventEmitter>>,
+    plugin: Option<mimir_plugin::McpCallContext>,
 }
 
 fn request_progress(ctx: &mimir_tools::ToolContext) -> Option<RequestProgress> {
-    Some(RequestProgress {
-        tool_call_id: ctx.tool_call_id.clone()?,
-        events: ctx
-            .extensions
-            .get::<tokio::sync::mpsc::Sender<mimir_agent::events::SessionEvent>>()?,
+    let tool_call_id = ctx.tool_call_id.clone();
+    let events = ctx.extensions.get::<mimir_agent::SessionEventEmitter>();
+    let plugin = ctx
+        .extensions
+        .get::<mimir_plugin::McpCallContext>()
+        .map(|value| (*value).clone());
+    (events.is_some() || plugin.is_some()).then_some(RequestProgress {
+        tool_call_id,
+        events,
+        plugin,
     })
 }
 
@@ -1231,6 +1439,31 @@ mod tests {
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
+
+    #[derive(Clone)]
+    struct NoopProvider;
+
+    #[async_trait::async_trait]
+    impl mimir_provider::Provider for NoopProvider {
+        fn name(&self) -> &'static str {
+            "noop"
+        }
+
+        fn context_window(&self, _: &str) -> u64 {
+            1_024
+        }
+
+        fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+            mimir_provider::ProviderCapabilities::default()
+        }
+
+        async fn complete(
+            &self,
+            _: mimir_provider::CompletionRequest,
+        ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+            unreachable!("progress test does not call the provider")
+        }
+    }
 
     #[tokio::test]
     async fn retirement_during_hung_initialize_cannot_install_a_late_client() {
@@ -1553,14 +1786,31 @@ mod tests {
     async fn correlated_progress_reaches_the_running_tool() {
         let targets = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::new(Mutex::new(None)), Arc::clone(&targets));
+        let agent = mimir_agent::Agent::builder()
+            .provider(NoopProvider)
+            .build()
+            .expect("agent should build");
         let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        let _observer = agent.observation_broker().observe(
+            mimir_agent::ObservationOwner::native("mcp-progress-test"),
+            move |observation| {
+                let event_tx = event_tx.clone();
+                async move {
+                    event_tx
+                        .send(observation.event)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+            },
+        );
         let token = ProgressToken(rmcp::model::NumberOrString::Number(7));
         let registration = ProgressRegistration::new(
             targets,
             token.clone(),
             RequestProgress {
-                tool_call_id: "tool-7".to_string(),
-                events: Arc::new(event_tx),
+                tool_call_id: Some("tool-7".to_string()),
+                events: Some(Arc::new(agent.event_emitter())),
+                plugin: None,
             },
         );
         let mut progress = ProgressNotificationParam::new(token, 2.0);
@@ -1568,6 +1818,8 @@ mod tests {
         progress.message = Some("Building assets".to_string());
 
         events.publish_progress(&progress);
+
+        agent.observation_broker().drain().await;
 
         let event = event_rx.recv().await.expect("progress event");
         assert!(matches!(

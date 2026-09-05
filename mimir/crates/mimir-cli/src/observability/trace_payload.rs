@@ -14,7 +14,7 @@ const TOOL_INPUT_FIELD_PREVIEW_BYTES: usize = 512;
 const TOOL_DETAILS_PREVIEW_BYTES: usize = 4 * 1024;
 const TOOL_DETAILS_ANCHOR_LIMIT: usize = 8;
 
-pub(super) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
+pub(crate) fn event_payload(event: &SessionEvent) -> (&'static str, Value) {
     match event {
         SessionEvent::Stream(event) => stream_event_payload(event),
         SessionEvent::Tool(event) => tool_event_payload(event),
@@ -107,6 +107,10 @@ fn content_block_start_payload(
 
 fn tool_event_payload(event: &ToolEvent) -> (&'static str, Value) {
     match event {
+        ToolEvent::ApprovalRequested { id, name, .. } => {
+            ("tool_approval_requested", json!({"id": id, "name": name}))
+        }
+        ToolEvent::ApprovalSettled { id } => ("tool_approval_settled", json!({"id": id})),
         ToolEvent::Started {
             name, id, input, ..
         } => (
@@ -229,6 +233,10 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
                 "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
             }),
         ),
+
+        TurnEvent::InputAccepted { visible_text } => {
+            ("turn_input_accepted", json!({ "text": visible_text }))
+        }
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
         TurnEvent::Completed {
             turn,
@@ -243,6 +251,8 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             }),
         ),
         TurnEvent::ModelRequestStarted {
+            model,
+            reasoning_effort,
             turn,
             message_count,
             token_estimate,
@@ -260,9 +270,12 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
             tool_schema_hash,
             prompt_cache_key_hash,
             provider_session_id_hash,
+            ..
         } => (
             "model_request_start",
             json!({
+                "model": model,
+                "reasoning_effort": reasoning_effort,
                 "turn": turn,
                 "message_count": message_count,
                 "token_estimate": token_estimate,

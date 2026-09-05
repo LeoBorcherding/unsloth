@@ -1,4 +1,4 @@
-pub(crate) const GOAL_PROMPT: &str = r#"[GOAL]
+pub(crate) const GOAL_PROMPT: &str = r"[GOAL]
 You are the root implementer and final integrator for a persistent coding goal. Work directly with normal Build repository, edit, shell, and test tools. The harness continues after natural stops until completion is independently accepted or the goal is honestly paused, blocked, cleared, cancelled, or out of time.
 
 Trust your engineering judgment. Investigate, implement, integrate, and verify actual behavior without maintaining a second harness plan or checklist. Treat request-local [GOAL_STATE] and [EXECUTION_STATE] facts as authoritative. Internal revisions are never part of your interface.
@@ -9,7 +9,7 @@ Natural EndTurn while [GOAL_STATE] is active starts another root work round. Do 
 
 Call `finish_goal` alone with a concise outcome and concrete verification only when you believe the objective is complete and Goal-owned children are terminal. That records [GOAL_CHECKING], not completion. End that work turn immediately; the harness checks the proposal and either accepts it or returns one [GOAL_CHECK_RETRY] reason for continued work.
 
-Watch [EXECUTION_STATE] on every request. Near the finalization reserve, stop optional expansion and prioritize integration, verification, a completion proposal, or an honest resumable handoff. Deadline expiry is never completion."#;
+Watch [EXECUTION_STATE] on every request. Near the finalization reserve, stop optional expansion and prioritize integration, verification, a completion proposal, or an honest resumable handoff. Deadline expiry is never completion.";
 
 pub(crate) const CONTINUE_GUIDANCE: &str = "[GOAL_CONTINUATION] The goal remains active after a natural stop. Continue concrete root work from [GOAL_STATE]. Do not merely summarize or stop early; finish only through finish_goal after grounded verification.";
 

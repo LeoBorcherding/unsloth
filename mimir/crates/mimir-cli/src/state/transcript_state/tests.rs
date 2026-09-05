@@ -31,6 +31,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => {
             panic!("expected tool part");
         }
@@ -405,10 +406,13 @@ fn model_attempt_reset_preserves_concurrent_subagent_completion() {
     ));
     transcript.reset_model_attempt();
 
-    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert_eq!(transcript.progressing_parts().len(), 2);
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(tool.output(), Some("done".into()));
+    assert_eq!(tool.output(), Some("searching…".into()));
+    assert!(
+        matches!(&transcript.progressing_parts()[1], TurnPart::SubagentNotice(super::super::SubagentNotice::Completion { completion, delivered: true, .. }) if completion.result_preview == "done")
+    );
 }
 
 #[test]
@@ -579,6 +583,10 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 fn continued_agent_progress_updates_the_latest_attempt_card() {
     let mut transcript = TranscriptState::default();
     let mut initial = mimir_types::SubagentRunPresentation::new(
@@ -674,7 +682,7 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
     );
     let latest = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(latest.presentation.subagent.as_ref(), Some(&completed));
-    assert_eq!(latest.output(), Some("Verification complete".into()));
+    assert_eq!(latest.output(), Some("3 tools\n⎿ testing…".into()));
     assert_eq!(
         latest.subagent_animation_owner(),
         SubagentAnimationOwner::None
@@ -1589,4 +1597,77 @@ fn direct_shell_stream_reassembles_split_utf8_and_completion_replaces_preview() 
         panic!("expected direct shell transcript");
     };
     assert_eq!(shell.output(), "authoritative");
+}
+
+#[test]
+fn subagent_notices_preserve_delivery_identity_wait_tail_and_scroll() {
+    use crate::state::SubagentNotice;
+    let mut transcript = TranscriptState::default();
+    transcript.transcript_scroll.update_dimensions(300, 20);
+    transcript.transcript_scroll.scroll_up(60);
+    let offset = transcript.transcript_scroll.offset();
+    let completion = mimir_types::PromptCommandSubagentCompletion::new(
+        "run",
+        "explore",
+        "Inspect",
+        mimir_types::SubagentRunStatus::Completed,
+        "Delivered answer",
+    );
+    transcript.set_subagent_waiting(2);
+    transcript.set_subagent_waiting(1);
+    transcript.begin_model_attempt();
+    transcript.record_subagent_completion(completion.clone(), false);
+    transcript.record_subagent_completion(completion.clone(), false);
+    assert!(matches!(
+        transcript.progressing_parts().last(),
+        Some(TurnPart::SubagentNotice(SubagentNotice::Waiting(1)))
+    ));
+    assert!(transcript.set_subagent_waiting(0));
+    transcript.push_subagent_completion(completion.clone());
+    transcript.push_subagent_completion(completion);
+    // Delivery is distinct from finishing, but neither is repeated.
+    assert_eq!(
+        transcript
+            .progressing_parts()
+            .iter()
+            .filter(|part| matches!(
+                part,
+                TurnPart::SubagentNotice(SubagentNotice::Completion { .. })
+            ))
+            .count(),
+        2
+    );
+    transcript.reset_model_attempt();
+    assert_eq!(transcript.progressing_parts().len(), 2);
+    assert_eq!(transcript.transcript_scroll.offset(), offset);
+    assert!(!transcript.transcript_scroll.is_sticky_bottom());
+    transcript.replace_history(&[]);
+    assert!(!transcript.has_progressing_parts());
+}
+
+#[test]
+fn subagent_explicit_retrieval_keeps_model_result_separate_from_raw_output() {
+    let mut transcript = TranscriptState::default();
+    transcript.start_tool(started(
+        "get",
+        "get_subagent_result",
+        &serde_json::json!({"agent_id":"run", "wait":true}),
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    ));
+    let mut result = finished(
+        "get",
+        "get_subagent_result",
+        "Longer retained response never delivered",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent),
+    );
+    result.model_result = "Actual delivered response\n".repeat(300);
+    assert!(transcript.finish_tool(&result));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .output_projection
+            .as_ref()
+            .map(|projection| projection.model_text.as_str()),
+        Some(result.model_result.as_str())
+    );
 }

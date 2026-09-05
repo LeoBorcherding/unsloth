@@ -462,6 +462,10 @@ fn parse_complete_line(path: &Path, line_number: usize, line: &[u8]) -> Result<U
     serde_json::from_slice(line).map_err(|error| invalid_line(path, line_number, error))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn invalid_line(path: &Path, line_number: usize, error: serde_json::Error) -> MimirError {
     MimirError::Config(format!(
         "Usage journal '{}' line {line_number} is invalid: {error}",

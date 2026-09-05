@@ -156,7 +156,7 @@ fn command_row_text(
                 command.description,
             )
         }
-        CommandRows::Dialog => command.description.to_string(),
+        CommandRows::Dialog => command.description.clone(),
     };
     pad_to_width(row, row_width)
 }
@@ -226,9 +226,25 @@ mod tests {
         )
     }
 
+    fn inline_commands() -> CommandPalette {
+        CommandPalette::inline(crate::commands::test_command_snapshot())
+    }
+
+    fn dialog_commands() -> CommandPalette {
+        CommandPalette::dialog(crate::commands::test_command_snapshot())
+    }
+
+    fn command(name: &str) -> CommandItem {
+        dialog_commands()
+            .filtered_commands()
+            .into_iter()
+            .find(|command| command.name == name)
+            .unwrap()
+    }
+
     #[test]
     fn command_modal_row_geometry_style_matrix() {
-        let commands = CommandPalette::new();
+        let commands = dialog_commands();
         let area = Rect::new(0, 0, 80, 24);
         let mut buffer = Buffer::empty(area);
         render_command_palette(&commands, area, true, &mut buffer);
@@ -247,16 +263,7 @@ mod tests {
             assert_eq!(text.contains('╱'), has_diagonal, "{case}: diagonal");
         }
 
-        let rows = command_lines(
-            &[CommandItem {
-                id: crate::commands::CommandId::Model,
-                name: "/model",
-                description: "Select model",
-            }],
-            40,
-            CommandRows::Inline,
-            None,
-        );
+        let rows = command_lines(&[command("model")], 40, CommandRows::Inline, None);
         assert_eq!(rows[0].width(), 40, "command row fills available width");
         let style = command_row_style(None);
         assert_eq!(style.fg, Some(accent_color()), "selected row accent");
@@ -269,11 +276,7 @@ mod tests {
 
     #[test]
     fn inline_command_rows_show_command_and_description() {
-        let command = CommandItem {
-            id: crate::commands::CommandId::Sessions,
-            name: "/sessions",
-            description: "Switch session",
-        };
+        let command = command("sessions");
         let row = command_row_text(&command, 40, CommandRows::Inline, 14);
         let description_start = row
             .find("Switch session")
@@ -286,7 +289,7 @@ mod tests {
 
     #[test]
     fn inline_menu_renders_above_prompt_with_command_names() {
-        let mut commands = CommandPalette::inline();
+        let mut commands = inline_commands();
         commands.selected = 1;
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
@@ -310,7 +313,7 @@ mod tests {
 
     #[test]
     fn inline_menu_keeps_effort_command_visible_with_argument() {
-        let mut commands = CommandPalette::inline();
+        let mut commands = inline_commands();
         commands.filter.insert_str("effort high");
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
@@ -333,7 +336,7 @@ mod tests {
 
     #[test]
     fn inline_menu_clears_underlying_symbols_and_styles() {
-        let commands = CommandPalette::inline();
+        let commands = inline_commands();
         let area = Rect::new(0, 0, 80, 24);
         let prompt_area = Rect::new(2, 20, 76, 3);
         let mut buffer = Buffer::empty(area);
@@ -361,7 +364,7 @@ mod tests {
 
     #[test]
     fn dialog_renders_descriptions_without_command_names() {
-        let commands = CommandPalette::dialog();
+        let commands = dialog_commands();
         let area = Rect::new(0, 0, 80, 24);
         let mut buffer = Buffer::empty(area);
 

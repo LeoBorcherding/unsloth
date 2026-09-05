@@ -169,7 +169,7 @@ impl ModelResolver {
                     agent_name: definition.name.clone(),
                     requested_model: requested_model.to_string(),
                     message: format!(
-                        "Subagent '{}' requested unavailable model '{}'; inheriting the parent model. {error}",
+                        "Subagent '{}' requested unavailable model '{}'. {error}",
                         definition.name, requested_model
                     ),
                 }),
@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_definition_model_warns_and_inherits() {
+    fn invalid_definition_model_is_reported() {
         let definition = AgentDefinition {
             name: "reviewer".to_string(),
             description: "Reviews code".to_string(),
@@ -451,7 +451,7 @@ mod tests {
                 .warning
                 .unwrap()
                 .message
-                .contains("inheriting the parent model")
+                .contains("requested unavailable model")
         );
     }
 }

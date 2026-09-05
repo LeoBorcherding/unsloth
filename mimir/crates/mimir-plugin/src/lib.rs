@@ -1,0 +1,81 @@
+//! Strict package discovery for Mimir's sole post-install plugin carrier.
+//!
+//! This crate validates the global package format. Product selection, project
+//! trust, settings precedence, and frontend presentation remain application
+//! policy owned by `mimir-cli`.
+
+mod agent_runtime;
+
+mod carrier;
+mod foundation;
+mod host_system;
+
+mod mcp_runtime;
+
+mod model_runtime;
+mod service_registry;
+
+mod state;
+
+mod tui;
+
+#[cfg(test)]
+mod carrier_tests;
+
+pub use agent_runtime::{
+    AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
+    AgentRunOutcome, AgentRunRequest, AgentRunStatus, AgentRunUsage,
+};
+
+pub use carrier::{
+    AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,
+    AgentProfileRegistration, AgentRuntimeService, CarrierDiagnostic, CarrierStage,
+    GuestAgentBackgroundHint, GuestAgentInterceptorCallback, GuestAgentIsolation,
+    GuestAgentProfile, GuestComponent, GuestHumanCommandCallback, GuestInterceptor,
+    GuestModelStreamNext, GuestObservation, GuestObservationSource, GuestToolExecutionNext,
+    HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration,
+    HumanCommandsService, InstanceFactory, MountedPlugin, PluginRuntime,
+    SessionObservationRegistration, SessionObservationService, TOOL_CATALOG_SERVICE,
+    ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration, ToolCatalogService,
+    agent_types, human_command_handler, human_commands, session_observation, tool_catalog,
+};
+
+pub use foundation::{
+    DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
+    PROMPT_CONTEXT_SERVICE,
+};
+pub use host_system::{HOST_SYSTEM_RECOVERY_LIMITATIONS, HOST_SYSTEM_SERVICE, HostSystemService};
+
+pub use mcp_runtime::{
+    MCP_RUNTIME_MAX_CONCURRENT_OPERATIONS, MCP_RUNTIME_MAX_OWNED_OPERATIONS,
+    MCP_RUNTIME_MAX_PULL_EVENTS, MCP_RUNTIME_SERVICE, MCP_RUNTIME_STREAM_CAPACITY, McpCallContext,
+    McpCancellation, McpCapabilities, McpProgress, McpPull, McpRequest, McpResponse,
+    McpRuntimeService, McpServerDescriptor, McpTerminal,
+};
+
+pub use model_runtime::{
+    MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_MAX_PULL_EVENTS, MODEL_RUNTIME_SERVICE,
+    MODEL_RUNTIME_STREAM_CAPACITY, ModelCallContext, ModelCancellation, ModelCapabilities,
+    ModelDescriptor, ModelEventStream, ModelPull, ModelRuntimeService, ModelTerminal,
+};
+pub use state::{
+    PLUGIN_STATE_KEY_BYTES, PLUGIN_STATE_NAMESPACE_BYTES, PLUGIN_STATE_VALUE_BYTES,
+    PluginStateService, StateCursor, StateEntry, StateError, StateMutation, StateMutationResult,
+    StateScope,
+};
+
+pub use tui::{
+    ContributionGeneration, Emphasis, FocusTarget, HostFocus, HostFrame, HostInputState, HostSlot,
+    HostSlotHeights, InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome,
+    LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedScene,
+    PreparedSurface, Question, QuestionAnswer, QuestionChoice, QuestionHandle, ResponsiveScenes,
+    SceneBlock, SceneBounds, SceneCallback, SceneLine, SceneRect, SceneSnapshot, SceneSpan,
+    SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE, Tone, TuiBrokerError,
+    TuiBrokerService, TuiDiagnostic, TuiInput, TuiInputHandler, TuiOwner, TuiRegistration,
+};
+
+mod package;
+pub use package::{
+    CatalogScan, Diagnostic, DiagnosticStage, Frontend, MANIFEST_FILE_NAME, Package,
+    SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
+};

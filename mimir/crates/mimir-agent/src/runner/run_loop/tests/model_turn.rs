@@ -12,6 +12,8 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         active_code_selection(),
         crate::events::SteeringGate::default(),
 
+        agent.prompt_context.snapshot(),
+
     );
     let mut goal = StreamingRunState::new(
         &agent,
@@ -19,6 +21,8 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
+
+        agent.prompt_context.snapshot(),
 
     );
 
@@ -141,9 +145,22 @@ async fn completed_run_preparation_changes_the_next_provider_request() {
 async fn accepted_plan_intent_is_request_local_system_text() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let captured = provider.clone();
+    let prompt_context = mimir_tools::prompt_context::PromptContextRegistry::new();
+    prompt_context
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: "base".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("base")
+        .prompt_context_registry(prompt_context)
         .build()
         .expect("agent should build");
 
@@ -332,6 +349,10 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
         message_count: request.messages.len(),
         model: "model".to_string(),
         request,
+
+        tool_snapshot: mimir_tools::ToolCatalogSnapshot::default(),
+
+        prompt_context: mimir_tools::prompt_context::PromptContextSnapshot::default(),
     };
     let analysis = crate::runner::context_events::request_context_analysis(&bundle.request);
     let accounted = request_input_tokens(&bundle, &analysis);
@@ -378,7 +399,7 @@ async fn request_output_budget_is_clamped_to_remaining_context() {
         .with_messages(vec![mimir_types::Message::user("x".repeat(600_000))])
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -416,14 +437,20 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let captured = provider.clone();
     let handler_retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&handler_retries);
+    let broker = crate::SessionObservationBroker::new();
+    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
+        let recorded_retries = Arc::clone(&recorded_retries);
+        async move {
+            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                recorded_retries.lock().unwrap().push(retry);
+            }
+            Ok(())
+        }
+    });
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
-                    recorded_retries.lock().unwrap().push(retry.clone());
-                }
-            })
+            .observation_broker(broker, "retry-agent", None)
             .build()
             .expect("agent should build"),
     );
@@ -475,16 +502,22 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
     let captured = provider.clone();
     let retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&retries);
+    let broker = crate::SessionObservationBroker::new();
+    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
+        let recorded_retries = Arc::clone(&recorded_retries);
+        async move {
+            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                recorded_retries.lock().unwrap().push(retry);
+            }
+            Ok(())
+        }
+    });
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
             .memory(memory.clone())
             .session_id("retry-budget-exhausted")
-            .on_event(move |event| {
-                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = event {
-                    recorded_retries.lock().unwrap().push(retry.clone());
-                }
-            })
+            .observation_broker(broker, "retry-agent", None)
             .build()
             .expect("agent should build"),
     );
@@ -705,7 +738,7 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
         .provider(CapturingProvider::new([StopReason::EndTurn]))
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(16);
+    let event_tx = agent.event_emitter();
     let (stream_tx, stream_rx) = mpsc::channel(16);
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
@@ -748,6 +781,8 @@ async fn stream_deadline_preserves_prose_and_discards_incomplete_tool_json() {
         request::StreamRequestContext {
             grant: Some(grant),
             event_tx: &event_tx,
+
+            tool_snapshot: &agent.tools.snapshot(),
             control_rx: &mut control_rx,
             turn: 1,
             run_cancel: &run_cancel,
@@ -788,7 +823,7 @@ async fn admitted_tool_use_executes_and_continues() {
         usage: Usage::default(),
         stop_reason: StopReason::ToolUse,
     };
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let execution = ExecutionController::new(None);
     let mut state = StreamingRunState::new(
         &agent,
@@ -796,6 +831,8 @@ async fn admitted_tool_use_executes_and_continues() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
+
+        agent.prompt_context.snapshot(),
 
     );
 
@@ -806,6 +843,148 @@ async fn admitted_tool_use_executes_and_continues() {
         TurnAction::ContinueImmediately
     );
     assert_eq!(state.tool_calls.len(), 1);
+}
+
+
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
+async fn streaming_request_executes_its_pinned_generation_after_replacement_and_suppression() {
+    let provider = CatalogStreamingProvider::new();
+    let catalog = mimir_tools::ToolCatalog::new();
+    let original_owner = mimir_tools::ToolOwner::new("original");
+    let original = catalog
+        .add(
+            original_owner,
+            Arc::new(CatalogValueTool("original generation")),
+        )
+        .expect("original catalog contribution should install");
+
+    let prompt_context = mimir_tools::prompt_context::PromptContextRegistry::new();
+    let prompt_owner = mimir_tools::prompt_context::PromptOwner::native("mimir.test.live");
+    let stable_prompt = prompt_context
+        .add_section(
+            prompt_owner.clone(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "stable".to_string(),
+                content: "stable prompt generation one".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("stable prompt contribution should install");
+    let local_prompt = prompt_context
+        .add_section(
+            prompt_owner.clone(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "local".to_string(),
+                content: "local prompt generation one".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::RequestLocal,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("local prompt contribution should install");
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool_catalog(catalog.view())
+
+            .prompt_context_registry(prompt_context.clone())
+            .build()
+            .expect("agent should build"),
+    );
+
+    let running_agent = Arc::clone(&agent);
+    let run = tokio::spawn(async move {
+        collect_stream_events(running_agent, "use the catalog tool").await
+    });
+    tokio::time::timeout(Duration::from_secs(1), provider.started.notified())
+        .await
+        .expect("provider stream should start");
+
+    catalog
+        .takeover(
+            mimir_tools::ToolOwner::new("replacement"),
+            original.generation(),
+            Arc::new(CatalogValueTool("replacement generation")),
+        )
+        .expect("live generation should replace");
+    catalog
+        .suppress(
+            mimir_tools::ToolOwner::new("policy"),
+            "CatalogTool",
+        )
+        .unwrap();
+    assert!(catalog.view().snapshot().get("CatalogTool").is_none());
+
+    prompt_context
+        .replace_section(
+            prompt_owner.clone(),
+            stable_prompt.generation(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "stable".to_string(),
+                content: "stable prompt generation two".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("stable prompt generation should replace");
+    prompt_context
+        .replace_section(
+            prompt_owner,
+            local_prompt.generation(),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "local".to_string(),
+                content: "local prompt generation two".to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::RequestLocal,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .expect("local prompt generation should replace");
+
+    provider.release.notify_one();
+    let events = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("run should complete")
+        .expect("run task should join");
+
+    assert!(events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::Tool(ToolEvent::Finished(tool))
+                if tool.name == "CatalogTool"
+                    && !tool.is_error
+                    && tool.result == "original generation"
+        )
+    }));
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].tools.iter().any(|tool| tool.name == "CatalogTool"));
+    assert!(!requests[1].tools.iter().any(|tool| tool.name == "CatalogTool"));
+
+    let first_stable = requests[0].instructions.stable.as_deref().unwrap_or_default();
+    let second_stable = requests[1].instructions.stable.as_deref().unwrap_or_default();
+    assert!(first_stable.contains("stable prompt generation one"));
+    assert!(!first_stable.contains("stable prompt generation two"));
+    assert!(second_stable.contains("stable prompt generation two"));
+    assert!(!second_stable.contains("stable prompt generation one"));
+    let first_local = requests[0]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
+    let second_local = requests[1]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
+    assert!(first_local.contains("local prompt generation one"));
+    assert!(!first_local.contains("local prompt generation two"));
+    assert!(second_local.contains("local prompt generation two"));
+    assert!(!second_local.contains("local prompt generation one"));
 }
 
 

@@ -124,25 +124,6 @@ impl ModelOverlay {
         choice.is_hidden_in(&self.hidden_models)
     }
 
-    pub fn set_hidden(&mut self, choice: &ModelChoice, hidden: bool) {
-        let models = self
-            .hidden_models
-            .entry(choice.provider_id.clone())
-            .or_default();
-        if hidden {
-            if !models.iter().any(|model| model == &choice.model) {
-                models.push(choice.model.clone());
-                models.sort();
-            }
-        } else {
-            models.retain(|model| model != &choice.model);
-        }
-        if models.is_empty() {
-            self.hidden_models.remove(&choice.provider_id);
-        }
-        self.clamp_selection();
-    }
-
     fn filtered_choices(&self, include_hidden: bool) -> Vec<ModelChoice> {
         self.filtered_choice_refs(include_hidden)
             .into_iter()
@@ -277,6 +258,7 @@ pub struct ModelChoice {
 }
 
 impl ModelChoice {
+    #[cfg(test)]
     pub fn new(provider_id: String, provider_name: String, model: String) -> Self {
         Self {
             provider_id,

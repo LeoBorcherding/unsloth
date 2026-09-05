@@ -1,6 +1,10 @@
 //! Cross-working-directory session discovery and stable pagination.
 
-use super::*;
+use super::{
+    ContainedDir, HashMap, JsonlSessionStore, MimirError, Path, PathBuf, Result,
+    SessionFileDiagnostic, SessionInfo, SessionListing, is_valid_session_id,
+    session_info_from_jsonl_file, system_time_to_utc,
+};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 
@@ -39,6 +43,10 @@ impl JsonlSessionStore {
     ///
     /// Malformed cwd roots and transcripts are isolated as deterministic diagnostics.
     /// Duplicate ids are excluded because they cannot be looked up unambiguously.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid page size, mismatched or stale cursor, or failure to scan the sessions root.
     pub async fn discover_sessions(
         sessions_root: impl AsRef<Path>,
         request: SessionListRequest,

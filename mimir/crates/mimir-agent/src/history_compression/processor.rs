@@ -14,7 +14,7 @@ use mimir_types::{
     Message, MimirError, Result, SubagentReport, SubagentRunPresentation, SubagentRunStatus, Usage,
 };
 use serde::{Deserialize, Serialize};
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -74,7 +74,7 @@ pub(crate) struct HistoryProcessor {
 }
 
 pub(crate) struct ActiveCheckpointContext<'a> {
-    pub(crate) event_tx: &'a mpsc::Sender<SessionEvent>,
+    pub(crate) event_tx: &'a crate::SessionEventEmitter,
     pub(crate) run_cancel: &'a CancellationToken,
     pub(crate) graceful_cancel: &'a CancellationToken,
     pub(crate) execution: &'a ExecutionController,
@@ -460,7 +460,7 @@ impl HistoryProcessor {
     pub(crate) async fn process_before_run(
         &self,
         agent: &Agent,
-        event_tx: &mpsc::Sender<SessionEvent>,
+        event_tx: &crate::SessionEventEmitter,
         run_cancel: &CancellationToken,
         graceful_cancel: &CancellationToken,
         execution: &ExecutionController,
@@ -666,7 +666,7 @@ impl HistoryProcessor {
     /// Emits accurate request-token diagnostics after an active checkpoint rebuild.
     pub(crate) fn emit_active_measurement(
         agent: &Agent,
-        event_tx: &mpsc::Sender<SessionEvent>,
+        event_tx: &crate::SessionEventEmitter,
         cause: &str,
         before_request_tokens: u64,
         after_request_tokens: u64,
@@ -702,7 +702,7 @@ impl HistoryProcessor {
         else {
             return Ok(crate::HistoryCompressionOutcome::NoCompletedHistory);
         };
-        let (event_tx, _event_rx) = mpsc::channel(8);
+        let event_tx = agent.event_emitter().new_activity();
         self.apply(
             agent,
             &event_tx,
@@ -766,10 +766,14 @@ impl HistoryProcessor {
         clippy::too_many_arguments,
         reason = "checkpoint commit orchestration keeps lifecycle diagnostics adjacent"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "checkpoint application keeps persistence, publication, and acknowledgement ordering together"
+    )]
     async fn apply(
         &self,
         agent: &Agent,
-        event_tx: &mpsc::Sender<SessionEvent>,
+        event_tx: &crate::SessionEventEmitter,
         prepared: PreparedCheckpoint,
         trigger: SessionCompactionTrigger,
         cancellation: &CompressionCancellation,
@@ -884,7 +888,7 @@ impl HistoryProcessor {
 
 fn finish_applied_checkpoint(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     trigger: SessionCompactionTrigger,
     diagnostics: Option<&ActiveCheckpointDiagnostics<'_>>,
     projection: Arc<SessionProjectionSnapshot>,
@@ -1120,10 +1124,18 @@ fn compact_report_value(value: &mut serde_json::Value, max_items: usize, max_cha
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip predicates require a borrowed field"
+)]
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip predicates require a borrowed field"
+)]
 const fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -2083,7 +2095,7 @@ struct ActiveCheckpointDiagnostics<'a> {
 
 fn emit_checkpoint_with_diagnostics(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     trigger: SessionCompactionTrigger,
     phase: HistoryCheckpointPhase,
     reason: Option<String>,
@@ -2106,8 +2118,8 @@ fn emit_checkpoint_with_diagnostics(
     );
 }
 fn emit_checkpoint_now(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    _agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     trigger: SessionCompactionTrigger,
     phase: HistoryCheckpointPhase,
     reason: Option<String>,
@@ -2124,18 +2136,18 @@ fn emit_checkpoint_now(
         duration_ms,
         execution: diagnostics.map(|value| value.execution.snapshot()),
     }));
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
 }
 
-fn emit(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>, event: &SessionEvent) {
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(event);
+fn emit(_agent: &Agent, event_tx: &crate::SessionEventEmitter, event: &SessionEvent) {
+    event_tx.emit(event.clone());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use tokio::sync::mpsc;
 
     use crate::history_compression::{CHECKPOINT_ISSUE_UPDATE_CHARS, CHECKPOINT_ISSUE_UPDATES};
 
@@ -2149,6 +2161,10 @@ mod tests {
     use mimir_types::{ContentBlock, ProviderMetadata, StopReason, StreamEvent};
 
     #[derive(Clone)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+    )]
     struct SummaryCapture {
         requests: Arc<Mutex<Vec<CompletionRequest>>>,
         active: Arc<AtomicUsize>,
@@ -2335,6 +2351,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn subagent_checkpoint_upserts_terminal_records_and_preserves_ids_and_truncation() {
         let mut replaced = SubagentRunPresentation::new(
             "agent-replaced",
@@ -2430,7 +2450,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -2515,7 +2535,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -2595,19 +2615,26 @@ mod tests {
         assert!(facts.tasks.is_empty());
     }
 
-    #[test]
-    fn checkpoint_diagnostics_do_not_block_on_a_full_event_queue() {
+    #[tokio::test]
+    async fn checkpoint_diagnostics_publish_through_the_broker() {
         let (_, provider) = summary_capture(Duration::ZERO, "unused");
         let agent = Agent::builder()
             .provider(provider)
             .build()
             .expect("agent should build");
-        let (event_tx, mut event_rx) = mpsc::channel(1);
-        event_tx
-            .try_send(SessionEvent::Run(crate::events::RunEvent::Status(
-                "queued".to_string(),
-            )))
-            .expect("event queue should fill");
+        let event_tx = agent.event_emitter();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed);
+        let _registration = agent.observation_broker().observe(
+            crate::ObservationOwner::native("checkpoint-diagnostic"),
+            move |observation| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(observation.event);
+                    Ok(())
+                }
+            },
+        );
 
         emit(
             &agent,
@@ -2621,12 +2648,12 @@ mod tests {
             })),
         );
 
-        assert!(matches!(
-            event_rx.try_recv(),
-            Ok(SessionEvent::Run(crate::events::RunEvent::Status(status)))
-                if status == "queued"
-        ));
-        assert!(event_rx.try_recv().is_err());
+        agent.observation_broker().drain().await;
+        assert!(observed.lock().unwrap().iter().any(|event| matches!(
+            event,
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
+                if checkpoint.phase == HistoryCheckpointPhase::Running
+        )));
     }
 
     #[tokio::test]
@@ -2935,7 +2962,19 @@ mod tests {
             >())));
         let run_cancel = CancellationToken::new();
         let graceful_cancel = CancellationToken::new();
-        let (event_tx, mut event_rx) = mpsc::channel(4);
+        let event_tx = agent.event_emitter();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed);
+        let _registration = agent.observation_broker().observe(
+            crate::ObservationOwner::native("before-run-deadline"),
+            move |observation| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(observation.event);
+                    Ok(())
+                }
+            },
+        );
         let window = crate::ExecutionWindow::new(
             Duration::from_secs(10),
             crate::ExecutionBudgetSource::ConfiguredRoot,
@@ -2954,10 +2993,15 @@ mod tests {
             .await
             .expect("deadline exhaustion should skip prior checkpoint work");
 
+        agent.observation_broker().drain().await;
+
         assert_eq!(execution.snapshot().elapsed_ms, 10_000);
         assert!(matches!(
-            event_rx.try_recv(),
-            Ok(SessionEvent::Context(ContextEvent::Checkpoint(event)))
+            observed.lock().unwrap().iter().find(|event| matches!(
+                event,
+                SessionEvent::Context(ContextEvent::Checkpoint(_))
+            )),
+            Some(SessionEvent::Context(ContextEvent::Checkpoint(event)))
                 if event.phase == HistoryCheckpointPhase::Skipped
                     && event.reason.as_deref().is_some_and(|reason| reason.contains("before the run"))
         ));
@@ -3505,7 +3549,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         })
     }
 
@@ -3923,7 +3967,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         });
         (snapshot, artifact)
     }

@@ -164,7 +164,11 @@ impl GoalRuntime {
     }
 
     pub(crate) fn edit(&self, objective: String) -> Result<GoalRecord, &'static str> {
-        let objective = objective.trim().to_string();
+        let objective = if objective.trim().len() == objective.len() {
+            objective
+        } else {
+            objective.trim().to_owned()
+        };
         if objective.is_empty() {
             return Err("Goal objective must not be empty");
         }
@@ -264,6 +268,7 @@ impl GoalRuntime {
             .map(|active| active.context.id.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.active = None;
     }
@@ -293,14 +298,10 @@ fn execution_window(
     match (duration.map(GoalDuration::as_duration), outer_timeout) {
         (None, None) => None,
         (Some(goal), None) => Some(ExecutionWindow::new(goal, ExecutionBudgetSource::Goal)),
-        (None, Some(outer)) => Some(ExecutionWindow::new(
-            outer,
-            ExecutionBudgetSource::ConfiguredRoot,
-        )),
         (Some(goal), Some(outer)) if goal <= outer => {
             Some(ExecutionWindow::new(goal, ExecutionBudgetSource::Goal))
         }
-        (Some(_), Some(outer)) => Some(ExecutionWindow::new(
+        (None | Some(_), Some(outer)) => Some(ExecutionWindow::new(
             outer,
             ExecutionBudgetSource::ConfiguredRoot,
         )),

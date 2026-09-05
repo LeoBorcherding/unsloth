@@ -1,0 +1,403 @@
+use std::sync::{Arc, Mutex};
+
+use mimir_tools::{
+    InvocationDeadline, ToolResult, ToolRetryPolicy,
+    ask_user::{AskUserOption, AskUserQuestion, AskUserResponse},
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    AgentInterception, ToolPostExecution, ToolPreExecution, ToolPreExecutionOutcome,
+    interception::InterceptionFailure,
+};
+
+use super::tool_invocation::{ToolExecutionResult, ToolRunRequest};
+
+pub(super) struct EffectiveToolPreExecution {
+    pub(super) input: serde_json::Value,
+
+    pub(super) approved: bool,
+    pub(super) context: Vec<String>,
+}
+
+pub(super) struct FailedToolPreExecution {
+    pub(super) input: serde_json::Value,
+    pub(super) result: ToolResult,
+}
+
+pub(super) async fn run_tool_pre_execution(
+    interception: &AgentInterception,
+    request: &ToolRunRequest,
+) -> Result<EffectiveToolPreExecution, FailedToolPreExecution> {
+    let candidate = ToolPreExecution::new(
+        request.tool_id.clone(),
+        request.tool_name.clone(),
+        request.tool_input.clone(),
+        request.turn,
+        request.message_count,
+    );
+    let accepted = Arc::new(Mutex::new(candidate.clone()));
+    let outcome = match run_bounded(
+        interception.tool_pre_execution_tracked(candidate, Arc::clone(&accepted)),
+        request.tool_ctx.invocation_deadline,
+        &request.tool_ctx.cancel_token,
+    )
+    .await
+    {
+        Bounded::Completed(Ok(outcome)) => outcome,
+        Bounded::Completed(Err(failure)) => {
+            return Err(effective_pre_failure(
+                failure.effective,
+                interception_error(failure.failure),
+            ));
+        }
+        Bounded::Cancelled => {
+            let effective = accepted
+                .lock()
+                .expect("tool-pre accepted value lock")
+                .clone();
+            return Err(effective_pre_failure(
+                effective,
+                ToolResult::error("Tool execution cancelled"),
+            ));
+        }
+        Bounded::Deadline => {
+            let effective = accepted
+                .lock()
+                .expect("tool-pre accepted value lock")
+                .clone();
+            return Err(effective_pre_failure(
+                effective,
+                ToolResult::error("Tool execution stopped at its run deadline before invocation"),
+            ));
+        }
+    };
+    match outcome {
+        ToolPreExecutionOutcome::Continue(effective) => Ok(EffectiveToolPreExecution {
+            input: effective.input,
+
+            approved: false,
+            context: effective.context,
+        }),
+        ToolPreExecutionOutcome::Ask(effective, reason) => {
+            request_tool_approval(request, effective, reason).await
+        }
+        ToolPreExecutionOutcome::Deny(effective, reason) => Err(effective_pre_failure(
+            effective,
+            ToolResult::error(format!("Tool execution denied: {reason}"))
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        )),
+    }
+}
+
+fn effective_pre_failure(
+    effective: ToolPreExecution,
+    mut result: ToolResult,
+) -> FailedToolPreExecution {
+    let presentation = result.presentation.get_or_insert_with(Default::default);
+    presentation.labels.error = Some("Blocked".into());
+    FailedToolPreExecution {
+        input: effective.input,
+        result: with_model_context(result, effective.context),
+    }
+}
+
+struct ToolApprovalGuard {
+    runtime: mimir_tools::ToolRuntimeState,
+    events: Option<Arc<crate::SessionEventEmitter>>,
+    id: String,
+}
+
+impl Drop for ToolApprovalGuard {
+    fn drop(&mut self) {
+        self.runtime.clear_ask_user();
+        if let Some(events) = &self.events {
+            events.emit(crate::SessionEvent::Tool(
+                crate::ToolEvent::ApprovalSettled {
+                    id: self.id.clone(),
+                },
+            ));
+        }
+    }
+}
+
+fn approval_text(text: &str, limit: usize) -> String {
+    let mut characters = text.chars().flat_map(char::escape_debug);
+    let mut preview: String = characters.by_ref().take(limit).collect();
+    if characters.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn approval_input(input: &serde_json::Value) -> String {
+    for key in ["command", "file_path", "path", "question"] {
+        if let Some(value) = input.get(key).and_then(serde_json::Value::as_str) {
+            return format!("{key}: {}", approval_text(value, 240));
+        }
+    }
+    approval_text(&input.to_string(), 240)
+}
+
+async fn request_tool_approval(
+    request: &ToolRunRequest,
+    effective: ToolPreExecution,
+    reason: String,
+) -> Result<EffectiveToolPreExecution, FailedToolPreExecution> {
+    const APPROVE: &str = "Approve";
+    let question = AskUserQuestion {
+        id: "approve_tool_execution".to_string(),
+        prompt: format!(
+            "Allow `{}` to run? {} — {}",
+            approval_text(effective.tool_name(), 80),
+            approval_input(&effective.input),
+            approval_text(reason.trim(), 160)
+        ),
+        allow_multiple: false,
+        options: vec![
+            AskUserOption {
+                label: APPROVE.to_string(),
+                description: "Run this tool call with the intercepted input.".to_string(),
+            },
+            AskUserOption {
+                label: "Deny".to_string(),
+                description: "Do not run this tool call.".to_string(),
+            },
+        ],
+    };
+    let questions = vec![question];
+    let response = match request
+        .tool_ctx
+        .tool_runtime
+        .begin_ask_user(questions.clone())
+    {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(effective_pre_failure(
+                effective,
+                ToolResult::error(format!("Tool approval could not be requested: {error}"))
+                    .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+            ));
+        }
+    };
+    let events = request
+        .tool_ctx
+        .extensions
+        .get::<crate::SessionEventEmitter>();
+    let id = format!("approval:{}", effective.tool_call_id());
+    let _guard = ToolApprovalGuard {
+        runtime: request.tool_ctx.tool_runtime.clone(),
+        events: events.clone(),
+        id: id.clone(),
+    };
+    if let Some(events) = events {
+        events.emit(crate::SessionEvent::Tool(
+            crate::ToolEvent::ApprovalRequested {
+                id,
+                name: effective.tool_name().to_string(),
+                questions,
+            },
+        ));
+    }
+    match run_bounded(
+        response,
+        request.tool_ctx.invocation_deadline,
+        &request.tool_ctx.cancel_token,
+    )
+    .await
+    {
+        Bounded::Completed(Ok(AskUserResponse { answers }))
+            if answers.iter().any(|answer| {
+                answer.question_id == "approve_tool_execution"
+                    && answer.selected_options.iter().any(|value| value == APPROVE)
+            }) =>
+        {
+            Ok(EffectiveToolPreExecution {
+                input: effective.input,
+
+                approved: true,
+                context: effective.context,
+            })
+        }
+        Bounded::Completed(Ok(_)) => Err(effective_pre_failure(
+            effective,
+            ToolResult::error(format!("Tool execution was not approved: {reason}"))
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        )),
+        Bounded::Completed(Err(_)) | Bounded::Cancelled => Err(effective_pre_failure(
+            effective,
+            ToolResult::error("Tool approval was cancelled")
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        )),
+        Bounded::Deadline => Err(effective_pre_failure(
+            effective,
+            ToolResult::error("Tool approval stopped at the run deadline")
+                .with_retry_policy(ToolRetryPolicy::PolicyDenied),
+        )),
+    }
+}
+
+pub(super) async fn run_tool_post_execution(
+    interception: &AgentInterception,
+    request: &ToolRunRequest,
+    input: serde_json::Value,
+    result: ToolResult,
+    context: Vec<String>,
+) -> (serde_json::Value, ToolResult) {
+    let candidate = ToolPostExecution::new(
+        request.tool_id.clone(),
+        request.tool_name.clone(),
+        input.clone(),
+        result,
+        context,
+        request.turn,
+        request.message_count,
+    );
+    let accepted = Arc::new(Mutex::new(candidate.clone()));
+    match run_bounded(
+        interception.tool_post_execution_tracked(candidate, Arc::clone(&accepted)),
+        request.tool_ctx.invocation_deadline,
+        &request.tool_ctx.cancel_token,
+    )
+    .await
+    {
+        Bounded::Completed(Ok(effective)) => {
+            let result = with_model_context(effective.result, effective.context);
+            (input, result)
+        }
+        Bounded::Completed(Err(failure)) => {
+            let effective = failure.effective;
+            let result = interception_error_with_base(failure.failure, effective.result);
+            let result = with_model_context(result, effective.context);
+            (input, result)
+        }
+        Bounded::Cancelled => {
+            let effective = accepted
+                .lock()
+                .expect("tool-post accepted value lock")
+                .clone();
+            let result = post_processing_error_with_base(
+                "Tool execution cancelled during post-processing",
+                effective.result,
+            );
+            let result = with_model_context(result, effective.context);
+            (input, result)
+        }
+        Bounded::Deadline => {
+            let effective = accepted
+                .lock()
+                .expect("tool-post accepted value lock")
+                .clone();
+            let result = post_processing_error_with_base(
+                "Tool execution stopped at its run deadline during post-processing",
+                effective.result,
+            );
+            let result = with_model_context(result, effective.context);
+            (input, result)
+        }
+    }
+}
+
+pub(super) fn tool_batch_context(results: &[ToolExecutionResult]) -> Vec<String> {
+    results
+        .iter()
+        .filter_map(|result| result.result.model_guidance.clone())
+        .collect()
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
+fn interception_error(failure: InterceptionFailure) -> ToolResult {
+    ToolResult::error(format!("Agent interception failed: {failure}"))
+        .with_retry_policy(ToolRetryPolicy::ContractRejected)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
+fn interception_error_with_base(
+    failure: InterceptionFailure,
+    mut result: ToolResult,
+) -> ToolResult {
+    result.content = format!("Agent interception failed: {failure}");
+    result.model_content = None;
+    result.is_error = true;
+    result.retry_policy = ToolRetryPolicy::ContractRejected;
+    result
+}
+
+fn post_processing_error_with_base(message: &str, mut result: ToolResult) -> ToolResult {
+    result.content = message.to_string();
+    result.model_content = None;
+    result.is_error = true;
+    result.retry_policy = ToolRetryPolicy::Retryable;
+    result
+}
+
+fn with_model_context(mut result: ToolResult, context: Vec<String>) -> ToolResult {
+    let context = context
+        .into_iter()
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !context.is_empty() {
+        result = result.with_model_guidance(context);
+    }
+    result
+}
+
+pub(super) enum Bounded<T> {
+    Completed(T),
+    Cancelled,
+    Deadline,
+}
+
+pub(super) async fn run_bounded<T>(
+    future: impl std::future::Future<Output = T>,
+    deadline: Option<InvocationDeadline>,
+    cancel: &CancellationToken,
+) -> Bounded<T> {
+    tokio::select! {
+        biased;
+        result = future => Bounded::Completed(result),
+        () = cancel.cancelled() => Bounded::Cancelled,
+        () = wait_for_deadline(deadline) => Bounded::Deadline,
+    }
+}
+
+async fn wait_for_deadline(deadline: Option<InvocationDeadline>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.instant()).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn approval_preview_is_readable_escaped_and_bounded_without_changing_input() {
+        let input = json!({"command": "printf 'hello'\n\u{1b}[2J", "other": "retained"});
+        let original = input.clone();
+        let preview = approval_input(&input);
+        assert!(preview.starts_with("command: printf"));
+        assert!(!preview.contains('\n'));
+        assert!(!preview.contains('\u{1b}'));
+        assert!(preview.contains("\\n"));
+        assert_eq!(input, original);
+        assert_eq!(
+            approval_input(&json!({"path": "src/main.rs"})),
+            "path: src/main.rs"
+        );
+        assert!(approval_input(&json!({"query": "otter"})).contains("otter"));
+        let long = approval_input(&json!({"command": "🦦".repeat(500)}));
+        assert!(long.ends_with('…'));
+        assert_eq!(long.chars().count(), "command: ".len() + 241);
+    }
+}

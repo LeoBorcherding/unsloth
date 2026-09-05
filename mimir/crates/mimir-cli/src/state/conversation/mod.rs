@@ -120,6 +120,18 @@ pub enum TurnPart {
     Shell(ShellTranscript),
     Checkpoint(HistoryCheckpointNotice),
     BranchSummary(String),
+    SubagentNotice(SubagentNotice),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubagentNotice {
+    Waiting(usize),
+    Resuming(String),
+    Completion {
+        completion: Box<mimir_types::PromptCommandSubagentCompletion>,
+        delivered: bool,
+        tool_call_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -500,12 +512,14 @@ impl Turn {
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
+                | TurnPart::SubagentNotice(_)
                 | TurnPart::BranchSummary(_) => {}
             }
         }
         content
     }
 
+    #[cfg(test)]
     pub fn tool_count(&self) -> usize {
         self.parts
             .iter()
@@ -830,6 +844,7 @@ pub(crate) fn decode_tool_finish_restoration(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
     turns_from_messages_with_artifact_root(messages, None)
 }
@@ -904,6 +919,7 @@ pub(crate) fn turns_from_transcript_target(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_display_items(
     session_id: &str,
     items: &[SessionDisplayItem],
@@ -925,6 +941,10 @@ pub(crate) fn turns_from_display_items_with_artifact_root(
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 enum TranscriptItem {
     Message(Message),
     SubagentCompletions(Vec<mimir_types::PromptCommandSubagentCompletion>),
@@ -1015,6 +1035,14 @@ fn turns_from_transcript_items(
                 messages.clear();
                 for completion in completions {
                     update_restored_subagent(&mut turns, completion);
+                    turns.push(Turn {
+                        role: TurnRole::Assistant,
+                        parts: vec![TurnPart::SubagentNotice(SubagentNotice::Completion {
+                            completion: Box::new(completion.clone()),
+                            delivered: true,
+                            tool_call_id: None,
+                        })],
+                    });
                 }
             }
             TranscriptItem::PlanReady(preview) => {
@@ -1083,6 +1111,7 @@ pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
+            | TurnPart::SubagentNotice(_)
             | TurnPart::BranchSummary(_),
         )
         | None => {
@@ -1172,7 +1201,6 @@ fn update_restored_subagent(
 ) {
     fn apply(tool: &mut ToolCall, completion: &mimir_types::PromptCommandSubagentCompletion) {
         tool.presentation.subagent = Some(completion.run.clone());
-        tool.set_complete_output(completion.result_preview.clone());
         tool.subagent_animation_owner = SubagentAnimationOwner::None;
     }
 
@@ -1243,6 +1271,7 @@ fn find_tool_index(parts: &[TurnPart], matches_tool: impl Fn(&ToolCall) -> bool)
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1259,6 +1288,7 @@ fn find_tool_index_rev(
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1273,6 +1303,7 @@ fn tool_at_mut(parts: &mut [TurnPart], index: usize) -> Option<&mut ToolCall> {
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
+            | TurnPart::SubagentNotice(_)
             | TurnPart::BranchSummary(_),
         )
         | None => None,

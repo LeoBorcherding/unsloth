@@ -1,0 +1,83 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
+wit_bindgen::generate!({
+    path: "../../wit",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            include mimir:plugin-runtime/component@1.0.0;
+            export mimir:plugin-runtime/lazy-skill-handler@1.0.0;
+        }
+    "#,
+    world: "fixture",
+    generate_all,
+});
+
+use exports::mimir::plugin_runtime::lazy_skill_handler;
+use mimir::plugin_runtime::{callback_handlers, prompt_context};
+
+struct PromptContextGuest;
+
+impl Guest for PromptContextGuest {
+    fn activate() {
+        let original = prompt_context::add_section(
+            "rules",
+            "guest rules",
+            prompt_context::SectionStability::RequestLocal,
+            7,
+        )
+        .unwrap();
+        prompt_context::replace_section(
+            original,
+            "rules",
+            "guest rules replaced",
+            prompt_context::SectionStability::RequestLocal,
+            7,
+        )
+        .unwrap();
+        let temporary = prompt_context::add_section(
+            "temporary",
+            "drop me",
+            prompt_context::SectionStability::Stable,
+            99,
+        )
+        .unwrap();
+        prompt_context::withdraw(temporary).unwrap();
+
+        let skill = prompt_context::add_skill("deploy", "guest deploy", 9).unwrap();
+        prompt_context::replace_skill(skill, "deploy", "guest deploy replaced", 9).unwrap();
+    }
+}
+
+impl lazy_skill_handler::Guest for PromptContextGuest {
+    fn get_handler() -> callback_handlers::LazySkill {
+        callback_handlers::LazySkill::new()
+    }
+
+    fn load_skill(
+        _handler: &callback_handlers::LazySkill,
+        request: lazy_skill_handler::PromptRequest,
+    ) -> Result<String, String> {
+        if request.name != "deploy" {
+            return Err(format!("unknown skill {}", request.name));
+        }
+        if request.path.as_deref() == Some("spin") {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+
+        assert!(
+            request.path.as_deref() != Some("trap"),
+            "requested lazy-skill trap"
+        );
+
+        match request.path {
+            None => Ok("new guest body".into()),
+            Some(path) => Err(format!("deploy has no related file {path}")),
+        }
+    }
+}
+
+export!(PromptContextGuest);

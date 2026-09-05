@@ -4,7 +4,9 @@ use super::{LoginOverlay, Overlay};
 
 #[test]
 fn overlay_paste_updates_filter_overlays() {
-    let mut overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline()));
+    let mut overlay = Overlay::CommandMenu(Box::new(CommandPalette::inline(
+        crate::commands::test_command_snapshot(),
+    )));
 
     assert!(overlay.insert_paste_text("plan refactor"));
 

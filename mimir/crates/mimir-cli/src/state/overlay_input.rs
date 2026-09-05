@@ -1,6 +1,4 @@
-use crate::commands::{
-    CommandId, CommandPalette, TuiCommand, command_for_item, parse_inline_command,
-};
+use crate::commands::{AcceptedCommand, CommandPalette};
 use crate::session::SessionListItem;
 use crate::state::overlay::TreeOverlayActionChoice;
 use crate::state::{
@@ -33,7 +31,6 @@ pub(crate) enum OverlayEffect {
     Close,
     Back,
 
-    OpenSettings,
     OpenModel,
     RefreshProviderModels,
     OpenProviderConnector,
@@ -46,7 +43,7 @@ pub(crate) enum OverlayEffect {
         cursor: usize,
     },
 
-    ExecuteCommand(TuiCommand),
+    ExecuteCommand(AcceptedCommand),
     RejectCommand(String),
     SetWebSearchProvider(WebSearchProvider),
 
@@ -71,7 +68,6 @@ pub(crate) enum OverlayEffect {
         verifier: String,
         expected_state: Option<String>,
     },
-    ShowHelp,
     SubmitLogin,
 
     CancelChatGptOAuth,
@@ -152,9 +148,8 @@ fn handle_command_key(commands: &mut CommandPalette, action: OverlayInputAction)
             commands.select_next();
             OverlayEffect::None
         }
-        OverlayInputAction::Activate => prompt_effect_from_filter(commands).unwrap_or_else(|| {
-            dispatch_command(commands.selected_command().map(|command| command.id))
-        }),
+        OverlayInputAction::Activate => prompt_effect_from_filter(commands)
+            .unwrap_or_else(|| dispatch_selected_command(commands)),
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
@@ -183,9 +178,7 @@ fn handle_command_menu_key(
         }
         OverlayInputAction::Activate => inline_command_handoff(commands)
             .or_else(|| prompt_effect_from_filter(commands))
-            .unwrap_or_else(|| {
-                dispatch_command(commands.selected_command().map(|command| command.id))
-            }),
+            .unwrap_or_else(|| dispatch_selected_command(commands)),
         OverlayInputAction::EditText(edit) => {
             commands.filter.apply_edit(edit);
             commands.clamp_selection();
@@ -202,34 +195,21 @@ fn inline_command_handoff(commands: &CommandPalette) -> Option<OverlayEffect> {
 }
 
 fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect> {
-    parse_inline_command(&commands.filter.text()).map(|parsed| match parsed {
-        Ok(command) => OverlayEffect::ExecuteCommand(command),
-        Err(error) => OverlayEffect::RejectCommand(error),
-    })
+    commands.accept_filter().map(command_effect)
 }
 
-fn dispatch_command(command: Option<CommandId>) -> OverlayEffect {
-    let Some(command) = command else {
-        return OverlayEffect::None;
-    };
-    if let Some(command) = command_for_item(CommandItemForId(command).item()) {
-        return OverlayEffect::ExecuteCommand(command);
-    }
+fn dispatch_selected_command(commands: &CommandPalette) -> OverlayEffect {
+    commands
+        .accept_selected()
+        .map_or(OverlayEffect::None, command_effect)
+}
+
+fn command_effect(
+    command: Result<AcceptedCommand, crate::commands::CommandRegistryError>,
+) -> OverlayEffect {
     match command {
-        CommandId::Model => OverlayEffect::OpenModel,
-        CommandId::Settings => OverlayEffect::OpenSettings,
-        CommandId::Help => OverlayEffect::ShowHelp,
-        _ => OverlayEffect::None,
-    }
-}
-
-struct CommandItemForId(CommandId);
-impl CommandItemForId {
-    fn item(self) -> crate::commands::CommandItem {
-        crate::commands::filtered_commands("")
-            .into_iter()
-            .find(|item| item.id == self.0)
-            .expect("palette command id must have a catalog item")
+        Ok(command) => OverlayEffect::ExecuteCommand(command),
+        Err(error) => OverlayEffect::RejectCommand(error.to_string()),
     }
 }
 
@@ -722,7 +702,24 @@ mod tests {
 
     use super::*;
 
-    use crate::commands::{McpCommand, SessionCommand};
+    use crate::commands::{
+        CommandOutcome, McpCommand, SessionCommand, TuiCommand, test_command_snapshot,
+    };
+
+    fn inline_commands() -> CommandPalette {
+        CommandPalette::inline(test_command_snapshot())
+    }
+
+    fn dialog_commands() -> CommandPalette {
+        CommandPalette::dialog(test_command_snapshot())
+    }
+
+    async fn execute_command(effect: OverlayEffect) -> Result<CommandOutcome, String> {
+        let OverlayEffect::ExecuteCommand(command) = effect else {
+            panic!("expected accepted command, got {effect:?}");
+        };
+        command.dispatch().await
+    }
 
     fn tree_from(transcript: &SessionTranscript, target: &SessionLeafTarget) -> TreeOverlay {
         let snapshot = SessionTreeSnapshot::from_transcript("test-session", transcript, target)
@@ -770,7 +767,7 @@ mod tests {
             ("pla", 'n', "/plan"),
             ("goa", 'l', "/goal"),
         ] {
-            let mut commands = CommandPalette::inline();
+            let mut commands = inline_commands();
             commands.filter.insert_str(prefix);
             let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
@@ -788,98 +785,100 @@ mod tests {
         }
     }
 
-    #[test]
-    fn command_menu_routes_compress_arguments_for_clear_rejection() {
-        let mut commands = CommandPalette::inline();
+    #[tokio::test]
+    async fn command_menu_routes_compress_arguments_for_clear_rejection() {
+        let mut commands = inline_commands();
         commands.filter.insert_str("compress preserve tool outputs");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
         assert_eq!(
-            effect,
-            OverlayEffect::RejectCommand(
-                "Usage: /compress (this command takes no arguments)".to_string()
-            )
+            outcome,
+            Err("Usage: /compress (this command takes no arguments)".to_string())
         );
     }
 
-    #[test]
-    fn command_menu_submits_effort_from_inline_filter() {
-        let mut commands = CommandPalette::inline();
+    #[tokio::test]
+    async fn command_menu_submits_effort_from_inline_filter() {
+        let mut commands = inline_commands();
         commands.filter.insert_str("effort high");
         let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
         assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Effort(Some("high".to_string())))
-        );
-    }
-
-    #[test]
-    fn command_menu_submits_mcp_subcommand_from_inline_filter() {
-        let mut commands = CommandPalette::inline();
-        commands.filter.insert_str("mcp reconnect github");
-        let mut overlay = Overlay::CommandMenu(Box::new(commands));
-
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
-
-        assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Mcp(McpCommand::Reconnect(Some(
-                "github".to_string()
+            outcome,
+            Ok(CommandOutcome::Native(TuiCommand::Effort(Some(
+                "high".to_string()
             ))))
         );
     }
 
-    #[test]
-    fn command_palette_dispatches_selected_command_as_effect() {
-        let mut overlay = Overlay::Commands(Box::new(CommandPalette::dialog()));
+    #[tokio::test]
+    async fn command_menu_submits_mcp_subcommand_from_inline_filter() {
+        let mut commands = inline_commands();
+        commands.filter.insert_str("mcp reconnect github");
+        let mut overlay = Overlay::CommandMenu(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
-        assert_eq!(effect, OverlayEffect::OpenModel);
+        assert_eq!(
+            outcome,
+            Ok(CommandOutcome::Native(TuiCommand::Mcp(
+                McpCommand::Reconnect(Some("github".to_string()))
+            )))
+        );
     }
 
-    #[test]
-    fn command_palette_dispatches_compress_command_as_canonical_prompt() {
-        let mut commands = CommandPalette::dialog();
+    #[tokio::test]
+    async fn command_palette_dispatches_selected_command_as_effect() {
+        let mut overlay = Overlay::Commands(Box::new(dialog_commands()));
+
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
+
+        assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Model)));
+    }
+
+    #[tokio::test]
+    async fn command_palette_dispatches_compress_command_as_canonical_prompt() {
+        let mut commands = dialog_commands();
         commands.filter.insert_str("compress");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
         assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Session(SessionCommand::Compress))
+            outcome,
+            Ok(CommandOutcome::Native(TuiCommand::Session(
+                SessionCommand::Compress
+            )))
         );
     }
 
-    #[test]
-    fn command_palette_dispatches_mcp_command_as_canonical_prompt() {
-        let mut commands = CommandPalette::dialog();
+    #[tokio::test]
+    async fn command_palette_dispatches_mcp_command_as_canonical_prompt() {
+        let mut commands = dialog_commands();
         commands.filter.insert_str("mcp");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
         assert_eq!(
-            effect,
-            OverlayEffect::ExecuteCommand(TuiCommand::Mcp(McpCommand::Status))
+            outcome,
+            Ok(CommandOutcome::Native(TuiCommand::Mcp(McpCommand::Status)))
         );
     }
 
-    #[test]
-    fn command_palette_dispatches_quit_command_as_effect() {
-        let mut commands = CommandPalette::dialog();
+    #[tokio::test]
+    async fn command_palette_dispatches_quit_command_as_effect() {
+        let mut commands = dialog_commands();
         commands.filter.insert_str("quit");
         let mut overlay = Overlay::Commands(Box::new(commands));
 
-        let effect = overlay.handle_input(OverlayInputAction::Activate);
+        let outcome = execute_command(overlay.handle_input(OverlayInputAction::Activate)).await;
 
-        assert_eq!(effect, OverlayEffect::ExecuteCommand(TuiCommand::Quit));
+        assert_eq!(outcome, Ok(CommandOutcome::Native(TuiCommand::Quit)));
     }
 
     #[test]

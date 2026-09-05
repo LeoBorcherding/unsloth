@@ -1,7 +1,9 @@
+#[cfg(test)]
+use mimir_provider::registry::ProviderRegistry;
 use std::collections::{HashMap, HashSet};
 
 use mimir_provider::registry::{
-    ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderRegistry, ProviderSpec,
+    ApiFormat, AuthRequirement, AuthStore, ProviderCredential, ProviderSpec,
     normalize_openai_chat_base_url,
 };
 
@@ -41,10 +43,12 @@ pub struct LoginOverlay {
 }
 
 impl LoginOverlay {
+    #[cfg(test)]
     pub fn new(request_id: u64) -> Self {
         Self::with_provider_credentials(request_id, HashMap::new())
     }
 
+    #[cfg(test)]
     pub fn with_provider_credentials(
         request_id: u64,
         provider_credentials: HashMap<String, ProviderCredential>,

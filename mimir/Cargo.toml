@@ -7,6 +7,8 @@ default-members = [
     "crates/mimir-agent",
     "crates/mimir-memory",
     "crates/mimir-hooks",
+    "crates/mimir-runtime",
+    "crates/mimir-plugin",
     "crates/mimir-cli",
 ]
 members = [
@@ -16,6 +18,8 @@ members = [
     "crates/mimir-agent",
     "crates/mimir-memory",
     "crates/mimir-hooks",
+    "crates/mimir-runtime",
+    "crates/mimir-plugin",
     "crates/mimir-cli",
 ]
 
@@ -43,12 +47,17 @@ async-trait = "0.1"
 reqwest = { version = "0.13", features = ["json", "query", "stream", "rustls"], default-features = false }
 
 tokio-tungstenite = { version = "0.28", features = ["connect", "rustls-tls-webpki-roots"], default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # Serialization
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 
+semver = "1"
+toml = "0.8"
 schemars = "1.2"
+
+jsonschema = { version = "0.52.1", default-features = false }
 
 rand = "0.9"
 
@@ -79,6 +88,12 @@ crossbeam-channel = "0.5.15"
 base64 = "0.22"
 sha2 = "0.11"
 
+wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p2"] }
+wasmtime-wasi-io = { version = "48.0.1", default-features = false, features = ["std"] }
+wat = "1"
+
 fs2 = "0.4"
 
 cap-std = "4"
@@ -92,6 +107,8 @@ nucleo = { git = "https://github.com/helix-editor/nucleo.git", rev = "4253de9faa
 # Text processing
 similar = "3"
 
+unicode-width = "0.2"
+
 # HTML processing
 html2text = "0.17"
 
@@ -100,6 +117,8 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
+mimir-runtime = { path = "crates/mimir-runtime", version = "0.2.3" }
+mimir-plugin = { path = "crates/mimir-plugin", version = "0.2.3" }
 mimir-types = { path = "crates/mimir-types", version = "0.2.3" }
 mimir-provider = { path = "crates/mimir-provider", version = "0.2.3" }
 mimir-tools = { path = "crates/mimir-tools", version = "0.2.3" }

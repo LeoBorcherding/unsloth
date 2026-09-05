@@ -17,6 +17,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the overlay effect dispatcher explicitly covers each UI transition"
+    )]
     async fn apply_overlay_effect(&mut self, effect: OverlayEffect) -> color_eyre::Result<()> {
         match effect {
             OverlayEffect::None => {}
@@ -43,11 +47,6 @@ impl App {
                 self.state.view.command_palette_return = command_palette_return;
             }
             OverlayEffect::RefreshProviderModels => self.force_refresh_provider_models(),
-            OverlayEffect::OpenSettings => {
-                let command_palette_return = self.current_command_palette_return();
-                self.open_settings();
-                self.state.view.command_palette_return = command_palette_return;
-            }
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
                 self.connect_model_choice(choice).await?;
@@ -70,7 +69,7 @@ impl App {
             OverlayEffect::ExecuteCommand(command) => {
                 let command_palette_return = self.current_command_palette_return();
                 self.state.view.overlay = Overlay::None;
-                self.execute_tui_command(command, None);
+                self.execute_accepted_command(command, None).await;
                 self.state.view.command_palette_return = if matches!(
                     self.state.view.overlay,
                     Overlay::Model(_)
@@ -117,7 +116,6 @@ impl App {
                     self.state.cancel_stream();
                 }
             }
-            OverlayEffect::ShowHelp => self.show_help(),
             OverlayEffect::SubmitLogin => self.submit_login(),
 
             OverlayEffect::CancelChatGptOAuth => self.cancel_chatgpt_oauth_login(),

@@ -25,6 +25,10 @@ pub(crate) struct SummaryRuntime {
     usage_recorder: Option<crate::UsageRecorder>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 pub(crate) enum TimedSummaryCompletion {
     Completed(CompletionResponse),
     Failed(crate::CompletionFailure),

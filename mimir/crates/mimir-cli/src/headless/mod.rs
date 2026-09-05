@@ -13,7 +13,7 @@ mod runner;
 #[cfg(test)]
 use crate::runtime::{SessionEventPersistence, SessionHostFollowUp, next_subagent_follow_up_for};
 #[allow(unused_imports)]
-pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, RunArgs};
+pub(crate) use args::{AcpArgs, Command, ContractDumpArgs, PluginStatePurgeArgs, RunArgs};
 use args::{ContractDumpFormat, USAGE};
 #[cfg(test)]
 use args::{OutputFormat, PromptSource, parse_args};
@@ -42,7 +42,38 @@ pub(crate) fn parse_env() -> Result<Command> {
     args::parse_args(std::env::args_os())
 }
 
-pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
+pub(crate) fn purge_plugin_state(
+    config_store: &crate::config::ConfigStore,
+    args: &PluginStatePurgeArgs,
+) -> Result<()> {
+    let project = std::env::current_dir().wrap_err("failed to resolve current directory")?;
+    purge_plugin_state_for_project(config_store, &project, args)
+}
+
+fn purge_plugin_state_for_project(
+    config_store: &crate::config::ConfigStore,
+    project: &std::path::Path,
+    args: &PluginStatePurgeArgs,
+) -> Result<()> {
+    mimir_plugin::PluginStateService::new(config_store.agent_dir().join("plugin-state"), project)
+        .purge(&args.plugin_id, args.scope)?;
+    println!(
+        "Purged {} plugin state for `{}`.",
+        match args.scope {
+            mimir_plugin::StateScope::TrustedProject => "project",
+            mimir_plugin::StateScope::Global => "global",
+            mimir_plugin::StateScope::Session =>
+                unreachable!("the CLI cannot select session scope"),
+        },
+        args.plugin_id
+    );
+    Ok(())
+}
+
+pub(crate) async fn dump_contract(
+    runtime: crate::runtime::RuntimeHost,
+    args: &ContractDumpArgs,
+) -> Result<()> {
     let cwd = std::env::current_dir().wrap_err("failed to resolve current directory")?;
     let config_store = crate::config::ConfigStore::from_env();
     let (session_config, _) = SessionConfig::for_cwd_with_launch_options(
@@ -51,41 +82,49 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
         None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
-    let tools = contract_dump_tools(&session_config, args.interactive);
     let selection = contract_dump_selection(args, &session_config)?;
-    let skills = crate::skills::skill_summaries_for_session(&session_config);
-
-    let guideline_context = crate::agent::guideline_context(&session_config.cwd);
+    let (mut host, _) = runtime
+        .open_session(crate::runtime::SessionHostOpen {
+            session_config,
+            mode: args.mode,
+            frontend: crate::runtime::SessionFrontend::Headless,
+            interactive: args.interactive,
+            connection: None,
+            resolve_default: false,
+            completion_callback: None,
+            mcp_servers: Vec::new(),
+            require_trace: false,
+            tool_extensions: mimir_tools::Extensions::default(),
+        })
+        .await?;
+    let tools = crate::agent::tools::tool_view_for_agent(
+        &host.tool_catalog,
+        args.interactive,
+        false,
+        true,
+        None,
+        false,
+        true,
+    )
+    .snapshot();
     let tool_contracts = tools
         .iter()
-        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-        .map(|tool| tool.contract())
+        .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+        .map(|tool| tool.descriptor().contract().clone())
         .collect::<Vec<_>>();
-    let subordinate_guidelines = if guideline_context.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![mimir_agent::contract::ContractBlock::new(
-            "guidelines",
-            guideline_context,
-        )]
-    };
 
     let contract = mimir_agent::contract::render_agent_contract(
         &mimir_agent::contract::AgentContractOptions {
             mode_selection: selection,
             provider: Some(args.provider.clone()),
-            working_directory: Some(session_config.cwd.display().to_string()),
-
-            subordinate_guidelines,
-            available_skills: skills,
+            working_directory: Some(host.session_config.cwd.display().to_string()),
+            prompt_context: host.prompt_context_snapshot(),
             ..Default::default()
         },
         tool_contracts,
     );
-    match args.format {
-        ContractDumpFormat::Json => {
-            print_contract_json(&contract)?;
-        }
+    let result = match args.format {
+        ContractDumpFormat::Json => print_contract_json(&contract),
         ContractDumpFormat::Markdown => {
             println!(
                 "# Agent Contract\n\n## Stable Instructions\n\n{}\n",
@@ -102,9 +141,14 @@ pub(crate) fn dump_contract(args: &ContractDumpArgs) -> Result<()> {
                     serde_json::to_string_pretty(&tool.input_schema)?
                 );
             }
+            Ok(())
         }
+    };
+    let shutdown = host.shutdown().await;
+    if result.is_ok() && !shutdown.completed() {
+        return Err(eyre!("contract dump host did not shut down cleanly"));
     }
-    Ok(())
+    result
 }
 
 fn contract_dump_selection(
@@ -140,23 +184,28 @@ fn print_contract_json(contract: &mimir_agent::contract::AgentContract) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
 fn contract_dump_tools(
     session: &crate::session::SessionConfig,
     interactive: bool,
-) -> Vec<Box<dyn mimir_tools::Tool>> {
-    crate::agent::tools::mimir_toolset(
-        session,
+) -> mimir_tools::ToolCatalogSnapshot {
+    let runs = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    let tools =
+        crate::agent::tools::session_tool_catalog(session, runs, crate::mcp::McpRuntime::empty());
+    crate::agent::tools::tool_view_for_agent(
+        &tools.catalog,
         interactive,
         false,
-        Some(crate::subagents::runs::SubagentRuns::new(
-            session.id.clone(),
-            session.subagents.max_concurrent,
-            |_| {},
-        )),
+        true,
         None,
-        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
+        false,
+        true,
     )
-    .tools
+    .snapshot()
 }
 
 #[cfg(test)]
@@ -366,6 +415,83 @@ mod tests {
             Command::Tui {
                 project_trust_override: None
             }
+        );
+    }
+
+    #[test]
+    fn parse_plugin_state_purge_requires_explicit_durable_scope() {
+        assert_eq!(
+            parse_args([
+                "mimir",
+                "plugin-state",
+                "purge",
+                "--scope",
+                "project",
+                "com.example.plugin",
+            ])
+            .unwrap(),
+            Command::PluginStatePurge(PluginStatePurgeArgs {
+                plugin_id: "com.example.plugin".to_string(),
+                scope: mimir_plugin::StateScope::TrustedProject,
+            })
+        );
+        assert!(parse_args(["mimir", "plugin-state", "purge", "com.example.plugin"]).is_err());
+        assert!(
+            parse_args([
+                "mimir",
+                "plugin-state",
+                "purge",
+                "--scope",
+                "session",
+                "com.example.plugin",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn plugin_state_purge_command_removes_durable_namespace() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let project = tempdir.path().join("project");
+        std::fs::create_dir(&project).expect("project should be created");
+        let config_store = crate::config::ConfigStore::from_agent_dir(tempdir.path().join("agent"));
+        let state = mimir_plugin::PluginStateService::new(
+            config_store.agent_dir().join("plugin-state"),
+            &project,
+        );
+        state
+            .put(
+                "com.example.plugin",
+                mimir_plugin::StateScope::TrustedProject,
+                b"key".to_vec(),
+                None,
+                b"value".to_vec(),
+            )
+            .expect("durable state should be written");
+
+        purge_plugin_state_for_project(
+            &config_store,
+            &project,
+            &PluginStatePurgeArgs {
+                plugin_id: "com.example.plugin".to_string(),
+                scope: mimir_plugin::StateScope::TrustedProject,
+            },
+        )
+        .expect("human purge should succeed");
+
+        let reopened = mimir_plugin::PluginStateService::new(
+            config_store.agent_dir().join("plugin-state"),
+            &project,
+        );
+        assert_eq!(
+            reopened
+                .get(
+                    "com.example.plugin",
+                    mimir_plugin::StateScope::TrustedProject,
+                    b"key",
+                )
+                .expect("durable state should remain readable"),
+            None
         );
     }
 
@@ -620,7 +746,7 @@ mod tests {
         let selection = contract_dump_selection(&args, &session).unwrap();
         let visible_names = contract_dump_tools(&session, false)
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
 
@@ -686,8 +812,8 @@ mod tests {
             let selection = contract_dump_selection(&args, &session).unwrap();
             let tool_contracts = tools
                 .iter()
-                .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-                .map(|tool| tool.contract())
+                .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+                .map(|tool| tool.descriptor().contract().clone())
                 .collect::<Vec<_>>();
 
             let visible_names = tool_contracts
@@ -707,7 +833,6 @@ mod tests {
                     mode_selection: selection,
                     provider: Some(args.provider.clone()),
                     working_directory: Some(tempdir.path().display().to_string()),
-                    available_skills: Vec::new(),
                     request_guidance: Vec::new(),
                     ..Default::default()
                 },
@@ -739,8 +864,8 @@ mod tests {
         let selection = contract_dump_selection(&args, &session).unwrap();
         let tool_contracts = tools
             .iter()
-            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.as_ref()))
-            .map(|tool| tool.contract())
+            .filter(|tool| crate::agent::tools::mimir_tool_visible(selection, tool.tool()))
+            .map(|tool| tool.descriptor().contract().clone())
             .collect::<Vec<_>>();
         let contract = mimir_agent::contract::render_agent_contract(
             &mimir_agent::contract::AgentContractOptions {

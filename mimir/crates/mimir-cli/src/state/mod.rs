@@ -1,6 +1,7 @@
 mod app_state;
 mod choice_index;
 mod conversation;
+pub(crate) use conversation::SubagentNotice;
 
 mod history_checkpoint;
 mod input_mode;

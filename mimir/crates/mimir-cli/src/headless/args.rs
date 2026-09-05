@@ -13,6 +13,7 @@ Usage:
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
+  mimir plugin-state purge --scope project|global <plugin-id>
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
 `--approve` and `--no-approve` override project trust only.
@@ -30,6 +31,13 @@ pub(crate) enum Command {
     Acp(AcpArgs),
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
+    PluginStatePurge(PluginStatePurgeArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginStatePurgeArgs {
+    pub(crate) plugin_id: String,
+    pub(crate) scope: mimir_plugin::StateScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,19 +126,63 @@ where
             let args = args.collect::<Vec<_>>();
             parse_contract_args(&args)
         }
+        "plugin-state" => {
+            let args = args.collect::<Vec<_>>();
+            parse_plugin_state_args(&args)
+        }
+
         _ => Err(eyre!("unknown command: {command}\n\n{USAGE}")),
     }
 }
+fn parse_plugin_state_args(args: &[String]) -> Result<Command> {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        return Ok(Command::Help);
+    }
+    if args.first().map(String::as_str) != Some("purge") {
+        return Err(eyre!("expected `mimir plugin-state purge`\n\n{USAGE}"));
+    }
+
+    let mut scope = None;
+    let mut plugin_id = None;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--scope" => {
+                index += 1;
+                scope = Some(match required_value(args, index, "--scope")? {
+                    "project" => mimir_plugin::StateScope::TrustedProject,
+                    "global" => mimir_plugin::StateScope::Global,
+                    _ => return Err(eyre!("--scope must be project or global\n\n{USAGE}")),
+                });
+            }
+            flag if flag.starts_with('-') => {
+                return Err(eyre!("unknown flag: {flag}\n\n{USAGE}"));
+            }
+            value if plugin_id.is_none() => plugin_id = Some(value.to_string()),
+            extra => return Err(eyre!("unexpected argument: {extra}\n\n{USAGE}")),
+        }
+        index += 1;
+    }
+
+    Ok(Command::PluginStatePurge(PluginStatePurgeArgs {
+        plugin_id: plugin_id.ok_or_else(|| eyre!("plugin ID is required\n\n{USAGE}"))?,
+        scope: scope.ok_or_else(|| eyre!("--scope is required\n\n{USAGE}"))?,
+    }))
+}
+
 pub(super) fn parse_acp_args(args: &[String]) -> Result<Command> {
     let mut project_trust_override = None;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--approve" => {
-                set_project_trust_override(&mut project_trust_override, true, "--approve")?
+                set_project_trust_override(&mut project_trust_override, true, "--approve")?;
             }
             "--no-approve" => {
-                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?
+                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?;
             }
             flag if flag.starts_with('-') => {
                 return Err(eyre!("unknown flag: {flag}\n\n{USAGE}"));

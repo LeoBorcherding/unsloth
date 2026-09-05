@@ -1,6 +1,11 @@
 //! JSONL session store.
 
-use super::*;
+use super::{
+    JsonlSessionStore, MimirError, Result, SessionAppendItem, SessionAppendOutcome,
+    SessionAppendParent, SessionAppendResult, SessionEntry, SessionHeader, SessionRevision,
+    SessionRevisionAppendOutcome, SessionSummaryAppendContext, active_summary_target, append_error,
+    build_append_entries, timestamp, validate_summary_header_session_id,
+};
 
 struct PreparedAppend {
     header_present: bool,

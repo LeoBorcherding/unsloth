@@ -4,7 +4,7 @@ use super::support::*;
 #[tokio::test]
 async fn inline_stats_loads_the_configured_usage_journal() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let journal = mimir_memory::UsageJournal::new(app.config_store.usage_journal_path());
+    let journal = mimir_memory::UsageJournal::new(app.config_store().usage_journal_path());
     journal
         .append(&mimir_memory::UsageRecord::new(
             chrono::Utc::now(),
@@ -22,7 +22,7 @@ async fn inline_stats_loads_the_configured_usage_journal() {
         .await
         .expect("usage record should append");
 
-    app.submit_prompt(prompt_submission("/stats"));
+    app.submit_prompt(prompt_submission("/stats")).await;
     assert!(matches!(app.state.view.overlay, Overlay::Stats(_)));
 
     let Event::App(completion @ AppEvent::StatsLoaded { .. }) =

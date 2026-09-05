@@ -32,6 +32,10 @@ impl App {
 
     // This intentionally flat match is the single exhaustive SessionEvent projection boundary.
     // Cohesive handlers own all effects; keeping every variant here makes enum growth a compile error.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the event outcome dispatcher preserves frontend effect ordering across all variants"
+    )]
     async fn handle_event_outcome(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
@@ -65,13 +69,34 @@ impl App {
             } => self.apply_input_json_delta(index, partial_json),
             EventOutcome::ContentBlockStop { index } => self.apply_content_block_stop(index),
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
+            EventOutcome::ToolApprovalRequested {
+                id,
+                name,
+                questions,
+            } => {
+                self.state
+                    .transcript
+                    .start_tool_approval(id, name, questions);
+                self.state.request_redraw();
+            }
+            EventOutcome::ToolApprovalSettled { id } => {
+                self.state.transcript.settle_tool_approval(id);
+                self.state.request_redraw();
+            }
             EventOutcome::ToolFinished(tool) => self.handle_tool_finished(tool),
 
             EventOutcome::ToolCompletionStatus { id, is_error } => {
                 self.state.update_tool_completion_status(id, is_error);
             }
 
-            EventOutcome::ToolTerminalAttached { .. } => {}
+            EventOutcome::ToolTerminalAttached { .. }
+            | EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::CacheDecision(_)
+            | EventOutcome::TokenWarning
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::Lifecycle(
+                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
+            ) => {}
 
             EventOutcome::ToolOutputDelta(delta) => self
                 .state
@@ -84,7 +109,6 @@ impl App {
                 self.handle_plan_proposal(
                     plan.id,
                     plan.session_id,
-                    plan.plan,
                     mimir_memory::PlanNoticeKind::Submitted,
                 )
                 .await;
@@ -93,13 +117,21 @@ impl App {
                 self.handle_plan_proposal(
                     plan.id,
                     plan.session_id,
-                    plan.plan,
                     mimir_memory::PlanNoticeKind::Updated,
                 )
                 .await;
             }
             EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
+            }
+
+            EventOutcome::InputAccepted { visible_text } => {
+                if let Some(original) = self.pending_turn_input_echo.take()
+                    && original.content() != visible_text
+                {
+                    self.state
+                        .replace_last_user_text(original.content(), visible_text);
+                }
             }
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
@@ -128,8 +160,12 @@ impl App {
             }
             EventOutcome::ExecutionFinished(_) => self.handle_execution_finished(stream_kind),
             EventOutcome::ExecutionStarted(snapshot) => self.handle_execution_started(snapshot),
-            EventOutcome::RunError(message) => self.handle_run_error(stream_kind, message),
+            EventOutcome::RunError(message) => {
+                self.pending_turn_input_echo = None;
+                self.handle_run_error(stream_kind, message);
+            }
             EventOutcome::RunComplete(output) => {
+                self.pending_turn_input_echo = None;
                 self.handle_run_complete(stream_kind, output).await;
             }
             EventOutcome::ModelResponseStarted { .. } => {
@@ -137,13 +173,6 @@ impl App {
                 self.state.view.clear_model_retry();
             }
             EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
-            EventOutcome::ModelRequestStarted(_)
-            | EventOutcome::CacheDecision(_)
-            | EventOutcome::TokenWarning
-            | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::Lifecycle(
-                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
-            ) => {}
         }
     }
 }
@@ -198,7 +227,7 @@ mod tests {
             goal_completion: None,
         }
     }
-    use crate::state::{ToolCall, ToolStatus, TurnPart};
+    use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
 
     fn app() -> App {
         App::new_with_events(EventHandler::new_for_test())
@@ -213,6 +242,7 @@ mod tests {
             | TurnPart::WorkDuration(_)
             | TurnPart::Shell(_)
             | TurnPart::Checkpoint(_)
+            | TurnPart::SubagentNotice(_)
             | TurnPart::BranchSummary(_) => {
                 panic!("expected tool part");
             }
@@ -245,6 +275,31 @@ mod tests {
             presentation,
             duration,
         )
+    }
+
+    #[test]
+    fn subagent_wait_does_not_resume_after_unsuccessful_parent_stop() {
+        for reason in [
+            StopReason::Cancelled,
+            StopReason::Deadline,
+            StopReason::Error,
+        ] {
+            let mut app = app();
+            app.subagent_wait_eligible = true;
+            app.state.transcript.set_subagent_waiting(2);
+            block_on_ready(app.handle_run_complete(None, &output(reason)));
+            app.refresh_subagent_waiting();
+            assert!(!app.subagent_wait_eligible);
+            assert!(!app.state.transcript.has_progressing_parts());
+            assert!(
+                app.state
+                    .transcript
+                    .turns
+                    .iter()
+                    .flat_map(|turn| &turn.parts)
+                    .all(|part| !matches!(part, TurnPart::SubagentNotice(_)))
+            );
+        }
     }
 
     #[test]
@@ -316,6 +371,26 @@ mod tests {
             [TurnPart::Text("hello".into())]
         );
         assert_eq!(app.state.view.status, "Streaming");
+    }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "this is one selected mention span, intentionally an array containing a range"
+    )]
+    fn accepted_turn_input_is_the_authoritative_user_echo() {
+        let mut app = app();
+        app.pending_turn_input_echo = Some(TextPart::new("original", [0..8]));
+
+        app.state.push_user(TextPart::new("original", [0..8]));
+
+        app.handle_agent_event(Some(SessionEvent::Turn(TurnEvent::InputAccepted {
+            visible_text: "effective".to_string(),
+        })));
+
+        assert!(app.pending_turn_input_echo.is_none());
+        assert_eq!(app.state.transcript.turns.len(), 1);
+        assert_eq!(app.state.transcript.turns[0].text_content(), "effective");
     }
 
     #[test]
@@ -632,6 +707,65 @@ mod tests {
 
         let tool = tool_part(&app.state.transcript.progressing_parts()[0]);
         assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
+    }
+
+    #[test]
+    fn capability_tool_approval_projects_before_execution_and_settles_without_fake_tool() {
+        use mimir_tools::ask_user::{AskUserOption, AskUserQuestion};
+        let mut app = app();
+        for (index, answer) in [true, false].into_iter().enumerate() {
+            let id = format!("approval:call-{index}");
+            app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ApprovalRequested {
+                id: id.clone(),
+                name: "diagnostics".into(),
+                questions: vec![AskUserQuestion {
+                    id: "approve_tool_execution".into(),
+                    prompt: "Allow diagnostics for src/main.rs?".into(),
+                    allow_multiple: false,
+                    options: vec![
+                        AskUserOption {
+                            label: "Approve".into(),
+                            description: "Run once".into(),
+                        },
+                        AskUserOption {
+                            label: "Deny".into(),
+                            description: "Do not run".into(),
+                        },
+                    ],
+                }],
+            })));
+            assert_eq!(app.state.transcript.active_requests().len(), 1);
+            assert!(
+                app.state
+                    .transcript
+                    .active_user_request()
+                    .unwrap()
+                    .current_question_prompt()
+                    .unwrap()
+                    .contains("src/main.rs")
+            );
+            assert!(app.state.transcript.progressing_parts().is_empty());
+            if answer {
+                app.state
+                    .transcript
+                    .select_highlighted_user_request_option();
+                app.state.transcript.commit_current_user_request_answer();
+                let response = app
+                    .state
+                    .transcript
+                    .selected_user_request_response()
+                    .unwrap();
+                app.state.transcript.promote_answered_user_request(response);
+                assert!(app.state.transcript.active_requests().is_empty());
+            }
+            for _ in 0..2 {
+                app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ApprovalSettled {
+                    id: id.clone(),
+                })));
+                assert!(app.state.transcript.active_requests().is_empty());
+                assert!(app.state.transcript.progressing_parts().is_empty());
+            }
+        }
     }
     #[test]
     fn provisional_completion_changes_only_status_until_finished_hydrates_row() {

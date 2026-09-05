@@ -11,6 +11,10 @@ mimir-types = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+jsonschema = { workspace = true }
+
+thiserror = { workspace = true }
 serde_yaml = "0.9"
 tokio = { workspace = true }
 tokio-util = { workspace = true }

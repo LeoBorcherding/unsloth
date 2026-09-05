@@ -1,15 +1,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mimir_hooks::Hook;
 use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::Provider;
+#[cfg(test)]
 use mimir_tools::Tool;
 
 use crate::{
     Agent, AgentIntegrations, ConversationState, Message, MimirError, ModelSettings,
-    PromptSettings, RuntimeSettings, SessionEvent, SessionEventHandler, Usage,
-    contract::SkillSummary, turn_mode::router::ModeRouter,
+    PromptSettings, RuntimeSettings, Usage, observations::ObservationPublisher,
+    turn_mode::router::ModeRouter,
 };
 
 pub struct AgentBuilder {
@@ -21,12 +21,20 @@ pub struct AgentBuilder {
     summary_options: mimir_provider::ProviderOptions,
     execution_provider_id: Option<String>,
     router: Option<ModeRouter>,
-    tools: Vec<Box<dyn Tool>>,
+    tools: mimir_tools::ToolCatalogView,
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     model: ModelSettings,
     prompts: PromptSettings,
     runtime: BuilderRuntimeSettings,
     integrations: BuilderIntegrations,
     conversation: BuilderConversationState,
+    interception: crate::AgentInterception,
+
+    observation_broker: Option<crate::SessionObservationBroker>,
+    observation_agent_id: Option<String>,
+    observation_parent_agent_id: Option<String>,
+
+    observation_registrations: Vec<crate::ObservationRegistration>,
 }
 
 struct BuilderRuntimeSettings {
@@ -34,8 +42,9 @@ struct BuilderRuntimeSettings {
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
     build_brainstorm_enabled: bool,
-    available_skills: Vec<SkillSummary>,
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
+
+    subagent_report_role: Option<mimir_types::SubagentRole>,
 
     tool_extensions: mimir_tools::Extensions,
 
@@ -44,9 +53,6 @@ struct BuilderRuntimeSettings {
 
 struct BuilderIntegrations {
     memory: Option<Arc<JsonlSessionStore>>,
-    hooks: Vec<Arc<dyn Hook>>,
-    event_handler: Option<SessionEventHandler>,
-
     usage_journal: Option<Arc<UsageJournal>>,
 }
 
@@ -70,7 +76,9 @@ impl Default for AgentBuilder {
             summary_options: mimir_provider::ProviderOptions::default(),
             execution_provider_id: None,
             router: None,
-            tools: Vec::new(),
+            tools: mimir_tools::ToolCatalog::new().view(),
+
+            prompt_context: mimir_tools::prompt_context::PromptContextRegistry::new(),
             model: ModelSettings {
                 model: None,
                 max_tokens: 16384,
@@ -85,8 +93,9 @@ impl Default for AgentBuilder {
                 tool_output_artifact_dir: None,
                 cancel_token: None,
                 build_brainstorm_enabled: false,
-                available_skills: Vec::new(),
                 subagent_report_sink: None,
+
+                subagent_report_role: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
 
@@ -99,11 +108,15 @@ impl Default for AgentBuilder {
             },
             integrations: BuilderIntegrations {
                 memory: None,
-                hooks: Vec::new(),
-                event_handler: None,
-
                 usage_journal: None,
             },
+            observation_broker: None,
+            observation_agent_id: None,
+            observation_parent_agent_id: None,
+
+            interception: crate::AgentInterception::default(),
+
+            observation_registrations: Vec::new(),
             conversation: BuilderConversationState::default(),
         }
     }
@@ -158,21 +171,48 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the session's sole live Tool Catalog view.
     #[must_use]
-    pub fn tool(mut self, t: impl Tool + 'static) -> Self {
-        self.tools.push(Box::new(t));
+    pub fn tool_catalog(mut self, tools: mimir_tools::ToolCatalogView) -> Self {
+        self.tools = tools;
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn tools(mut self, ts: Vec<Box<dyn Tool>>) -> Self {
-        self.tools.extend(ts);
+    pub(crate) fn tool(self, tool: impl Tool + 'static) -> Self {
+        self.tools
+            .catalog()
+            .add(
+                mimir_tools::ToolOwner::new("mimir.agent.test"),
+                Arc::new(tool),
+            )
+            .expect("test tool name must be unique");
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn system_prompt(mut self, s: impl Into<String>) -> Self {
-        self.prompts.system_prompt = Some(s.into());
+    pub(crate) fn tools(self, tools: Vec<Box<dyn Tool>>) -> Self {
+        for tool in tools {
+            self.tools
+                .catalog()
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.agent.test"),
+                    Arc::from(tool),
+                )
+                .expect("test tool name must be unique");
+        }
+        self
+    }
+
+    /// Uses the live prompt/context registry for all prompt sections and skills.
+    #[must_use]
+    pub fn prompt_context_registry(
+        mut self,
+        registry: mimir_tools::prompt_context::PromptContextRegistry,
+    ) -> Self {
+        self.prompt_context = registry;
         self
     }
 
@@ -289,6 +329,7 @@ impl AgentBuilder {
         self.conversation.root_session_id = Some(id.into());
         self
     }
+    #[must_use]
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.conversation.session_id = Some(id.into());
         self
@@ -301,15 +342,34 @@ impl AgentBuilder {
         self
     }
 
+    /// Uses the logical session's sole Agent Interception service.
     #[must_use]
-    pub fn hook(mut self, h: impl Hook + 'static) -> Self {
-        self.integrations.hooks.push(Arc::new(h));
+    pub fn agent_interception(mut self, interception: crate::AgentInterception) -> Self {
+        self.interception = interception;
         self
     }
 
+    /// Publishes this agent through an existing logical-session broker.
     #[must_use]
-    pub fn on_event(mut self, f: impl Fn(&SessionEvent) + Send + Sync + 'static) -> Self {
-        self.integrations.event_handler = Some(Box::new(f));
+    pub fn observation_broker(
+        mut self,
+        broker: crate::SessionObservationBroker,
+        agent_id: impl Into<String>,
+        parent_agent_id: Option<String>,
+    ) -> Self {
+        self.observation_broker = Some(broker);
+        self.observation_agent_id = Some(agent_id.into());
+        self.observation_parent_agent_id = parent_agent_id;
+        self
+    }
+
+    /// Retains an owner-scoped broker registration for this agent generation.
+    #[must_use]
+    pub fn observation_registration(
+        mut self,
+        registration: crate::ObservationRegistration,
+    ) -> Self {
+        self.observation_registrations.push(registration);
         self
     }
 
@@ -333,29 +393,24 @@ impl AgentBuilder {
         self
     }
 
-    /// Attach active Agent Skill summaries for the model contract.
-    #[must_use]
-    pub fn available_skills(mut self, skills: Vec<SkillSummary>) -> Self {
-        self.runtime.available_skills = skills;
-        self
-    }
-
     #[must_use]
     pub fn tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
         self.runtime.tool_extensions = extensions;
         self
     }
 
-    /// Configures the terminal typed-report sink used only by built-in child agents.
+    /// Configures terminal typed-report authorization for a built-in child agent.
     #[must_use]
-    pub fn subagent_report_sink(
+    pub fn subagent_report(
         mut self,
+        role: mimir_types::SubagentRole,
         sink: mimir_tools::subagent_report::SubagentReportSink,
     ) -> Self {
         self.runtime
             .terminal_tool_names
             .insert(mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string());
         self.runtime.subagent_report_sink = Some(sink);
+        self.runtime.subagent_report_role = Some(role);
         self
     }
 
@@ -364,6 +419,10 @@ impl AgentBuilder {
     /// # Errors
     ///
     /// Returns an error when no provider is configured.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "agent assembly validates and transfers each configured service in one construction boundary"
+    )]
     pub fn build(self) -> mimir_types::Result<Agent> {
         let provider = self
             .provider
@@ -428,14 +487,29 @@ impl AgentBuilder {
             .map(|path| crate::runner::tool_output::open_artifact_filesystem(path, &session_id))
             .transpose()?;
 
+        let observation_agent_id = self
+            .observation_agent_id
+            .unwrap_or_else(|| session_id.clone());
+        let observations = ObservationPublisher::new(
+            self.observation_broker.unwrap_or_default(),
+            root_session_id.clone(),
+            observation_agent_id,
+            self.observation_parent_agent_id,
+        );
+
+        let observation_registrations = self.observation_registrations;
+
         Ok(Agent {
             provider,
             execution_provider_id,
             router,
             tools: self.tools,
+            interception: self.interception,
+
+            prompt_context: self.prompt_context,
             model: self.model,
             prompts: self.prompts,
-            runtime: RuntimeSettings {
+            runtime: Arc::new(RuntimeSettings {
                 working_dir,
                 is_git_worktree,
                 tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
@@ -458,19 +532,21 @@ impl AgentBuilder {
                 active_run_tasks: parking_lot::Mutex::new(Vec::new()),
                 selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
-                available_skills: self.runtime.available_skills,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 subagent_report_sink: self.runtime.subagent_report_sink,
 
+                subagent_report_role: self.runtime.subagent_report_role,
+
                 terminal_tool_names: self.runtime.terminal_tool_names,
-            },
+            }),
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
-                hooks: self.integrations.hooks,
-
                 usage_journal: self.integrations.usage_journal,
-                event_handler: self.integrations.event_handler,
             },
+
+            observations,
+
+            observation_registrations,
             conversation: ConversationState {
                 session_id: Some(session_id),
 

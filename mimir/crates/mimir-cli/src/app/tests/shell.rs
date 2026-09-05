@@ -91,7 +91,7 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Shell cancelled");
 
-    let agent = app.session.agent().expect("agent remains attached");
+    let agent = app.host.session.agent().expect("agent remains attached");
     assert!(agent.messages().last().is_some_and(|message| {
         message
             .display_text()
@@ -175,7 +175,8 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     let canonical = format!(
         "<user_shell_command status=\"succeeded\">\ncommand: produce output\n\n{bounded}\n</user_shell_command>"
     );
-    app.memory
+    app.host
+        .memory
         .checkpoint(
             session_id,
             &[Message::user_with_details(&canonical, details)],
@@ -185,6 +186,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
         .unwrap();
 
     let projection = app
+        .host
         .memory
         .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -227,11 +229,12 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
 
     app.run_user_shell(command);
     assert!(app.pending_shell_command.is_some());
-    app.session.hard_cancel();
+    app.host.session.hard_cancel();
     app.state.abort_stream();
     app.state.set_status("Cancelled state retained");
     let transcript_parts = app.state.transcript.progressing_parts().len();
     let history_messages = app
+        .host
         .session
         .agent()
         .expect("agent remains attached")
@@ -261,7 +264,8 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
         "stale completion must not mutate the transcript"
     );
     assert_eq!(
-        app.session
+        app.host
+            .session
             .agent()
             .expect("agent remains attached")
             .messages()

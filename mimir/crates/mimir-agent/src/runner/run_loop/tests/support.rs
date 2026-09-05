@@ -9,7 +9,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mimir_hooks::{Hook, HookContext, HookEvent, HookOutcome};
 use mimir_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
@@ -39,6 +38,29 @@ fn active_code_selection() -> crate::turn_mode::SelectedMode {
         crate::turn_mode::TurnMode::Build(crate::turn_mode::BuildSubmode::Code),
         crate::turn_mode::ModeSelectionOrigin::Default,
     )
+}
+
+
+pub(super) fn capture_observations(
+    agent: &Agent,
+    owner: &str,
+) -> (
+    Arc<Mutex<Vec<SessionEvent>>>,
+    crate::ObservationRegistration,
+) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let registration = agent.observation_broker().observe(
+        crate::ObservationOwner::native(owner),
+        move |observation| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock().unwrap().push(observation.event);
+                Ok(())
+            }
+        },
+    );
+    (events, registration)
 }
 
 fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
@@ -101,7 +123,7 @@ fn test_run_lifecycle(
         consumed_ms: u64::from(status != mimir_memory::RunLifecycleStatus::Started) * 1_000,
         model_calls: u32::from(status != mimir_memory::RunLifecycleStatus::Started),
         tool_calls: 0,
-        auxiliary_usage: Default::default(),
+        auxiliary_usage: mimir_types::Usage::default(),
     }
 }
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
@@ -254,24 +276,10 @@ impl ContextOverflowCheckpointProvider {
     }
 }
 
-#[derive(Debug, Clone)]
-struct LifecycleHookRecord {
-    event: HookEvent,
-    turn: u32,
-    message_count: usize,
-    model: Option<String>,
-    stop_reason: Option<StopReason>,
-    request_local_guidance: Vec<String>,
-}
-
-#[derive(Clone)]
-struct LifecycleRecordingHook {
-    events: Vec<HookEvent>,
-    records: Arc<Mutex<Vec<LifecycleHookRecord>>>,
-    outcome: HookOutcome,
-}
 
 struct UnavailableReadTool;
+
+struct CatalogValueTool(&'static str);
 struct FastTool;
 struct SlowTool {
     started: Arc<tokio::sync::Notify>,
@@ -303,6 +311,8 @@ struct FastToolThenPendingProvider {
 #[derive(Clone, Default)]
 struct FastToolThenEndProvider {
     calls: Arc<AtomicUsize>,
+
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
 }
 
 #[derive(Clone, Default)]
@@ -331,6 +341,33 @@ struct StaticToolCallProvider {
     requests: Arc<Mutex<Vec<CompletionRequest>>>,
     tool_name: Arc<str>,
     arguments: serde_json::Value,
+}
+
+
+#[derive(Clone)]
+struct CatalogStreamingProvider {
+    requests: Arc<Mutex<Vec<CompletionRequest>>>,
+    calls: Arc<AtomicUsize>,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl CatalogStreamingProvider {
+    fn new() -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            started: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .clone()
+    }
 }
 
 impl CapturingProvider {
@@ -404,6 +441,11 @@ impl FastToolThenPendingProvider {
 impl FastToolThenEndProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+
+    }
+
+    fn requests(&self) -> Vec<CompletionRequest> {
+        self.requests.lock().expect("request capture mutex").clone()
     }
 }
 
@@ -521,6 +563,30 @@ impl mimir_tools::Tool for FastTool {
     }
 }
 
+
+#[async_trait]
+impl mimir_tools::Tool for CatalogValueTool {
+    fn name(&self) -> &'static str {
+        "CatalogTool"
+    }
+
+    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
+        mimir_tools::ToolDisplayKind::Generic
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _ctx: &mimir_tools::ToolContext,
+    ) -> mimir_tools::ToolResult {
+        mimir_tools::ToolResult::success(self.0)
+    }
+}
+
 #[async_trait]
 impl mimir_tools::Tool for SlowTool {
     fn name(&self) -> &'static str {
@@ -574,31 +640,6 @@ impl mimir_tools::Tool for ControlledTool {
     ) -> mimir_tools::ToolResult {
         self.release.notified().await;
         mimir_tools::ToolResult::success("controlled tool complete")
-    }
-}
-
-#[async_trait]
-impl Hook for LifecycleRecordingHook {
-    fn events(&self) -> &[HookEvent] {
-        &self.events
-    }
-
-    async fn on_event(&self, ctx: &HookContext) -> HookOutcome {
-        let model = ctx.model.as_ref();
-        self.records
-            .lock()
-            .expect("lifecycle hook records mutex should not be poisoned")
-            .push(LifecycleHookRecord {
-                event: ctx.event,
-                turn: ctx.turn,
-                message_count: ctx.message_count,
-                model: model.and_then(|metadata| metadata.model.clone()),
-                stop_reason: model.and_then(|metadata| metadata.stop_reason.clone()),
-                request_local_guidance: model
-                    .map(|metadata| metadata.request_local_guidance.clone())
-                    .unwrap_or_default(),
-            });
-        self.outcome.clone()
     }
 }
 
@@ -1079,7 +1120,11 @@ impl Provider for FastToolThenEndProvider {
         }
     }
 
-    async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex")
+            .push(request);
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if call_index == 0 {
             Ok(streaming_tool_call_response(
@@ -1226,6 +1271,46 @@ impl Provider for StaticToolCallProvider {
             &self.tool_name,
             self.arguments.clone(),
         ))
+    }
+}
+
+
+#[async_trait]
+impl Provider for CatalogStreamingProvider {
+    fn name(&self) -> &'static str {
+        "catalog-streaming"
+    }
+
+    fn context_window(&self, _: &str) -> u64 {
+        TEST_CONTEXT_WINDOW
+    }
+
+    fn capabilities(&self, _: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            streaming: true,
+            tool_use: true,
+            ..Default::default()
+        }
+    }
+
+    async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        self.requests
+            .lock()
+            .expect("request capture mutex should not be poisoned")
+            .push(request);
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(gated_streaming_tool_call_response(
+                "CatalogTool",
+                serde_json::json!({}),
+                Arc::clone(&self.started),
+                Arc::clone(&self.release),
+            ))
+        } else {
+            Ok(streaming_text_content_response(
+                "catalog generation complete",
+                StopReason::EndTurn,
+            ))
+        }
     }
 }
 
@@ -1630,6 +1715,55 @@ fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -
     CompletionStream::new(rx)
 }
 
+
+fn gated_streaming_tool_call_response(
+    tool_name: &str,
+    arguments: serde_json::Value,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+) -> CompletionStream {
+    let (tx, rx) = mpsc::channel(16);
+    let tool_name = tool_name.to_string();
+    tokio::spawn(async move {
+        tx.send(StreamEvent::MessageStart {
+            id: "message-1".to_string(),
+            model: "capture".to_string(),
+        })
+        .await
+        .expect("catalog stream should remain open");
+        started.notify_one();
+        release.notified().await;
+        for event in [
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".to_string(),
+                id: Some("catalog-tool-call".to_string()),
+                name: Some(tool_name),
+                provider_data: serde_json::Value::Null,
+            },
+            StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: arguments.to_string(),
+            },
+            StreamEvent::ContentBlockStop { index: 0 },
+            StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::ToolUse),
+                usage: Some(Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    ..Default::default()
+                }),
+            },
+            StreamEvent::MessageStop,
+        ] {
+            tx.send(event)
+                .await
+                .expect("catalog stream should remain open");
+        }
+    });
+    CompletionStream::new(rx)
+}
+
 fn review_ready_submit_input() -> serde_json::Value {
     serde_json::json!({
         "name": "formatter-plan",
@@ -1823,7 +1957,7 @@ async fn run_stream_context_overflow(
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();

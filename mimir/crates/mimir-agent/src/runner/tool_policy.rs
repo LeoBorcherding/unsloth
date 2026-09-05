@@ -7,6 +7,8 @@ use crate::turn_mode::{SelectedMode, tool_policy as turn_tool_policy};
 pub(super) enum ToolInvocationOrigin {
     Model,
     User,
+
+    Plugin,
 }
 
 pub(super) fn availability_denial(
@@ -16,7 +18,7 @@ pub(super) fn availability_denial(
     ctx: &ToolContext,
 ) -> Option<String> {
     match origin {
-        ToolInvocationOrigin::Model => {
+        ToolInvocationOrigin::Model | ToolInvocationOrigin::Plugin => {
             let has_existing_plan = ctx.tool_runtime.plan_file().is_some();
             if turn_tool_policy::model_tool_invocation_allowed(
                 &selection,
@@ -47,7 +49,7 @@ pub(super) fn model_plan_mode_denial(
     tool: &dyn Tool,
     tool_input: &serde_json::Value,
 ) -> Option<String> {
-    if origin != ToolInvocationOrigin::Model {
+    if origin == ToolInvocationOrigin::User {
         return None;
     }
     PlanWorker::model_tool_denial(ctx, tool, tool_input)
@@ -60,7 +62,10 @@ pub(super) fn model_execution_denial(
     ctx: &ToolContext,
     tool_input: &serde_json::Value,
 ) -> Option<String> {
-    if origin != ToolInvocationOrigin::Model {
+    if !tool.is_available() {
+        return Some(format!("Tool '{}' is unavailable", tool.name()));
+    }
+    if origin == ToolInvocationOrigin::User {
         return None;
     }
 
@@ -87,7 +92,7 @@ pub(super) fn model_plan_mode_input_error(
     tool_name: &str,
     tool_input: &serde_json::Value,
 ) -> Option<String> {
-    if origin != ToolInvocationOrigin::Model
+    if origin == ToolInvocationOrigin::User
         || ctx.session_mode != mimir_types::SessionMode::Plan
         || tool_name != mimir_tools::tool_names::EDIT_FILE
         || ctx.tool_runtime.plan_file().is_none()

@@ -1,0 +1,123 @@
+use super::*;
+use crate::{HostFrame, InputKey, InputModifiers, InputOutcome, TuiBrokerService, TuiInput};
+
+struct TuiAttachment(TuiBrokerService);
+#[async_trait]
+impl Component for TuiAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(crate::TUI_BROKER_SERVICE)
+    }
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(crate::TUI_BROKER_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+fn key(character: char) -> TuiInput {
+    TuiInput::Key {
+        key: InputKey::Character(character),
+        modifiers: InputModifiers::default(),
+    }
+}
+
+#[tokio::test]
+async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generations() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = PluginRuntime::new().unwrap();
+    let package = package(
+        temp.path(),
+        "com.example.tui-input",
+        include_bytes!("../tui_input_guest.wasm"),
+    );
+    let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+    let broker = TuiBrokerService::new();
+    let context = Context::new();
+    context
+        .mount(Arc::new(TuiAttachment(broker.clone())))
+        .await
+        .unwrap();
+    let mount = context.mount(Arc::new(guest)).await.unwrap();
+    broker.prepare(80, 24, 0, HostFrame::default());
+    assert_eq!(runtime.live_instance_count(), 1);
+    let old = broker.snapshot()[0].1;
+    assert_eq!(
+        broker.route_input(key('a')).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    let current = broker.snapshot()[0].1;
+    assert_ne!(old, current);
+    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:1"));
+    assert_eq!(
+        broker.route_input(key('a')).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    assert!(format!("{:?}", broker.snapshot()[0].2).contains("calls:2"));
+    assert_eq!(runtime.live_instance_count(), 1);
+    assert!(broker.route_input(key('f')).await.is_err());
+    assert!(
+        mount.failure().await.is_none(),
+        "declared callback errors do not poison the actor"
+    );
+    assert_eq!(
+        broker.route_input(key('p')).await.unwrap(),
+        InputOutcome::Consumed,
+        "modal Pass cannot leak to composer"
+    );
+    assert_eq!(
+        broker.route_input(key('d')).await.unwrap(),
+        InputOutcome::Consumed
+    );
+    assert!(broker.snapshot().is_empty());
+    context.shutdown().await;
+    assert_eq!(runtime.live_instance_count(), 0);
+}
+
+#[tokio::test]
+async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
+    for character in ['t', 's'] {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = PluginRuntime::new().unwrap();
+        let package = package(
+            temp.path(),
+            "com.example.tui-failure",
+            include_bytes!("../tui_input_guest.wasm"),
+        );
+        let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
+        let broker = TuiBrokerService::new();
+        let context = Context::new();
+        context
+            .mount(Arc::new(TuiAttachment(broker.clone())))
+            .await
+            .unwrap();
+        let guest = Arc::new(guest);
+        let mount = context.mount(guest.clone()).await.unwrap();
+        let mounted = MountedPlugin::new(package.id.clone(), mount, guest.as_ref()).await;
+        broker.prepare(80, 24, 0, HostFrame::default());
+        if character == 's' {
+            assert!(
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(100),
+                    broker.route_input(key(character)),
+                )
+                .await
+                .is_err()
+            );
+            mounted
+                .carrier_failed("TUI callback cancelled while spinning")
+                .await;
+        } else {
+            assert!(broker.route_input(key(character)).await.is_err());
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while mounted.mount().failure().await.is_none() || !broker.snapshot().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        context.shutdown().await;
+        assert_eq!(runtime.live_instance_count(), 0);
+    }
+}

@@ -30,20 +30,50 @@ const MAX_DISPLAY_BINARY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DISPLAY_FIELD_BYTES: usize = 4 * 1024;
 const DISPLAY_TRUNCATED: &str = "MCP result content was truncated.";
 
-pub(crate) struct McpTool {
-    runtime: McpRuntime,
+#[derive(Clone, Debug)]
+pub(crate) struct McpToolAccess {
     servers: Option<BTreeSet<String>>,
     model_supports_vision: bool,
+}
+
+impl McpToolAccess {
+    #[must_use]
+    pub(crate) const fn all(model_supports_vision: bool) -> Self {
+        Self {
+            servers: None,
+            model_supports_vision,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn named(servers: BTreeSet<String>, model_supports_vision: bool) -> Self {
+        Self {
+            servers: Some(servers),
+            model_supports_vision,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_vision_support(mut self, supported: bool) -> Self {
+        self.model_supports_vision = supported;
+        self
+    }
+
+    fn allows_server(&self, name: &str) -> bool {
+        self.servers
+            .as_ref()
+            .is_none_or(|servers| servers.contains(name))
+    }
+}
+
+pub(crate) struct McpTool {
+    runtime: McpRuntime,
 }
 
 impl McpTool {
     #[must_use]
     pub(crate) fn new(runtime: McpRuntime) -> Self {
-        Self {
-            runtime,
-            servers: None,
-            model_supports_vision: false,
-        }
+        Self { runtime }
     }
 
     pub(crate) fn presentation_for_input(input: &Value) -> ToolPresentation {
@@ -67,31 +97,24 @@ impl McpTool {
             .with_summary(summary)
     }
 
-    #[must_use]
-    pub(crate) fn with_servers(mut self, servers: BTreeSet<String>) -> Self {
-        self.servers = Some(servers);
-        self
+    fn access(ctx: &ToolContext) -> Result<std::sync::Arc<McpToolAccess>, String> {
+        ctx.extensions
+            .get::<McpToolAccess>()
+            .ok_or_else(|| "MCP access is not enabled for this agent".to_string())
     }
 
-    #[must_use]
-    pub(crate) fn with_vision_support(mut self, supported: bool) -> Self {
-        self.model_supports_vision = supported;
-        self
-    }
-
-    fn allows_server(&self, name: &str) -> bool {
-        self.servers
-            .as_ref()
-            .is_none_or(|servers| servers.contains(name))
-    }
-
-    fn require_server<'a>(&self, input: &'a GatewayInput) -> Result<&'a str, String> {
+    fn require_server<'a>(
+        &self,
+        input: &'a GatewayInput,
+        ctx: &ToolContext,
+    ) -> Result<&'a str, String> {
+        let access = Self::access(ctx)?;
         let name = input
             .server
             .as_deref()
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "`server` is required for this action".to_string())?;
-        if !self.allows_server(name) {
+        if !access.allows_server(name) {
             return Err(format!(
                 "MCP server `{name}` is outside this agent's configured scope"
             ));
@@ -104,7 +127,7 @@ impl McpTool {
 
     async fn execute_action(&self, input: GatewayInput, ctx: &ToolContext) -> ToolResult {
         match input.action {
-            Action::Status => self.status(),
+            Action::Status => self.status(ctx),
             Action::ListTools => self.list_tools(&input, ctx, None).await,
             Action::SearchTools => {
                 let Some(query) = input
@@ -124,12 +147,20 @@ impl McpTool {
         }
     }
 
-    fn status(&self) -> ToolResult {
+    fn status(&self, ctx: &ToolContext) -> ToolResult {
+        let access = match Self::access(ctx) {
+            Ok(access) => access,
+            Err(error) => return contract_error(error),
+        };
+        self.status_for_access(&access)
+    }
+
+    fn status_for_access(&self, access: &McpToolAccess) -> ToolResult {
         let statuses = self
             .runtime
             .status()
             .into_iter()
-            .filter(|status| self.allows_server(&status.name))
+            .filter(|status| access.allows_server(&status.name))
             .map(|status| status_json(&status))
             .collect::<Vec<_>>();
         json_success(&json!({ "servers": statuses }))
@@ -141,7 +172,7 @@ impl McpTool {
         ctx: &ToolContext,
         query: Option<&str>,
     ) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -183,7 +214,7 @@ impl McpTool {
     }
 
     async fn describe_tool(&self, input: &GatewayInput, ctx: &ToolContext) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -208,7 +239,7 @@ impl McpTool {
     }
 
     async fn call_tool(&self, input: &GatewayInput, ctx: &ToolContext) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -221,13 +252,18 @@ impl McpTool {
             .call_tool(server, tool.to_string(), arguments, ctx)
             .await
         {
-            Ok(result) => call_result(server, tool, result, self.model_supports_vision),
+            Ok(result) => call_result(
+                server,
+                tool,
+                result,
+                Self::access(ctx).is_ok_and(|access| access.model_supports_vision),
+            ),
             Err(error) => runtime_error(error),
         }
     }
 
     async fn list_resources(&self, input: &GatewayInput, ctx: &ToolContext) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -242,7 +278,7 @@ impl McpTool {
     }
 
     async fn list_resource_templates(&self, input: &GatewayInput, ctx: &ToolContext) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -257,7 +293,7 @@ impl McpTool {
     }
 
     async fn read_resource(&self, input: &GatewayInput, ctx: &ToolContext) -> ToolResult {
-        let server = match self.require_server(input) {
+        let server = match self.require_server(input, ctx) {
             Ok(server) => server,
             Err(error) => return contract_error(error),
         };
@@ -335,11 +371,7 @@ impl Tool for McpTool {
     }
 
     fn is_available(&self) -> bool {
-        let configured = self.runtime.configured_names();
-        self.servers.as_ref().map_or_else(
-            || !configured.is_empty(),
-            |servers| servers.iter().any(|server| configured.contains(server)),
-        )
+        !self.runtime.configured_names().is_empty()
     }
 
     fn contract(&self) -> mimir_tools::ToolContract {
@@ -461,6 +493,10 @@ fn remote_tool_json(tool: &RemoteTool, include_schema: bool) -> Value {
     value
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "MCP content conversion keeps all typed content variants and presentation rules together"
+)]
 fn call_result(
     server: &str,
     tool: &str,
@@ -721,10 +757,12 @@ fn safe_resource_link(resource: Resource) -> Resource {
 }
 
 fn bounded_display_text(value: &str) -> String {
+    const MARKER: &str = "\n…[truncated]";
+
     if value.len() <= MAX_DISPLAY_TEXT_BYTES {
         return value.to_string();
     }
-    const MARKER: &str = "\n…[truncated]";
+
     let end = MAX_DISPLAY_TEXT_BYTES.saturating_sub(MARKER.len());
     format!(
         "{}{}",
@@ -981,7 +1019,7 @@ mod tests {
     #[test]
     fn empty_runtime_status_is_terminal_and_does_not_connect() {
         let tool = McpTool::new(McpRuntime::empty());
-        let result = tool.status();
+        let result = tool.status_for_access(&McpToolAccess::all(false));
         assert!(!result.is_error);
         assert!(result.content.contains("\"servers\": []"));
     }

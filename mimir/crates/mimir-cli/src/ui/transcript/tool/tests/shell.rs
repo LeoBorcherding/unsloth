@@ -1,6 +1,20 @@
 use super::support::*;
 
 #[test]
+fn capability_blocked_shell_uses_error_label_instead_of_ran() {
+    let mut tool = tool_with_kind(
+        "shell",
+        ToolDisplayKind::Shell,
+        "printf denied",
+        Some("Not approved"),
+    );
+    tool.status = ToolStatus::Error;
+    tool.presentation.labels.error = Some("Blocked".into());
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    assert_eq!(line_text(&lines[0]), "◆︎ Blocked printf denied");
+}
+
+#[test]
 fn plain_shell_output_does_not_use_diff_kind_for_plus_text() {
     let tool = tool_with_kind(
         "shell",

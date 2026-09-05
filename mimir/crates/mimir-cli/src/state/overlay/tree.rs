@@ -323,6 +323,7 @@ impl TreeOverlay {
             .map_or("", |visible| visible.prefix.as_str())
     }
 
+    #[cfg(test)]
     pub fn tool_name(&self, entry_id: &str) -> Option<&str> {
         self.rows
             .iter()

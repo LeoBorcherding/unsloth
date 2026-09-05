@@ -100,7 +100,7 @@ async fn ctrl_c_twice_quits_even_when_overlay_is_open() {
 async fn slash_quit_exits_after_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/quit"));
+    app.submit_prompt(prompt_submission("/quit")).await;
     match app.events.next().await.unwrap() {
         Event::App(AppEvent::Quit) => {}
         event => panic!("expected quit app event, got {event:?}"),
@@ -114,7 +114,7 @@ async fn slash_quit_exits_after_shutdown_event() {
 async fn slash_mcp_status_delivers_a_terminal_app_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/mcp"));
+    app.submit_prompt(prompt_submission("/mcp")).await;
     let event = app.events.next().await.unwrap();
     let Event::App(AppEvent::McpCommandFinished {
         request_id,
@@ -206,8 +206,9 @@ async fn inline_quit_command_uses_the_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
     running.status = crate::subagents::runs::SubagentStatus::Running;
-    app.subagents.insert_snapshot_for_test(running);
-    let mut commands = crate::commands::CommandPalette::inline();
+    app.host.subagents.insert_snapshot_for_test(running);
+    let mut commands =
+        crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot());
     commands.filter.insert_str("quit");
     app.state.view.overlay = Overlay::CommandMenu(Box::new(commands));
 
@@ -224,7 +225,7 @@ async fn inline_quit_command_uses_the_shutdown_event() {
     app.handle_app_event(AppEvent::Quit).await.unwrap();
 
     assert!(app.state.view.should_quit);
-    assert!(app.subagents.snapshots().is_empty());
+    assert!(app.host.subagents.snapshots().is_empty());
 }
 
 #[tokio::test]
@@ -295,7 +296,7 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_ask_user_agent(&mut app, calls.clone());
-    app.submit_prompt(prompt_submission("ask me"));
+    app.submit_prompt(prompt_submission("ask me")).await;
 
     for _ in 0..32 {
         if app.state.transcript.active_user_request().is_some() {
@@ -356,7 +357,7 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     })
     .await
     .expect("agent should resume after the answer");
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(app.state.view.is_streaming);
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
@@ -535,6 +536,7 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
     let action = app
+        .host
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -549,29 +551,30 @@ async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
         panic!("expected a goal start");
     };
     assert!(app.start_agent_input(goal.input()));
-    app.session.commit_goal(goal);
-    assert!(app.session.is_streaming());
-    assert!(app.session.has_active_goal());
+    app.host.session.commit_goal(goal);
+    assert!(app.host.session.is_streaming());
+    assert!(app.host.session.has_active_goal());
 
     for command in ["/goal another objective", "/plan replace the goal"] {
         app.state.insert_str(command);
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await
             .unwrap();
-        assert!(app.session.has_active_goal());
-        assert!(app.session.is_streaming());
+        assert!(app.host.session.has_active_goal());
+        assert!(app.host.session.is_streaming());
         assert_eq!(app.state.view.status, "Command rejected");
     }
     assert!(app.state.input_is_empty());
 }
 
-#[test]
-fn failed_goal_start_does_not_commit_active_state() {
+#[tokio::test]
+async fn failed_goal_start_does_not_commit_active_state() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/goal 30m work without an agent"));
+    app.submit_prompt(prompt_submission("/goal 30m work without an agent"))
+        .await;
 
-    assert!(!app.session.has_active_goal());
+    assert!(!app.host.session.has_active_goal());
     assert_eq!(app.state.view.status, "No agent attached");
 }
 
@@ -579,14 +582,15 @@ fn failed_goal_start_does_not_commit_active_state() {
 async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"));
-    assert!(app.session.has_active_goal());
+    app.submit_prompt(prompt_submission("/goal 30m finish cleanly"))
+        .await;
+    assert!(app.host.session.has_active_goal());
 
     app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
 
-    assert_eq!(app.session.pending_follow_up_count(), 0);
-    assert!(app.session.is_streaming());
-    assert!(app.session.has_active_goal());
+    assert_eq!(app.host.session.pending_follow_up_count(), 0);
+    assert!(app.host.session.is_streaming());
+    assert!(app.host.session.has_active_goal());
     assert_eq!(
         app.active_agent_turn_interruption,
         AgentTurnInterruption::None
@@ -599,6 +603,7 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let crate::goal::GoalAction::Start(goal) = app
+        .host
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -612,13 +617,14 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     else {
         panic!("goal should start");
     };
-    app.session.commit_goal(goal);
-    assert!(app.session.has_active_goal());
-    assert!(!app.session.is_streaming());
+    app.host.session.commit_goal(goal);
+    assert!(app.host.session.has_active_goal());
+    assert!(!app.host.session.is_streaming());
 
     app.enqueue_realtime_follow_up(prompt_submission("start the next request"));
 
     let queued = app
+        .host
         .session
         .pending_follow_up()
         .expect("rejected steering should queue the prompt");
@@ -626,10 +632,16 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
         queued.input().task_intent(),
         mimir_types::TaskIntent::Goal { .. }
     ));
-    assert!(app.session.drain_goal_follow_ups_for_cancel().is_empty());
-    assert_eq!(app.session.pending_follow_up_count(), 1);
+    assert!(
+        app.host
+            .session
+            .drain_goal_follow_ups_for_cancel()
+            .is_empty()
+    );
+    assert_eq!(app.host.session.pending_follow_up_count(), 1);
     assert_eq!(
-        app.session
+        app.host
+            .session
             .pending_follow_up()
             .unwrap()
             .input()
@@ -644,6 +656,7 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
     attach_pending_agent_with_memory(&mut ordinary, mimir_memory::JsonlSessionStore::temporary());
     assert!(ordinary.start_agent_input(mimir_agent::RunInput::new("ordinary work")));
     let crate::goal::GoalAction::Start(goal) = ordinary
+        .host
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -657,18 +670,20 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
     else {
         panic!("goal should start");
     };
-    ordinary.session.commit_goal(goal);
+    ordinary.host.session.commit_goal(goal);
     ordinary
+        .host
         .session
         .lower_goal(crate::commands::GoalCommand::Pause, None, None)
         .unwrap();
-    assert!(ordinary.session.is_streaming());
-    assert!(!ordinary.session.is_cancelling_stream());
-    ordinary.session.hard_cancel();
+    assert!(ordinary.host.session.is_streaming());
+    assert!(!ordinary.host.session.is_cancelling_stream());
+    ordinary.host.session.hard_cancel();
 
     let mut matching = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut matching, mimir_memory::JsonlSessionStore::temporary());
     let crate::goal::GoalAction::Start(goal) = matching
+        .host
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -683,11 +698,15 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
         panic!("goal should start");
     };
     assert!(matching.start_agent_input(goal.input()));
-    matching.session.commit_goal(goal);
-    let goal_id = matching.session.goal_record().unwrap().id.clone();
-    assert_eq!(matching.session.active_stream_goal_id(), Some(&goal_id));
+    matching.host.session.commit_goal(goal);
+    let goal_id = matching.host.session.goal_record().unwrap().id.clone();
+    assert_eq!(
+        matching.host.session.active_stream_goal_id(),
+        Some(&goal_id)
+    );
 
     matching
+        .host
         .session
         .lower_goal(
             crate::commands::GoalCommand::Edit {
@@ -698,20 +717,21 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
         )
         .unwrap();
     assert_eq!(
-        matching.session.goal_record().unwrap().objective,
+        matching.host.session.goal_record().unwrap().objective,
         "new objective"
     );
-    assert!(!matching.session.is_cancelling_stream());
+    assert!(!matching.host.session.is_cancelling_stream());
 
     matching
+        .host
         .session
         .lower_goal(crate::commands::GoalCommand::Pause, None, None)
         .unwrap();
-    assert!(matching.session.is_cancelling_stream());
+    assert!(matching.host.session.is_cancelling_stream());
 }
 
-#[test]
-fn blocked_submission_does_not_overwrite_newer_draft() {
+#[tokio::test]
+async fn blocked_submission_does_not_overwrite_newer_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_image(test_image_source("abc123"));
     let submitted = app
@@ -720,7 +740,7 @@ fn blocked_submission_does_not_overwrite_newer_draft() {
         .expect("image prompt should prepare");
     app.state.commit_input_submission(&submitted);
     app.state.insert_str("newer draft");
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.pending_compression = Some(PendingCompression {
         request_id: 42,
         session_id,
@@ -728,14 +748,14 @@ fn blocked_submission_does_not_overwrite_newer_draft() {
         started_at: Instant::now(),
     });
 
-    app.submit_prompt(submitted);
+    app.submit_prompt(submitted).await;
 
     assert_eq!(app.state.prompt.text(), "newer draft");
     assert_eq!(app.state.prompt.image_count(), 0);
 }
 
-#[test]
-fn blocked_submission_restores_image_attachment() {
+#[tokio::test]
+async fn blocked_submission_restores_image_attachment() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.insert_image(test_image_source("abc123"));
     let submitted = app
@@ -743,7 +763,7 @@ fn blocked_submission_restores_image_attachment() {
         .prepare_input_submission()
         .expect("image prompt should prepare");
     app.state.commit_input_submission(&submitted);
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
     app.pending_compression = Some(PendingCompression {
         request_id: 42,
         session_id,
@@ -751,7 +771,7 @@ fn blocked_submission_restores_image_attachment() {
         started_at: Instant::now(),
     });
 
-    app.submit_prompt(submitted);
+    app.submit_prompt(submitted).await;
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
     assert_eq!(app.state.prompt.image_count(), 1);
@@ -792,8 +812,8 @@ fn assert_selected_mention_echo(app: &App, mention: &str, literal: &str) {
     assert!(content.content().contains(literal));
 }
 
-#[test]
-fn argument_commands_preserve_selected_mentions() {
+#[tokio::test]
+async fn argument_commands_preserve_selected_mentions() {
     let mut init = App::new_with_events(EventHandler::new_for_test());
     init.state
         .prompt
@@ -813,7 +833,7 @@ fn argument_commands_preserve_selected_mentions() {
         },
     );
     let prompt = init.state.submit_input().expect("init submission");
-    init.submit_prompt(prompt);
+    init.submit_prompt(prompt).await;
     assert_selected_mention_echo(&init, "@deploy", "@missing");
 
     let mut plan = App::new_with_events(EventHandler::new_for_test());
@@ -830,7 +850,7 @@ fn argument_commands_preserve_selected_mentions() {
         &crate::file_reference::SubagentMention::new("explore", "Search the codebase"),
     );
     let prompt = plan.state.submit_input().expect("plan submission");
-    plan.submit_prompt(prompt);
+    plan.submit_prompt(prompt).await;
     assert_selected_mention_echo(&plan, "@explore", "@missing");
 
     let mut goal = App::new_with_events(EventHandler::new_for_test());
@@ -852,15 +872,15 @@ fn argument_commands_preserve_selected_mentions() {
         },
     );
     let prompt = goal.state.submit_input().expect("goal submission");
-    goal.submit_prompt(prompt);
+    goal.submit_prompt(prompt).await;
     assert_selected_mention_echo(&goal, "@deploy", "@missing");
 }
 
-#[test]
-fn slash_init_submits_bundled_prompt_without_agent() {
+#[tokio::test]
+async fn slash_init_submits_bundled_prompt_without_agent() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/init api docs"));
+    app.submit_prompt(prompt_submission("/init api docs")).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Chat);
     assert_eq!(app.state.view.status, "No agent attached");
@@ -880,11 +900,11 @@ fn slash_init_submits_bundled_prompt_without_agent() {
     assert!(!text.to_ascii_lowercase().contains("global"));
 }
 
-#[test]
-fn slash_init_exact_matching_rejects_longer_commands() {
+#[tokio::test]
+async fn slash_init_exact_matching_rejects_longer_commands() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.submit_prompt(prompt_submission("/initx"));
+    app.submit_prompt(prompt_submission("/initx")).await;
 
     assert_eq!(
         app.state
@@ -917,7 +937,7 @@ async fn inline_command_menu_filters_live() {
     let filtered = commands.filtered_commands();
     assert_eq!(commands.filter.text(), "/se");
     assert!(filtered.len() >= 2);
-    assert_eq!(filtered[0].id, crate::commands::CommandId::Sessions);
+    assert_eq!(filtered[0].name, "sessions");
 }
 
 #[tokio::test]
@@ -981,12 +1001,12 @@ async fn inline_argument_command_handoff_preserves_cursor() {
     assert_eq!(app.state.prompt.text(), "/plxan");
 }
 
-#[test]
-fn pasted_inline_argument_command_handoffs_to_prompt() {
+#[tokio::test]
+async fn pasted_inline_argument_command_handoffs_to_prompt() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.open_command_menu();
 
-    app.handle_paste("plan @src");
+    app.handle_paste("plan @src").await;
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(app.state.prompt.text(), "/plan @src");
@@ -1202,8 +1222,8 @@ async fn page_up_scrolls_chat_with_non_empty_prompt() {
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 5);
 }
 
-#[test]
-fn mouse_wheel_scrolls_chat() {
+#[tokio::test]
+async fn mouse_wheel_scrolls_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
 
@@ -1212,14 +1232,15 @@ fn mouse_wheel_scrolls_chat() {
         column: 0,
         row: 0,
         modifiers: KeyModifiers::NONE,
-    });
+    })
+    .await;
 
     assert!(!app.state.is_sticky_bottom());
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 9);
 }
 
-#[test]
-fn mouse_wheel_does_not_scroll_behind_overlay() {
+#[tokio::test]
+async fn mouse_wheel_does_not_scroll_behind_overlay() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.update_transcript_scroll_dimensions(20, 5);
     app.open_commands();
@@ -1229,7 +1250,8 @@ fn mouse_wheel_does_not_scroll_behind_overlay() {
         column: 0,
         row: 0,
         modifiers: KeyModifiers::NONE,
-    });
+    })
+    .await;
 
     assert!(app.state.is_sticky_bottom());
     assert_eq!(app.state.transcript.transcript_scroll_offset(), 15);

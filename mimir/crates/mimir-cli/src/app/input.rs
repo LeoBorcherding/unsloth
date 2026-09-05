@@ -1,3 +1,5 @@
+mod broker;
+
 mod overlay;
 mod plan;
 mod prompt;
@@ -18,6 +20,12 @@ use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        let Some(input) = broker::key_input(key_event) else {
+            return Ok(());
+        };
+        let Some(target) = self.route_tui_input(input).await else {
+            return Ok(());
+        };
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key_event.code, KeyCode::Char('c' | 'C'))
             && self.copy_active_selection()
@@ -25,11 +33,15 @@ impl App {
             return Ok(());
         }
 
-        if self.handle_goal_view_key(key_event) {
+        if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event) {
             return Ok(());
         }
 
-        let input_surface = self.state.input_surface();
+        let input_surface = self.state.view.native_input_surface(
+            target,
+            &self.state.plan,
+            self.state.input_is_empty(),
+        );
         let local_escape = key_event.code == KeyCode::Escape
             && match input_surface {
                 InputSurface::TranscriptExpansion => true,
@@ -143,21 +155,28 @@ impl App {
             }
             UiAction::TranscriptExpansion(action) => {
                 if let Some(action) = self.handle_transcript_expansion_action(action) {
-                    self.handle_prompt_action(action);
+                    self.handle_prompt_action(action).await;
                 }
             }
             UiAction::Prompt(action) => {
                 if self.state.plan.review_is_pending() || self.state.plan.is_view_open() {
                     self.state.plan.focus_control_prompt();
                 }
-                self.handle_prompt_action(action);
+                self.handle_prompt_action(action).await;
             }
             UiAction::Ignore => {}
         }
         Ok(())
     }
 
-    pub(super) fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+    pub(super) async fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+        if self
+            .route_tui_input(broker::pointer_input(mouse_event))
+            .await
+            .is_none()
+        {
+            return;
+        }
         if self.handle_selection_mouse_event(mouse_event) {
             return;
         }
@@ -404,7 +423,14 @@ impl App {
         self.state.restore_prompt_text(text);
         self.state.prompt.move_cursor_to_byte_offset(cursor);
     }
-    pub(super) fn handle_paste(&mut self, text: &str) {
+    pub(super) async fn handle_paste(&mut self, text: &str) {
+        if self
+            .route_tui_input(mimir_plugin::TuiInput::Paste(text.to_string()))
+            .await
+            .is_none()
+        {
+            return;
+        }
         self.disarm_quit();
         if self.state.transcript.transcript_expansion_is_open() {
             return;

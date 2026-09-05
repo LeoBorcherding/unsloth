@@ -8,7 +8,10 @@ use agent_client_protocol::{
     },
 };
 use async_trait::async_trait;
-use mimir_agent::events::{SessionEvent, ToolEvent};
+use mimir_agent::{
+    SessionEventEmitter,
+    events::{SessionEvent, ToolEvent},
+};
 use mimir_tools::{
     ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessLaunch, ShellProcessOutput,
     ToolContext,
@@ -107,16 +110,11 @@ impl AcpTerminalRuntime {
             .lock()
             .await
             .insert(tool_id.clone(), session_id);
-        if let Some(events) = ctx
-            .extensions
-            .get::<tokio::sync::mpsc::Sender<SessionEvent>>()
-        {
-            let _ = events
-                .send(SessionEvent::Tool(ToolEvent::TerminalAttached {
-                    id: tool_id.clone(),
-                    terminal_id: terminal_id.to_string(),
-                }))
-                .await;
+        if let Some(events) = ctx.extensions.get::<SessionEventEmitter>() {
+            events.emit(SessionEvent::Tool(ToolEvent::TerminalAttached {
+                id: tool_id.clone(),
+                terminal_id: terminal_id.to_string(),
+            }));
         }
     }
 

@@ -1,9 +1,43 @@
-use std::{collections::HashMap, sync::Arc};
+mod attachments;
+mod process;
+use attachments::{
+    AgentRuntimeAttachment, HumanCommandsAttachment, McpRuntimeAttachment, ModelRuntimeAttachment,
+    ToolCatalogAttachment, TuiAttachment,
+};
+mod agent_adapter;
+use agent_adapter::guest_agent_run_service;
+mod mcp;
+use mcp::mcp_runtime_service;
+mod model;
+use model::model_runtime_service;
+mod observation;
+use observation::guest_observation;
+mod subscriptions;
+use subscriptions::{
+    SessionPersistenceContext, register_persistence_observer, register_trace_observer,
+};
+
+#[cfg(test)]
+use std::collections::VecDeque;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
 
 use crate::plan::PlanDocument;
+use async_trait::async_trait;
 use color_eyre::eyre::{Result, eyre};
 use mimir_agent::{ExecutionWindow, RunInput, SessionMode, events::SessionEvent};
+
+use mimir_plugin::{FoundationHost, MountedPlugin, PluginRuntime};
 use mimir_provider::registry::ProviderCredential;
+use mimir_runtime::{
+    ActivationScope, Component, ComponentResult, ComponentSpec, Context,
+    DiagnosticStage as ContextDiagnosticStage, MountHandle,
+};
+
+#[cfg(test)]
+use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -19,14 +53,123 @@ use crate::{
     },
 };
 
-use super::SessionEventPersistence;
+use super::{PluginSelectionPlan, SessionEventPersistence, SessionFrontend, select_plugins};
 
-/// Inputs needed to compose one non-interactive Mimir session.
+/// Frontend-neutral process host created exactly once for one CLI invocation.
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeHost {
+    config_store: Arc<ConfigStore>,
+
+    plugin_runtime: Result<Arc<PluginRuntime>, Arc<str>>,
+    retired_sessions: Arc<tokio::sync::Mutex<Vec<SessionHost>>>,
+
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
+}
+
+const GUEST_OBSERVATION_CAPACITY: usize = 64;
+
+async fn mount_selected_plugins(
+    runtime: &RuntimeHost,
+    context: &Context,
+
+    foundation: &FoundationHost,
+    selection: &PluginSelectionPlan,
+    frontend: SessionFrontend,
+    warnings: &mut Vec<String>,
+) -> Vec<MountedPlugin> {
+    let mut mounted = Vec::new();
+    for selected in selection.selected() {
+        let package = &selected.package;
+        let plugin_runtime = match &runtime.plugin_runtime {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                warnings.push(format!(
+                    "plugin={} path={} frontend={} stage=runtime: Wasmtime engine initialization failed: {error}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                ));
+                continue;
+            }
+        };
+        let factory = match plugin_runtime.compile(package) {
+            Ok(factory) => factory,
+            Err(diagnostic) => {
+                warnings.push(diagnostic.attributed(frontend));
+                continue;
+            }
+        };
+        let component = match factory.instantiate_with_configuration(selected.config.to_string()) {
+            Ok(component) => component,
+            Err(diagnostic) => {
+                warnings.push(diagnostic.attributed(frontend));
+                continue;
+            }
+        };
+        let component = Arc::new(component);
+        let plugin_id = package.id.clone();
+        let mount = match context.mount(component.clone()).await {
+            Ok(mount) => mount,
+            Err(error) => {
+                warnings.push(format!(
+                    "plugin={} path={} frontend={} stage=mount: {error}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                ));
+                continue;
+            }
+        };
+        if let Some(failures) = mount.failure().await {
+            warnings.extend(failures.into_iter().map(|failure| {
+                let stage = match failure.stage() {
+                    ContextDiagnosticStage::Activation => "activation",
+                    ContextDiagnosticStage::Carrier => "carrier",
+                    ContextDiagnosticStage::Recovery => "recovery",
+                };
+                format!(
+                    "plugin={} path={} frontend={} stage={stage}: {}",
+                    package.id,
+                    package.package_path.display(),
+                    frontend.as_str(),
+                    failure.message(),
+                )
+            }));
+        }
+
+        let missing = mount.missing_requirements().await;
+        if !missing.is_empty() {
+            warnings.push(format!(
+                "plugin={} path={} frontend={} stage=inactive: missing Services: {}",
+                package.id,
+                package.package_path.display(),
+                frontend.as_str(),
+                missing.join(", ")
+            ));
+        }
+        warnings.extend(
+            foundation
+                .take_diagnostics(&plugin_id)
+                .into_iter()
+                .filter_map(|diagnostic| super::plugins::startup_diagnostic(diagnostic, frontend)),
+        );
+
+        mounted.push(MountedPlugin::new(plugin_id, mount, &component).await);
+    }
+    mounted
+}
+
+/// Inputs needed to compose one Mimir session.
 pub(crate) struct SessionHostOpen {
     pub(crate) session_config: SessionConfig,
     pub(crate) mode: SessionMode,
+
+    pub(crate) frontend: SessionFrontend,
     pub(crate) interactive: bool,
     pub(crate) connection: Option<Connection>,
+
+    pub(crate) resolve_default: bool,
+    pub(crate) completion_callback: Option<Arc<dyn Fn(SubagentCompletion) + Send + Sync>>,
     pub(crate) mcp_servers: Vec<SessionMcpServer>,
     pub(crate) require_trace: bool,
 
@@ -46,10 +189,16 @@ pub(crate) struct SessionHostShutdownOutcome {
     pub(crate) parent: mimir_agent::HostCleanupStatus,
     pub(crate) subagents_settled: bool,
     pub(crate) mcp_settled: bool,
+
+    pub(crate) retired_settled: bool,
 }
 
 impl SessionHostShutdownOutcome {
     pub(crate) const fn completed(&self) -> bool {
+        self.host_completed() && self.retired_settled
+    }
+
+    const fn host_completed(&self) -> bool {
         matches!(self.parent, mimir_agent::HostCleanupStatus::Completed)
             && self.subagents_settled
             && self.mcp_settled
@@ -60,55 +209,133 @@ impl SessionHostShutdownOutcome {
             parent: mimir_agent::HostCleanupStatus::Completed,
             subagents_settled: true,
             mcp_settled: true,
+
+            retired_settled: true,
         }
     }
 }
 
-/// Product-level composition root shared by non-interactive frontends.
+/// Frontend-neutral composition root for one logical session.
 ///
-/// Protocol adapters own ordering and presentation. This host owns the Mimir
-/// runtime resources for exactly one working directory and persisted session.
+/// Protocol adapters own ordering and presentation. This host owns the Context,
+/// native resources, and agent generations for exactly one logical session.
 pub(crate) struct SessionHost {
-    config: SessionConfig,
-    mode: SessionMode,
-    connection: Connection,
-    trace_recorder: Option<AgentTraceRecorder>,
-    memory: Arc<mimir_memory::JsonlSessionStore>,
-    session: MimirSession,
-    plan_store: PlanStore,
-    event_persistence: SessionEventPersistence,
-    subagents: SubagentRuns,
-    mcp: McpRuntime,
+    pub(crate) session_config: SessionConfig,
+    pub(crate) mode: SessionMode,
+
+    interactive: bool,
+    pub(crate) connected_provider: Option<Connection>,
+    pub(crate) connected_model_supports_thinking: bool,
+    pub(crate) trace_recorder: Option<AgentTraceRecorder>,
+    pub(crate) memory: Arc<mimir_memory::JsonlSessionStore>,
+    pub(crate) session: MimirSession,
+    pub(crate) plan_store: PlanStore,
+    event_persistence: Arc<tokio::sync::Mutex<SessionEventPersistence>>,
+
+    persistence_context: Arc<RwLock<SessionPersistenceContext>>,
+    observation_broker: mimir_agent::SessionObservationBroker,
+    observation_registrations: Vec<mimir_agent::ObservationRegistration>,
+
+    agent_interception: mimir_agent::AgentInterception,
+    command_interception_registrations:
+        std::sync::Mutex<Vec<mimir_agent::InterceptionRegistration>>,
+    pub(crate) subagents: SubagentRuns,
+    pub(crate) mcp: McpRuntime,
+
+    pub(crate) tool_catalog: mimir_tools::ToolCatalog,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+
+    commands: crate::commands::HumanCommandRegistry,
+
+    native_prompt_context: crate::skills::NativePromptContext,
+
+    retired_agent_generations: Vec<Arc<mimir_agent::Agent>>,
+
+    web_search_tool: mimir_tools::ToolContribution,
+    context: Context,
+    tui_broker: Option<mimir_plugin::TuiBrokerService>,
+
+    model_runtime_service: mimir_plugin::ModelRuntimeService,
+
+    model_runtime_mount: Option<MountHandle>,
+    plugin_foundation: Option<Arc<FoundationHost>>,
+
+    plugin_mounts: Vec<MountedPlugin>,
+
+    tool_extensions: mimir_tools::Extensions,
     completion_rx: mpsc::UnboundedReceiver<SubagentCompletion>,
     shutdown: bool,
+
+    #[cfg(test)]
+    forced_shutdown_outcomes: VecDeque<SessionHostShutdownOutcome>,
+
+    #[cfg(test)]
+    forced_retired_agent_outcomes: VecDeque<mimir_agent::HostCleanupStatus>,
+}
+
+impl std::fmt::Debug for SessionHost {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionHost")
+            .field("session_id", &self.session_config.id)
+            .field("mode", &self.mode)
+            .field("connected", &self.connected_provider.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionHost {
+    pub(crate) fn prompt_context_snapshot(
+        &self,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.snapshot()
+    }
+
+    pub(crate) fn tui_broker(&self) -> Option<&mimir_plugin::TuiBrokerService> {
+        self.tui_broker.as_ref()
+    }
+
+    pub(crate) fn command_snapshot(&self) -> crate::commands::CommandSnapshot {
+        self.commands.snapshot()
+    }
+
+    pub(crate) fn command_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.commands.subscribe()
+    }
+
     /// Resolves configuration and composes a complete parent-agent session.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "session composition keeps service attachment, plugin activation, and cleanup ordering visible"
+    )]
     pub(crate) async fn open(
-        config_store: &ConfigStore,
+        runtime: &RuntimeHost,
         mut request: SessionHostOpen,
     ) -> Result<(Self, Vec<String>)> {
+        let config_store = runtime.config_store();
+        request.session_config.agent_dir = config_store.agent_dir().to_path_buf();
         let (credentials, mut warnings) = config_store.load_auth();
-        let (connection, resolution_warnings) = match request.connection.take() {
-            Some(connection) => (connection, Vec::new()),
-            None => {
+
+        let plugin_selection = select_plugins(
+            config_store,
+            &request.session_config.cwd,
+            request.session_config.project_trusted,
+            request.frontend,
+        );
+        warnings.extend(plugin_selection.diagnostics().iter().cloned());
+        let connection = if let Some(connection) = request.connection.take() {
+            Some(connection)
+        } else if request.resolve_default {
+            let (connection, resolution_warnings) =
                 resolve_default_connection(config_store, &mut request.session_config, &credentials)
-                    .await?
-            }
+                    .await?;
+            warnings.extend(resolution_warnings);
+            Some(connection)
+        } else {
+            None
         };
-        warnings.extend(resolution_warnings);
-        let classifier_connection = match connection::classifier_connection(
-            &connection,
-            &request.session_config,
-            &credentials,
-        ) {
-            Ok(connection) => connection,
-            Err(error) => {
-                warnings.push(format!("classifier disabled: {error}"));
-                None
-            }
-        };
+
         let (mcp, mcp_warnings, required_mcp) = McpRuntime::load_for_session(
             config_store.agent_dir(),
             &request.session_config.cwd,
@@ -125,45 +352,38 @@ impl SessionHost {
                 .into_iter()
                 .map(|warning| format!("MCP configuration: {warning}")),
         );
-        let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
-            request.session_config.clone(),
-            mcp.clone(),
-            config_store,
-            &credentials,
-        );
-        let builder = builder.with_tool_extensions(request.tool_extensions.clone());
-        if let Some(warning) = summary_warning {
-            warnings.push(warning);
-        }
 
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
+        let completion_callback = request.completion_callback;
         let subagents = SubagentRuns::new(
             request.session_config.id.clone(),
             request.session_config.subagents.max_concurrent,
             move |completion| {
-                let _ = completion_tx.send(completion);
+                let _ = completion_tx.send(completion.clone());
+                if let Some(callback) = &completion_callback {
+                    callback(completion);
+                }
             },
         );
-
-        let delegation_store = mimir_memory::DelegationStore::new(
+        let delegation_store = match mimir_memory::DelegationStore::new(
             request.session_config.dir.join("delegations"),
             &request.session_config.id,
-        )?;
-        subagents.set_journal(delegation_store.clone());
-        warnings.extend(
-            crate::subagents::runtime::configure(
-                &subagents,
-                &connection,
-                &builder,
-                &credentials,
-                request.interactive,
-            )
-            .into_iter()
-            .map(|warning| format!("subagent configuration: {warning}")),
-        );
-
-        subagents.restore(delegation_store.load()?);
-
+        ) {
+            Ok(store) => store,
+            Err(error) => {
+                mcp.shutdown().await;
+                return Err(error.into());
+            }
+        };
+        let delegation_records = match delegation_store.load() {
+            Ok(records) => records,
+            Err(error) => {
+                mcp.shutdown().await;
+                return Err(error.into());
+            }
+        };
+        subagents.set_journal(delegation_store);
+        subagents.restore(delegation_records);
         let trace_recorder = match AgentTraceRecorder::start(&request.session_config) {
             Ok(recorder) => recorder,
             Err(error) => {
@@ -175,60 +395,576 @@ impl SessionHost {
             mcp.shutdown().await;
             return Err(eyre!("agent trace did not start"));
         }
+        let session_tools = crate::agent::tools::session_tool_catalog(
+            &request.session_config,
+            subagents.clone(),
+            mcp.clone(),
+        );
+        let guest_tool_service = crate::agent::guest_tools::service(session_tools.catalog.clone());
+
+        let context = Context::new();
+
+        let commands = crate::commands::HumanCommandRegistry::new();
+        crate::commands::register_native_commands(&commands, request.frontend)
+            .map_err(|error| eyre!(error))?;
+
+        let guest_command_service = crate::commands::guest_service(commands.clone());
+
+        let observation_broker = mimir_agent::SessionObservationBroker::new();
+
+        let agent_interception = mimir_agent::AgentInterception::default();
+
+        let guest_interception_service =
+            crate::agent::guest_interception::service(agent_interception.clone());
+        let (configured_commands, command_warnings) = config_store.load_configured_hooks(
+            &request.session_config.cwd,
+            request.session_config.project_trusted,
+        );
+        warnings.extend(command_warnings);
+        let command_registrations = crate::agent::command_interception::register(
+            configured_commands,
+            &agent_interception,
+            &observation_broker,
+            &request.session_config.id,
+            &request.session_config.cwd,
+        );
+        let command_interception_registrations = command_registrations.interceptions;
+        let mut observation_registrations = command_registrations.observations;
+
+        let guest_broker = observation_broker.clone();
+        let observation_service =
+            mimir_plugin::SessionObservationService::new(move |plugin_id, activation, observer| {
+                let overflow = observer.clone();
+                let registration = guest_broker.observe_fail_stop(
+                    mimir_agent::ObservationOwner::guest(plugin_id, activation),
+                    GUEST_OBSERVATION_CAPACITY,
+                    move |observation| {
+                        let observer = observer.clone();
+                        async move { observer.observe(guest_observation(&observation)).await }
+                    },
+                    move |message| overflow.fail(message),
+                );
+                Ok(mimir_plugin::SessionObservationRegistration::new(
+                    move || async move {
+                        registration.retire().await;
+                        Ok(())
+                    },
+                ))
+            });
+        let model_runtime_service =
+            model_runtime_service(connection.as_ref(), trace_recorder.clone());
+        let model_runtime_mount = match context
+            .mount(Arc::new(ModelRuntimeAttachment(
+                model_runtime_service.clone(),
+            )))
+            .await
+        {
+            Ok(mount) => mount,
+            Err(error) => {
+                context.shutdown().await;
+                mcp.shutdown().await;
+                return Err(error.into());
+            }
+        };
+
+        let mcp_runtime_service = mcp_runtime_service(mcp.clone(), &request.session_config);
+        if let Err(error) = context
+            .mount(Arc::new(McpRuntimeAttachment(mcp_runtime_service)))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        let agent_profiles = subagents.profiles();
+        let guest_profiles = agent_profiles.clone();
+        let contribute_profile =
+            move |plugin_id: String,
+                  activation: String,
+                  profile: mimir_plugin::GuestAgentProfile,
+                  publication: Arc<std::sync::atomic::AtomicBool>| {
+                let owner = mimir_agent::profiles::AgentProfileOwner::guest(plugin_id, activation);
+                let descriptor = crate::subagents::runtime::guest_profile_descriptor(profile)?;
+                let contribution = guest_profiles
+                    .add_guest_batch(owner.clone(), vec![descriptor], publication)
+                    .map_err(|error| error.to_string())?
+                    .remove(0);
+                let generation = contribution.generation().clone();
+                let generation_label = generation.to_string();
+                let catalog = guest_profiles.clone();
+                Ok(mimir_plugin::AgentProfileRegistration::new(
+                    generation_label,
+                    move || async move {
+                        catalog
+                            .withdraw(&owner, &generation)
+                            .map_err(|error| error.to_string())
+                    },
+                ))
+            };
+
+        if let Err(error) = context
+            .mount(Arc::new(AgentRuntimeAttachment(
+                mimir_plugin::AgentRuntimeService::new(
+                    contribute_profile,
+                    guest_agent_run_service(subagents.clone(), request.mode),
+                    observation_service,
+                    guest_interception_service,
+                ),
+            )))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        if let Err(error) = context
+            .mount(Arc::new(HumanCommandsAttachment(guest_command_service)))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        if let Err(error) = context
+            .mount(Arc::new(ToolCatalogAttachment(guest_tool_service)))
+            .await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        let native_prompt_context =
+            crate::skills::NativePromptContext::for_session(&request.session_config);
+        let prompt_context = native_prompt_context.registry();
+
+        let foundation = Arc::new(FoundationHost::new(
+            config_store.agent_dir().join("plugin-state"),
+            request.frontend,
+            &request.session_config.id,
+            &request.session_config.cwd,
+            prompt_context.clone(),
+        ));
+        if let Err(error) = context.mount(foundation.clone()).await {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+        let tui_broker =
+            (request.frontend == SessionFrontend::Tui).then(mimir_plugin::TuiBrokerService::new);
+        if let Some(broker) = &tui_broker
+            && let Err(error) = context.mount(Arc::new(TuiAttachment(broker.clone()))).await
+        {
+            context.shutdown().await;
+            mcp.shutdown().await;
+            return Err(error.into());
+        }
+
+        let plugin_mounts = mount_selected_plugins(
+            runtime,
+            &context,
+            foundation.as_ref(),
+            &plugin_selection,
+            request.frontend,
+            &mut warnings,
+        )
+        .await;
         let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
             request.session_config.dir.clone(),
             &request.session_config.cwd,
         ));
-        let agent = match builder.build_parent(ParentAgentBuild {
-            connection: &connection,
-            classifier_connection: classifier_connection.as_ref(),
-            mode: request.mode,
-            trace_recorder: trace_recorder.clone(),
-            interactive: request.interactive,
-            session_memory: Arc::clone(&memory),
-            subagents: Some(subagents.clone()),
-        }) {
-            Ok(agent) => agent,
-            Err(error) => {
-                mcp.shutdown().await;
-                return Err(error);
-            }
-        };
-        let mut session = MimirSession::new();
-        session.attach_agent(Arc::new(agent));
-        session.set_mode(request.mode);
+
         let plan_store = PlanStore::for_cwd(&request.session_config.cwd);
+        let event_persistence =
+            Arc::new(tokio::sync::Mutex::new(SessionEventPersistence::default()));
+        let persistence_context = Arc::new(RwLock::new(SessionPersistenceContext {
+            mode: request.mode,
+            session: request.session_config.clone(),
+            plan_store: plan_store.clone(),
+            memory: Arc::clone(&memory),
+        }));
+        observation_registrations.push(register_persistence_observer(
+            &observation_broker,
+            Arc::clone(&event_persistence),
+            Arc::clone(&persistence_context),
+        ));
+        if let Some(trace) = trace_recorder.clone() {
+            observation_registrations.push(register_trace_observer(&observation_broker, trace));
+        }
+
+        let mut session = MimirSession::new();
+        if let Some(connection) = connection.as_ref() {
+            let classifier_connection = match connection::classifier_connection(
+                connection,
+                &request.session_config,
+                &credentials,
+            ) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    warnings.push(format!("classifier disabled: {error}"));
+                    None
+                }
+            };
+            let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
+                request.session_config.clone(),
+                mcp.clone(),
+                session_tools.catalog.clone(),
+                prompt_context.clone(),
+                config_store,
+                &credentials,
+            );
+            let builder = builder
+                .with_observation_broker(observation_broker.clone())
+                .with_agent_interception(agent_interception.clone())
+                .with_tool_extensions(request.tool_extensions.clone());
+            if let Some(warning) = summary_warning {
+                warnings.push(warning);
+            }
+            warnings.extend(
+                crate::subagents::runtime::configure(
+                    &subagents,
+                    connection,
+                    &builder,
+                    &credentials,
+                    request.interactive,
+                )
+                .into_iter()
+                .map(|warning| format!("subagent configuration: {warning}")),
+            );
+            let agent = match builder.build_parent(ParentAgentBuild {
+                connection,
+                classifier_connection: classifier_connection.as_ref(),
+                mode: request.mode,
+                trace_recorder: trace_recorder.clone(),
+                interactive: request.interactive,
+                session_memory: Arc::clone(&memory),
+                subagents: Some(subagents.clone()),
+            }) {
+                Ok(agent) => agent,
+                Err(error) => {
+                    context.shutdown().await;
+                    mcp.shutdown().await;
+                    return Err(error);
+                }
+            };
+            session.attach_agent(Arc::new(agent));
+            session.set_mode(request.mode);
+        }
+        let connected_model_supports_thinking = connection
+            .as_ref()
+            .is_some_and(Connection::model_supports_thinking);
         mcp.start_connecting();
 
         Ok((
             Self {
-                config: request.session_config,
+                session_config: request.session_config,
                 mode: request.mode,
-                connection,
+
+                interactive: request.interactive,
+                connected_provider: connection,
+                connected_model_supports_thinking,
                 trace_recorder,
                 memory,
                 session,
                 plan_store,
-                event_persistence: SessionEventPersistence::default(),
+                event_persistence,
+
+                persistence_context,
+                observation_broker,
+                observation_registrations,
+
+                agent_interception,
+                command_interception_registrations: std::sync::Mutex::new(
+                    command_interception_registrations,
+                ),
                 subagents,
                 mcp,
+
+                tool_catalog: session_tools.catalog,
+
+                prompt_context,
+
+                commands,
+
+                native_prompt_context,
+
+                retired_agent_generations: Vec::new(),
+                web_search_tool: session_tools.web_search,
+                context,
+                tui_broker,
+
+                model_runtime_service,
+
+                model_runtime_mount: Some(model_runtime_mount),
+                plugin_foundation: Some(foundation),
+
+                plugin_mounts,
+
+                tool_extensions: request.tool_extensions,
                 completion_rx,
                 shutdown: false,
+
+                #[cfg(test)]
+                forced_shutdown_outcomes: VecDeque::new(),
+
+                #[cfg(test)]
+                forced_retired_agent_outcomes: VecDeque::new(),
             },
             warnings,
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        session_config: SessionConfig,
+        completion_callback: impl Fn(SubagentCompletion) + Send + Sync + 'static,
+    ) -> Self {
+        let (completion_tx, completion_rx) = mpsc::unbounded_channel();
+        let subagents = SubagentRuns::new(
+            session_config.id.clone(),
+            session_config.subagents.max_concurrent,
+            move |completion| {
+                let _ = completion_tx.send(completion.clone());
+                completion_callback(completion);
+            },
+        );
+        let mcp = McpRuntime::empty();
+        let session_tools = crate::agent::tools::session_tool_catalog(
+            &session_config,
+            subagents.clone(),
+            mcp.clone(),
+        );
+        let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
+            session_config.dir.clone(),
+            &session_config.cwd,
+        ));
+        let plan_store = PlanStore::for_cwd(&session_config.cwd);
+        let persistence_context = Arc::new(RwLock::new(SessionPersistenceContext {
+            mode: SessionMode::Build,
+            session: session_config.clone(),
+            plan_store: plan_store.clone(),
+            memory: Arc::clone(&memory),
+        }));
+
+        let event_persistence =
+            Arc::new(tokio::sync::Mutex::new(SessionEventPersistence::default()));
+        let observation_broker = mimir_agent::SessionObservationBroker::new();
+        let observation_registrations = vec![register_persistence_observer(
+            &observation_broker,
+            Arc::clone(&event_persistence),
+            Arc::clone(&persistence_context),
+        )];
+
+        let native_prompt_context =
+            crate::skills::NativePromptContext::for_session(&session_config);
+        let prompt_context = native_prompt_context.registry();
+
+        let commands = crate::commands::HumanCommandRegistry::new();
+        crate::commands::register_native_commands(&commands, SessionFrontend::Tui)
+            .expect("native test commands should register");
+
+        Self {
+            mode: SessionMode::Build,
+
+            interactive: true,
+            memory,
+            plan_store,
+            session_config,
+            connected_provider: None,
+            connected_model_supports_thinking: false,
+            trace_recorder: None,
+            session: MimirSession::new(),
+            event_persistence,
+
+            persistence_context,
+            observation_broker,
+            observation_registrations,
+
+            agent_interception: mimir_agent::AgentInterception::default(),
+            command_interception_registrations: std::sync::Mutex::new(Vec::new()),
+            subagents,
+            mcp,
+            tool_catalog: session_tools.catalog,
+
+            prompt_context,
+
+            commands,
+
+            native_prompt_context,
+
+            retired_agent_generations: Vec::new(),
+            web_search_tool: session_tools.web_search,
+            context: Context::new(),
+            tui_broker: Some(mimir_plugin::TuiBrokerService::new()),
+
+            model_runtime_service: model_runtime_service(None, None),
+
+            model_runtime_mount: None,
+            plugin_foundation: None,
+
+            plugin_mounts: Vec::new(),
+
+            tool_extensions: mimir_tools::Extensions::default(),
+            completion_rx,
+            shutdown: false,
+
+            forced_shutdown_outcomes: VecDeque::new(),
+
+            forced_retired_agent_outcomes: VecDeque::new(),
+        }
+    }
+
     pub(crate) fn config(&self) -> &SessionConfig {
-        &self.config
+        &self.session_config
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observation_broker(&self) -> mimir_agent::SessionObservationBroker {
+        self.observation_broker.clone()
     }
 
     pub(crate) fn connection(&self) -> &Connection {
-        &self.connection
+        self.connected_provider
+            .as_ref()
+            .expect("session host has a connected provider")
     }
 
-    pub(crate) fn trace_recorder(&self) -> Option<&AgentTraceRecorder> {
-        self.trace_recorder.as_ref()
+    pub(crate) async fn record_run_finished(
+        &mut self,
+        payload: &serde_json::Value,
+    ) -> std::io::Result<()> {
+        let (parent, subagents_settled, retired_settled) =
+            self.quiesce_observation_producers().await;
+        if !matches!(parent, mimir_agent::HostCleanupStatus::Completed)
+            || !subagents_settled
+            || !retired_settled
+        {
+            return Err(std::io::Error::other(format!(
+                "session observation producers did not settle: parent={parent:?}, subagents_settled={subagents_settled}, retired_settled={retired_settled}"
+            )));
+        }
+        self.observation_broker.drain().await;
+        self.trace_recorder
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("agent trace did not start"))?
+            .record_run_finished(payload)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn context(&self) -> &Context {
+        &self.context
+    }
+
+    fn stage_prompt_context_from(&mut self, previous: &Self) {
+        self.event_persistence = Arc::clone(&previous.event_persistence);
+
+        self.persistence_context = Arc::clone(&previous.persistence_context);
+        self.observation_broker = previous.observation_broker.clone();
+        self.native_prompt_context = previous.native_prompt_context.clone();
+        self.prompt_context = self.native_prompt_context.registry();
+
+        self.refresh_persistence_context();
+    }
+    pub(crate) fn refresh_persistence_context(&self) {
+        *self
+            .persistence_context
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = SessionPersistenceContext {
+            mode: self.mode,
+            session: self.session_config.clone(),
+            plan_store: self.plan_store.clone(),
+            memory: Arc::clone(&self.memory),
+        };
+    }
+
+    /// Commits native prompt generations and their derived subagent admission catalog.
+    /// Call only after every fallible generation-build step has succeeded.
+    pub(crate) fn commit_agent_generation_context(
+        &mut self,
+        runtime: &RuntimeHost,
+        session_config: &SessionConfig,
+        connection: Option<&Connection>,
+        interactive: bool,
+        configured_subagents: &SubagentRuns,
+    ) -> Vec<String> {
+        self.native_prompt_context.refresh(session_config);
+        let Some(connection) = connection else {
+            return Vec::new();
+        };
+        let (credentials, mut warnings) = runtime.config_store().load_auth();
+        warnings.extend(crate::subagents::runtime::refresh_catalog(
+            configured_subagents,
+            connection,
+            session_config,
+            &credentials,
+            self.mcp.clone(),
+            &self.tool_catalog,
+            &self.prompt_context.snapshot(),
+            interactive,
+        ));
+        warnings
+    }
+
+    fn preserve_mounted_context_from(&mut self, previous: &mut Self) {
+        self.context = std::mem::take(&mut previous.context);
+
+        self.tui_broker = previous.tui_broker.take();
+
+        self.model_runtime_service = previous.model_runtime_service.clone();
+
+        self.model_runtime_mount = previous.model_runtime_mount.take();
+        self.plugin_mounts = std::mem::take(&mut previous.plugin_mounts);
+        self.plugin_foundation = previous.plugin_foundation.take();
+
+        self.observation_registrations = std::mem::take(&mut previous.observation_registrations);
+
+        self.agent_interception = previous.agent_interception.clone();
+        self.command_interception_registrations = std::mem::replace(
+            &mut previous.command_interception_registrations,
+            std::sync::Mutex::new(Vec::new()),
+        );
+    }
+
+    /// Retires a replaced agent generation without losing retry ownership.
+    pub(crate) async fn retire_agent_generation(&mut self, agent: Arc<mimir_agent::Agent>) -> bool {
+        self.retired_agent_generations.push(agent);
+        self.retry_retired_agent_generations(std::time::Duration::from_secs(5))
+            .await
+    }
+
+    async fn retry_retired_agent_generations(&mut self, timeout: std::time::Duration) -> bool {
+        let retired = std::mem::take(&mut self.retired_agent_generations);
+        #[cfg(test)]
+        if !self.forced_retired_agent_outcomes.is_empty() {
+            for agent in retired {
+                let outcome = self
+                    .forced_retired_agent_outcomes
+                    .pop_front()
+                    .unwrap_or(mimir_agent::HostCleanupStatus::Completed);
+                if outcome != mimir_agent::HostCleanupStatus::Completed {
+                    self.retired_agent_generations.push(agent);
+                }
+            }
+            return self.retired_agent_generations.is_empty();
+        }
+
+        let outcomes =
+            futures::future::join_all(retired.iter().map(|agent| agent.shutdown_for_host(timeout)))
+                .await;
+        for (agent, outcome) in retired.into_iter().zip(outcomes) {
+            if outcome.cleanup != mimir_agent::HostCleanupStatus::Completed {
+                self.retired_agent_generations.push(agent);
+            }
+        }
+        self.retired_agent_generations.is_empty()
+    }
+
+    #[cfg(test)]
+    fn retired_agent_generation_count(&self) -> usize {
+        self.retired_agent_generations.len()
     }
 
     pub(crate) fn memory(&self) -> &mimir_memory::JsonlSessionStore {
@@ -237,6 +973,180 @@ impl SessionHost {
 
     pub(crate) fn subagents(&self) -> &SubagentRuns {
         &self.subagents
+    }
+
+    pub(crate) fn set_web_search_provider(
+        &mut self,
+        provider: mimir_tools::web_search::WebSearchProvider,
+    ) -> Result<(), mimir_tools::ToolCatalogError> {
+        if self.session_config.web_search_provider == provider {
+            return Ok(());
+        }
+        let retired = self.web_search_tool.clone();
+        let replacement = self.tool_catalog.takeover(
+            retired.owner().clone(),
+            retired.generation(),
+            Arc::new(mimir_tools::web_search::WebSearchTool::with_provider(
+                provider,
+            )),
+        )?;
+        self.web_search_tool = replacement;
+        self.session_config.web_search_provider = provider;
+
+        let catalog = self.tool_catalog.clone();
+        tokio::spawn(async move {
+            if let Err(error) = catalog
+                .withdraw(retired.owner(), retired.generation())
+                .await
+            {
+                tracing::warn!(%error, "retiring replaced web-search tool generation failed");
+            }
+        });
+        Ok(())
+    }
+
+    /// Resolves and composes one replacement agent generation without replacing
+    /// this logical session's Context, resources, or Tool Catalog.
+    pub(crate) async fn prepare_agent_generation(
+        &mut self,
+        runtime: &RuntimeHost,
+        mut session_config: SessionConfig,
+        mode: SessionMode,
+        interactive: bool,
+    ) -> Result<(
+        SessionConfig,
+        Connection,
+        mimir_agent::Agent,
+        SubagentRuns,
+        Vec<String>,
+    )> {
+        let (credentials, mut warnings) = runtime.config_store().load_auth();
+        let (connection, connection_warnings) =
+            resolve_default_connection(runtime.config_store(), &mut session_config, &credentials)
+                .await?;
+        warnings.extend(connection_warnings);
+        let staged_subagents = SubagentRuns::with_profiles(
+            session_config.id.clone(),
+            session_config.subagents.max_concurrent,
+            |_| {},
+            self.subagents.profiles(),
+        );
+        let (agent, agent_warnings) = self.build_agent_generation_for_config(
+            runtime,
+            &session_config,
+            &connection,
+            &credentials,
+            mode,
+            interactive,
+            &staged_subagents,
+        )?;
+        warnings.extend(agent_warnings);
+        Ok((
+            session_config,
+            connection,
+            agent,
+            staged_subagents,
+            warnings,
+        ))
+    }
+
+    /// Composes one replacement parent-agent generation against this session's resources.
+    pub(crate) fn build_agent_generation(
+        &mut self,
+        runtime: &RuntimeHost,
+        connection: &Connection,
+        credentials: &HashMap<String, ProviderCredential>,
+        mode: SessionMode,
+        interactive: bool,
+    ) -> Result<(mimir_agent::Agent, Vec<String>)> {
+        let session_config = self.session_config.clone();
+        let subagents = self.subagents.clone();
+        self.build_agent_generation_for_config(
+            runtime,
+            &session_config,
+            connection,
+            credentials,
+            mode,
+            interactive,
+            &subagents,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+    )]
+    fn build_agent_generation_for_config(
+        &mut self,
+        runtime: &RuntimeHost,
+        session_config: &SessionConfig,
+        connection: &Connection,
+        credentials: &HashMap<String, ProviderCredential>,
+        mode: SessionMode,
+        interactive: bool,
+        configured_subagents: &SubagentRuns,
+    ) -> Result<(mimir_agent::Agent, Vec<String>)> {
+        let mut warnings = Vec::new();
+        let classifier_connection =
+            match connection::classifier_connection(connection, session_config, credentials) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    warnings.push(format!("classifier disabled: {error}"));
+                    None
+                }
+            };
+        let trace_recorder = self.trace_recorder_for_current_session()?;
+        let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
+            session_config.clone(),
+            self.mcp.clone(),
+            self.tool_catalog.clone(),
+            self.prompt_context.clone(),
+            runtime.config_store(),
+            credentials,
+        );
+        let builder = builder
+            .with_observation_broker(self.observation_broker.clone())
+            .with_agent_interception(self.agent_interception.clone())
+            .with_tool_extensions(self.tool_extensions.clone());
+        if let Some(warning) = summary_warning {
+            warnings.push(warning);
+        }
+        let _ = crate::subagents::runtime::configure(
+            configured_subagents,
+            connection,
+            &builder,
+            credentials,
+            interactive,
+        );
+        let agent = builder.build_parent(ParentAgentBuild {
+            connection,
+            classifier_connection: classifier_connection.as_ref(),
+            mode,
+            trace_recorder,
+            interactive,
+            session_memory: Arc::clone(&self.memory),
+            subagents: Some(self.subagents.clone()),
+        })?;
+        Ok((agent, warnings))
+    }
+
+    fn trace_recorder_for_current_session(&mut self) -> Result<Option<AgentTraceRecorder>> {
+        if !self.session_config.trace.enabled {
+            self.trace_recorder = None;
+            return Ok(None);
+        }
+        let session_id = self.session_config.id.as_str();
+        if self
+            .trace_recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.session_id() != session_id)
+        {
+            self.trace_recorder = None;
+        }
+        if self.trace_recorder.is_none() {
+            self.trace_recorder = AgentTraceRecorder::start(&self.session_config)?;
+        }
+        Ok(self.trace_recorder.clone())
     }
 
     pub(crate) fn session(&self) -> &MimirSession {
@@ -264,20 +1174,28 @@ impl SessionHost {
         self.session.next_event().await
     }
 
-    /// Applies durable product-level side effects for a runtime event.
-    pub(crate) async fn record_event(
-        &mut self,
-        event: &SessionEvent,
-    ) -> Result<Option<PlanDocument>> {
-        self.event_persistence
-            .apply(
-                event,
-                self.mode,
-                &self.config,
-                &self.plan_store,
-                self.memory.as_ref(),
-            )
+    /// Waits for the persistence attempt associated with one observed plan event.
+    pub(crate) async fn observed_plan_document(&self, tool_id: &str) -> Option<PlanDocument> {
+        let receipt = self
+            .event_persistence
+            .lock()
             .await
+            .plan_outcome_receipt(tool_id);
+        receipt.await.unwrap_or(None)
+    }
+
+    /// Restores an agent generation from this host's durable branch projection.
+    pub(crate) async fn restore_agent_generation(
+        &self,
+        agent: &mimir_agent::Agent,
+        target: mimir_memory::SessionLeafTarget,
+    ) -> Result<mimir_memory::SessionProjectionSnapshot> {
+        let projection = self
+            .memory
+            .project_session(&self.session_config.id, target)
+            .await?;
+        agent.restore_session_projection(&projection);
+        Ok((*projection).clone())
     }
 
     /// Restores the active Mimir runtime state from durable branch projection.
@@ -285,13 +1203,11 @@ impl SessionHost {
         &self,
         target: mimir_memory::SessionLeafTarget,
     ) -> Result<mimir_memory::SessionProjectionSnapshot> {
-        let projection = self.memory.project_session(&self.config.id, target).await?;
         let agent = self
             .session
             .agent()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        agent.restore_session_projection(&projection);
-        Ok((*projection).clone())
+        self.restore_agent_generation(&agent, target).await
     }
 
     /// Persists ready Plan-mode completion notices and stops remaining children.
@@ -314,17 +1230,15 @@ impl SessionHost {
         next_subagent_follow_up_for(
             &self.subagents,
             &mut self.completion_rx,
-            &self.config.id,
+            &self.session_config.id,
             execution_window,
         )
         .await
     }
 
-    /// Cancels active work and deterministically retires all host-owned resources.
-    pub(crate) async fn shutdown(&mut self) -> SessionHostShutdownOutcome {
-        if self.shutdown {
-            return SessionHostShutdownOutcome::already_completed();
-        }
+    async fn quiesce_observation_producers(
+        &mut self,
+    ) -> (mimir_agent::HostCleanupStatus, bool, bool) {
         self.session.hard_cancel();
         let parent = if let Some(agent) = self.session.agent() {
             agent
@@ -334,6 +1248,9 @@ impl SessionHost {
         } else {
             mimir_agent::HostCleanupStatus::Completed
         };
+        let retired_settled = self
+            .retry_retired_agent_generations(std::time::Duration::from_secs(5))
+            .await;
         let subagent_ids = self.stop_active_subagents();
         let wait_for_subagents = async {
             for id in subagent_ids {
@@ -344,21 +1261,80 @@ impl SessionHost {
             tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_subagents)
                 .await
                 .is_ok();
-        let mcp_settled = self.mcp.shutdown().await;
+        (parent, subagents_settled, retired_settled)
+    }
+
+    /// Cancels active work and deterministically retires all host-owned resources.
+    pub(crate) async fn shutdown(&mut self) -> SessionHostShutdownOutcome {
+        #[cfg(test)]
+        if let Some(outcome) = self.forced_shutdown_outcomes.pop_front() {
+            self.shutdown = outcome.host_completed();
+            return outcome;
+        }
+        if self.shutdown {
+            return SessionHostShutdownOutcome::already_completed();
+        }
+        let (parent, subagents_settled, retired_settled) =
+            self.quiesce_observation_producers().await;
+        let producers_settled = matches!(parent, mimir_agent::HostCleanupStatus::Completed)
+            && retired_settled
+            && subagents_settled;
+        let mcp_settled = if producers_settled
+            && tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.observation_broker.drain(),
+            )
+            .await
+            .is_ok()
+        {
+            let command_registrations = std::mem::take(
+                self.command_interception_registrations
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for registration in command_registrations {
+                registration.retire().await;
+            }
+            for registration in std::mem::take(&mut self.observation_registrations) {
+                registration.retire().await;
+            }
+            self.context.shutdown().await;
+            self.plugin_mounts.clear();
+            self.mcp.shutdown().await
+        } else {
+            false
+        };
         let outcome = SessionHostShutdownOutcome {
             parent,
             subagents_settled,
             mcp_settled,
+
+            retired_settled,
         };
         self.shutdown = outcome.completed();
         outcome
+    }
+    #[cfg(test)]
+    fn force_shutdown_outcomes(
+        &mut self,
+        outcomes: impl IntoIterator<Item = SessionHostShutdownOutcome>,
+    ) {
+        self.forced_shutdown_outcomes.extend(outcomes);
+    }
+
+    #[cfg(test)]
+    fn force_retired_agent_outcomes(
+        &mut self,
+        outcomes: impl IntoIterator<Item = mimir_agent::HostCleanupStatus>,
+    ) {
+        self.forced_retired_agent_outcomes.extend(outcomes);
     }
 
     fn ready_plan_completions(&mut self) -> Vec<mimir_agent::PromptCommandSubagentCompletion> {
         let mut completions = Vec::new();
         while let Ok(completion) = self.completion_rx.try_recv() {
             if let Some(context) =
-                claimed_completion_context(&self.subagents, &self.config.id, &completion)
+                claimed_completion_context(&self.subagents, &self.session_config.id, &completion)
             {
                 completions.push(context);
             }
@@ -490,103 +1466,4 @@ fn resolve_connection(
 }
 
 #[cfg(test)]
-mod shutdown_outcome_tests {
-    use super::*;
-
-    #[test]
-    fn completion_requires_parent_subagents_and_mcp_to_settle() {
-        let completed = SessionHostShutdownOutcome::already_completed();
-        assert!(completed.completed());
-        for outcome in [
-            SessionHostShutdownOutcome {
-                parent: mimir_agent::HostCleanupStatus::TimedOut,
-                ..completed.clone()
-            },
-            SessionHostShutdownOutcome {
-                parent: mimir_agent::HostCleanupStatus::Failed("failed".into()),
-                ..completed.clone()
-            },
-            SessionHostShutdownOutcome {
-                subagents_settled: false,
-                ..completed.clone()
-            },
-            SessionHostShutdownOutcome {
-                mcp_settled: false,
-                ..completed.clone()
-            },
-        ] {
-            assert!(!outcome.completed());
-        }
-    }
-
-    #[tokio::test]
-    async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("test server should bind");
-        let address = listener.local_addr().expect("test server address");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("listing request");
-            let mut request = [0_u8; 2048];
-            let read = stream
-                .read(&mut request)
-                .await
-                .expect("request should be readable");
-            assert!(String::from_utf8_lossy(&request[..read]).starts_with("GET /v1/models "));
-            let body = r#"{"data":[{"id":"live-explicit"}]}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream
-                .write_all(response.as_bytes())
-                .await
-                .expect("response should be written");
-        });
-
-        let tempdir = tempfile::tempdir().expect("tempdir should be created");
-        let store = ConfigStore::from_agent_dir(tempdir.path());
-        std::fs::create_dir_all(store.models_dev_cache_path().parent().unwrap())
-            .expect("cache directory should be created");
-        std::fs::write(
-            store.models_dev_cache_path(),
-            format!(
-                r#"{{"providers":{{"host-provider":{{"id":"host-provider","name":"Host Provider","env":["HOST_PROVIDER_KEY"],"api":"http://{address}/v1","npm":"@ai-sdk/openai-compatible","models":{{"catalog-only":{{"name":"Catalog Only","tool_call":true,"modalities":{{"input":["text"],"output":["text"]}}}}}}}}}},"models":{{"vendor/live-explicit":{{"name":"Live Explicit","tool_call":true,"modalities":{{"input":["text"],"output":["text"]}},"limit":{{"context":131072,"output":8192}}}}}}}}"#
-            ),
-        )
-        .expect("combined catalog should be written");
-        store
-            .save_global_default_model("host-provider", "live-explicit")
-            .expect("saved default should be written");
-        let (settings, warnings) = store.load_global_settings();
-        assert!(
-            warnings.is_empty(),
-            "unexpected settings warnings: {warnings:?}"
-        );
-        let mut session = SessionConfig::with_id(tempdir.path(), "shared-host-resolution");
-        session.apply_settings(settings);
-        let credentials = HashMap::from([(
-            "host-provider".to_string(),
-            ProviderCredential::api_key("test-key"),
-        )]);
-
-        let (connection, warnings) = resolve_default_connection(&store, &mut session, &credentials)
-            .await
-            .expect("shared host resolver should discover the explicit default");
-
-        assert!(
-            warnings.is_empty(),
-            "unexpected resolution warnings: {warnings:?}"
-        );
-        assert_eq!(connection.provider_id(), "host-provider");
-        assert_eq!(connection.model(), "live-explicit");
-        assert_eq!(connection.context_window(), 131_072);
-        assert_eq!(connection.max_output_tokens(), Some(8192));
-        server.await.expect("test server should finish");
-    }
-}
+mod shutdown_outcome_tests;

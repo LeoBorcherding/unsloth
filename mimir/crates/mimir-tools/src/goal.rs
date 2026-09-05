@@ -14,6 +14,10 @@ fn rejected(message: impl Into<String>) -> ToolResult {
     ToolResult::error(message.into()).with_retry_policy(ToolRetryPolicy::ContractRejected)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+)]
 fn goal(ctx: &ToolContext) -> Result<std::sync::Arc<GoalContext>, ToolResult> {
     ctx.extensions
         .get::<GoalContext>()
@@ -132,8 +136,10 @@ struct FinishGoalInput {
     verification: String,
 }
 
+type IncompleteChildren = std::sync::Arc<dyn Fn(&mimir_types::GoalId) -> Vec<String> + Send + Sync>;
+
 pub struct FinishGoalTool {
-    incomplete_children: std::sync::Arc<dyn Fn(&mimir_types::GoalId) -> Vec<String> + Send + Sync>,
+    incomplete_children: IncompleteChildren,
 }
 
 impl FinishGoalTool {

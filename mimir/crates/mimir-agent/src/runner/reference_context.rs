@@ -30,7 +30,17 @@ const MAX_DIRECTORY_DEPTH: usize = 3;
 const MAX_DELEGATED_USER_CONTEXT_CHARS: usize = 96_000;
 const MAX_ROLE_CONTEXT_CHARS: usize = 72_000;
 
+#[cfg(test)]
 pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
+    let prompt_context = agent.prompt_context.snapshot();
+    user_message_for_input_with_prompt_context(agent, input, &prompt_context)
+}
+
+pub(super) fn user_message_for_input_with_prompt_context(
+    agent: &crate::Agent,
+    input: &RunInput,
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+) -> Result<Message> {
     if !input.images().is_empty() {
         crate::images::require_image_input(agent)?;
     }
@@ -43,7 +53,7 @@ pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> 
     {
         String::new()
     } else {
-        resolve_model_context(agent, input)?
+        resolve_model_context(agent, input, prompt_context)?
     };
     user_message_with_model_context(agent, input, &model_context)
 }
@@ -117,7 +127,11 @@ fn user_message_with_model_context(
     }))
 }
 
-fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<String> {
+fn resolve_model_context(
+    agent: &crate::Agent,
+    input: &RunInput,
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+) -> Result<String> {
     let mut blocks = Vec::new();
     if !input.references().is_empty() {
         let references = resolve_references_for_agent(agent, input.references())?;
@@ -126,7 +140,7 @@ fn resolve_model_context(agent: &crate::Agent, input: &RunInput) -> Result<Strin
         }
     }
     if !input.skills().is_empty() {
-        let skills = resolve_skills(agent, input.skills());
+        let skills = resolve_skills(prompt_context, input.skills());
         if !skills.is_empty() {
             blocks.push(skills);
         }
@@ -360,18 +374,17 @@ fn resolve_references_with_observer(
     Ok(rendered)
 }
 
-fn resolve_skills(agent: &crate::Agent, skills: &[RunSkill]) -> String {
-    resolve_skills_from_catalog(
-        &agent.runtime.working_dir,
-        skills,
-        &agent.runtime.available_skills,
-    )
+fn resolve_skills(
+    catalog: &mimir_tools::prompt_context::PromptContextSnapshot,
+    skills: &[RunSkill],
+) -> String {
+    resolve_skills_from_catalog(Path::new("."), skills, catalog)
 }
 
 fn resolve_skills_from_catalog(
-    root: &Path,
+    _root: &Path,
     skills: &[RunSkill],
-    allowed_skills: &[crate::contract::SkillSummary],
+    catalog: &mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> String {
     let mut rendered = String::new();
     let mut seen = HashSet::new();
@@ -385,27 +398,28 @@ fn resolve_skills_from_catalog(
             continue;
         }
 
-        if !skill_is_allowed(skill, allowed_skills) {
+        let Some(loaded) = catalog.find_skill(skill.name(), skill.path()) else {
             if !rendered.is_empty() {
                 rendered.push('\n');
             }
             rendered.push_str(&skill_error(
                 skill,
+                None,
                 "selected skill is not available in the active catalog",
             ));
             continue;
-        }
-
-        let loaded = mimir_tools::skills::discovery::load_selected_skill(
-            skill.name(),
-            skill.path(),
-            Some(root),
-        );
-        let Some(loaded) = loaded else {
+        };
+        let Ok(content) =
+            loaded.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+        else {
             if !rendered.is_empty() {
                 rendered.push('\n');
             }
-            rendered.push_str(&skill_error(skill, "selected skill could not be loaded"));
+            rendered.push_str(&skill_error(
+                skill,
+                Some(&loaded),
+                "selected skill could not be loaded",
+            ));
             continue;
         };
 
@@ -413,14 +427,10 @@ fn resolve_skills_from_catalog(
             rendered.push('\n');
         }
         rendered.push_str("<skill>\n");
-        let path = loaded.meta.path.as_deref().map_or_else(
-            || format!("bundled://{}", loaded.meta.name),
-            ToString::to_string,
-        );
-        let _ = writeln!(rendered, "<name>{}</name>", loaded.meta.name);
-        let _ = writeln!(rendered, "<path>{path}</path>");
-        rendered.push_str(&loaded.content);
-        if !loaded.content.ends_with('\n') {
+        let _ = writeln!(rendered, "<name>{}</name>", loaded.name());
+        let _ = writeln!(rendered, "<path>{}</path>", loaded.source_label());
+        rendered.push_str(&content);
+        if !content.ends_with('\n') {
             rendered.push('\n');
         }
         rendered.push_str("</skill>\n");
@@ -429,23 +439,19 @@ fn resolve_skills_from_catalog(
     rendered
 }
 
-fn skill_is_allowed(skill: &RunSkill, allowed_skills: &[crate::contract::SkillSummary]) -> bool {
-    allowed_skills.iter().any(|allowed| {
-        if !allowed.name.eq_ignore_ascii_case(skill.name()) {
-            return false;
-        }
-        match (skill.path(), allowed.path.as_deref()) {
-            (Some(selected), Some(allowed)) => Path::new(allowed) == selected,
-            (None, None) => true,
-            _ => false,
-        }
-    })
-}
-
-fn skill_error(skill: &RunSkill, message: &str) -> String {
-    let path = skill.path().map_or_else(
-        || format!("bundled://{}", skill.name()),
-        |path| path.display().to_string(),
+fn skill_error(
+    skill: &RunSkill,
+    loaded: Option<&mimir_tools::prompt_context::PinnedSkill>,
+    message: &str,
+) -> String {
+    let path = loaded.map_or_else(
+        || {
+            skill.path().map_or_else(
+                || format!("registry://{}", skill.name()),
+                |path| path.display().to_string(),
+            )
+        },
+        mimir_tools::prompt_context::PinnedSkill::source_label,
     );
     format!(
         "<skill>\n<name>{}</name>\n<path>{path}</path>\n{message}\n</skill>\n",
@@ -725,6 +731,30 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    fn test_skill_catalog(
+        name: &str,
+        path: &Path,
+        body: &str,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+        let body = body.to_string();
+        registry
+            .add_skill(
+                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+                mimir_tools::prompt_context::SkillDescriptor {
+                    local_name: name.to_string(),
+                    description: "Test skill".to_string(),
+                    source_path: Some(path.display().to_string()),
+                    bundled: false,
+                    layer: mimir_tools::prompt_context::PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(move |_, _| Ok(body.clone())),
+            )
+            .unwrap();
+        registry.snapshot()
+    }
 
     use async_trait::async_trait;
     use image::{ImageBuffer, Rgba};
@@ -1240,18 +1270,103 @@ mod tests {
         .expect("write skill");
         let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
 
-        let allowed = vec![crate::contract::SkillSummary {
-            name: "test-skill".to_string(),
-            description: "Test skill".to_string(),
-            path: Some(skill_path.display().to_string()),
-        }];
+        let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill\n\nFollow this.");
 
-        let context = resolve_skills_from_catalog(temp.path(), &[skill], &allowed);
+        let context = resolve_skills_from_catalog(temp.path(), &[skill], &catalog);
 
         assert!(context.contains("<skill>"));
         assert!(context.contains("<name>test-skill</name>"));
         assert!(context.contains("<path>"));
         assert!(context.contains("Follow this."));
+    }
+
+    #[test]
+    fn guest_skill_rendering_preserves_plugin_provenance() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
+        };
+
+        let registry = PromptContextRegistry::new();
+        registry
+            .add_skill(
+                PromptOwner::guest("com.example.plugin", "mount-7:activation-2"),
+                SkillDescriptor {
+                    local_name: "deploy".to_string(),
+                    description: "Deploy through the plugin".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Plugin,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok("plugin body".to_string())),
+            )
+            .unwrap();
+        let selected = RunSkill::new(
+            "@com.example.plugin:deploy",
+            "com.example.plugin:deploy",
+            None,
+            None,
+        );
+
+        let rendered =
+            resolve_skills_from_catalog(Path::new("."), &[selected], &registry.snapshot());
+
+        assert!(rendered.contains("<path>plugin://com.example.plugin:deploy</path>"));
+        assert!(!rendered.contains("bundled://"));
+    }
+
+    #[test]
+    fn selected_skill_body_stays_on_the_request_snapshot_during_replacement() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
+        };
+
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.test");
+        let original = registry
+            .add_skill(
+                owner.clone(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "old description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
+            )
+            .unwrap();
+        let request_snapshot = registry.snapshot();
+        registry
+            .replace_skill(
+                owner,
+                original.generation(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "new description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
+            )
+            .unwrap();
+
+        let selected = RunSkill::new("@live-skill", "live-skill", None, None);
+        let pinned = resolve_skills_from_catalog(
+            Path::new("."),
+            std::slice::from_ref(&selected),
+            &request_snapshot,
+        );
+        let next_request =
+            resolve_skills_from_catalog(Path::new("."), &[selected], &registry.snapshot());
+
+        assert!(pinned.contains("old body"));
+        assert!(!pinned.contains("new body"));
+        assert!(next_request.contains("new body"));
+        assert!(!next_request.contains("old body"));
     }
 
     #[test]
@@ -1267,13 +1382,9 @@ mod tests {
         .expect("write skill");
         let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path.clone()), None);
 
-        let allowed = vec![crate::contract::SkillSummary {
-            name: "test-skill".to_string(),
-            description: "Test skill".to_string(),
-            path: Some(skill_path.display().to_string()),
-        }];
+        let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill");
 
-        let context = resolve_skills_from_catalog(temp.path(), &[skill.clone(), skill], &allowed);
+        let context = resolve_skills_from_catalog(temp.path(), &[skill.clone(), skill], &catalog);
 
         assert_eq!(context.matches("<skill>").count(), 1);
     }
@@ -1291,7 +1402,11 @@ mod tests {
         .expect("write skill");
         let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path), None);
 
-        let context = resolve_skills_from_catalog(temp.path(), &[skill], &[]);
+        let context = resolve_skills_from_catalog(
+            temp.path(),
+            &[skill],
+            &mimir_tools::prompt_context::PromptContextSnapshot::default(),
+        );
 
         assert!(context.contains("not available in the active catalog"));
         assert!(!context.contains("# Test Skill"));

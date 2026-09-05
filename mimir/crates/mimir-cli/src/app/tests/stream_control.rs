@@ -42,7 +42,7 @@ async fn only_parent_agent_runs_activate_task_metrics() {
         app.state.status.items()[0].status,
         mimir_tools::status_update::StatusItemStatus::InProgress
     );
-    app.session.hard_cancel();
+    app.host.session.hard_cancel();
 
     app.state.begin_stream();
     assert!(app.state.active_task_metrics().is_none());
@@ -96,7 +96,7 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         SessionConfig::with_id(temp.path(), session_id),
     );
     attach_noop_agent(&mut app);
-    let agent = app.session.agent().expect("agent should be attached");
+    let agent = app.host.session.agent().expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-live",
         mimir_tools::tool_names::UPDATE_STATUS,
@@ -109,11 +109,13 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
             "total": 1
         }),
     )]);
-    app.memory
+    app.host
+        .memory
         .checkpoint(session_id, &[Message::user("compacted history")], &[])
         .await
         .expect("projection history should checkpoint");
     let projection = app
+        .host
         .memory
         .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -192,9 +194,9 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("cancel me"));
+    app.submit_prompt(prompt_submission("cancel me")).await;
     wait_for_active_session_entry(&app).await;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -206,7 +208,7 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
         .await
         .unwrap();
     assert_eq!(app.state.view.status, "Rewinding stream");
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
@@ -230,9 +232,9 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rewrite this"));
+    app.submit_prompt(prompt_submission("rewrite this")).await;
     wait_for_active_session_entry(&app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
@@ -261,13 +263,34 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
 
 #[tokio::test]
 async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.host.memory.as_ref().clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rerun the checks"));
+    app.submit_prompt(prompt_submission("rerun the checks"))
+        .await;
     wait_for_active_session_entry(&app).await;
+
+    let lifecycle_deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let projection = memory
+            .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)
+            .await
+            .expect("active run projection should load");
+        if projection
+            .run_lifecycle
+            .as_ref()
+            .is_some_and(|lifecycle| lifecycle.status == mimir_memory::RunLifecycleStatus::Started)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < lifecycle_deadline,
+            "run lifecycle should start before appending tool-loop output"
+        );
+        tokio::task::yield_now().await;
+    }
     let persisted = memory
         .append_entries(
             &session_id,
@@ -311,9 +334,9 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session_config.id.clone();
+    let session_id = app.host.session_config.id.clone();
 
-    app.submit_prompt(prompt_submission("rewrite this"));
+    app.submit_prompt(prompt_submission("rewrite this")).await;
     wait_for_active_session_entry(&app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
@@ -325,13 +348,13 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
         .unwrap();
     drain_until_stream_cancelled(&mut app).await;
     assert_eq!(app.state.view.status, "Operation aborted");
-    assert!(!app.session.is_streaming());
+    assert!(!app.host.session.is_streaming());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
     assert_eq!(
-        app.session.active_stream_kind(),
+        app.host.session.active_stream_kind(),
         Some(ActiveStreamKind::TreeNavigation)
     );
     drain_until_idle(&mut app).await;
@@ -349,7 +372,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep control"));
+    app.submit_prompt(prompt_submission("keep control")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
         .await
@@ -361,7 +384,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
         .unwrap();
 
     assert!(!app.state.transcript_expansion_is_open());
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -377,7 +400,7 @@ async fn escape_during_overlay_routes_to_stream_control() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep overlay"));
+    app.submit_prompt(prompt_submission("keep overlay")).await;
     wait_for_active_session_entry(&app).await;
     app.open_command_menu();
     assert!(app.state.view.overlay.is_open());
@@ -401,7 +424,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("keep streaming"));
+    app.submit_prompt(prompt_submission("keep streaming")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
         .await
@@ -413,7 +436,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -456,8 +479,8 @@ async fn cancel_app_event_marks_stream_as_cancelling() {
 async fn first_cancel_hard_aborts_active_agent_stream() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.submit_prompt(prompt_submission("cancel me"));
-    assert!(app.session.is_streaming());
+    app.submit_prompt(prompt_submission("cancel me")).await;
+    assert!(app.host.session.is_streaming());
 
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
         index: 0,
@@ -466,7 +489,7 @@ async fn first_cancel_hard_aborts_active_agent_stream() {
     app.state.view.set_model_retry(1, 3, Duration::from_secs(1));
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(!app.session.is_streaming());
+    assert!(!app.host.session.is_streaming());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Operation aborted");
     assert_eq!(
@@ -567,7 +590,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_pending_agent_with_memory(&mut app, memory);
 
-    app.submit_prompt(prompt_submission("ask a question"));
+    app.submit_prompt(prompt_submission("ask a question")).await;
     wait_for_active_session_entry(&app).await;
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: "ask_user".to_string(),
@@ -601,7 +624,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     assert!(!request.notes_visible());
     assert_eq!(request.current_freeform_answer(), "draft notes");
     assert_eq!(app.state.prompt.text(), "draft notes");
-    assert!(app.session.is_streaming());
+    assert!(app.host.session.is_streaming());
     assert!(!app.state.view.is_cancelling_stream());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -663,6 +686,10 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
     );
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the fixture constructs the optional event shape consumed directly by the stream coalescer"
+)]
 fn shell_delta(
     id: &str,
     stream: mimir_tools::ShellOutputStream,
@@ -677,8 +704,8 @@ fn shell_delta(
     ))))
 }
 
-fn delta_bytes(event: &Option<Box<SessionEvent>>) -> Option<&[u8]> {
-    match event.as_deref() {
+fn delta_bytes(event: Option<&SessionEvent>) -> Option<&[u8]> {
+    match event {
         Some(SessionEvent::Tool(ToolEvent::OutputDelta(delta))) => Some(&delta.bytes),
         _ => None,
     }
@@ -705,7 +732,7 @@ fn adjacent_shell_deltas_coalesce_raw_bytes_before_utf8_decode() {
     ]);
 
     assert_eq!(events.len(), 1);
-    let bytes = delta_bytes(&events[0]).expect("merged output delta should remain typed");
+    let bytes = delta_bytes(events[0].as_deref()).expect("merged output delta should remain typed");
     assert_eq!(bytes, "a€b".as_bytes());
     assert_eq!(String::from_utf8_lossy(bytes), "a€b");
 }
@@ -796,9 +823,9 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
     ]);
 
     assert_eq!(events.len(), 15);
-    assert_eq!(delta_bytes(&events[0]), Some(b"ab".as_slice()));
-    assert_eq!(delta_bytes(&events[1]), Some(b"c".as_slice()));
-    assert_eq!(delta_bytes(&events[2]), Some(b"d".as_slice()));
+    assert_eq!(delta_bytes(events[0].as_deref()), Some(b"ab".as_slice()));
+    assert_eq!(delta_bytes(events[1].as_deref()), Some(b"c".as_slice()));
+    assert_eq!(delta_bytes(events[2].as_deref()), Some(b"d".as_slice()));
     assert!(events[13].is_none());
 }
 

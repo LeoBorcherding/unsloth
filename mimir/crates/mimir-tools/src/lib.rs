@@ -1,14 +1,11 @@
 //! mimir-tools: Tool contracts, built-in implementations, and runtime primitives.
 #![warn(clippy::pedantic)]
 #![expect(
-    clippy::duration_suboptimal_units,
     clippy::format_push_string,
     clippy::map_unwrap_or,
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
     clippy::needless_pass_by_value,
-    clippy::return_self_not_must_use,
-    clippy::single_match_else,
     clippy::uninlined_format_args,
     reason = "mimir-tools has existing internal tool modules not yet pedantic-clean"
 )]
@@ -16,6 +13,8 @@
 pub mod anchor_edit;
 mod anchored_document;
 pub mod ask_user;
+
+pub mod catalog;
 mod context;
 mod contract;
 pub mod file_context;
@@ -29,6 +28,8 @@ pub mod intermediate_answer;
 pub mod line_anchors;
 mod output;
 mod path_guidance;
+
+pub mod prompt_context;
 mod result;
 
 mod retained_terminal;
@@ -50,6 +51,13 @@ pub mod tool_primitives;
 pub mod view_image;
 pub mod web_fetch;
 pub mod web_search;
+
+#[doc(inline)]
+pub use catalog::{
+    CommittedTool, PinnedTool, ToolCatalog, ToolCatalogBatch, ToolCatalogError,
+    ToolCatalogSnapshot, ToolCatalogView, ToolContribution, ToolDescriptor, ToolFilter,
+    ToolFilterContribution, ToolGeneration, ToolInspection, ToolOwner, ToolSuppression,
+};
 
 #[doc(inline)]
 pub use context::{

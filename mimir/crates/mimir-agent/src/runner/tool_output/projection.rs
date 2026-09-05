@@ -11,10 +11,10 @@ use super::{TOOL_OUTPUT_PROJECTION_DETAILS_KEY, usize_to_u64};
 
 use super::artifacts::{
     RawOutputArtifact, VerifiedArtifact, artifact_hint, checkpoint_artifacts_from_details,
-    runtime_artifact_hint_at_root, verified_artifact, write_raw_output_artifact,
+    runtime_artifact_hint_at_root, verified_artifact, write_raw_output_artifact_with_runtime,
 };
 use super::retention::{ToolRetentionFacts, retention_facts};
-use crate::{Agent, ArtifactFilesystem};
+use crate::{Agent, ArtifactFilesystem, RuntimeSettings};
 
 pub(super) const MAX_MODEL_TEXT_CHARS: usize = 20_000;
 const MIN_PRESSURE_READ_BODY_CHARS: usize = 2_000;
@@ -243,13 +243,23 @@ pub(in crate::runner) async fn project_tool_output(
     result: &ToolResult,
     duration: Duration,
 ) -> ToolOutputProjection {
+    project_tool_output_with_runtime(&agent.runtime, tool_name, tool_input, result, duration).await
+}
+
+pub(in crate::runner) async fn project_tool_output_with_runtime(
+    runtime: &RuntimeSettings,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) -> ToolOutputProjection {
     let raw = result.content.as_str();
     let retention = retention_facts(tool_name, tool_input, result, duration);
     if matches!(result.output_profile, ToolOutputProfile::FileRead(_)) {
         if raw.chars().count() <= MAX_MODEL_TEXT_CHARS {
             return unchanged_projection(raw, retention);
         }
-        return match write_raw_output_artifact(agent, raw).await {
+        return match write_raw_output_artifact_with_runtime(runtime, raw).await {
             Some(artifact) => exact_recoverable_projection(raw, artifact, retention),
             None => unchanged_projection(raw, retention),
         };
@@ -258,10 +268,9 @@ pub(in crate::runner) async fn project_tool_output(
         return unchanged_projection(raw, retention);
     }
 
-    let Some(written_artifact) = write_raw_output_artifact(agent, raw).await else {
+    let Some(written_artifact) = write_raw_output_artifact_with_runtime(runtime, raw).await else {
         return unavailable_artifact_projection(raw.to_string(), Vec::new(), retention);
     };
-
     let hint = artifact_hint(&written_artifact);
     let target = MAX_MODEL_TEXT_CHARS.saturating_sub(hint.chars().count().saturating_add(2));
     let excerpt = generic_excerpt(raw, target);

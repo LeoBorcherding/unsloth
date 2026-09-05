@@ -23,10 +23,7 @@ use crate::{
 use super::guidance::GuidanceQueue;
 use super::{
     cancel,
-    context_events::{
-        EVENT_DELIVERY_TIMEOUT, emit_agent_event, emit_required_agent_event,
-        record_auxiliary_usage_event,
-    },
+    context_events::{emit_agent_event, emit_required_agent_event, record_auxiliary_usage_event},
     execution_state,
     tool_invocation::tool_presentation,
 };
@@ -50,10 +47,16 @@ pub(super) struct CompletionRequestBundle {
     pub(super) request: CompletionRequest,
     pub(super) model: String,
     pub(super) message_count: usize,
+
+    pub(super) tool_snapshot: mimir_tools::ToolCatalogSnapshot,
+
+    pub(super) prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 }
 
 pub(super) struct StreamRequestContext<'a> {
-    pub(super) event_tx: &'a mpsc::Sender<SessionEvent>,
+    pub(super) event_tx: &'a crate::SessionEventEmitter,
+
+    pub(super) tool_snapshot: &'a mimir_tools::ToolCatalogSnapshot,
     pub(super) control_rx: &'a mut mpsc::Receiver<AgentControl>,
     pub(super) grant: Option<crate::execution::RunnerGrant>,
     pub(super) turn: u32,
@@ -75,7 +78,7 @@ pub(super) enum ModelAttemptError {
         boundary: crate::execution::ExecutionBoundary,
         response: Option<CompletionResponse>,
     },
-    EventDelivery(MimirError),
+    Fatal(MimirError),
     Failed {
         error: MimirError,
         semantic_output: bool,
@@ -95,12 +98,31 @@ pub(super) fn build_completion_request(
     build_completion_request_with_guidance(agent, messages, request_guidance, selection, &execution)
 }
 
+#[cfg(test)]
 pub(super) fn build_completion_request_with_guidance(
     agent: &Agent,
     messages: Vec<Message>,
     request_guidance: Vec<RequestGuidance>,
     selection: SelectedMode,
     execution: &ExecutionController,
+) -> CompletionRequestBundle {
+    build_completion_request_with_prompt_context(
+        agent,
+        messages,
+        request_guidance,
+        selection,
+        execution,
+        agent.prompt_context.snapshot(),
+    )
+}
+
+pub(super) fn build_completion_request_with_prompt_context(
+    agent: &Agent,
+    messages: Vec<Message>,
+    request_guidance: Vec<RequestGuidance>,
+    selection: SelectedMode,
+    execution: &ExecutionController,
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> CompletionRequestBundle {
     let model = super::resolved_model(agent);
 
@@ -113,23 +135,28 @@ pub(super) fn build_completion_request_with_guidance(
         .and_then(|goal| goal.controller.snapshot())
         .map(|record| record.phase);
     let active_goal = goal_phase == Some(mimir_types::GoalPhase::Active);
-    let visible_tools = if goal_phase.is_some() && !active_goal {
-        Vec::new()
+    let tool_snapshot = if goal_phase.is_some() && !active_goal {
+        mimir_tools::ToolCatalogSnapshot::default()
     } else {
-        agent
-            .tools
-            .iter()
-            .filter(|tool| {
-                model_visible_tool(selection, tool.as_ref(), has_existing_plan, active_goal)
-            })
-            .collect::<Vec<_>>()
+        agent.tools.snapshot_where(|tool| {
+            model_visible_tool(selection, tool, has_existing_plan, active_goal)
+        })
     };
-    let tool_contracts = visible_tools
+    let tool_contracts = tool_snapshot
         .iter()
-        .map(|tool| PlanWorker::tool_contract(tool.contract(), has_existing_plan))
+        .map(|tool| {
+            PlanWorker::tool_contract(tool.descriptor().contract().clone(), has_existing_plan)
+        })
         .collect::<Vec<_>>();
     let contract = render_agent_contract(
-        &contract_options_for_turn(agent, &messages, request_guidance, selection, execution),
+        &contract_options_for_turn(
+            agent,
+            &messages,
+            request_guidance,
+            selection,
+            execution,
+            prompt_context.clone(),
+        ),
         tool_contracts,
     );
     let cache_policy = agent.provider.cache_hint_policy();
@@ -176,6 +203,10 @@ pub(super) fn build_completion_request_with_guidance(
         },
         model,
         message_count,
+
+        tool_snapshot,
+
+        prompt_context,
     }
 }
 
@@ -261,11 +292,64 @@ pub(super) async fn open_stream(
     };
 
     complete_result
-        .map(|stream| (stream, StreamAccumulator::new()))
+        .map(|stream| {
+            (
+                intercept_model_stream(agent.interception.clone(), stream),
+                StreamAccumulator::new(),
+            )
+        })
         .map_err(|error| ModelAttemptError::Failed {
             error,
             semantic_output: false,
         })
+}
+
+fn intercept_model_stream(
+    interception: crate::AgentInterception,
+    source: CompletionStream,
+) -> CompletionStream {
+    let (sender, receiver) = mpsc::channel(64);
+    let cancel = CancellationToken::new();
+    let dispatch_cancel = cancel.clone();
+    tokio::spawn(async move {
+        let opened = interception.model_response_stream(source, dispatch_cancel.clone());
+        let mut effective = tokio::select! {
+            biased;
+            () = sender.closed() => {
+                dispatch_cancel.cancel();
+                return;
+            }
+            outcome = opened => match outcome {
+                Ok(stream) => stream,
+                Err(failure) => {
+                    let _ = sender
+                        .send(ProviderStreamEvent::Error {
+                            failure: ProviderFailure::fatal(failure.to_string(), None),
+                        })
+                        .await;
+                    return;
+                }
+            },
+        };
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = sender.closed() => {
+                    dispatch_cancel.cancel();
+                    return;
+                }
+                event = effective.recv() => event,
+            };
+            let Some(event) = event else {
+                return;
+            };
+            if sender.send(event).await.is_err() {
+                dispatch_cancel.cancel();
+                return;
+            }
+        }
+    });
+    CompletionStream::new(receiver)
 }
 
 pub(super) async fn admit_provider_call<T, F>(
@@ -347,6 +431,10 @@ pub(super) fn provider_error_response(model: &str, error: &MimirError) -> Comple
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+)]
 fn hard_cancelled_stream_response(
     accumulator: StreamAccumulator,
     model: &str,
@@ -400,8 +488,8 @@ pub(super) async fn collect_stream_response(
             .await
     {
         return Err(match result {
-            Ok(_) => ModelAttemptError::EventDelivery(journal),
-            Err(original) => ModelAttemptError::EventDelivery(MimirError::Other(anyhow::anyhow!(
+            Ok(_) => ModelAttemptError::Fatal(journal),
+            Err(original) => ModelAttemptError::Fatal(MimirError::Other(anyhow::anyhow!(
                 "{original:?}; additionally failed to persist the usage fact: {journal}"
             ))),
         });
@@ -422,6 +510,10 @@ fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the stream event loop keeps terminal events and cancellation handling in one state machine"
+)]
 async fn collect_stream_response_inner(
     agent: &Agent,
     mut rx: CompletionStream,
@@ -431,6 +523,8 @@ async fn collect_stream_response_inner(
 ) -> std::result::Result<CompletionResponse, ModelAttemptError> {
     let StreamRequestContext {
         event_tx,
+
+        tool_snapshot,
         control_rx,
         grant,
         turn,
@@ -504,6 +598,8 @@ async fn collect_stream_response_inner(
                             match process_stream_event_bounded(
                                 agent,
                                 event_tx,
+
+                                tool_snapshot,
                                 &event,
                                 response_start,
                                 grant,
@@ -587,6 +683,8 @@ async fn collect_stream_response_inner(
                 match process_stream_event_bounded(
                     agent,
                     event_tx,
+
+                    tool_snapshot,
                     &event,
                     response_start,
                     grant,
@@ -658,11 +756,13 @@ fn observe_attempt_event(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "bounded event delivery needs explicit stream, deadline, and cancellation state"
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
 )]
 async fn process_stream_event_bounded(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
+
+    tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
     response_start: Option<(u32, &str)>,
     grant: Option<crate::execution::RunnerGrant>,
@@ -691,12 +791,6 @@ async fn process_stream_event_bounded(
                 response: None,
             })
         }
-        () = tokio::time::sleep(EVENT_DELIVERY_TIMEOUT) => {
-            Err(ModelAttemptError::EventDelivery(MimirError::Other(anyhow::anyhow!(
-                    "Agent event delivery made no progress for {} seconds",
-                    EVENT_DELIVERY_TIMEOUT.as_secs()
-            ))))
-        }
         boundary = wait_for_grant(grant) => {
             Err(ModelAttemptError::Boundary {
                 boundary,
@@ -715,7 +809,7 @@ async fn process_stream_event_bounded(
                 )
                 .await?;
             }
-            process_stream_event(agent, event_tx, event).await
+            process_stream_event(agent, event_tx, tool_snapshot, event)
         } => {
             result.map_err(|error| ModelAttemptError::Failed {
                 error,
@@ -762,16 +856,16 @@ fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {
     }
 }
 
-async fn process_stream_event(
+fn process_stream_event(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
+
+    tool_snapshot: &mimir_tools::ToolCatalogSnapshot,
     event: &ProviderStreamEvent,
 ) -> Result<()> {
     match event {
         ProviderStreamEvent::CacheDecision(decision) => {
-            let event = SessionEvent::Cache(decision.clone());
-            let _ = event_tx.send(event.clone()).await;
-            agent.emit(&event);
+            event_tx.emit(SessionEvent::Cache(decision.clone()));
             Ok(())
         }
         ProviderStreamEvent::ContentBlockStart {
@@ -781,10 +875,12 @@ async fn process_stream_event(
             name,
             provider_data,
         } => {
-            let presentation = name
-                .as_deref()
-                .filter(|_| block_type == "tool_use")
-                .map(|tool_name| tool_presentation(agent, tool_name, &serde_json::Value::Null));
+            let presentation =
+                name.as_deref()
+                    .filter(|_| block_type == "tool_use")
+                    .map(|tool_name| {
+                        tool_presentation(tool_snapshot, tool_name, &serde_json::Value::Null)
+                    });
             emit_session_stream_event(
                 agent,
                 event_tx,
@@ -796,8 +892,7 @@ async fn process_stream_event(
                     presentation,
                     provider_data: provider_data.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::TextDelta { index, text } => {
@@ -808,8 +903,7 @@ async fn process_stream_event(
                     index: *index,
                     text: text.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::ThinkingDelta {
@@ -825,8 +919,7 @@ async fn process_stream_event(
                     thinking: thinking.clone(),
                     kind: *kind,
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::InputJsonDelta {
@@ -840,8 +933,7 @@ async fn process_stream_event(
                     index: *index,
                     partial_json: partial_json.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::ContentBlockStop { index } => {
@@ -849,8 +941,7 @@ async fn process_stream_event(
                 agent,
                 event_tx,
                 crate::events::StreamEvent::ContentBlockStop { index: *index },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::Error { failure } => Err(MimirError::ProviderStream {
@@ -864,14 +955,12 @@ async fn process_stream_event(
     }
 }
 
-async fn emit_session_stream_event(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+fn emit_session_stream_event(
+    _agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     stream_event: crate::events::StreamEvent,
 ) {
-    let event = SessionEvent::Stream(stream_event);
-    let _ = event_tx.send(event.clone()).await;
-    agent.emit(&event);
+    event_tx.emit(SessionEvent::Stream(stream_event));
 }
 
 fn contract_options_for_turn(
@@ -880,6 +969,7 @@ fn contract_options_for_turn(
     request_guidance: Vec<RequestGuidance>,
     selection: SelectedMode,
     execution: &ExecutionController,
+    prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
 ) -> AgentContractOptions {
     let session_id = agent
         .conversation
@@ -893,7 +983,7 @@ fn contract_options_for_turn(
         model: agent.model.model.clone(),
         working_directory: Some(agent.runtime.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
-        subordinate_guidelines: subordinate_guidelines(agent),
+        prompt_context,
         dynamic_context: {
             let mut context = plan_lifecycle_context(agent)
                 .into_iter()
@@ -930,7 +1020,6 @@ fn contract_options_for_turn(
         plan_context: plan_prompt_context(agent),
         brainstorm_spec_path: Some(brainstorm_spec_path(agent, session_id)),
         request_guidance,
-        available_skills: agent.runtime.available_skills.clone(),
     }
 }
 
@@ -1041,14 +1130,6 @@ fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
     ))
 }
 
-fn subordinate_guidelines(agent: &Agent) -> Vec<ContractBlock> {
-    let mut blocks = Vec::new();
-    if let Some(system) = non_empty_prompt(agent.prompts.system_prompt.as_deref()) {
-        blocks.push(ContractBlock::new("guidelines", system));
-    }
-    blocks
-}
-
 fn non_empty_prompt(prompt: Option<&str>) -> Option<&str> {
     prompt.map(str::trim).filter(|prompt| !prompt.is_empty())
 }
@@ -1063,7 +1144,7 @@ pub(super) fn can_retry_assistant(retry_count: u32) -> bool {
 )]
 pub(super) async fn wait_before_assistant_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -1267,7 +1348,20 @@ mod tests {
             .working_dir("/repo")
             .session_id("cache-session");
         if let Some(system_prompt) = system_prompt {
-            builder = builder.system_prompt(system_prompt);
+            let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+            registry
+                .add_section(
+                    mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+                    mimir_tools::prompt_context::PromptSectionSpec {
+                        local_name: "guidelines".to_string(),
+                        content: system_prompt.to_string(),
+                        stability: mimir_tools::prompt_context::PromptStability::Stable,
+                        layer: mimir_tools::prompt_context::PromptLayer::Project,
+                        order: 0,
+                    },
+                )
+                .unwrap();
+            builder = builder.prompt_context_registry(registry);
         }
         builder.build().expect("cache agent should build")
     }
@@ -1373,6 +1467,188 @@ mod tests {
             .cache_affinity
             .prompt_cache_key
             .expect("cache key should be set")
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
+    fn request_pins_prompt_and_skill_generations_across_live_replacement() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
+            SkillDescriptor,
+        };
+
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.test");
+        let stable = registry
+            .add_section(
+                owner.clone(),
+                PromptSectionSpec {
+                    local_name: "stable-marker".to_string(),
+                    content: "stable-old".to_string(),
+                    stability: PromptStability::Stable,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        let request_local = registry
+            .add_section(
+                owner.clone(),
+                PromptSectionSpec {
+                    local_name: "request-marker".to_string(),
+                    content: "request-old".to_string(),
+                    stability: PromptStability::RequestLocal,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        let skill = registry
+            .add_skill(
+                owner.clone(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "old description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
+            )
+            .unwrap();
+        let agent = Agent::builder()
+            .provider(CacheProvider("cache-a"))
+            .prompt_context_registry(registry.clone())
+            .build()
+            .unwrap();
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let execution = ExecutionController::new(None);
+        let build_request = || {
+            build_completion_request_with_guidance(
+                &agent,
+                vec![Message::user("use the live context")],
+                Vec::new(),
+                selection,
+                &execution,
+            )
+        };
+
+        let first = build_request();
+        let first_cache_key = first
+            .request
+            .options
+            .cache_affinity
+            .prompt_cache_key
+            .clone();
+
+        registry
+            .replace_section(
+                owner.clone(),
+                stable.generation(),
+                PromptSectionSpec {
+                    local_name: "stable-marker".to_string(),
+                    content: "stable-new".to_string(),
+                    stability: PromptStability::Stable,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        registry
+            .replace_section(
+                owner.clone(),
+                request_local.generation(),
+                PromptSectionSpec {
+                    local_name: "request-marker".to_string(),
+                    content: "request-new".to_string(),
+                    stability: PromptStability::RequestLocal,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        registry
+            .replace_skill(
+                owner,
+                skill.generation(),
+                SkillDescriptor {
+                    local_name: "live-skill".to_string(),
+                    description: "new description".to_string(),
+                    source_path: None,
+                    bundled: false,
+                    layer: PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
+            )
+            .unwrap();
+
+        let first_stable = first
+            .request
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap_or_default();
+        let first_local = first
+            .request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(first_stable.contains("stable-old"));
+        assert!(!first_stable.contains("stable-new"));
+        assert!(first_local.contains("request-old"));
+        assert!(!first_local.contains("request-new"));
+        assert_eq!(
+            first
+                .prompt_context
+                .find_skill_named("live-skill")
+                .unwrap()
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::new(
+                    tokio_util::sync::CancellationToken::new(),
+                    None,
+                ))
+                .unwrap(),
+            "old body"
+        );
+
+        let second = build_request();
+        let second_stable = second
+            .request
+            .instructions
+            .stable
+            .as_deref()
+            .unwrap_or_default();
+        let second_local = second
+            .request
+            .instructions
+            .request_local
+            .as_deref()
+            .unwrap_or_default();
+        assert!(second_stable.contains("stable-new"));
+        assert!(!second_stable.contains("stable-old"));
+        assert!(second_local.contains("request-new"));
+        assert!(!second_local.contains("request-old"));
+        assert_eq!(
+            second
+                .prompt_context
+                .find_skill_named("live-skill")
+                .unwrap()
+                .load_body(mimir_tools::prompt_context::SkillLoadContext::new(
+                    tokio_util::sync::CancellationToken::new(),
+                    None,
+                ))
+                .unwrap(),
+            "new body"
+        );
+        assert_ne!(
+            first_cache_key,
+            second.request.options.cache_affinity.prompt_cache_key
+        );
     }
 
     #[tokio::test(start_paused = true)]

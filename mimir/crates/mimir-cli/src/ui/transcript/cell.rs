@@ -665,6 +665,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "this is one selected mention span, intentionally an array containing a range"
+    )]
     fn user_message_styles_only_exact_selected_mention_occurrence() {
         let content = TextPart::new("review @explore then @explore but not @missing", [21..29]);
         let lines = user_message_lines(&content, 100);

@@ -1,11 +1,11 @@
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use mimir_provider::{CompletionRequest, CompletionResponse};
-use mimir_types::{Message, MimirError, Result, StopReason, ToolResultContent, Usage};
-use tokio::sync::mpsc::{self, error::SendTimeoutError};
+use mimir_types::{Message, Result, StopReason, ToolResultContent, Usage};
 
-use super::{history, tool_hooks};
+use super::history;
 use crate::{
     Agent, SessionMode,
     context_analyzer::ContextAnalysis,
@@ -15,11 +15,9 @@ use crate::{
     },
 };
 
-pub(super) const EVENT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
-
 pub(super) async fn emit_turn_start(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
 ) {
     emit_agent_event(
@@ -30,9 +28,13 @@ pub(super) async fn emit_turn_start(
     .await;
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 pub(super) async fn emit_model_request_start(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     message_count: usize,
     analysis: &ContextAnalysis,
@@ -52,6 +54,8 @@ pub(super) async fn emit_model_request_start(
         .saturating_sub(current_validation_count);
 
     let event = SessionEvent::Turn(TurnEvent::ModelRequestStarted {
+        model: request.model.clone(),
+        reasoning_effort: request.options.reasoning_effort,
         turn,
         message_count,
         token_estimate: analysis.total_tokens,
@@ -89,15 +93,16 @@ pub(super) async fn emit_model_request_start(
 
 fn diagnostic_hash(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut output = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
 }
 
 pub(super) async fn emit_context_snapshot(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     messages: &[Message],
     analysis: &ContextAnalysis,
@@ -123,7 +128,7 @@ pub(super) async fn emit_context_snapshot(
 
 pub(super) async fn emit_projected_context_snapshot(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
 ) {
     let messages = agent.messages();
@@ -190,7 +195,7 @@ fn tool_result_chars(content: &ToolResultContent) -> usize {
 
 async fn emit_usage_update(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn_usage: &Usage,
 ) {
     let event = SessionEvent::Usage(UsageEvent::Cumulative {
@@ -203,7 +208,7 @@ async fn emit_usage_update(
 
 pub(super) async fn emit_turn_complete(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     stop_reason: &StopReason,
     usage: &Usage,
@@ -218,7 +223,7 @@ pub(super) async fn emit_turn_complete(
 
 pub(super) async fn emit_status(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     status: &str,
 ) {
     emit_agent_event(
@@ -230,17 +235,16 @@ pub(super) async fn emit_status(
 }
 
 pub(super) async fn emit_agent_event(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    _agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     event: SessionEvent,
 ) {
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
 }
 
 pub(crate) async fn record_auxiliary_usage_event(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     usage: &Usage,
 ) {
     agent.record_auxiliary_usage(usage);
@@ -256,28 +260,17 @@ pub(crate) async fn record_auxiliary_usage_event(
 }
 
 pub(super) async fn emit_required_agent_event(
-    agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    _agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     event: SessionEvent,
 ) -> Result<()> {
-    let delivery = event_tx
-        .send_timeout(event.clone(), EVENT_DELIVERY_TIMEOUT)
-        .await;
-    agent.emit(&event);
-    delivery.map_err(|error| match error {
-        SendTimeoutError::Timeout(_) => MimirError::Other(anyhow::anyhow!(
-            "Agent event delivery made no progress for {} seconds",
-            EVENT_DELIVERY_TIMEOUT.as_secs()
-        )),
-        SendTimeoutError::Closed(_) => {
-            MimirError::Other(anyhow::anyhow!("Agent event stream closed during delivery"))
-        }
-    })
+    event_tx.emit(event);
+    Ok(())
 }
 
 pub(super) async fn record_model_response(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     model: &str,
     response: &CompletionResponse,
 ) -> Result<Usage> {
@@ -286,7 +279,7 @@ pub(super) async fn record_model_response(
 
 pub(super) async fn record_model_response_as_distinct_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     _model: &str,
     response: &CompletionResponse,
 ) -> Result<Usage> {
@@ -313,9 +306,41 @@ pub(super) async fn record_model_response_as_distinct_turn(
     emit_usage_update(agent, event_tx, &turn_usage).await;
     Ok(cumulative)
 }
+
+pub(super) async fn record_pending_tool_model_turn(
+    agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
+    turn: u32,
+    response: &CompletionResponse,
+) -> Result<Usage> {
+    let turn_usage = response.usage.clone();
+    let mut message = response.message.clone();
+    crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
+        &mut message,
+    ));
+    agent.conversation.messages.lock().push(message);
+    agent
+        .conversation
+        .cumulative_usage
+        .lock()
+        .merge(&turn_usage);
+
+    let cumulative = agent.conversation.cumulative_usage.lock().clone();
+    emit_usage_update(agent, event_tx, &turn_usage).await;
+    emit_projected_context_snapshot(agent, event_tx, turn).await;
+    emit_turn_complete(
+        agent,
+        event_tx,
+        turn,
+        &response.stop_reason,
+        &response.usage,
+    )
+    .await?;
+    Ok(cumulative)
+}
 pub(super) async fn record_completed_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     response: &CompletionResponse,
     session_mode: SessionMode,
@@ -338,21 +363,12 @@ pub(super) async fn record_completed_model_turn(
         &response.usage,
     )
     .await?;
-    tool_hooks::run_turn_complete_hooks(
-        agent,
-        turn,
-        model,
-        current_message_count(agent),
-        &response.stop_reason,
-        &response.usage,
-    )
-    .await;
     Ok(cumulative)
 }
 
 pub(super) async fn record_cancelled_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     response: &CompletionResponse,
 ) -> Result<Usage> {
@@ -367,21 +383,12 @@ pub(super) async fn record_cancelled_model_turn(
         &response.usage,
     )
     .await?;
-    tool_hooks::run_turn_complete_hooks(
-        agent,
-        turn,
-        model,
-        current_message_count(agent),
-        &response.stop_reason,
-        &response.usage,
-    )
-    .await;
     Ok(cumulative)
 }
 
 pub(super) async fn record_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     turn: u32,
     response: &CompletionResponse,
     session_mode: SessionMode,

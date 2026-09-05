@@ -1,5 +1,3 @@
-use tokio::sync::mpsc;
-
 use crate::{
     Agent,
     events::{LifecycleEvent, SessionEvent},
@@ -9,12 +7,15 @@ use mimir_memory::{
     SessionProjectionSnapshot,
 };
 use mimir_tools::{FileContextRecord, FileContextSource, ToolOutputProfile};
-use mimir_types::{Message, MimirError, Result};
-use std::path::{Path, PathBuf};
+use mimir_types::{ContentBlock, Message, MessageContent, MimirError, Result};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub(super) async fn load_session_history(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
 ) -> Result<()> {
     let Some((session_id, count)) = load_persisted_session_history(agent).await? else {
         return Ok(());
@@ -23,8 +24,7 @@ pub(super) async fn load_session_history(
         session_id,
         message_count: count,
     });
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
     Ok(())
 }
 
@@ -92,7 +92,7 @@ fn restore_read_file_hashes(agent: &Agent, messages: &[Message]) {
     }
 }
 
-pub(super) fn emit_session_saved(agent: &Agent, event_tx: &mpsc::Sender<SessionEvent>) {
+pub(super) fn emit_session_saved(agent: &Agent, event_tx: &crate::SessionEventEmitter) {
     let Some(session_id) = &agent.conversation.session_id else {
         return;
     };
@@ -100,8 +100,36 @@ pub(super) fn emit_session_saved(agent: &Agent, event_tx: &mpsc::Sender<SessionE
     let event = SessionEvent::Lifecycle(LifecycleEvent::Saved {
         session_id: session_id.clone(),
     });
-    let _ = event_tx.try_send(event.clone());
-    agent.emit(&event);
+    event_tx.emit(event);
+}
+pub(super) async fn revise_latest_tool_call_inputs(
+    agent: &Agent,
+    effective_inputs: impl IntoIterator<Item = (String, serde_json::Value)>,
+) -> Result<()> {
+    let effective_inputs = effective_inputs.into_iter().collect::<BTreeMap<_, _>>();
+    let mut messages = agent.conversation.messages.lock().clone();
+    let Some(Message::Assistant(assistant)) = messages.last_mut() else {
+        return Ok(());
+    };
+    if let MessageContent::Blocks(blocks) = &mut assistant.content {
+        for block in blocks {
+            let ContentBlock::ToolCall { id, arguments, .. } = block else {
+                continue;
+            };
+            let Some(effective) = effective_inputs.get(id) else {
+                continue;
+            };
+            *arguments = effective.clone();
+        }
+    }
+
+    if let (Some(memory), Some(session_id)) =
+        (&agent.integrations.memory, &agent.conversation.session_id)
+    {
+        memory.checkpoint(session_id, &messages, &[]).await?;
+    }
+    *agent.conversation.messages.lock() = messages;
+    Ok(())
 }
 
 pub(super) async fn append_messages_with_outcome(

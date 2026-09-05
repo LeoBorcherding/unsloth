@@ -54,6 +54,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             | TurnPart::Tool(_)
             | TurnPart::PlanReady(_)
             | TurnPart::WorkDuration(_)
+            | TurnPart::SubagentNotice(_)
             | TurnPart::BranchSummary(_)
             | TurnPart::Checkpoint(_) => {}
         }
@@ -79,6 +80,11 @@ fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Ve
             TurnPart::Checkpoint(notice) => {
                 lines.extend(compaction_lines(notice, width, output_mode));
             }
+            TurnPart::SubagentNotice(notice) => lines.extend(super::subagent_notice::notice_lines(
+                notice,
+                width,
+                output_mode,
+            )),
             TurnPart::BranchSummary(content) => {
                 lines.extend(TranscriptCell::BranchSummary { content }.display_lines(width));
             }
@@ -217,6 +223,9 @@ fn render_part_segments(
                     width,
                 ))]
             }
+            TurnPart::SubagentNotice(notice) => vec![shared_lines(
+                super::subagent_notice::notice_lines(notice, width, output_mode),
+            )],
             TurnPart::Tool(tool) => vec![shared_lines(
                 TranscriptCell::Tool { tool, output_mode }.display_lines(width),
             )],

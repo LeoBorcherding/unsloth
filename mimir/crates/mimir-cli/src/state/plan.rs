@@ -45,10 +45,6 @@ impl PlanState {
         }
     }
 
-    pub const fn workflow(&self) -> &PlanWorkflow {
-        &self.workflow
-    }
-
     pub fn start_session(&mut self, session_id: &str) {
         if self.session.start_session(session_id) {
             self.view_open = false;
@@ -116,6 +112,7 @@ impl PlanState {
         self.lifecycle = Some(lifecycle);
     }
 
+    #[cfg(test)]
     fn set_lifecycle_status(&mut self, status: PlanLifecycleStatus) {
         let Some(document) = self.document() else {
             return;
@@ -144,10 +141,12 @@ impl PlanState {
             .is_some_and(|lifecycle| lifecycle.status == PlanLifecycleStatus::Implementing)
     }
 
+    #[cfg(test)]
     pub fn is_idle(&self) -> bool {
         self.workflow.is_idle()
     }
 
+    #[cfg(test)]
     pub fn review_submitted_plan(&mut self, document: PlanDocument) {
         if !self.set_document(document) {
             return;
@@ -155,6 +154,7 @@ impl PlanState {
         self.mark_review_pending();
     }
 
+    #[cfg(test)]
     pub fn mark_review_pending(&mut self) {
         self.control_focus = PlanControlFocus::Actions;
 
@@ -242,6 +242,7 @@ impl PlanState {
         self.workflow.finish_planning();
     }
 
+    #[cfg(test)]
     pub fn open_view(&mut self) {
         self.view_open = true;
         self.control_focus = PlanControlFocus::Actions;
@@ -293,6 +294,7 @@ impl PlanState {
         self.session.section_count()
     }
 
+    #[cfg(test)]
     pub fn scroll_offset(&self) -> usize {
         self.scroll.offset()
     }

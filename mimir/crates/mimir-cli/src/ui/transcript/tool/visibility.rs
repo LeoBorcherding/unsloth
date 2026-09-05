@@ -9,6 +9,19 @@ use crate::state::{ToolCall, ToolContextVisibility, ToolContextVisibilityState, 
 use super::metadata::{file_read_range, file_read_view, format_count};
 
 pub(super) fn model_visibility_notes(tool: &ToolCall, kind: ToolDisplayKind) -> Vec<String> {
+    if kind == ToolDisplayKind::Agent {
+        return tool
+            .output_projection
+            .as_ref()
+            .filter(|projection| {
+                projection
+                    .reductions
+                    .iter()
+                    .any(|reduction| reduction.lossy)
+            })
+            .map(|_| vec!["Model-delivered result was shortened.".to_string()])
+            .unwrap_or_default();
+    }
     let mut notes = Vec::new();
     if kind == ToolDisplayKind::FileRead && tool.status != ToolStatus::Error {
         notes.extend(file_read_visibility_notes(tool));

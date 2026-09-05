@@ -55,13 +55,7 @@ pub(super) fn tool_lines(
         && (tool.status != ToolStatus::Error || tool.subagent_control_folded)
         && matches!(
             tool.input.subagent.as_ref(),
-            Some(
-                crate::state::SubagentToolInput::Result { .. }
-                    | crate::state::SubagentToolInput::Message { .. }
-            ) | Some(crate::state::SubagentToolInput::Launch {
-                handle: Some(_),
-                ..
-            })
+            Some(crate::state::SubagentToolInput::Message { .. })
         )
     {
         return Vec::new();
@@ -89,7 +83,13 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
-        shell_command_header_lines(header_status, command, width, output_mode)
+        if tool.status == ToolStatus::Error
+            && let Some(label) = tool.presentation.completion_label(true)
+        {
+            shell_command_title_lines(header_status, label, command, width, " ", output_mode)
+        } else {
+            shell_command_header_lines(header_status, command, width, output_mode)
+        }
     } else if let Some(command) = terminal_command_in_header {
         shell_command_title_lines(
             header_status,

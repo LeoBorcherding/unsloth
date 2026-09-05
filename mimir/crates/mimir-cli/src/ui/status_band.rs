@@ -2,10 +2,15 @@ use std::{fmt::Write as _, time::Duration};
 
 use mimir_tools::status_update::{StatusItem, StatusItemStatus};
 use ratatui::{
-    buffer::{Buffer, CellWidth},
-    layout::Rect,
+    buffer::CellWidth,
     style::{Modifier, Style},
     text::{Line, Span},
+};
+
+#[cfg(test)]
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
     widgets::{Paragraph, Widget},
 };
 
@@ -33,49 +38,27 @@ pub(super) fn status_band_height(state: &StatusState) -> u16 {
 pub(super) const MAX_STATUS_HEIGHT: u16 = 6;
 const SPINNER_FRAME_DURATION: Duration = Duration::from_millis(500);
 
-pub(super) fn render_status_band(
+pub(super) fn scene_lines(
     state: &StatusState,
     metrics: Option<&ActiveTaskMetrics>,
-    area: Rect,
-    buf: &mut Buffer,
-) {
-    if state.is_empty() || area.height == 0 {
-        return;
+    width: u16,
+    height: u16,
+    compact: bool,
+) -> Vec<Line<'static>> {
+    if state.is_empty() || height == 0 {
+        return Vec::new();
     }
-
-    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
-    Paragraph::new(truncate_line(
-        task_header_line(state),
-        usize::from(area.width),
-    ))
-    .render(Rect::new(area.x, area.y, area.width, 1), buf);
-
-    let row_capacity = usize::from(area.height.saturating_sub(1));
-    for (row_index, row) in visible_rows(state.items(), row_capacity).iter().enumerate() {
-        let y = area
-            .y
-            .saturating_add(1)
-            .saturating_add(u16::try_from(row_index).unwrap_or(u16::MAX));
-        if y >= area.bottom() {
-            break;
-        }
-        render_row(row, metrics, Rect::new(area.x, y, area.width, 1), buf);
+    if compact {
+        return vec![compact_status_line(state, metrics, usize::from(width))];
     }
-}
-
-pub(super) fn render_compact_status(
-    state: &StatusState,
-    metrics: Option<&ActiveTaskMetrics>,
-    area: Rect,
-    buf: &mut Buffer,
-) {
-    if state.is_empty() || area.height == 0 {
-        return;
-    }
-
-    buf.set_style(area, Style::default().fg(text_color()).bg(app_bg()));
-    let line = compact_status_line(state, metrics, usize::from(area.width));
-    Paragraph::new(line).render(Rect::new(area.x, area.y, area.width, 1), buf);
+    let mut lines = vec![truncate_line(task_header_line(state), usize::from(width))];
+    let row_capacity = usize::from(height.saturating_sub(1));
+    lines.extend(
+        visible_rows(state.items(), row_capacity)
+            .iter()
+            .map(|row| status_row_line(row, metrics, usize::from(width))),
+    );
+    lines
 }
 
 fn compact_status_line(
@@ -160,21 +143,19 @@ fn task_header_line(state: &StatusState) -> Line<'static> {
     ))
 }
 
-fn render_row(
+fn status_row_line(
     row: &StatusRow<'_>,
     metrics: Option<&ActiveTaskMetrics>,
-    area: Rect,
-    buf: &mut Buffer,
-) {
-    let line = match row {
+    width: usize,
+) -> Line<'static> {
+    match row {
         StatusRow::Item(index, status) => truncate_line(
             Line::from(task_spans(status, *index, metrics, false, true, true)),
-            usize::from(area.width),
+            width,
         ),
-        StatusRow::Earlier(hidden) => overflow_line(*hidden, "earlier", usize::from(area.width)),
-        StatusRow::More(hidden) => overflow_line(*hidden, "more", usize::from(area.width)),
-    };
-    Paragraph::new(line).render(area, buf);
+        StatusRow::Earlier(hidden) => overflow_line(*hidden, "earlier", width),
+        StatusRow::More(hidden) => overflow_line(*hidden, "more", width),
+    }
 }
 
 fn overflow_line(hidden: usize, direction: &str, width: usize) -> Line<'static> {
@@ -513,7 +494,7 @@ mod tests {
     ) -> Vec<String> {
         let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
-        render_status_band(state, metrics, area, &mut buffer);
+        Paragraph::new(scene_lines(state, metrics, width, height, false)).render(area, &mut buffer);
         (area.top()..area.bottom())
             .map(|row| {
                 (area.left()..area.right())
@@ -622,7 +603,8 @@ mod tests {
         )]);
         let area = Rect::new(0, 0, 40, 2);
         let mut buffer = Buffer::empty(area);
-        render_status_band(&state, None, area, &mut buffer);
+        Paragraph::new(scene_lines(&state, None, area.width, area.height, false))
+            .render(area, &mut buffer);
 
         assert_eq!(buffer[(0, 1)].fg, success_color());
         for x in 2..11 {

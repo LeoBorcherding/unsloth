@@ -13,6 +13,10 @@ pub(crate) struct CacheIdentity<'a> {
     pub tool_schema_hash: &'a str,
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
 pub(crate) fn for_request(
     identity: CacheIdentity<'_>,
     policy: ProviderCacheHintPolicy,

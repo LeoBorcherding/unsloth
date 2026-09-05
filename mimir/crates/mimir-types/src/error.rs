@@ -59,7 +59,7 @@ pub enum MimirError {
     Other(#[from] anyhow::Error),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ProviderFailureDisposition {
     Retryable,
     ContextOverflow,
@@ -67,7 +67,7 @@ enum ProviderFailureDisposition {
 }
 
 /// A classified provider failure with minimal retry metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderFailure {
     disposition: ProviderFailureDisposition,
     pub message: String,
@@ -93,7 +93,9 @@ impl ProviderFailure {
         Self::new(ProviderFailureDisposition::Retryable, message, retry_after)
     }
 
-    fn context_overflow(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+    /// Creates a provider-reported context-overflow failure.
+    #[must_use]
+    pub fn context_overflow(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self::new(
             ProviderFailureDisposition::ContextOverflow,
             message,
@@ -101,7 +103,9 @@ impl ProviderFailure {
         )
     }
 
-    fn fatal(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
+    /// Creates a non-retryable provider failure.
+    #[must_use]
+    pub fn fatal(message: impl Into<String>, retry_after: Option<Duration>) -> Self {
         Self::new(ProviderFailureDisposition::Fatal, message, retry_after)
     }
 

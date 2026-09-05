@@ -1,3 +1,11 @@
+pub(crate) mod command_interception;
+
+pub(crate) mod guest_interception;
+
+pub(crate) mod guest_interception_codec;
+
+pub(crate) mod guest_tools;
+
 pub(crate) mod tools;
 
 #[cfg(test)]
@@ -6,7 +14,7 @@ mod tests;
 use crate::config::ConfigStore;
 
 use crate::llm::connection::Connection;
-use crate::mcp::{McpRuntime, McpTool};
+use crate::mcp::{McpRuntime, McpToolAccess};
 use crate::observability::AgentTraceRecorder;
 use crate::session::SessionConfig;
 use crate::subagents::{
@@ -22,7 +30,11 @@ use mimir_memory::{JsonlSessionStore, UsageJournal};
 use mimir_provider::ProviderCapabilities;
 use std::{path::Path, sync::Arc};
 
-use self::tools::{mimir_toolset, model_visible_tool_names};
+#[cfg(test)]
+use self::tools::session_tool_catalog;
+use self::tools::{
+    catalog_installed_tool_names, catalog_model_visible_tool_names, tool_view_for_agent,
+};
 
 #[derive(Clone)]
 pub(crate) struct MimirAgentBuilder {
@@ -34,6 +46,14 @@ pub(crate) struct MimirAgentBuilder {
 
     usage_journal: Arc<UsageJournal>,
     mcp: McpRuntime,
+
+    tool_catalog: mimir_tools::ToolCatalog,
+
+    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+
+    observation_broker: mimir_agent::SessionObservationBroker,
+
+    interception: mimir_agent::AgentInterception,
 
     tool_extensions: mimir_tools::Extensions,
     #[cfg(test)]
@@ -50,7 +70,12 @@ impl std::fmt::Debug for MimirAgentBuilder {
 }
 
 impl MimirAgentBuilder {
-    pub(crate) fn new(session: SessionConfig, mcp: McpRuntime) -> Self {
+    fn new_with_catalog(
+        session: SessionConfig,
+        mcp: McpRuntime,
+        tool_catalog: mimir_tools::ToolCatalog,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+    ) -> Self {
         let artifact_sessions = session.dir.join("artifacts").join("sessions");
         if let Err(error) =
             mimir_agent::recover_pending_artifact_deletions(&artifact_sessions, &session.dir)
@@ -62,21 +87,33 @@ impl MimirAgentBuilder {
             );
         }
         let usage_journal = Arc::new(UsageJournal::new(session.dir.join("usage.jsonl")));
-
         Self {
             session,
-
             explicit_summary_connection: None,
-
             summary_provider: Arc::new(std::sync::OnceLock::new()),
-
             usage_journal,
             mcp,
+            tool_catalog,
 
+            prompt_context,
+
+            observation_broker: mimir_agent::SessionObservationBroker::new(),
+            interception: mimir_agent::AgentInterception::default(),
             tool_extensions: mimir_tools::Extensions::default(),
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(
+        session: SessionConfig,
+        mcp: McpRuntime,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+    ) -> Self {
+        let runs = SubagentRuns::new(session.id.clone(), session.subagents.max_concurrent, |_| {});
+        let tools = session_tool_catalog(&session, runs, mcp.clone());
+        Self::new_with_catalog(session, mcp, tools.catalog, prompt_context)
     }
 
     pub(crate) fn with_tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
@@ -91,6 +128,8 @@ impl MimirAgentBuilder {
     pub(crate) fn for_session(
         session: SessionConfig,
         mcp: McpRuntime,
+        tool_catalog: mimir_tools::ToolCatalog,
+        prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
         config_store: &ConfigStore,
         credentials: &std::collections::HashMap<
             String,
@@ -99,7 +138,7 @@ impl MimirAgentBuilder {
     ) -> (Self, Option<String>) {
         let (explicit_summary_connection, warning) =
             crate::llm::connection::configured_summary_connection(&session, credentials);
-        let mut builder = Self::new(session, mcp);
+        let mut builder = Self::new_with_catalog(session, mcp, tool_catalog, prompt_context);
         builder.usage_journal = Arc::new(UsageJournal::new(config_store.usage_journal_path()));
         builder.explicit_summary_connection = explicit_summary_connection;
         (builder, warning)
@@ -122,6 +161,32 @@ impl MimirAgentBuilder {
         self.mcp.clone()
     }
 
+    pub(crate) fn tool_catalog(&self) -> &mimir_tools::ToolCatalog {
+        &self.tool_catalog
+    }
+
+    pub(crate) fn prompt_context_snapshot(
+        &self,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        self.prompt_context.snapshot()
+    }
+
+    pub(crate) fn with_observation_broker(
+        mut self,
+        broker: mimir_agent::SessionObservationBroker,
+    ) -> Self {
+        self.observation_broker = broker;
+        self
+    }
+
+    pub(crate) fn with_agent_interception(
+        mut self,
+        interception: mimir_agent::AgentInterception,
+    ) -> Self {
+        self.interception = interception;
+        self
+    }
+
     pub(crate) fn build_parent(
         &self,
         request: ParentAgentBuild<'_>,
@@ -135,7 +200,7 @@ impl MimirAgentBuilder {
             session_memory: request.session_memory,
             subagents: request.subagents,
             tool_policy: None,
-            mcp_tool: Some(McpTool::new(self.mcp.clone())),
+            mcp_access: Some(McpToolAccess::all(false)),
             role_prompt: None,
 
             report_role: None,
@@ -144,6 +209,9 @@ impl MimirAgentBuilder {
             artifact_dir: self.session.tool_output_artifact_dir()?,
 
             session_id: self.session.id.clone(),
+
+            observation_agent_id: self.session.id.clone(),
+            observation_parent_agent_id: None,
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
@@ -160,7 +228,7 @@ impl MimirAgentBuilder {
             .as_deref()
             .and_then(crate::session::ThinkingEffort::parse);
         let policy = ToolPolicy::only(launch.effective_tools, std::iter::empty::<String>());
-        let mcp_tool = self.mcp_tool(&launch.mcp_servers)?;
+        let mcp_access = self.mcp_access(&launch.mcp_servers)?;
         let role_prompt = subagent_role_prompt(
             &launch.role_prompt,
             launch.role.is_some(),
@@ -178,22 +246,24 @@ impl MimirAgentBuilder {
             )),
             subagents: None,
             tool_policy: Some(&policy),
-            mcp_tool,
+            mcp_access,
             role_prompt: Some(&role_prompt),
 
             report_role: launch.role,
             report_sink: launch.report_sink.clone(),
             thinking_effort,
             artifact_dir,
-            session_id: run_id,
+            session_id: run_id.clone(),
+            observation_agent_id: run_id,
+            observation_parent_agent_id: Some(self.session.id.clone()),
             cache_scope_id: workspace_cache_scope(&self.session.cwd),
         })
     }
 
-    fn mcp_tool(&self, scope: &McpServerScope) -> color_eyre::Result<Option<McpTool>> {
+    fn mcp_access(&self, scope: &McpServerScope) -> color_eyre::Result<Option<McpToolAccess>> {
         match scope {
             McpServerScope::None => Ok(None),
-            McpServerScope::All => Ok(Some(McpTool::new(self.mcp.clone()))),
+            McpServerScope::All => Ok(Some(McpToolAccess::all(false))),
             McpServerScope::Named(names) => {
                 let configured = self.mcp.configured_names();
                 let unknown = names.difference(&configured).cloned().collect::<Vec<_>>();
@@ -203,9 +273,7 @@ impl MimirAgentBuilder {
                         unknown.join(", ")
                     ));
                 }
-                Ok(Some(
-                    McpTool::new(self.mcp.clone()).with_servers(names.clone()),
-                ))
+                Ok(Some(McpToolAccess::named(names.clone(), false)))
             }
         }
     }
@@ -230,7 +298,7 @@ struct AgentBuild<'a> {
     session_memory: Arc<JsonlSessionStore>,
     subagents: Option<SubagentRuns>,
     tool_policy: Option<&'a ToolPolicy>,
-    mcp_tool: Option<McpTool>,
+    mcp_access: Option<McpToolAccess>,
     role_prompt: Option<&'a str>,
 
     report_role: Option<mimir_types::SubagentRole>,
@@ -239,6 +307,9 @@ struct AgentBuild<'a> {
     artifact_dir: std::path::PathBuf,
 
     session_id: String,
+
+    observation_agent_id: String,
+    observation_parent_agent_id: Option<String>,
     cache_scope_id: String,
 }
 
@@ -269,7 +340,7 @@ impl MimirAgentBuilder {
             session_memory,
             subagents,
             tool_policy,
-            mcp_tool,
+            mcp_access,
             role_prompt,
 
             report_role,
@@ -278,6 +349,9 @@ impl MimirAgentBuilder {
             artifact_dir,
 
             session_id,
+
+            observation_agent_id,
+            observation_parent_agent_id,
             cache_scope_id,
         } = request;
         let session = &self.session;
@@ -333,24 +407,21 @@ impl MimirAgentBuilder {
         });
         let model = connection.model();
         let capabilities = provider.capabilities(model);
-        let mcp_tool = mcp_tool.map(|tool| tool.with_vision_support(capabilities.vision));
-        let mut toolset = mimir_toolset(
-            session,
+        let has_subagents = subagents.is_some();
+        let mcp_access = mcp_access.map(|access| access.with_vision_support(capabilities.vision));
+        let mcp_enabled = mcp_access.is_some();
+        let catalog = &self.tool_catalog;
+        let tool_view = tool_view_for_agent(
+            catalog,
             interactive,
             capabilities.vision,
-            subagents,
+            has_subagents,
             tool_policy,
-            mcp_tool,
+            report_role.is_some(),
+            mcp_enabled,
         );
-        if let Some(role) = report_role {
-            toolset.tools.push(Box::new(
-                mimir_tools::subagent_report::ReportSubagentResultTool::new(role),
-            ));
-            toolset.installed_tool_names = self::tools::installed_tool_names(&toolset.tools);
-        }
-        let guideline_context = guideline_context(&session.cwd);
-        let available_tools = model_visible_tool_names(mode, &toolset.tools);
-        let available_skills = crate::skills::skill_summaries_for_session(session);
+        let installed_tool_names = catalog_installed_tool_names(&tool_view);
+        let available_tools = catalog_model_visible_tool_names(mode, &tool_view);
         let brainstorm_mode_enabled = session.brainstorm_mode_enabled && interactive;
 
         let mut builder = mimir_agent::Agent::builder()
@@ -363,22 +434,31 @@ impl MimirAgentBuilder {
                 summary_options,
             )
             .model(model)
-            .tools(toolset.tools)
-            .system_prompt(guideline_context)
+            .tool_catalog(tool_view)
+            .prompt_context_registry(self.prompt_context.clone())
             .working_dir(session.cwd.clone())
             .shared_memory(session_memory)
             .shared_usage_journal(Arc::clone(&self.usage_journal))
             .root_session_id(session.id.clone())
-            .available_skills(available_skills)
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)
-            .session_id(session_id);
+            .session_id(session_id)
+            .observation_broker(
+                self.observation_broker.clone(),
+                observation_agent_id.clone(),
+                observation_parent_agent_id,
+            )
+            .agent_interception(self.interception.clone());
 
-        builder = builder.tool_extensions(self.agent_tool_extensions());
+        let tool_extensions = self.agent_tool_extensions();
+        if let Some(access) = mcp_access {
+            tool_extensions.insert(access);
+        }
+        builder = builder.tool_extensions(tool_extensions);
 
-        if let Some(sink) = report_sink {
-            builder = builder.subagent_report_sink(sink);
+        if let (Some(role), Some(sink)) = (report_role, report_sink) {
+            builder = builder.subagent_report(role, sink);
         }
         if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
@@ -401,11 +481,11 @@ impl MimirAgentBuilder {
         builder =
             with_reasoning_limits(builder, session, connection, capabilities, thinking_effort);
 
-        builder = with_hooks_and_trace(
+        builder = with_trace(
             builder,
-            session,
             trace_recorder,
-            &toolset.installed_tool_names,
+            &self.observation_broker,
+            &installed_tool_names,
             &available_tools,
         );
 
@@ -470,26 +550,19 @@ fn reasoning_options_for_connection(
     }
 }
 
-fn with_hooks_and_trace(
-    mut builder: mimir_agent::AgentBuilder,
-    session: &SessionConfig,
+fn with_trace(
+    builder: mimir_agent::AgentBuilder,
     trace_recorder: Option<AgentTraceRecorder>,
+    observation_broker: &mimir_agent::SessionObservationBroker,
     installed_tools: &[String],
     available_tools: &[String],
 ) -> mimir_agent::AgentBuilder {
-    let (configured_hooks, hook_warnings) =
-        ConfigStore::from_env().load_configured_hooks(&session.cwd, session.project_trusted);
-    for warning in hook_warnings {
-        tracing::warn!(warning, "Hook configuration warning");
-    }
-    for hook in configured_hooks {
-        builder = builder.hook(hook);
-    }
-    if let Some(trace) = &trace_recorder {
-        trace.record_agent_rebuilt(installed_tools, available_tools);
-    }
     if let Some(trace) = trace_recorder {
-        builder = builder.on_event(move |event| trace.record(event));
+        let installed_tools = installed_tools.to_vec();
+        let available_tools = available_tools.to_vec();
+        observation_broker.enqueue_after_drain(move || {
+            trace.record_agent_rebuilt(&installed_tools, &available_tools);
+        });
     }
     builder
 }

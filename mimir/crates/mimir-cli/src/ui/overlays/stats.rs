@@ -404,6 +404,10 @@ fn total_tokens(totals: &mimir_memory::UsageTotals) -> u64 {
         .saturating_add(totals.reasoning_tokens)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the display helper accepts freshly formatted owned values from its callers"
+)]
 fn metric(label: &'static str, value: String) -> Span<'static> {
     Span::styled(
         format!("{label} {value}"),
@@ -566,6 +570,10 @@ fn percentage(part: u64, total: u64) -> String {
     )
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "abbreviated display intentionally rounds token totals to one decimal place"
+)]
 fn format_tokens(value: u64) -> String {
     if value >= 1_000_000_000 {
         format!("{:.1}b", value as f64 / 1_000_000_000.0)
@@ -644,7 +652,7 @@ mod tests {
         assert!(models.contains("chatgpt/gpt-5.6-sol"));
         assert!(models.contains("Requests"));
 
-        assert!(models.contains("4"));
+        assert!(models.contains('4'));
 
         stats.select_period(StatsPeriod::Day);
         let mut buffer = Buffer::empty(area);

@@ -12,6 +12,7 @@ use crate::{
 pub(in crate::headless) struct RunState {
     run: EventRunState,
     plan: PlanEventState,
+    cancel_requested: bool,
 }
 
 impl RunState {
@@ -19,6 +20,7 @@ impl RunState {
         Self {
             run: EventRunState::new(),
             plan: PlanEventState::default(),
+            cancel_requested: false,
         }
     }
 
@@ -88,6 +90,9 @@ impl RunState {
 
     pub(in crate::headless) fn terminal_error(&self) -> Option<&str> {
         self.error().or_else(|| {
+            if self.is_cancelled() {
+                return Some("run cancelled");
+            }
             let deadline = self
                 .output()
                 .is_some_and(|output| output.stop_reason == mimir_types::StopReason::Deadline)
@@ -96,6 +101,44 @@ impl RunState {
                 });
             deadline.then_some("execution deadline reached")
         })
+    }
+
+    pub(in crate::headless) fn request_cancel(&mut self) {
+        self.cancel_requested = true;
+    }
+
+    pub(in crate::headless) fn is_cancelled(&self) -> bool {
+        // A signal may arrive after a deadline/provider failure was observed.
+        // Preserve that authoritative cause instead of relabelling it.
+        if self.error().is_some()
+            || self.execution().is_some_and(|execution| {
+                matches!(
+                    execution.terminal_cause,
+                    mimir_types::ExecutionTerminalCause::Deadline
+                        | mimir_types::ExecutionTerminalCause::ProviderFailure
+                        | mimir_types::ExecutionTerminalCause::Error
+                )
+            })
+            || self.output().is_some_and(|output| {
+                matches!(
+                    output.stop_reason,
+                    mimir_types::StopReason::Deadline | mimir_types::StopReason::Error
+                )
+            })
+        {
+            return false;
+        }
+        self.cancel_requested
+            || self
+                .output()
+                .is_some_and(|output| output.stop_reason == mimir_types::StopReason::Cancelled)
+            || self.execution().is_some_and(|execution| {
+                matches!(
+                    execution.terminal_cause,
+                    mimir_types::ExecutionTerminalCause::UserCancelled
+                        | mimir_types::ExecutionTerminalCause::ParentCancelled
+                )
+            })
     }
 
     pub(in crate::headless) fn is_complete(&self) -> bool {

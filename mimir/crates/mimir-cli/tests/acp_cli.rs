@@ -228,6 +228,10 @@ fn text_completion(text: &str) -> String {
     )
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
 fn tool_completion(id: &str, name: &str, arguments: Value) -> String {
     format!(
         "data: {}\n\ndata: [DONE]\n\n",
@@ -251,7 +255,11 @@ impl AcpProcess {
 
     fn start_with_provider(base_url: &str) -> Self {
         let sandbox = tempfile::tempdir().expect("create ACP sandbox");
-        let agent_dir = sandbox.path().join("agent");
+        let sandbox_root = sandbox
+            .path()
+            .canonicalize()
+            .expect("canonicalize ACP sandbox");
+        let agent_dir = sandbox_root.join("agent");
         fs::create_dir_all(&agent_dir).expect("create isolated agent directory");
         fs::write(
             agent_dir.join("settings.json"),
@@ -265,7 +273,7 @@ impl AcpProcess {
                     "name": "Process Test", "baseUrl": base_url,
                     "api": "openai-chat-completions", "auth": "none",
                     "models": {"offline": {
-                        "name": "Offline", "limit": {"context": 128000}, "input": ["text"]
+                        "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
                     }}
                 }}
             })
@@ -274,13 +282,13 @@ impl AcpProcess {
         .expect("write isolated provider metadata");
         let mut child = Command::new(env!("CARGO_BIN_EXE_mimir"))
             .arg("acp")
-            .current_dir(sandbox.path())
+            .current_dir(&sandbox_root)
             .env_clear()
-            .env("HOME", sandbox.path())
+            .env("HOME", &sandbox_root)
             .env("MIMIR_CODING_AGENT_DIR", &agent_dir)
             .env(
                 "MIMIR_MODELS_PATH",
-                sandbox.path().join("models.dev.catalog.json"),
+                sandbox_root.join("models.dev.catalog.json"),
             )
             .env("MIMIR_DISABLE_MODELS_FETCH", "1")
             .env("MIMIR_HYPERLINKS", "0")
@@ -308,8 +316,16 @@ impl AcpProcess {
         }
     }
 
-    fn root(&self) -> &Path {
-        self.sandbox.path()
+    fn root(&self) -> PathBuf {
+        self.sandbox
+            .path()
+            .canonicalize()
+            .expect("canonicalize ACP sandbox")
+    }
+
+    fn install_invalid_plugin(&self, id: &str) {
+        fs::create_dir_all(self.root().join("agent/plugins").join(id))
+            .expect("create invalid plugin package");
     }
 
     fn cwd(&self, name: &str) -> PathBuf {
@@ -318,6 +334,10 @@ impl AcpProcess {
         cwd.canonicalize().expect("canonical session cwd")
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+    )]
     fn send(&mut self, id: u64, method: &str, params: Value) {
         self.send_raw(
             &json!({
@@ -1384,4 +1404,20 @@ fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
     assert_agent_chunk(&acp, &session_id, "MCP fixture used");
     assert_prompt_end_turn(&acp.response(4), 4);
     acp.finish();
+}
+
+#[test]
+fn acp_surfaces_every_attributed_plugin_diagnostic() {
+    let mut acp = AcpProcess::start();
+    acp.install_invalid_plugin("com.example.first");
+    acp.install_invalid_plugin("com.example.second");
+    let cwd = acp.cwd("plugin-diagnostics");
+    initialize(&mut acp, 1);
+    new_session(&mut acp, 2, &cwd);
+
+    let stderr = acp.finish();
+    assert!(stderr.contains("com.example.first"), "{stderr}");
+    assert!(stderr.contains("com.example.second"), "{stderr}");
+    assert!(stderr.contains("frontend=acp"), "{stderr}");
+    assert!(stderr.contains("stage=manifest"), "{stderr}");
 }

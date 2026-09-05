@@ -19,6 +19,16 @@ pub(in crate::headless) fn event_record(
     state: &RunState,
 ) -> Value {
     match EventOutcome::from_event(event) {
+        EventOutcome::ToolApprovalRequested {
+            id,
+            name,
+            questions,
+        } => {
+            json!({"event": "tool_approval_requested", "id": id, "name": name, "questions": questions})
+        }
+        EventOutcome::ToolApprovalSettled { id } => {
+            json!({"event": "tool_approval_settled", "id": id})
+        }
         EventOutcome::ContentBlockStart {
             index,
             block_type,
@@ -140,6 +150,11 @@ pub(in crate::headless) fn event_record(
             "previous_mode": previous_mode.map(mimir_agent::turn_mode::TurnMode::as_str),
             "workflow_changed": previous_mode.is_none_or(|mode| mode != selected.mode()),
         }),
+
+        EventOutcome::InputAccepted { visible_text } => json!({
+            "event": "turn_input_accepted",
+            "text": visible_text,
+        }),
         EventOutcome::TurnStarted { turn } => json!({
             "event": "turn_start",
             "turn": turn,
@@ -156,6 +171,8 @@ pub(in crate::headless) fn event_record(
         }),
         EventOutcome::ModelRequestStarted(request) => json!({
             "event": "model_request_start",
+            "model": request.model,
+            "reasoning_effort": request.reasoning_effort,
             "turn": request.turn,
             "message_count": request.message_count,
             "token_estimate": request.token_estimate,
@@ -319,7 +336,9 @@ pub(in crate::headless) fn summary_record(
     json!({
         "schema": "mimir.run.v2",
         "event": "run_finished",
-        "outcome": if terminal_error.is_some() || !state.is_complete() {
+        "outcome": if state.is_cancelled() {
+            "cancelled"
+        } else if terminal_error.is_some() || !state.is_complete() {
             "error"
         } else {
             "completed"

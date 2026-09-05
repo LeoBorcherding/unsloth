@@ -117,36 +117,6 @@ pub fn discover_catalog(project_root: Option<&Path>) -> SkillCatalog {
     catalog
 }
 
-/// Loads a skill by name from the active catalog.
-#[must_use]
-pub fn load_skill(name: &str, project_root: Option<&Path>) -> Option<LoadedSkill> {
-    discover_catalog(project_root).find(name).cloned()
-}
-
-/// Loads an exact selected skill identity.
-#[must_use]
-pub fn load_selected_skill(
-    name: &str,
-    path: Option<&Path>,
-    project_root: Option<&Path>,
-) -> Option<LoadedSkill> {
-    match path {
-        Some(path) => discover_catalog(project_root)
-            .skills()
-            .iter()
-            .find(|skill| {
-                skill.meta.name.eq_ignore_ascii_case(name)
-                    && skill
-                        .meta
-                        .path
-                        .as_deref()
-                        .is_some_and(|skill_path| Path::new(skill_path) == path)
-            })
-            .cloned(),
-        None => load_skill(name, project_root),
-    }
-}
-
 fn build_skill_roots(project_root: Option<&Path>) -> Vec<SkillRoot> {
     let mut roots = Vec::new();
     if let Some(project_root) = project_root {
@@ -470,36 +440,5 @@ mod tests {
                 .iter()
                 .any(|warning| warning.message.contains("parent directory"))
         );
-    }
-
-    #[test]
-    fn load_disk_skill_by_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_skill(
-            &tmp.path().join(".mimir/skills"),
-            "deploy",
-            "Deploy to prod",
-            "Run deploy steps.",
-        );
-
-        let loaded = load_skill("deploy", Some(tmp.path())).unwrap();
-        assert!(!loaded.meta.bundled);
-        assert!(loaded.content.contains("Run deploy steps"));
-    }
-
-    #[test]
-    fn load_selected_skill_uses_exact_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_skill(
-            &tmp.path().join(".mimir/skills"),
-            "deploy",
-            "Deploy to prod",
-            "Run deploy steps.",
-        );
-        let path = tmp.path().join(".mimir/skills/deploy/SKILL.md");
-
-        let loaded = load_selected_skill("deploy", Some(&path), Some(tmp.path())).unwrap();
-        assert_eq!(loaded.meta.name, "deploy");
-        assert!(loaded.content.contains("Run deploy steps"));
     }
 }

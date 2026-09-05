@@ -681,7 +681,8 @@ async fn active_checkpoint_stops_at_hard_deadline() {
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let event_tx = agent.event_emitter();
+    let (events, _registration) = capture_observations(&agent, "checkpoint-timeout");
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
     let window = crate::ExecutionWindow::new(
@@ -702,13 +703,15 @@ async fn active_checkpoint_stops_at_hard_deadline() {
     .expect("hard-deadline timeout should be contained")
     .expect("checkpoint should return an outcome");
 
+    agent.observation_broker().drain().await;
+
     assert!(matches!(
         outcome,
         crate::HistoryCompressionOutcome::TimeUnavailable
     ));
     assert_eq!(execution.snapshot().elapsed_ms, 10_000);
     assert_eq!(summary.calls.load(Ordering::SeqCst), 1);
-    let events = std::iter::from_fn(|| event_rx.try_recv().ok()).collect::<Vec<_>>();
+    let events = events.lock().unwrap();
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::Context(ContextEvent::Checkpoint(checkpoint))
@@ -773,7 +776,7 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         .runtime
         .tool_runtime
         .set_status_update(snapshot.clone());
-    let (event_tx, _event_rx) = mpsc::channel(16);
+    let event_tx = agent.event_emitter();
 
     let outcome = process_active_checkpoint(
         &agent,
@@ -820,7 +823,7 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -936,7 +939,7 @@ async fn repeated_provider_overflow_does_not_retry_checkpoint_twice() {
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -991,7 +994,7 @@ async fn context_overflow_rebuild_is_attributed_as_retry() {
         .with_messages(messages)
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -1085,7 +1088,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         ])
         .build()
         .expect("agent should build");
-    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
+    let (events, _registration) = capture_observations(&agent, "request-compaction");
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();
@@ -1107,6 +1111,8 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
     )
     .await
     .expect("model turn should complete");
+
+    agent.observation_broker().drain().await;
 
     let request = captured
         .requests()
@@ -1133,8 +1139,11 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
             .contains("latest source lines")
     );
     assert!(
-        !std::iter::from_fn(|| event_rx.try_recv().ok())
-            .any(|event| { matches!(event, SessionEvent::Tool(ToolEvent::ResultCompacted(_))) })
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Tool(ToolEvent::ResultCompacted(_))))
     );
 }
 
@@ -1157,7 +1166,7 @@ async fn execution_state_uses_repaired_request_frame() {
         ])
         .build()
         .expect("agent should build");
-    let (event_tx, _event_rx) = mpsc::channel(64);
+    let event_tx = agent.event_emitter();
     let (_control_tx, mut control_rx) = mpsc::channel(1);
     let run_cancel = CancellationToken::new();
     let graceful_cancel = CancellationToken::new();

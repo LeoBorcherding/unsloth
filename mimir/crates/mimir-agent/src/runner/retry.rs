@@ -2,10 +2,7 @@ use mimir_types::{MimirError, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    Agent, ExecutionController, SessionMode,
-    events::{AgentControl, SessionEvent},
-};
+use crate::{Agent, ExecutionController, SessionMode, events::AgentControl};
 
 use super::{context_events::record_completed_model_turn, request};
 #[derive(Clone, Copy)]
@@ -54,7 +51,7 @@ pub(super) fn retry_plan(
 )]
 pub(super) async fn handle_failed_provider_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -93,13 +90,9 @@ pub(super) async fn handle_failed_provider_attempt(
     Ok(retry_plan.request)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "retry waiting receives the active cancellation channels and retry facts"
-)]
 async fn wait_for_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -124,7 +117,7 @@ async fn wait_for_retry(
             unreachable!("retry waits do not carry execution grants")
         }
         Err(
-            request::ModelAttemptError::EventDelivery(error)
+            request::ModelAttemptError::Fatal(error)
             | request::ModelAttemptError::Failed { error, .. },
         ) => Err(error),
     }

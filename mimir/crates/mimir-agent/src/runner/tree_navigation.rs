@@ -27,7 +27,7 @@ const BRANCH_SUMMARY_MAX_TOKENS: u32 = 4_096;
 )]
 pub(crate) async fn navigate_tree_streaming(
     agent: &Agent,
-    event_tx: mpsc::Sender<SessionEvent>,
+    event_tx: crate::SessionEventEmitter,
     mut control_rx: mpsc::Receiver<AgentControl>,
     graceful_cancel: CancellationToken,
     request: TreeNavigationRequest,
@@ -170,7 +170,7 @@ pub(crate) async fn navigate_tree_streaming(
 
 struct SummaryNavigation<'a> {
     agent: &'a Agent,
-    event_tx: &'a mpsc::Sender<SessionEvent>,
+    event_tx: &'a crate::SessionEventEmitter,
     control_rx: &'a mut mpsc::Receiver<AgentControl>,
     run_cancel: &'a tokio_util::sync::CancellationToken,
     graceful_cancel: &'a CancellationToken,
@@ -346,8 +346,8 @@ fn format_branch_summary(result: &branch_summary::BranchSummaryResult) -> String
     summary
 }
 
-fn emit_status(event_tx: &mpsc::Sender<SessionEvent>, status: &'static str) {
-    let _ = event_tx.try_send(SessionEvent::Run(RunEvent::Status(status.to_string())));
+fn emit_status(event_tx: &crate::SessionEventEmitter, status: &'static str) {
+    event_tx.emit(SessionEvent::Run(RunEvent::Status(status.to_string())));
 }
 
 #[cfg(test)]
@@ -366,20 +366,62 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::sync::Notify;
 
-    #[test]
-    fn navigation_status_does_not_block_on_a_full_event_queue() {
-        let (event_tx, mut event_rx) = mpsc::channel(1);
-        event_tx
-            .try_send(SessionEvent::Run(RunEvent::Status("queued".to_string())))
-            .expect("event queue should fill");
+    #[tokio::test]
+    async fn navigation_status_uses_the_no_drop_observation_source() {
+        let agent = Agent::builder()
+            .provider(SummaryProvider::new("unused"))
+            .build()
+            .expect("agent should build");
 
-        emit_status(&event_tx, "Tree branch selected");
+        let stale_activity = agent.event_emitter();
+        stale_activity.emit(SessionEvent::Turn(crate::events::TurnEvent::Started {
+            turn: 9,
+        }));
+        stale_activity.emit(SessionEvent::Run(RunEvent::ModelRetryScheduled(
+            crate::events::ModelRetryScheduled {
+                attempt: 2,
+                max_attempts: 3,
+                delay: std::time::Duration::ZERO,
+                retry_after: None,
+                reason: "stale prior run".to_string(),
+            },
+        )));
+        agent.observation_broker().drain().await;
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let _registration = agent.observation_broker().observe(
+            crate::ObservationOwner::native("tree-navigation-test"),
+            move |observation| {
+                let captured = Arc::clone(&captured);
+                async move {
+                    captured
+                        .lock()
+                        .expect("observation capture mutex should not be poisoned")
+                        .push(observation);
+                    Ok(())
+                }
+            },
+        );
 
-        assert!(matches!(
-            event_rx.try_recv(),
-            Ok(SessionEvent::Run(RunEvent::Status(status))) if status == "queued"
-        ));
-        assert!(event_rx.try_recv().is_err());
+        let event_tx = agent.event_emitter().new_activity();
+
+        let activity_id = event_tx.activity_id();
+
+        for _ in 0..600 {
+            emit_status(&event_tx, "Tree branch selected");
+        }
+        agent.observation_broker().drain().await;
+
+        let observed = observed
+            .lock()
+            .expect("observation capture mutex should not be poisoned");
+        assert_eq!(observed.len(), 600);
+        assert!(observed.iter().all(|observation| {
+            observation.event.kind() == "status"
+                && observation.source.run_id == activity_id
+                && observation.source.turn.is_none()
+                && observation.source.model_attempt.is_none()
+        }));
     }
 
     #[derive(Clone)]
@@ -554,7 +596,7 @@ mod tests {
             JsonlSessionStore::temporary(),
             SummaryProvider::new("unused"),
         );
-        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+        let event_tx = agent.event_emitter();
         let (_control_tx, control_rx) = tokio::sync::mpsc::channel(1);
         let graceful_cancel = CancellationToken::new();
         graceful_cancel.cancel();
@@ -614,7 +656,7 @@ mod tests {
             consumed_ms: u64::from(terminal) * 1_000,
             model_calls: u32::from(terminal),
             tool_calls: 0,
-            auxiliary_usage: Default::default(),
+            auxiliary_usage: mimir_types::Usage::default(),
         }
     }
 

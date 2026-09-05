@@ -23,6 +23,7 @@ fn tool_part(part: &TurnPart) -> &ToolCall {
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => panic!("expected tool part"),
     }
 }

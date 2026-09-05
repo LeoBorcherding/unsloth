@@ -58,10 +58,18 @@ pub enum AppEvent {
         request_id: u64,
         result: Box<Result<mimir_agent::FinishedTool, String>>,
     },
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the filesystem watcher is disabled in unit tests")
+    )]
     PlanArtifactChanged {
         generation: u64,
         path: PathBuf,
     },
+    #[cfg_attr(
+        test,
+        expect(dead_code, reason = "the filesystem watcher is disabled in unit tests")
+    )]
     PlanArtifactWatchFailed {
         generation: u64,
         path: PathBuf,
@@ -82,7 +90,6 @@ pub enum AppEvent {
         result: Result<Vec<mimir_memory::UsageRecord>, String>,
     },
     FollowUpPromptPersisted {
-        request_id: u64,
         session_id: String,
         command_id: String,
         agent: FollowUpPromptAgent,
@@ -95,7 +102,6 @@ pub enum AppEvent {
     },
 
     FollowUpPromptStatusPersisted {
-        request_id: u64,
         session_id: String,
         command_id: String,
         result: Result<(), String>,
@@ -147,11 +153,6 @@ pub enum AppEvent {
     },
     AgentRebuilt {
         request_id: u64,
-        result: Box<Result<RebuiltAgent, String>>,
-    },
-    SessionAgentAttached {
-        request_id: u64,
-        session_id: String,
         result: Box<Result<RebuiltAgent, String>>,
     },
     SubagentCompleted {

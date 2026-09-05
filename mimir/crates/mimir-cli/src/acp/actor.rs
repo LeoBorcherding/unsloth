@@ -17,11 +17,7 @@ use mimir_agent::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    config::ConfigStore,
-    mcp::SessionMcpServer,
-    runtime::{SessionHost, SessionHostFollowUp, SessionHostOpen},
-};
+use crate::runtime::{RuntimeHost, SessionHost, SessionHostFollowUp};
 
 use super::{
     config::ConfigState,
@@ -33,8 +29,6 @@ use super::{
 use super::terminal::AcpTerminalRuntime;
 
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-
-const HOST_CLEANUP_ATTEMPTS: usize = 2;
 
 #[derive(Default)]
 struct ActorLifecycle {
@@ -81,28 +75,31 @@ impl ActorLifecycle {
 }
 
 pub(super) struct SessionActor {
+    runtime: RuntimeHost,
     host: Mutex<Option<SessionHost>>,
     lifecycle: StdMutex<ActorLifecycle>,
     host_operation: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
     config: StdMutex<ConfigState>,
     config_pending: StdMutex<Option<ConfigState>>,
-    superseded_hosts: Mutex<Vec<SessionHost>>,
     memory: mimir_memory::JsonlSessionStore,
     session_id: String,
 
     activity: StdMutex<EventTranslator>,
 
     subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
-    session_mcp: Vec<SessionMcpServer>,
     terminal: Option<AcpTerminalRuntime>,
     goal: StdMutex<crate::goal::GoalRuntime>,
 }
 
 impl SessionActor {
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+    )]
     pub(super) fn new(
+        runtime: RuntimeHost,
         host: SessionHost,
-        mcp_servers: Vec<SessionMcpServer>,
         prompt_cancel: Arc<StdMutex<CancellationToken>>,
 
         terminal: Option<AcpTerminalRuntime>,
@@ -127,19 +124,18 @@ impl SessionActor {
             host.connection().context_window(),
         );
         Ok(Self {
+            runtime,
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ActorLifecycle::default()),
             host_operation: Mutex::new(()),
             prompt_cancel,
             config_pending: StdMutex::new(restored_projection.is_some().then(|| config.clone())),
             config: StdMutex::new(config),
-            superseded_hosts: Mutex::new(Vec::new()),
             memory,
             session_id,
 
             activity: StdMutex::new(activity),
             subagents: StdMutex::new(subagents),
-            session_mcp: mcp_servers,
 
             goal: StdMutex::new(goal),
 
@@ -152,6 +148,28 @@ impl SessionActor {
             .lock()
             .expect("ACP config mutex poisoned")
             .options()
+    }
+
+    pub(super) async fn command_snapshot(
+        &self,
+    ) -> agent_client_protocol::Result<crate::commands::CommandSnapshot> {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .map(crate::runtime::SessionHost::command_snapshot)
+            .ok_or_else(|| invalid_request("session is closed"))
+    }
+
+    pub(super) async fn command_updates(
+        &self,
+    ) -> agent_client_protocol::Result<tokio::sync::watch::Receiver<u64>> {
+        self.host
+            .lock()
+            .await
+            .as_ref()
+            .map(crate::runtime::SessionHost::command_updates)
+            .ok_or_else(|| invalid_request("session is closed"))
     }
 
     pub(super) async fn set_config_option(
@@ -212,57 +230,39 @@ impl SessionActor {
 
         let effective = selected.effective();
         let mut locked = self.host.lock().await;
-        let old = locked
-            .as_ref()
+        let current = locked
+            .as_mut()
             .ok_or_else(|| invalid_request("session is closed"))?;
-        let session_id = old.config().id.clone();
-        let mut next_config = old.config().clone();
+        let session_id = current.config().id.clone();
+        let mut next_config = current.config().clone();
         next_config.default_provider = Some(effective.provider.clone());
         next_config.default_model = Some(effective.model.clone());
         next_config.thinking_effort = effective.reasoning;
-        let (mut rebuilt, warnings) = SessionHost::open(
-            &ConfigStore::from_env(),
-            SessionHostOpen {
-                session_config: next_config,
-                mode: effective.mode,
-                interactive: false,
-                connection: None,
-                mcp_servers: self.session_mcp.clone(),
-                require_trace: false,
-
-                tool_extensions: self.terminal.as_ref().map_or_else(
-                    mimir_tools::Extensions::default,
-                    AcpTerminalRuntime::extensions,
-                ),
-            },
-        )
-        .await
-        .map_err(|error| invalid_request(format!("selected ACP config is unavailable: {error}")))?;
-        if rebuilt.connection().provider_id() != effective.provider
-            || rebuilt.connection().model() != effective.model
-        {
-            settle_host(&mut rebuilt).await;
+        let (next_config, connection, agent, staged_subagents, mut warnings) = current
+            .prepare_agent_generation(&self.runtime, next_config, effective.mode, false)
+            .await
+            .map_err(|error| {
+                invalid_request(format!("selected ACP config is unavailable: {error}"))
+            })?;
+        if connection.provider_id() != effective.provider || connection.model() != effective.model {
             return Err(invalid_request(
                 "selected ACP provider/model did not resolve exactly",
             ));
         }
-        if let Err(error) = rebuilt
-            .restore(mimir_memory::SessionLeafTarget::Default)
+
+        current
+            .restore_agent_generation(&agent, mimir_memory::SessionLeafTarget::Default)
             .await
-        {
-            settle_host(&mut rebuilt).await;
-            return Err(internal(format!(
-                "failed to restore rebuilt ACP session: {error}"
-            )));
-        }
-        if let Err(error) = self.ensure_rebuild_allowed(prompt_cancel) {
-            settle_host(&mut rebuilt).await;
-            return Err(error);
-        }
+            .map_err(|error| {
+                internal(format!(
+                    "failed to restore rebuilt ACP agent generation: {error}"
+                ))
+            })?;
+        self.ensure_rebuild_allowed(prompt_cancel)?;
 
         if persist {
             let entries = effective.persistence_entries();
-            if let Err(error) = rebuilt
+            current
                 .memory()
                 .append_entries(
                     &session_id,
@@ -270,32 +270,44 @@ impl SessionActor {
                     &entries,
                 )
                 .await
-            {
-                settle_host(&mut rebuilt).await;
-                return Err(internal(format!("failed to persist ACP config: {error}")));
-            }
+                .map_err(|error| internal(format!("failed to persist ACP config: {error}")))?;
         }
+        warnings.extend(current.commit_agent_generation_context(
+            &self.runtime,
+            &next_config,
+            Some(&connection),
+            false,
+            &staged_subagents,
+        ));
+
         for warning in warnings {
             eprintln!("ACP config rebuild warning: {warning}");
         }
 
-        let subagents = rebuilt.subagents().clone();
+        let retired_agent = current.session.agent();
 
-        let context_window = rebuilt.connection().context_window();
-        let old = locked
-            .replace(rebuilt)
-            .ok_or_else(|| invalid_request("session is closed"))?;
+        let context_window = connection.context_window();
+        current.subagents().install_runtime_from(&staged_subagents);
+
+        current.session_config = next_config;
+        current.mode = effective.mode;
+        current.connected_model_supports_thinking = connection.model_supports_thinking();
+        current.connected_provider = Some(connection);
+        current.session.attach_agent(Arc::new(agent));
+        current.session.set_mode(effective.mode);
+
+        current.refresh_persistence_context();
+
+        if let Some(retired_agent) = retired_agent
+            && !current.retire_agent_generation(retired_agent).await
+        {
+            eprintln!("ACP config rebuild warning: prior agent generation is still retiring");
+        }
         *self.config.lock().expect("ACP config mutex poisoned") = selected.clone();
-        *self.subagents.lock().expect("ACP subagent mutex poisoned") = subagents;
-
         self.activity
             .lock()
             .expect("ACP activity mutex poisoned")
             .set_context_size(context_window);
-        drop(locked);
-
-        self.superseded_hosts.lock().await.push(old);
-        self.cleanup_superseded_hosts().await;
         Ok(())
     }
 
@@ -313,26 +325,6 @@ impl SessionActor {
             ));
         }
         Ok(())
-    }
-
-    async fn cleanup_superseded_hosts(&self) {
-        let mut hosts = {
-            let mut locked = self.superseded_hosts.lock().await;
-            std::mem::take(&mut *locked)
-        };
-        let mut outcomes = Vec::new();
-        for mut host in hosts.drain(..) {
-            let settled = settle_host(&mut host).await;
-            outcomes.push((host, settled));
-        }
-        let retry = retain_unsettled(outcomes);
-        if !retry.is_empty() {
-            eprintln!(
-                "ACP cleanup warning: {} superseded session host(s) remain for retry",
-                retry.len()
-            );
-            self.superseded_hosts.lock().await.extend(retry);
-        }
     }
 
     async fn recover_after_hard_cancel(&self) -> agent_client_protocol::Result<()> {
@@ -374,6 +366,10 @@ impl SessionActor {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ACP prompt handling keeps command routing, execution, and response settlement together"
+    )]
     async fn run_prompt(
         &self,
         request: PromptRequest,
@@ -417,104 +413,138 @@ impl SessionActor {
         let mut command_mode = None;
 
         let mut pending_goal = None;
-        let session_command = crate::commands::parse_session_command(input.visible_text());
-        let ordinary_prompt = session_command.is_none();
-        if let Some(command) = session_command {
-            let command = command.map_err(|error| invalid_params(error.to_string()))?;
-            match command {
-                crate::commands::SessionCommand::Compress => {
-                    let locked = self.host.lock().await;
-                    let host = locked
-                        .as_ref()
-                        .ok_or_else(|| invalid_request("session is closed"))?;
-                    let result = host.session().compress_context(token).await;
-                    return if token.is_cancelled() {
-                        Ok(PromptResponse::new(StopReason::Cancelled))
-                    } else {
-                        result
-                            .map_err(|error| {
-                                internal(format!("failed to compress context: {error}"))
-                            })
-                            .and_then(|outcome| {
+        let accepted = {
+            let locked = self.host.lock().await;
+            let host = locked
+                .as_ref()
+                .ok_or_else(|| invalid_request("session is closed"))?;
+            host.command_snapshot().accept(input.visible_text())
+        };
+        let mut ordinary_prompt = accepted.is_none();
+        if let Some(accepted) = accepted {
+            let accepted = accepted.map_err(|error| invalid_params(error.to_string()))?;
+            let outcome = tokio::select! {
+                biased;
+                () = token.cancelled() => {
+                    return Ok(PromptResponse::new(StopReason::Cancelled));
+                }
+                outcome = accepted.dispatch() => {
+                    outcome.map_err(invalid_params)?
+                }
+            };
+            match outcome {
+                crate::commands::CommandOutcome::Display(message) => {
+                    send_agent_text(&connection, &request.session_id, &message)?;
+                    return Ok(PromptResponse::new(StopReason::EndTurn));
+                }
+                crate::commands::CommandOutcome::Prompt(prompt) => {
+                    input = RunInput::new(prompt);
+                    ordinary_prompt = true;
+                }
+                crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+                    command,
+                )) => match command {
+                    crate::commands::SessionCommand::Compress => {
+                        let locked = self.host.lock().await;
+                        let host = locked
+                            .as_ref()
+                            .ok_or_else(|| invalid_request("session is closed"))?;
+                        let result = host.session().compress_context(token).await;
+                        return if token.is_cancelled() {
+                            Ok(PromptResponse::new(StopReason::Cancelled))
+                        } else {
+                            result
+                                .map_err(|error| {
+                                    internal(format!("failed to compress context: {error}"))
+                                })
+                                .and_then(|outcome| {
+                                    send_agent_text(
+                                        &connection,
+                                        &request.session_id,
+                                        compression_message(&outcome),
+                                    )?;
+                                    Ok(PromptResponse::new(StopReason::EndTurn))
+                                })
+                        };
+                    }
+
+                    crate::commands::SessionCommand::Goal(command) => {
+                        let start_input = command.start_objective().map(RunInput::new);
+                        let action = crate::goal::lower(
+                            &mut self.goal.lock().expect("ACP goal mutex poisoned"),
+                            command,
+                            start_input,
+                            None,
+                        )
+                        .map_err(invalid_request)?;
+                        match action {
+                            crate::goal::GoalAction::Start(goal)
+                            | crate::goal::GoalAction::Resume(goal) => {
+                                command_mode = Some(SessionMode::Build);
+                                input = goal.input();
+                                pending_goal = Some(goal);
+                            }
+                            crate::goal::GoalAction::Show(record) => {
+                                let text = record.as_ref().map_or_else(
+                                    || "No goal exists in this session.".to_string(),
+                                    crate::goal::render,
+                                );
+                                send_agent_text(&connection, &request.session_id, &text)?;
+                                return Ok(PromptResponse::new(StopReason::EndTurn));
+                            }
+                            crate::goal::GoalAction::Changed(record) => {
+                                self.persist_goal_changes().await?;
+
+                                self.settle_stopped_goal_children();
                                 send_agent_text(
                                     &connection,
                                     &request.session_id,
-                                    compression_message(&outcome),
+                                    crate::goal::render(&record),
                                 )?;
-                                Ok(PromptResponse::new(StopReason::EndTurn))
-                            })
-                    };
-                }
-
-                crate::commands::SessionCommand::Goal(command) => {
-                    let start_input = command.start_objective().map(RunInput::new);
-                    let action = crate::goal::lower(
-                        &mut self.goal.lock().expect("ACP goal mutex poisoned"),
-                        command,
-                        start_input,
-                        None,
-                    )
-                    .map_err(|message| invalid_request(message))?;
-                    match action {
-                        crate::goal::GoalAction::Start(goal)
-                        | crate::goal::GoalAction::Resume(goal) => {
-                            command_mode = Some(SessionMode::Build);
-                            input = goal.input();
-                            pending_goal = Some(goal);
-                        }
-                        crate::goal::GoalAction::Show(record) => {
-                            let text = record.as_ref().map_or_else(
-                                || "No goal exists in this session.".to_string(),
-                                crate::goal::render,
-                            );
-                            send_agent_text(&connection, &request.session_id, &text)?;
-                            return Ok(PromptResponse::new(StopReason::EndTurn));
-                        }
-                        crate::goal::GoalAction::Changed(record) => {
-                            self.persist_goal_changes().await?;
-
-                            self.settle_stopped_goal_children();
-                            send_agent_text(
-                                &connection,
-                                &request.session_id,
-                                &crate::goal::render(&record),
-                            )?;
-                            return if crate::goal::interaction(&record).is_some() {
-                                Ok(interaction_required_response(&record))
-                            } else {
-                                Ok(PromptResponse::new(StopReason::EndTurn))
-                            };
-                        }
-                        crate::goal::GoalAction::Cleared(record) => {
-                            self.persist_goal_changes().await?;
-                            self.settle_terminal_goal();
-                            send_agent_text(
-                                &connection,
-                                &request.session_id,
-                                &crate::goal::render(&record),
-                            )?;
-                            return Ok(PromptResponse::new(StopReason::EndTurn));
+                                return if crate::goal::interaction(&record).is_some() {
+                                    Ok(interaction_required_response(&record))
+                                } else {
+                                    Ok(PromptResponse::new(StopReason::EndTurn))
+                                };
+                            }
+                            crate::goal::GoalAction::Cleared(record) => {
+                                self.persist_goal_changes().await?;
+                                self.settle_terminal_goal();
+                                send_agent_text(
+                                    &connection,
+                                    &request.session_id,
+                                    crate::goal::render(&record),
+                                )?;
+                                return Ok(PromptResponse::new(StopReason::EndTurn));
+                            }
                         }
                     }
-                }
-                crate::commands::SessionCommand::Plan { task } => {
-                    command_mode = Some(SessionMode::Plan);
-                    let Some(task) = task else {
-                        let selected = self
-                            .config
-                            .lock()
-                            .expect("ACP config mutex poisoned")
-                            .clone()
-                            .with_mode(SessionMode::Plan);
-                        self.rebuild_host(&selected, true, Some(token)).await?;
-                        send_agent_text(&connection, &request.session_id, "Plan mode enabled.")?;
-                        return Ok(PromptResponse::new(StopReason::EndTurn));
-                    };
-                    input = RunInput::new(task);
-                }
-                crate::commands::SessionCommand::Init { focus } => {
-                    command_mode = Some(SessionMode::Build);
-                    input = crate::commands::init_run_input(focus.as_deref());
+                    crate::commands::SessionCommand::Plan { task } => {
+                        command_mode = Some(SessionMode::Plan);
+                        let Some(task) = task else {
+                            let selected = self
+                                .config
+                                .lock()
+                                .expect("ACP config mutex poisoned")
+                                .clone()
+                                .with_mode(SessionMode::Plan);
+                            self.rebuild_host(&selected, true, Some(token)).await?;
+                            send_agent_text(
+                                &connection,
+                                &request.session_id,
+                                "Plan mode enabled.",
+                            )?;
+                            return Ok(PromptResponse::new(StopReason::EndTurn));
+                        };
+                        input = RunInput::new(task);
+                    }
+                    crate::commands::SessionCommand::Init { focus } => {
+                        command_mode = Some(SessionMode::Build);
+                        input = crate::commands::init_run_input(focus.as_deref());
+                    }
+                },
+                crate::commands::CommandOutcome::Native(_) => {
+                    return Err(internal("frontend-specific command reached ACP dispatch"));
                 }
             }
         }
@@ -583,13 +613,10 @@ impl SessionActor {
             let mut attempt_text = String::new();
             loop {
                 let event = if let Some(deadline) = cancel_deadline {
-                    match tokio::time::timeout_at(deadline, host.next_event()).await {
-                        Ok(event) => event,
-                        Err(_) => {
-                            hard_cancelled = true;
-                            host.session_mut().hard_cancel();
-                            return Ok(PromptResponse::new(StopReason::Cancelled));
-                        }
+                    if let Ok(event) = tokio::time::timeout_at(deadline, host.next_event()).await { event } else {
+                        hard_cancelled = true;
+                        host.session_mut().hard_cancel();
+                        return Ok(PromptResponse::new(StopReason::Cancelled));
                     }
                 } else {
                     tokio::select! {
@@ -609,9 +636,13 @@ impl SessionActor {
                         Err(internal("Mimir event stream ended without completion"))
                     };
                 };
-                host.record_event(&event).await.map_err(|error| {
-                    internal(format!("failed to persist session event: {error}"))
-                })?;
+                if let SessionEvent::Plan(
+                    mimir_agent::events::PlanEvent::Submitted { id, .. }
+                    | mimir_agent::events::PlanEvent::Updated { id, .. },
+                ) = &event
+                {
+                    host.observed_plan_document(id).await;
+                }
                 match &event {
                     SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => {
                         attempt_text.push_str(text);
@@ -661,7 +692,6 @@ impl SessionActor {
 
 
                 match event {
-                    SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
                     SessionEvent::Run(RunEvent::Complete(output)) => {
                         if output.goal_completion.is_some() {
                             if !streamed_text.ends_with(output.text()) {
@@ -891,23 +921,19 @@ impl SessionActor {
     }
 
     pub(super) async fn shutdown(&self) -> agent_client_protocol::Result<()> {
-        // Serialize with host rebuilds so their displaced-host cleanup cannot be
-        // temporarily invisible while retirement decides cleanup has settled.
         let _host_operation = self.host_operation.lock().await;
         let active_completed = {
             let mut locked = self.host.lock().await;
             match locked.as_mut() {
-                Some(host) => settle_host(host).await,
+                Some(host) => self.runtime.close_session(host).await.completed(),
                 None => true,
             }
         };
-        self.cleanup_superseded_hosts().await;
-        let superseded_completed = self.superseded_hosts.lock().await.is_empty();
 
         if let Some(terminal) = &self.terminal {
             terminal.shutdown().await;
         }
-        if !active_completed || !superseded_completed {
+        if !active_completed {
             return Err(internal("session cleanup did not settle"));
         }
         Ok(())
@@ -939,22 +965,6 @@ impl Drop for PromptLease {
             .expect("ACP lifecycle mutex poisoned")
             .finish_prompt();
     }
-}
-
-async fn settle_host(host: &mut SessionHost) -> bool {
-    for _ in 0..HOST_CLEANUP_ATTEMPTS {
-        if host.shutdown().await.completed() {
-            return true;
-        }
-    }
-    false
-}
-
-fn retain_unsettled<T>(outcomes: Vec<(T, bool)>) -> Vec<T> {
-    outcomes
-        .into_iter()
-        .filter_map(|(value, settled)| (!settled).then_some(value))
-        .collect()
 }
 
 fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'static str {
@@ -1058,13 +1068,6 @@ mod tests {
         assert!(map_stop_reason(&mimir_types::StopReason::Error, SessionMode::Plan).is_err());
     }
 
-    #[test]
-    fn cleanup_retry_retains_only_unsettled_resources() {
-        assert_eq!(
-            retain_unsettled(vec![("done", true), ("retry-a", false), ("retry-b", false)]),
-            vec!["retry-a", "retry-b"]
-        );
-    }
     #[test]
     fn compression_outcomes_have_distinct_user_messages() {
         use mimir_agent::HistoryCompressionOutcome;

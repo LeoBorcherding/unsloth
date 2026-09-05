@@ -1,7 +1,8 @@
+#[cfg(test)]
+use mimir_types::Message;
 use std::time::{Duration, Instant};
 
 use mimir_tools::status_update::{StatusItem, StatusItemStatus};
-use mimir_types::Message;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActiveTaskMetrics {
@@ -45,6 +46,7 @@ impl StatusState {
         }
     }
 
+    #[cfg(test)]
     pub fn from_messages(messages: &[Message]) -> Self {
         Self::from_items(
             mimir_tools::status_update::latest_status_from_messages(messages)
@@ -70,11 +72,6 @@ impl StatusState {
         } else {
             self.active_task = None;
         }
-    }
-
-    pub fn clear(&mut self) {
-        self.items.clear();
-        self.active_task = None;
     }
 
     pub fn begin_parent_execution(&mut self, input_tokens: u64, output_tokens: u64) {

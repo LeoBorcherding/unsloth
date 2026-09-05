@@ -218,7 +218,7 @@ async fn summarized_leaf_move_finalize_failure_commits_neither_move_nor_summary(
                 target_leaf_id: None,
                 message_count: 2,
                 custom_prompt: None,
-                usage: Default::default(),
+                usage: mimir_types::Usage::default(),
             }),
         )
         .await

@@ -10,7 +10,6 @@ description = "Mimir agent runtime, streaming loop, and session event protocol"
 mimir-types = { workspace = true }
 mimir-provider = { workspace = true }
 mimir-tools = { workspace = true }
-mimir-hooks = { workspace = true }
 mimir-memory = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
@@ -29,6 +28,8 @@ uuid = { workspace = true }
 parking_lot = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
+
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

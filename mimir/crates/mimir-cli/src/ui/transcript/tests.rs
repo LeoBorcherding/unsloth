@@ -59,6 +59,10 @@ fn line_text(line: &Line<'_>) -> String {
 }
 
 #[test]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "this is one selected mention span, intentionally an array containing a range"
+)]
 fn persisted_user_mention_range_replays_and_renders_exact_occurrence() {
     let messages = [Message::user_with_details(
         "first @explore then @explore",
@@ -264,7 +268,7 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
     review_run.phase = "validate".to_string();
     review_run.context_percent = Some(41);
     review_run.compactions = 2;
-    review.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model……".to_string());
+    review.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model……");
     assert!(review.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
 
     let mut explore = inline_agent_tool(
@@ -280,9 +284,7 @@ fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
     explore_run.tokens = 54_100;
     explore_run.phase = "inspect".to_string();
     explore_run.context_percent = Some(18);
-    explore.set_live_output(
-        "3 turns · 8 tools · 54.1k tokens\n└─ searching call sites...".to_string(),
-    );
+    explore.set_live_output("3 turns · 8 tools · 54.1k tokens\n└─ searching call sites...");
 
     let mut queued = inline_agent_tool(
         "agent-private-plan",
@@ -626,7 +628,7 @@ fn widget_owned_agent_collapses_in_preview_and_expands_without_a_second_spinner(
     run.phase = "validate".to_string();
     run.context_percent = Some(41);
     run.compactions = 2;
-    tool.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model…".to_string());
+    tool.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model…");
     assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget));
     let mut turn = Turn {
         role: TurnRole::Assistant,
@@ -754,7 +756,7 @@ fn single_inline_agent_uses_waiting_activity_and_metric_rows() {
     run.turns = 1;
     run.tool_uses = 1;
     run.tokens = 1;
-    tool.set_live_output("1 turn · 1 tool · 1 token\n⎿   model   responding......".to_string());
+    tool.set_live_output("1 turn · 1 tool · 1 token\n⎿   model   responding......");
     assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
     let turn = Turn {
         role: TurnRole::Assistant,
@@ -1650,6 +1652,10 @@ fn live_turn_lines_expand_active_raw_thinking() {
     );
 }
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
     let markdown_fixtures = [
         (

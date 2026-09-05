@@ -95,6 +95,10 @@ pub fn build_mode_spec(mode: BuildSubmode) -> &'static BuildModeSpec {
 
 /// Returns the catalog-owned default Build selection.
 #[must_use]
+///
+/// # Panics
+///
+/// Panics if the Build mode catalog does not declare exactly one session default.
 pub fn default_build_selection() -> ModeCandidates {
     let defaults = BUILD_MODE_SPECS
         .iter()
@@ -108,6 +112,10 @@ pub fn default_build_selection() -> ModeCandidates {
 
 /// Chooses the broad Code fallback from an allowed Build candidate set.
 #[must_use]
+///
+/// # Panics
+///
+/// Panics if the Build mode catalog has no unique single-mode default.
 pub fn candidate_fallback(candidates: &ModeCandidates) -> TurnMode {
     let code = default_build_selection()
         .single_mode()

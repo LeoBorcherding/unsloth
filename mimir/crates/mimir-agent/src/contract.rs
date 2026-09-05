@@ -84,11 +84,10 @@ impl RequestGuidance {
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
-            Self::AcceptancePacks { text, .. } => text.clone(),
+            Self::AcceptancePacks { text, .. } | Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
 
             Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
-            Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
-        }
+            }
     }
 }
 
@@ -114,7 +113,7 @@ pub struct AgentContractOptions {
     pub model: Option<String>,
     pub working_directory: Option<String>,
     pub role_prompt: Option<String>,
-    pub subordinate_guidelines: Vec<ContractBlock>,
+    pub prompt_context: mimir_tools::prompt_context::PromptContextSnapshot,
     pub dynamic_context: Vec<ContractBlock>,
     pub execution_state: Option<String>,
 
@@ -122,7 +121,6 @@ pub struct AgentContractOptions {
     pub plan_context: PlanPromptContext,
     pub brainstorm_spec_path: Option<String>,
     pub request_guidance: Vec<RequestGuidance>,
-    pub available_skills: Vec<SkillSummary>,
 }
 
 impl Default for AgentContractOptions {
@@ -136,7 +134,7 @@ impl Default for AgentContractOptions {
             model: None,
             working_directory: None,
             role_prompt: None,
-            subordinate_guidelines: Vec::new(),
+            prompt_context: mimir_tools::prompt_context::PromptContextSnapshot::default(),
             dynamic_context: Vec::new(),
             execution_state: None,
 
@@ -144,17 +142,8 @@ impl Default for AgentContractOptions {
             plan_context: PlanPromptContext::default(),
             brainstorm_spec_path: None,
             request_guidance: Vec::new(),
-            available_skills: Vec::new(),
         }
     }
-}
-
-/// Skill metadata rendered in the skills block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillSummary {
-    pub name: String,
-    pub description: String,
-    pub path: Option<String>,
 }
 
 /// Rendered contract and provider tool definitions.
@@ -206,7 +195,11 @@ pub fn render_agent_contract(
         request_local_instructions: rendered.request_local,
         tools,
         request_shape: ContractRequestShape {
-            stable_prompt_hash: stable_hash(&rendered.stable),
+            stable_prompt_hash: stable_hash(&format!(
+                "{}\0{}",
+                rendered.stable,
+                opts.prompt_context.cache_identity()
+            )),
             tool_schema_hash: stable_hash(&tool_json),
         },
     }
@@ -592,11 +585,12 @@ fn skills_block(opts: &AgentContractOptions) -> String {
          - Do not treat skills as executable templates; they are documentation to follow.\n\
          - Avoid deep reference-chasing; read directly required skill references and stop when the task is unblocked.",
     );
-    if !opts.available_skills.is_empty() {
+    let skills = opts.prompt_context.skills().collect::<Vec<_>>();
+    if !skills.is_empty() {
         text.push_str("\n\nAvailable skills:");
-        for skill in &opts.available_skills {
-            let description = skill_prompt_description_lines(&skill.description);
-            let _ = write!(text, "\n- {}: {}", skill.name, description[0]);
+        for skill in skills {
+            let description = skill_prompt_description_lines(skill.description());
+            let _ = write!(text, "\n- {}: {}", skill.name(), description[0]);
             for line in description.iter().skip(1) {
                 let _ = write!(text, "\n  {line}");
             }
@@ -652,8 +646,11 @@ fn byte_index_at_char(text: &str, char_limit: usize) -> usize {
 
 fn static_guidelines_block(opts: &AgentContractOptions) -> String {
     let mut text = String::new();
-    for block in &opts.subordinate_guidelines {
-        push_source_block(&mut text, &block.name, &block.content);
+    for section in opts
+        .prompt_context
+        .sections(mimir_tools::prompt_context::PromptStability::Stable)
+    {
+        push_source_block(&mut text, section.name(), section.content());
     }
     text
 }
@@ -704,6 +701,12 @@ fn dynamic_context_block(opts: &AgentContractOptions) -> String {
     for block in &opts.dynamic_context {
         push_source_block(&mut text, &block.name, &block.content);
     }
+    for section in opts
+        .prompt_context
+        .sections(mimir_tools::prompt_context::PromptStability::RequestLocal)
+    {
+        push_source_block(&mut text, section.name(), section.content());
+    }
     text
 }
 
@@ -742,6 +745,49 @@ mod tests {
     use super::*;
 
     use crate::turn_mode::spec::BUILD_MODE_SPECS;
+
+    fn prompt_section(
+        name: &str,
+        content: &str,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+        registry
+            .add_section(
+                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+                mimir_tools::prompt_context::PromptSectionSpec {
+                    local_name: name.to_string(),
+                    content: content.to_string(),
+                    stability: mimir_tools::prompt_context::PromptStability::Stable,
+                    layer: mimir_tools::prompt_context::PromptLayer::Project,
+                    order: 0,
+                },
+            )
+            .unwrap();
+        registry.snapshot()
+    }
+
+    fn prompt_skill(
+        name: &str,
+        description: &str,
+        path: Option<&str>,
+    ) -> mimir_tools::prompt_context::PromptContextSnapshot {
+        let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+        registry
+            .add_skill(
+                mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+                mimir_tools::prompt_context::SkillDescriptor {
+                    local_name: name.to_string(),
+                    description: description.to_string(),
+                    source_path: path.map(str::to_string),
+                    bundled: path.is_none(),
+                    layer: mimir_tools::prompt_context::PromptLayer::Project,
+                    order: 0,
+                },
+                std::sync::Arc::new(|_, _| Ok(String::new())),
+            )
+            .unwrap();
+        registry.snapshot()
+    }
     fn selected(mode: TurnMode) -> SelectedMode {
         SelectedMode::new(mode, ModeSelectionOrigin::Requested)
     }
@@ -871,10 +917,7 @@ mod tests {
     fn role_prompt_is_a_stable_block_separate_from_guidelines() {
         let opts = AgentContractOptions {
             role_prompt: Some("Investigate the requested subsystem.".to_string()),
-            subordinate_guidelines: vec![ContractBlock::new(
-                "project",
-                "Follow the project's local conventions.",
-            )],
+            prompt_context: prompt_section("project", "Follow the project's local conventions."),
             ..Default::default()
         };
 
@@ -1241,11 +1284,11 @@ mod tests {
     fn skills_list_omits_paths_and_rejects_invented_names() {
         let opts = AgentContractOptions {
             mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
-            available_skills: vec![SkillSummary {
-                name: "find-docs".to_string(),
-                description: "Find current documentation for APIs, SDKs, frameworks, CLIs, and cloud services. Use it when the answer depends on current library behavior, setup instructions, configuration, migrations, or debugging details. Prefer official docs and include examples that match the requested version when possible.".to_string(),
-                path: Some("/abs/path/to/SKILL.md".to_string()),
-            }],
+            prompt_context: prompt_skill(
+                "find-docs",
+                "Find current documentation for APIs, SDKs, frameworks, CLIs, and cloud services. Use it when the answer depends on current library behavior, setup instructions, configuration, migrations, or debugging details. Prefer official docs and include examples that match the requested version when possible.",
+                Some("/abs/path/to/SKILL.md"),
+            ),
             ..Default::default()
         };
 

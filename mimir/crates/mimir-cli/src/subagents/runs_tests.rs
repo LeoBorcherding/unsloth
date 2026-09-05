@@ -12,7 +12,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mimir_agent::{Agent, RunReference, RunReferenceKind, RunSkill, contract::SkillSummary};
+use mimir_agent::{Agent, RunReference, RunReferenceKind, RunSkill};
 use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
 use mimir_tools::{
     Extensions, FileChangeFile, FileChangeProfile, FileChangeStatus, Tool, ToolContext,
@@ -36,6 +36,48 @@ use mimir_provider::registry::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(50);
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
+
+fn guideline_prompt_context(content: &str) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    registry
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: content.to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
+    registry
+}
+
+fn skill_prompt_context(
+    name: &str,
+    description: &str,
+    path: &std::path::Path,
+    body: &str,
+) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    let body = body.to_string();
+    registry
+        .add_skill(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::SkillDescriptor {
+                local_name: name.to_string(),
+                description: description.to_string(),
+                source_path: Some(path.display().to_string()),
+                bundled: false,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+            Arc::new(move |_, _| Ok(body.clone())),
+        )
+        .unwrap();
+    registry
+}
 
 #[test]
 fn context_percent_uses_the_complete_request_frame() {
@@ -131,7 +173,12 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
     let run_id = runs.launch(unbounded).expect("unbounded launch");
     let (_, _, release) = next_build_start(&mut starts).await;
 
-    tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT - Duration::from_mins(10)).await;
+    tokio::time::advance(
+        UNBOUNDED_WATCHDOG_TIMEOUT
+            .checked_sub(Duration::from_mins(10))
+            .unwrap(),
+    )
+    .await;
     runs.steer(&run_id, "Keep building")
         .expect("running child should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
@@ -266,7 +313,7 @@ fn fresh_replacement_routes_launch_overrides_to_the_resolver() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cold_continuation_uses_current_definition_timing() {
+async fn cold_continuation_keeps_pinned_definition_timing() {
     let runs = SubagentRuns::new("timeout-continuation", 1, |_| {});
     runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
     runs.set_resolver(|request| {
@@ -295,7 +342,7 @@ async fn cold_continuation_uses_current_definition_timing() {
         .expect("continuation should resolve through the current catalog");
     assert_eq!(
         wait_outcome(&runs, &run_id).await.snapshot.timeout,
-        Some(Duration::from_mins(2))
+        Some(Duration::from_mins(5))
     );
 }
 
@@ -442,6 +489,8 @@ fn model_activity_runs() -> SubagentRuns {
 
 fn model_request_started() -> SessionEvent {
     SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted {
+        model: "test-model".to_string(),
+        reasoning_effort: None,
         turn: 2,
         message_count: 4,
         token_estimate: 100,
@@ -519,8 +568,9 @@ fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
     assert_eq!(
         runs.snapshot("model-activity")
             .expect("child snapshot")
-            .context_percent,
-        50.0
+            .context_percent
+            .to_bits(),
+        50.0_f64.to_bits()
     );
 }
 
@@ -942,6 +992,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
     SubagentLaunch {
         agent: "general-purpose".to_string(),
         role: None,
+        _profile: None,
         report_sink: None,
         attempt: SubagentAttemptInput {
             brief: mimir_types::SubagentBrief {
@@ -1205,8 +1256,12 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     session.dir = temp.path().join("sessions");
     let connection = test_connection();
     let provider = ReleasingCaptureProvider::default().with_report();
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1289,14 +1344,18 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
     clippy::too_many_lines,
     reason = "the end-to-end scenario is clearer as one ordered orchestration test"
 )]
-async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_widget() {
+async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() {
     let temp = tempfile::tempdir().expect("temporary session root");
     let mut session = SessionConfig::with_id(temp.path(), "parent-session");
     session.dir = temp.path().join("sessions");
     let connection = test_connection();
     let provider = ReleasingCaptureProvider::default();
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty())
-        .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(provider.clone()));
     let _parent = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
@@ -1334,7 +1393,7 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         .subagent_tool_output_artifact_dir(&second_id)
         .expect("second child root");
     let mut app = crate::app::App::new();
-    app.subagents = runs.clone();
+    app.replace_subagents_for_test(runs.clone());
 
     app.set_subagent_widget_mode_for_test(crate::config::AgentWidgetMode::Background);
     let active_snapshots = runs
@@ -1398,9 +1457,12 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
 
     let mut invalid_session = session;
     invalid_session.id = "../invalid-parent".to_string();
-    let failing_builder =
-        MimirAgentBuilder::new(invalid_session.clone(), crate::mcp::McpRuntime::empty())
-            .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
+    let failing_builder = MimirAgentBuilder::new(
+        invalid_session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    )
+    .with_provider_override(connection.provider_id(), Arc::new(failing_provider.clone()));
     let failing_runs = SubagentRuns::new("failed-widget", 1, |_| {});
     crate::subagents::runtime::configure(
         &failing_runs,
@@ -1421,13 +1483,9 @@ async fn real_builder_runs_parallel_children_and_surfaces_immediate_failure_in_w
         "invalid artifact identity must fail before provider execution"
     );
 
-    app.subagents = failing_runs.clone();
-    let lingering_widget = rendered_app_text(&app, 120, 24);
-    assert!(lingering_widget.contains("immediate builder failure"));
-    assert!(lingering_widget.contains("failed"));
-    failing_runs.age_terminal_snapshots_for_test(Duration::from_secs(3));
-    let expired_widget = rendered_app_text(&app, 120, 24);
-    assert!(!expired_widget.contains("immediate builder failure"));
+    app.replace_subagents_for_test(failing_runs.clone());
+    let widget = rendered_app_text(&app, 120, 24);
+    assert!(!widget.contains("immediate builder failure"));
 }
 
 fn tool_call_input_stream(tool_name: &str, input: &serde_json::Value) -> CompletionStream {
@@ -2498,13 +2556,18 @@ async fn typed_report_history_reaches_the_next_provider_request() {
         async move {
             let role = request.launch.role.expect("built-in role");
             let sink = request.launch.report_sink.clone().expect("report sink");
+            let catalog = mimir_tools::ToolCatalog::new();
+            catalog
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.cli.test"),
+                    Arc::new(mimir_tools::subagent_report::ReportSubagentResultTool::new()),
+                )
+                .expect("report tool should register");
             Agent::builder()
                 .provider(provider)
                 .model("test-model")
-                .tool(mimir_tools::subagent_report::ReportSubagentResultTool::new(
-                    role,
-                ))
-                .subagent_report_sink(sink)
+                .tool_catalog(catalog.view())
+                .subagent_report(role, sink)
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -2601,11 +2664,12 @@ async fn provider_receives_structured_brief_plan_identity_references_skills_and_
                 .provider(provider)
                 .model("test-model")
                 .working_dir(working_dir)
-                .available_skills(vec![SkillSummary {
-                    name: "probe".to_string(),
-                    description: "Probe".to_string(),
-                    path: Some(allowed_skill.display().to_string()),
-                }])
+                .prompt_context_registry(skill_prompt_context(
+                    "probe",
+                    "Probe",
+                    &allowed_skill,
+                    "Follow the probe procedure.",
+                ))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -2683,7 +2747,7 @@ async fn read_only_launch_uses_investigate_and_a_separate_role_block() {
             Agent::builder()
                 .provider(provider)
                 .model("test-model")
-                .system_prompt("project guideline marker")
+                .prompt_context_registry(guideline_prompt_context("project guideline marker"))
                 .role_prompt("explore role marker")
                 .build()
                 .map(Arc::new)
@@ -2892,11 +2956,12 @@ async fn configured_skills_are_preloaded_into_the_child_request() {
                 .provider(provider)
                 .model("test-model")
                 .working_dir(working_dir)
-                .available_skills(vec![SkillSummary {
-                    name: "probe-skill".to_string(),
-                    description: "Test preload".to_string(),
-                    path: Some(skill_path.display().to_string()),
-                }])
+                .prompt_context_registry(skill_prompt_context(
+                    "probe-skill",
+                    "Test preload",
+                    &skill_path,
+                    "Use the exact probe procedure.",
+                ))
                 .build()
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -3051,9 +3116,16 @@ async fn steering_remains_available_at_the_soft_boundary() {
         let provider = provider.clone();
         let tool = tool.clone();
         async move {
+            let catalog = mimir_tools::ToolCatalog::new();
+            catalog
+                .add(
+                    mimir_tools::ToolOwner::new("mimir.cli.test"),
+                    Arc::new(tool),
+                )
+                .expect("boundary tool should register");
             Agent::builder()
                 .provider(provider)
-                .tool(tool)
+                .tool_catalog(catalog.view())
                 .model("test-model")
                 .build()
                 .map(Arc::new)
@@ -3144,7 +3216,7 @@ async fn cache_pressure_evicts_oldest_completion_and_cold_continue_refreshes_rec
     assert!(continued.snapshot.continued);
     assert_eq!(builds.load(Ordering::SeqCst), 10);
 
-    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 0);
     assert_eq!(runs.assignment(&handles[0]).unwrap().attempts.len(), 2);
     let warm = warm_handles(&runs);
     assert_eq!(warm.len(), 8);

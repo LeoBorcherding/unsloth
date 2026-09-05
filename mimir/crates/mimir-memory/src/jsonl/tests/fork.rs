@@ -54,7 +54,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
         consumed_ms: 0,
         model_calls: 0,
         tool_calls: 0,
-        auxiliary_usage: Default::default(),
+        auxiliary_usage: mimir_types::Usage::default(),
     };
     let mut completed_run = started_run.clone();
     completed_run.status = RunLifecycleStatus::Completed;
@@ -117,7 +117,7 @@ async fn lifecycle_selection_fixture(memory: &JsonlSessionStore) -> LifecycleSel
             target_leaf_id: Some(compaction_id.clone()),
             message_count: 2,
             custom_prompt: None,
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         },
         SessionLeafTarget::Entry(compaction_id.clone()),
     )
@@ -973,7 +973,7 @@ async fn fork_preserves_summary_with_external_source_metadata() {
             target_leaf_id: Some(root.clone()),
             message_count: 1,
             custom_prompt: None,
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         },
         SessionLeafTarget::Entry(root),
     )

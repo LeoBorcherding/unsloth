@@ -1,0 +1,4 @@
+manifest_version = 1
+id = "dev.mimir.policy-telemetry"
+version = "1.0.0"
+artifact = "plugin.wasm"

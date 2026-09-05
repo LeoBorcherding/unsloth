@@ -39,6 +39,14 @@ pub(crate) enum EventOutcome<'a> {
         index: usize,
     },
     ToolStarted(ToolStarted<'a>),
+    ToolApprovalRequested {
+        id: &'a str,
+        name: &'a str,
+        questions: &'a [mimir_tools::ask_user::AskUserQuestion],
+    },
+    ToolApprovalSettled {
+        id: &'a str,
+    },
     ToolFinished(&'a FinishedTool),
 
     ToolCompletionStatus {
@@ -63,6 +71,10 @@ pub(crate) enum EventOutcome<'a> {
         selected: &'a SelectedMode,
 
         previous_mode: Option<mimir_agent::turn_mode::TurnMode>,
+    },
+
+    InputAccepted {
+        visible_text: &'a str,
     },
     TurnStarted {
         turn: u32,
@@ -162,6 +174,16 @@ impl<'a> EventOutcome<'a> {
 
     fn from_tool(event: &'a ToolEvent) -> Self {
         match event {
+            ToolEvent::ApprovalRequested {
+                id,
+                name,
+                questions,
+            } => Self::ToolApprovalRequested {
+                id,
+                name,
+                questions,
+            },
+            ToolEvent::ApprovalSettled { id } => Self::ToolApprovalSettled { id },
             ToolEvent::Started {
                 name,
                 id,
@@ -222,6 +244,8 @@ impl<'a> EventOutcome<'a> {
                 selected,
                 previous_mode: *previous_mode,
             },
+
+            TurnEvent::InputAccepted { visible_text } => Self::InputAccepted { visible_text },
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -233,6 +257,8 @@ impl<'a> EventOutcome<'a> {
                 usage,
             },
             TurnEvent::ModelRequestStarted {
+                model,
+                reasoning_effort,
                 turn,
                 message_count,
                 token_estimate,
@@ -250,7 +276,10 @@ impl<'a> EventOutcome<'a> {
                 tool_schema_hash,
                 prompt_cache_key_hash,
                 provider_session_id_hash,
+                ..
             } => Self::ModelRequestStarted(ModelRequestStarted {
+                model,
+                reasoning_effort: *reasoning_effort,
                 turn: *turn,
                 message_count: *message_count,
                 token_estimate: *token_estimate,
@@ -346,6 +375,8 @@ impl<'a> EventOutcome<'a> {
             | Self::InputJsonDelta { .. }
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
+            | Self::ToolApprovalRequested { .. }
+            | Self::ToolApprovalSettled { .. }
             | Self::ToolFinished(_)
             | Self::ToolCompletionStatus { .. }
             | Self::ToolTerminalAttached { .. }
@@ -355,6 +386,7 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanSubmitted(_)
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
+            | Self::InputAccepted { .. }
             | Self::HistoryCheckpoint(_)
             | Self::HistoryCheckpointMeasurement(_)
             | Self::ContextProjection { .. }
@@ -389,6 +421,8 @@ pub(crate) struct PlanUpdate<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModelRequestStarted<'a> {
+    pub(crate) model: &'a str,
+    pub(crate) reasoning_effort: Option<mimir_provider::registry::ReasoningEffort>,
     pub(crate) turn: u32,
     pub(crate) message_count: usize,
     pub(crate) token_estimate: u64,
@@ -409,6 +443,10 @@ pub(crate) struct ModelRequestStarted<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names retain explicit units and domain identity in serialized data or contract assertions"
+)]
 pub(crate) struct CumulativeUsage {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
@@ -515,7 +553,34 @@ impl EventRunState {
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
             }),
-            EventOutcome::ToolCompletionStatus { .. } => {}
+            EventOutcome::ToolCompletionStatus { .. }
+            | EventOutcome::ContentBlockStart { .. }
+            | EventOutcome::ThinkingDelta { .. }
+            | EventOutcome::InputJsonDelta { .. }
+            | EventOutcome::ContentBlockStop { .. }
+            | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolApprovalRequested { .. }
+            | EventOutcome::ToolApprovalSettled { .. }
+            | EventOutcome::ToolTerminalAttached { .. }
+            | EventOutcome::ToolOutputDelta(_)
+            | EventOutcome::ToolProgress { .. }
+            | EventOutcome::ToolResultCompacted(_)
+            | EventOutcome::PlanSubmitted(_)
+            | EventOutcome::PlanUpdated(_)
+            | EventOutcome::InputAccepted { .. }
+            | EventOutcome::TurnStarted { .. }
+            | EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::ContextSnapshot(_)
+            | EventOutcome::HistoryCheckpoint(_)
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::ContextProjection { .. }
+            | EventOutcome::TreeNavigationFinished(_)
+            | EventOutcome::TokenWarning
+            | EventOutcome::RunStatus(_)
+            | EventOutcome::ModelRetryScheduled(_)
+            | EventOutcome::ExecutionStarted(_)
+            | EventOutcome::Lifecycle(_)
+            | EventOutcome::CacheDecision(_) => {}
             EventOutcome::ModeSelected { selected, .. } => {
                 self.mode = Some(selected.session_mode());
             }
@@ -536,30 +601,6 @@ impl EventRunState {
                 merge_execution_summary(&mut self.aggregate_execution, &output.execution);
                 self.output = Some(output.clone());
             }
-            EventOutcome::ContentBlockStart { .. }
-            | EventOutcome::ThinkingDelta { .. }
-            | EventOutcome::InputJsonDelta { .. }
-            | EventOutcome::ContentBlockStop { .. }
-            | EventOutcome::ToolStarted(_)
-            | EventOutcome::ToolTerminalAttached { .. }
-            | EventOutcome::ToolOutputDelta(_)
-            | EventOutcome::ToolProgress { .. }
-            | EventOutcome::ToolResultCompacted(_)
-            | EventOutcome::PlanSubmitted(_)
-            | EventOutcome::PlanUpdated(_)
-            | EventOutcome::TurnStarted { .. }
-            | EventOutcome::ModelRequestStarted(_)
-            | EventOutcome::ContextSnapshot(_)
-            | EventOutcome::HistoryCheckpoint(_)
-            | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::ContextProjection { .. }
-            | EventOutcome::TreeNavigationFinished(_)
-            | EventOutcome::TokenWarning
-            | EventOutcome::RunStatus(_)
-            | EventOutcome::ModelRetryScheduled(_)
-            | EventOutcome::ExecutionStarted(_)
-            | EventOutcome::Lifecycle(_) => {}
-            EventOutcome::CacheDecision(_) => {}
         }
     }
 
@@ -720,7 +761,8 @@ impl EventRunStats {
             EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::ContextProjection { .. }
-            | EventOutcome::TreeNavigationFinished(_) => {}
+            | EventOutcome::TreeNavigationFinished(_)
+            | EventOutcome::CacheDecision(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
@@ -731,6 +773,8 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::ToolApprovalRequested { .. }
+            | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolCompletionStatus { .. }
             | EventOutcome::ToolTerminalAttached { .. }
             | EventOutcome::ToolOutputDelta(_)
@@ -738,6 +782,7 @@ impl EventRunStats {
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::ModeSelected { .. }
+            | EventOutcome::InputAccepted { .. }
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::TurnCompleted { .. }
             | EventOutcome::ModelResponseStarted { .. }
@@ -752,7 +797,6 @@ impl EventRunStats {
             | EventOutcome::Lifecycle(_) => {
                 self.record_turn(outcome.turn());
             }
-            EventOutcome::CacheDecision(_) => {}
         }
     }
 

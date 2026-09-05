@@ -12,7 +12,7 @@ use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapa
 use mimir_tools::{PermissionLevel, ToolUseScope};
 use mimir_types::{StopReason, StreamEvent, Usage};
 
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::config::ConfigStore;
 
@@ -22,7 +22,10 @@ use crate::session::{SessionConfig, ThinkingEffort};
 
 use super::{
     MimirAgentBuilder, ParentAgentBuild, reasoning_options_for_connection,
-    tools::{mimir_toolset, model_visible_tool_names},
+    tools::{
+        catalog_installed_tool_names, catalog_model_visible_tool_names, session_tool_catalog,
+        tool_view_for_agent,
+    },
 };
 
 fn custom_provider(
@@ -78,22 +81,37 @@ fn custom_provider_with_cap(
     }
 }
 
-fn mimir_tools(session: &SessionConfig) -> Vec<Box<dyn mimir_tools::Tool>> {
-    mimir_toolset_for_test(session, true).tools
-}
-
-fn mimir_toolset_for_test(
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
+fn tool_view_for_test(
     session: &SessionConfig,
     interactive: bool,
-) -> super::tools::MimirToolset {
-    mimir_toolset(
-        session,
+    model_supports_images: bool,
+    has_subagents: bool,
+    tool_policy: Option<&crate::subagents::definition::ToolPolicy>,
+    report_enabled: bool,
+) -> mimir_tools::ToolCatalogView {
+    let runs = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    let tools = session_tool_catalog(session, runs, crate::mcp::McpRuntime::empty());
+    tool_view_for_agent(
+        &tools.catalog,
         interactive,
+        model_supports_images,
+        has_subagents,
+        tool_policy,
+        report_enabled,
         false,
-        None,
-        None,
-        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
     )
+}
+
+fn mimir_tools(session: &SessionConfig) -> mimir_tools::ToolCatalogSnapshot {
+    tool_view_for_test(session, true, true, true, None, false).snapshot()
 }
 
 #[test]
@@ -101,6 +119,7 @@ fn agent_builds_receive_isolated_tool_extension_maps() {
     let builder = MimirAgentBuilder::new(
         SessionConfig::with_id(".", "isolated-extensions"),
         crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
     );
     builder.tool_extensions.insert(41_u8);
 
@@ -178,7 +197,7 @@ fn role_reasoning_options_are_clamped_for_the_selected_model() {
 }
 
 #[tokio::test]
-async fn built_mimir_agent_records_tools() {
+async fn rebuilt_agent_trace_follows_queued_session_observations() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.dir = temp.path().join("sessions");
@@ -200,8 +219,45 @@ async fn built_mimir_agent_records_tools() {
         .expect("trace should start")
         .expect("trace should be enabled");
 
-    let builder = MimirAgentBuilder::new(session.clone(), crate::mcp::McpRuntime::empty());
-    let _agent = builder
+    let builder = MimirAgentBuilder::new(
+        session.clone(),
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    );
+    let broker = builder.observation_broker.clone();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let trace_registration = broker.observe(mimir_agent::ObservationOwner::native("trace"), {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let trace = trace_recorder.clone();
+        move |observation| {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let trace = trace.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                trace
+                    .record_observation(&observation)
+                    .map_err(|error| error.to_string())
+            }
+        }
+    });
+    let previous_agent = mimir_agent::Agent::builder()
+        .provider(SummaryCaptureProvider::default())
+        .session_id("session-a")
+        .observation_broker(broker.clone(), "previous", None::<String>)
+        .build()
+        .expect("previous agent should build");
+    previous_agent
+        .event_emitter()
+        .emit(mimir_agent::events::SessionEvent::Run(
+            mimir_agent::events::RunEvent::Status("queued-before-rebuild".to_string()),
+        ));
+    entered.notified().await;
+
+    let _replacement = builder
         .build_parent(ParentAgentBuild {
             connection: &connection,
             classifier_connection: None,
@@ -216,14 +272,33 @@ async fn built_mimir_agent_records_tools() {
         })
         .expect("agent should build");
 
-    let trace =
+    let blocked_trace =
         std::fs::read_to_string(session.trace_path()).expect("trace file should be readable");
-    let rebuilt = trace
+    assert!(
+        blocked_trace
+            .lines()
+            .all(|line| !line.contains("agent_rebuilt")),
+        "rebuild metadata must not overtake a queued observation"
+    );
+
+    release.notify_one();
+    broker.drain().await;
+    trace_registration.retire().await;
+
+    let records = std::fs::read_to_string(session.trace_path())
+        .expect("trace file should be readable")
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("valid trace record"))
-        .find(|record| record["event"] == "agent_rebuilt")
-        .expect("agent_rebuilt trace should be recorded");
-    assert!(rebuilt["payload"]["active_tools"].is_array());
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["event"], "trace_start");
+    assert_eq!(records[1]["event"], "status");
+    assert_eq!(
+        records[1]["payload"]["event"]["preview"],
+        "queued-before-rebuild"
+    );
+    assert_eq!(records[2]["event"], "agent_rebuilt");
+    assert!(records[2]["payload"]["active_tools"].is_array());
 }
 
 fn summary_integration_fixture(
@@ -283,9 +358,18 @@ fn summary_integration_fixture(
         .expect("child connection should resolve");
     let config_store = ConfigStore::from_agent_dir(temp.path().join("agent"));
 
+    let mcp = crate::mcp::McpRuntime::empty();
+    let runs = crate::subagents::runs::SubagentRuns::new(
+        session.id.clone(),
+        session.subagents.max_concurrent,
+        |_| {},
+    );
+    let tools = super::tools::session_tool_catalog(&session, runs, mcp.clone());
     let (builder, warning) = MimirAgentBuilder::for_session(
         session.clone(),
-        crate::mcp::McpRuntime::empty(),
+        mcp,
+        tools.catalog,
+        crate::skills::prompt_context_registry_for_session(&session),
         &config_store,
         &credentials,
     );
@@ -318,6 +402,7 @@ fn build_summary_parent_and_child(
             launch: crate::subagents::runs::SubagentLaunch {
                 agent: "general".to_string(),
                 role: None,
+                _profile: None,
                 report_sink: None,
                 attempt: crate::subagents::runs::SubagentAttemptInput {
                     brief: mimir_types::SubagentBrief {
@@ -347,7 +432,7 @@ fn build_summary_parent_and_child(
                     relations: crate::subagents::assignment::DelegationRelations::default(),
                     handoff: None,
                     execution_window: Some(mimir_agent::ExecutionWindow::new(
-                        std::time::Duration::from_secs(60),
+                        std::time::Duration::from_mins(1),
                         mimir_agent::ExecutionBudgetSource::SubagentAllocation,
                     )),
                     run_in_background: false,
@@ -587,26 +672,24 @@ fn broad_code_discovery_tools_are_available_in_plan_mode() {
     let tools = mimir_tools(&session);
 
     assert!(tools.iter().any(|tool| {
-        tool.name() == mimir_tools::tool_names::GREP && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == mimir_tools::tool_names::GREP
+            && tool.descriptor().use_scope() == ToolUseScope::AllModes
     }));
     assert!(tools.iter().any(|tool| {
-        tool.name() == mimir_tools::tool_names::GLOB && tool.use_scope() == ToolUseScope::AllModes
+        tool.name() == mimir_tools::tool_names::GLOB
+            && tool.descriptor().use_scope() == ToolUseScope::AllModes
     }));
 }
 
 fn plan_mode_trace_available_tools_include_shell_tool() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset_for_test(&session, true);
+    let tools = tool_view_for_test(&session, true, false, true, None, false);
 
-    assert!(
-        toolset
-            .installed_tool_names
-            .contains(&mimir_tools::tool_names::SHELL.to_string())
-    );
+    let installed = catalog_installed_tool_names(&tools);
+    assert!(installed.contains(&mimir_tools::tool_names::SHELL.to_string()));
 
-    let available_tools = model_visible_tool_names(mimir_agent::SessionMode::Plan, &toolset.tools);
-
+    let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Plan, &tools);
     assert!(available_tools.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
     assert!(!available_tools.contains(&"submit_plan".to_string()));
     assert!(available_tools.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
@@ -617,57 +700,52 @@ fn plan_mode_trace_available_tools_include_shell_tool() {
 fn build_mode_visible_tools_include_source_edit_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let toolset = mimir_toolset_for_test(&session, true);
+    let tools = tool_view_for_test(&session, true, false, true, None, false);
 
-    let available_tools = model_visible_tool_names(mimir_agent::SessionMode::Build, &toolset.tools);
-
+    let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
     assert!(available_tools.contains(&mimir_tools::tool_names::CREATE.to_string()));
     assert!(available_tools.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
 }
 
 fn parent_toolset_installs_mimir_subagent_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
-    let toolset = mimir_toolset(&session, true, false, Some(runs), None, None);
+    let tools = tool_view_for_test(&session, true, false, true, None, false);
+    let names = catalog_installed_tool_names(&tools);
 
     for name in [
         crate::subagents::definition::AGENT_TOOL_NAME,
         crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
         crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
     ] {
-        assert!(toolset.installed_tool_names.iter().any(|tool| tool == name));
+        assert!(names.iter().any(|tool| tool == name));
     }
 }
 
 fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
     let [general, explore, _, _] = crate::subagents::definition::AgentDefinition::builtins();
-    let general_tools = mimir_toolset(&session, false, true, None, Some(&general.tools), None);
-    assert!(
-        general_tools
-            .installed_tool_names
-            .contains(&mimir_tools::tool_names::EDIT_FILE.to_string())
-    );
+    let general_tools =
+        tool_view_for_test(&session, false, true, false, Some(&general.tools), true);
+    let general_names = catalog_installed_tool_names(&general_tools);
+    assert!(general_names.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
+    assert!(general_names.contains(&mimir_tools::tool_names::REPORT_SUBAGENT_RESULT.to_string()));
     for forbidden in [
         mimir_tools::tool_names::ASK_USER,
         crate::subagents::definition::AGENT_TOOL_NAME,
         crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
         crate::subagents::definition::SEND_SUBAGENT_MESSAGE_TOOL_NAME,
     ] {
-        assert!(
-            !general_tools
-                .installed_tool_names
-                .iter()
-                .any(|name| name == forbidden)
-        );
+        assert!(!general_names.iter().any(|name| name == forbidden));
     }
 
-    let explore_tools = mimir_toolset(&session, false, true, None, Some(&explore.tools), None);
-    assert!(explore_tools.tools.iter().all(|tool| matches!(
-        tool.permission_level(),
+    let explore_tools =
+        tool_view_for_test(&session, false, true, false, Some(&explore.tools), true);
+    let explore_snapshot = explore_tools.snapshot();
+    assert!(explore_snapshot.iter().all(|tool| matches!(
+        tool.descriptor().permission_level(),
         PermissionLevel::None | PermissionLevel::ReadOnly
     )));
-    assert!(!explore_tools.installed_tool_names.iter().any(|name| {
+    assert!(!explore_snapshot.names().iter().any(|name| {
         matches!(
             name.as_str(),
             mimir_tools::tool_names::CREATE
@@ -680,13 +758,17 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
 #[test]
 fn named_subagent_mcp_scope_rejects_unconfigured_servers() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let builder = MimirAgentBuilder::new(session, crate::mcp::McpRuntime::empty());
+    let builder = MimirAgentBuilder::new(
+        session,
+        crate::mcp::McpRuntime::empty(),
+        mimir_tools::prompt_context::PromptContextRegistry::new(),
+    );
     let scope =
         crate::subagents::definition::McpServerScope::Named(BTreeSet::from(
             ["missing".to_string()],
         ));
 
-    let result = builder.mcp_tool(&scope);
+    let result = builder.mcp_access(&scope);
 
     assert!(result.is_err());
     assert!(
@@ -720,50 +802,41 @@ fn built_in_role_prompt_is_exact_and_custom_prompts_keep_runtime_guidance() {
 #[test]
 fn ask_user_is_interactive_only_in_mimir_toolset() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset_for_test(&session, true);
-    let headless = mimir_toolset_for_test(&session, false);
+    let interactive = tool_view_for_test(&session, true, false, false, None, false);
+    let headless = tool_view_for_test(&session, false, false, false, None, false);
 
     assert!(
-        interactive
-            .installed_tool_names
+        catalog_installed_tool_names(&interactive)
             .contains(&mimir_tools::tool_names::ASK_USER.to_string())
     );
     assert!(
-        !headless
-            .installed_tool_names
+        !catalog_installed_tool_names(&headless)
             .contains(&mimir_tools::tool_names::ASK_USER.to_string())
     );
 }
 
 fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let interactive = mimir_toolset_for_test(&session, true);
-    let headless = mimir_toolset_for_test(&session, false);
-    let vision = mimir_toolset(
-        &session,
-        true,
-        true,
-        None,
-        None,
-        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
-    );
+    let interactive = tool_view_for_test(&session, true, false, false, None, false);
+    let headless = tool_view_for_test(&session, false, false, false, None, false);
+    let vision = tool_view_for_test(&session, true, true, false, None, false);
 
     let interactive_names = interactive
-        .tools
-        .iter()
-        .map(|tool| tool.name().to_string())
+        .snapshot()
+        .names()
+        .into_iter()
         .collect::<HashSet<_>>();
     let headless_names = headless
-        .tools
-        .iter()
-        .map(|tool| tool.name().to_string())
+        .snapshot()
+        .names()
+        .into_iter()
         .collect::<HashSet<_>>();
     let vision_names = vision
-        .tools
-        .iter()
-        .map(|tool| tool.name().to_string())
+        .snapshot()
+        .names()
+        .into_iter()
         .collect::<HashSet<_>>();
-    let expected_interactive = [
+    let mut expected_interactive = [
         mimir_tools::tool_names::READ_FILE,
         mimir_tools::tool_names::CREATE,
         mimir_tools::tool_names::EDIT_FILE,
@@ -771,7 +844,6 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         mimir_tools::tool_names::GREP,
         mimir_tools::tool_names::SHELL,
         mimir_tools::tool_names::WEB_FETCH,
-        mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::SUBMIT,
         mimir_tools::tool_names::UPDATE_GOAL,
@@ -779,11 +851,14 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::ASK_USER,
         mimir_tools::tool_names::SKILL,
-        crate::mcp::TOOL_NAME,
     ]
-    .iter()
-    .map(|name| (*name).to_string())
+    .into_iter()
+    .map(str::to_string)
     .collect::<HashSet<_>>();
+    let search = mimir_tools::web_search::WebSearchTool::with_provider(session.web_search_provider);
+    if mimir_tools::Tool::is_available(&search) {
+        expected_interactive.insert(mimir_tools::tool_names::WEB_SEARCH.to_string());
+    }
     let expected_headless = expected_interactive
         .iter()
         .filter(|name| name.as_str() != mimir_tools::tool_names::ASK_USER)
@@ -804,8 +879,8 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
 
 fn subagent_build_catalog_excludes_plan_only_tools() {
     let session = SessionConfig::with_id(tempfile::tempdir().unwrap().path(), "session-a");
-    let toolset = mimir_toolset_for_test(&session, false);
-    let visible = model_visible_tool_names(mimir_agent::SessionMode::Build, &toolset.tools);
+    let tools = tool_view_for_test(&session, false, false, false, None, false);
+    let visible = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
 
     assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
     assert!(visible.contains(&mimir_tools::tool_names::CREATE.to_string()));
@@ -816,21 +891,12 @@ fn subagent_build_catalog_excludes_plan_only_tools() {
 fn mimir_tool_contract_tiers_have_exact_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let session = SessionConfig::with_id(tmp.path(), "session-a");
-    let runs = crate::subagents::runs::SubagentRuns::new("session-a", 4, |_| {});
-    let tools = mimir_toolset(
-        &session,
-        true,
-        true,
-        Some(runs),
-        None,
-        Some(crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty())),
-    )
-    .tools;
+    let tools = tool_view_for_test(&session, true, true, true, None, false).snapshot();
 
     let mut compact = HashSet::new();
     let mut detailed = HashSet::new();
-    for tool in &tools {
-        let contract = tool.contract();
+    for tool in tools.iter() {
+        let contract = tool.descriptor().contract();
         let target = if contract.usage.trim().is_empty()
             && contract.examples.is_empty()
             && contract.recovery.trim().is_empty()
@@ -839,16 +905,15 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         } else {
             &mut detailed
         };
-        target.insert(contract.name);
+        target.insert(contract.name.clone());
     }
 
-    let expected_compact = [
+    let mut expected_compact = [
         mimir_tools::tool_names::READ_FILE,
         mimir_tools::tool_names::CREATE,
         mimir_tools::tool_names::GLOB,
         mimir_tools::tool_names::GREP,
         mimir_tools::tool_names::WEB_FETCH,
-        mimir_tools::tool_names::WEB_SEARCH,
         mimir_tools::tool_names::UPDATE_STATUS,
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
         mimir_tools::tool_names::UPDATE_GOAL,
@@ -860,6 +925,10 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
     .into_iter()
     .map(str::to_string)
     .collect::<HashSet<_>>();
+    let search = mimir_tools::web_search::WebSearchTool::with_provider(session.web_search_provider);
+    if mimir_tools::Tool::is_available(&search) {
+        expected_compact.insert(mimir_tools::tool_names::WEB_SEARCH.to_string());
+    }
     let expected_detailed = [
         crate::subagents::definition::AGENT_TOOL_NAME,
         crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME,
@@ -867,7 +936,6 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
         mimir_tools::tool_names::EDIT_FILE,
         mimir_tools::tool_names::SHELL,
         mimir_tools::tool_names::SUBMIT,
-        crate::mcp::TOOL_NAME,
     ]
     .into_iter()
     .map(str::to_string)

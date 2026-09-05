@@ -12,7 +12,8 @@ impl App {
         self.state.view.overlay = Overlay::Stats(Box::new(StatsOverlay::loading()));
         self.state.set_status("Usage statistics");
         let sender = self.events.sender();
-        let journal = mimir_memory::UsageJournal::new(self.config_store.usage_journal_path());
+        let journal =
+            mimir_memory::UsageJournal::new(self.config_store.config_store().usage_journal_path());
         tokio::spawn(async move {
             let result = journal.load().await.map_err(|error| error.to_string());
             let _ = sender.send(Event::App(AppEvent::StatsLoaded { request_id, result }));

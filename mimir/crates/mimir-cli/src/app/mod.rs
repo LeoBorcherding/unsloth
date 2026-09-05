@@ -15,32 +15,29 @@ mod stats_flow;
 mod tests;
 mod ui_action;
 
-use crate::agent;
 use crate::app::events::{AppEvent, Event, EventHandler, RebuiltAgent};
 use crate::app::plan_watcher::PlanArtifactWatcher;
-use crate::config::ConfigStore;
 use crate::file_reference::FileReferenceSearchSession;
 use crate::llm::connection::Connection;
-use crate::mcp::McpRuntime;
-use crate::observability::AgentTraceRecorder;
-use crate::plan::PlanStore;
-use crate::session::{MimirSession, SessionConfig};
+#[cfg(test)]
+use crate::session::SessionConfig;
 use crate::state::{AppState, Overlay};
+#[cfg(test)]
 use crate::ui::theme;
 
 use crate::ui::terminal::TerminalHost;
+
 use mimir_agent::{
     TreeNavigationRequest, TreeNavigationTarget, TreeSummaryMode, events::SessionEvent,
 };
 use mimir_memory::{
-    JsonlSessionStore, SessionLeafTarget,
+    SessionLeafTarget,
     instructions::{InstructionFileInfo, InstructionScope},
 };
 use ratatui::termina::event::{KeyCode, KeyEvent, KeyEventKind, Modifiers as KeyModifiers};
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
@@ -105,12 +102,18 @@ impl StartupSplashInfo {
     }
 }
 
-fn startup_splash_info(session_config: &SessionConfig, mcp: &McpRuntime) -> StartupSplashInfo {
+fn startup_splash_info(host: &crate::runtime::SessionHost) -> StartupSplashInfo {
+    let mut skill_names = crate::skills::skill_metas(&host.prompt_context_snapshot())
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect::<Vec<_>>();
+    skill_names.sort_unstable();
+    skill_names.dedup();
     StartupSplashInfo::new(
-        session_config.cwd.clone(),
-        startup_context_labels(&session_config.cwd),
-        crate::skills::skill_names_for_session(session_config),
-        mcp.configured_names().into_iter().collect(),
+        host.session_config.cwd.clone(),
+        startup_context_labels(&host.session_config.cwd),
+        skill_names,
+        host.mcp.configured_names().into_iter().collect(),
     )
 }
 
@@ -185,27 +188,28 @@ fn home_dir_for_context_label() -> Option<PathBuf> {
 }
 
 #[derive(Debug)]
-pub struct App {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
+pub(crate) struct App {
     pub state: AppState,
-    pub session: MimirSession,
-    session_config: SessionConfig,
+    host: crate::runtime::SessionHost,
     startup_splash: StartupSplashInfo,
-    memory: JsonlSessionStore,
-    mcp: McpRuntime,
-    config_store: ConfigStore,
-    plan_store: PlanStore,
+    config_store: crate::runtime::RuntimeHost,
     plan_watcher: PlanArtifactWatcher,
-    connected_provider: Option<Connection>,
-    connected_model_supports_thinking: bool,
     provider_credentials: HashMap<String, mimir_provider::registry::ProviderCredential>,
     git_branch: Option<String>,
     git_branch_refresh_in_flight: bool,
     last_git_branch_refresh: Option<Instant>,
     mention_file_search: Option<FileReferenceSearchSession>,
-    trace_recorder: Option<AgentTraceRecorder>,
     active_agent_turn_interruption: AgentTurnInterruption,
-    pub(crate) subagents: crate::subagents::runs::SubagentRuns,
+
+    pending_turn_input_echo: Option<crate::state::TextPart>,
     pending_subagent_completions: Vec<String>,
+    subagent_wait_eligible: bool,
+    pending_retired_follow_up_cancellations:
+        HashMap<(String, String), crate::session::QueuedFollowUp>,
     subagent_animation_active: bool,
 
     goal_view: Option<crate::goal::GoalViewState>,
@@ -225,8 +229,6 @@ pub struct App {
     pending_mcp_command: Option<PendingMcpCommand>,
 
     pending_compression: Option<PendingCompression>,
-
-    pending_session_agent_attach: Option<PendingSessionAgentAttach>,
 
     pending_clipboard_paste: Option<u64>,
 
@@ -266,12 +268,6 @@ struct PendingCompression {
 struct PendingSessionResume {
     request_id: u64,
     target_session_id: String,
-}
-
-#[derive(Debug)]
-struct PendingSessionAgentAttach {
-    request_id: u64,
-    session_id: String,
 }
 
 #[derive(Debug)]
@@ -386,43 +382,82 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn config_store(&self) -> &crate::config::ConfigStore {
+        self.config_store.config_store()
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_subagent_widget_mode_for_test(
         &mut self,
         mode: crate::config::AgentWidgetMode,
     ) {
-        self.session_config.subagents.widget_mode = mode;
+        self.host.session_config.subagents.widget_mode = mode;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_subagents_for_test(
+        &mut self,
+        subagents: crate::subagents::runs::SubagentRuns,
+    ) {
+        self.host.subagents = subagents;
     }
 
     #[cfg(test)]
     pub(crate) fn set_compressing_context_for_test(&mut self) {
         self.pending_compression = Some(PendingCompression {
             request_id: 1,
-            session_id: self.session_config.id.clone(),
+            session_id: self.host.session_config.id.clone(),
             cancellation: CancellationToken::new(),
             started_at: Instant::now(),
         });
     }
 
-    pub(crate) fn new_with_config_store(
+    pub(crate) fn new_with_host(
         events: EventHandler,
-        mut session_config: SessionConfig,
-        config_store: ConfigStore,
+        host: crate::runtime::SessionHost,
+        runtime: crate::runtime::RuntimeHost,
         mut warnings: Vec<String>,
     ) -> Self {
-        let (provider_credentials, auth_warnings) = config_store.load_auth();
+        let (provider_credentials, auth_warnings) = runtime.config_store().load_auth();
         warnings.extend(auth_warnings);
+        let startup_splash = startup_splash_info(&host);
+        let mut app = Self {
+            state: AppState::for_session(&host.session_config.id),
+            host,
+            startup_splash,
+            config_store: runtime,
+            plan_watcher: PlanArtifactWatcher::default(),
+            provider_credentials,
+            git_branch: None,
+            git_branch_refresh_in_flight: false,
+            last_git_branch_refresh: None,
+            mention_file_search: None,
+            active_agent_turn_interruption: AgentTurnInterruption::None,
 
-        if let Some(warning) = Self::apply_configured_theme(&mut session_config) {
-            warnings.push(warning);
-        }
-        let (mut app, mcp_warnings) =
-            Self::from_session_config_with_store(events, session_config, config_store);
-        warnings.extend(mcp_warnings);
-        app.provider_credentials = provider_credentials;
-        #[cfg(not(test))]
-        app.show_startup_warning(warnings);
-        #[cfg(test)]
-        let _ = warnings;
+            pending_turn_input_echo: None,
+            pending_subagent_completions: Vec::new(),
+            subagent_wait_eligible: false,
+            pending_retired_follow_up_cancellations: HashMap::new(),
+            subagent_animation_active: false,
+            goal_view: None,
+            resize_redraw: frame_schedule::ResizeRedraw::default(),
+            stream_control: StreamControl::Idle,
+            events,
+            quit_armed: false,
+            next_background_request_id: 0,
+            pending_sessions_request: None,
+            pending_stats_request: None,
+            pending_agent_rebuild: None,
+            pending_session_resume: None,
+            pending_shell_command: None,
+            pending_mcp_command: None,
+            pending_compression: None,
+            pending_clipboard_paste: None,
+            pending_chatgpt_oauth: None,
+            pending_tree_fork: None,
+            catalog_refresh: None,
+        };
+        app.show_startup_warnings(warnings);
         app
     }
 
@@ -430,14 +465,33 @@ impl App {
     fn new_with_events(events: EventHandler) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_config = SessionConfig::with_id(cwd, mimir_memory::new_session_id());
-        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test()).0
+        Self::new_with_session_config(events, session_config)
     }
 
     #[cfg(test)]
-    fn new_with_session_config(events: EventHandler, session_config: SessionConfig) -> Self {
-        Self::from_session_config_with_store(events, session_config, ConfigStore::for_test()).0
+    pub(crate) fn new_with_session_config(
+        events: EventHandler,
+        mut session_config: SessionConfig,
+    ) -> Self {
+        let _ = Self::apply_configured_theme(&mut session_config);
+        let event_sender = events.sender();
+        let host = crate::runtime::SessionHost::for_test(session_config, move |completion| {
+            let _ = event_sender.send(crate::app::events::Event::App(
+                AppEvent::SubagentCompleted {
+                    session_id: completion.session_id,
+                    run_id: completion.run_id,
+                },
+            ));
+        });
+        Self::new_with_host(
+            events,
+            host,
+            crate::runtime::RuntimeHost::new(crate::config::ConfigStore::for_test()),
+            Vec::new(),
+        )
     }
 
+    #[cfg(test)]
     fn apply_configured_theme(session_config: &mut SessionConfig) -> Option<String> {
         theme::set_active_theme_or_default(&session_config.theme_name)
             .err()
@@ -447,137 +501,34 @@ impl App {
             })
     }
 
-    fn bind_subagent_journal(
-        subagents: &crate::subagents::runs::SubagentRuns,
-        session_config: &SessionConfig,
-    ) -> color_eyre::Result<()> {
-        let store = mimir_memory::DelegationStore::new(
-            session_config.dir.join("delegations"),
-            &session_config.id,
-        )?;
-        let records = store.load()?;
-        subagents.set_journal(store);
-        subagents.restore(records);
-        Ok(())
-    }
-
-    fn rebind_subagent_journal(&mut self) {
-        if let Err(error) = Self::bind_subagent_journal(&self.subagents, &self.session_config) {
-            self.state
-                .set_status(format!("Delegation journal warning: {error}"));
-        }
-    }
-
-    fn from_session_config_with_store(
-        events: EventHandler,
-        mut session_config: SessionConfig,
-        config_store: ConfigStore,
-    ) -> (Self, Vec<String>) {
-        let _ = Self::apply_configured_theme(&mut session_config);
-
-        let memory = JsonlSessionStore::with_cwd(session_config.dir.clone(), &session_config.cwd);
-
-        #[cfg(test)]
-        let (mcp, mut mcp_warnings) = (McpRuntime::empty(), Vec::new());
-        #[cfg(not(test))]
-        let (mcp, mut mcp_warnings) = McpRuntime::load(
-            config_store.agent_dir(),
-            &session_config.cwd,
-            session_config.project_trusted,
-        );
-        let startup_splash = startup_splash_info(&session_config, &mcp);
-        let event_sender = events.sender();
-        let subagents = crate::subagents::runs::SubagentRuns::new(
-            session_config.id.clone(),
-            session_config.subagents.max_concurrent,
-            move |completion| {
-                let _ = event_sender.send(crate::app::events::Event::App(
-                    AppEvent::SubagentCompleted {
-                        session_id: completion.session_id,
-                        run_id: completion.run_id,
-                    },
-                ));
-            },
-        );
-
-        if let Err(error) = Self::bind_subagent_journal(&subagents, &session_config) {
-            mcp_warnings.push(format!("delegation journal: {error}"));
-        }
-        let app = Self {
-            state: AppState::for_session(&session_config.id),
-            session: MimirSession::new(),
-            plan_store: PlanStore::for_cwd(&session_config.cwd),
-            plan_watcher: PlanArtifactWatcher::default(),
-            session_config,
-            startup_splash,
-            memory,
-            mcp,
-            config_store,
-            connected_provider: None,
-            connected_model_supports_thinking: false,
-            provider_credentials: HashMap::new(),
-            git_branch: None,
-            git_branch_refresh_in_flight: false,
-            last_git_branch_refresh: None,
-            mention_file_search: None,
-            trace_recorder: None,
-            active_agent_turn_interruption: AgentTurnInterruption::None,
-            subagents,
-            pending_subagent_completions: Vec::new(),
-            subagent_animation_active: false,
-
-            goal_view: None,
-
-            resize_redraw: frame_schedule::ResizeRedraw::default(),
-
-            stream_control: StreamControl::Idle,
-            events,
-            quit_armed: false,
-            next_background_request_id: 0,
-            pending_sessions_request: None,
-
-            pending_stats_request: None,
-            pending_agent_rebuild: None,
-            pending_session_resume: None,
-            pending_shell_command: None,
-            pending_mcp_command: None,
-
-            pending_compression: None,
-
-            pending_session_agent_attach: None,
-
-            pending_clipboard_paste: None,
-
-            pending_chatgpt_oauth: None,
-
-            pending_tree_fork: None,
-
-            catalog_refresh: None,
-        };
-        (app, mcp_warnings)
-    }
-
     pub(super) fn trusted_project_overrides_default_model(
         &self,
         provider_id: &str,
         model: &str,
     ) -> bool {
-        if !self.session_config.project_trusted {
+        if !self.host.session_config.project_trusted {
             return false;
         }
-        let (settings, _) = self.config_store.load_settings_with_project(
-            &self.session_config.cwd,
-            self.session_config.project_trusted,
+        let (settings, _) = self.config_store.config_store().load_settings_with_project(
+            &self.host.session_config.cwd,
+            self.host.session_config.project_trusted,
         );
         settings.default_provider.as_deref() != Some(provider_id)
             || settings.default_model.as_deref() != Some(model)
     }
 
-    #[cfg(not(test))]
-    fn show_startup_warning(&mut self, warnings: Vec<String>) {
-        if let Some(warning) = warnings.into_iter().next() {
-            self.state.set_status(format!("Config warning: {warning}"));
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "startup consumes the collected warning batch after presenting it"
+    )]
+    fn show_startup_warnings(&mut self, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            return;
         }
+        self.state
+            .push_system(format!("Startup diagnostics:\n• {}", warnings.join("\n• ")));
+        self.state
+            .set_status(format!("{} startup diagnostic(s)", warnings.len()));
     }
 
     pub(super) fn refresh_plan_status(&mut self) {
@@ -595,16 +546,26 @@ impl App {
     }
 
     pub(crate) fn session_id(&self) -> &str {
-        &self.session_config.id
+        &self.host.session_config.id
+    }
+
+    pub(crate) fn subagents(&self) -> &crate::subagents::runs::SubagentRuns {
+        &self.host.subagents
+    }
+
+    pub(crate) fn tui_broker(&self) -> &mimir_plugin::TuiBrokerService {
+        self.host
+            .tui_broker()
+            .expect("the TUI application has a TUI Broker")
     }
 
     pub(crate) fn footer_model_name(&self) -> Option<&str> {
-        self.connected_provider.as_ref().map(Connection::model)
+        self.host.connected_provider.as_ref().map(Connection::model)
     }
 
     pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
-        if self.connected_model_supports_thinking {
-            self.session_config.thinking_effort.as_str()
+        if self.host.connected_model_supports_thinking {
+            self.host.session_config.thinking_effort.as_str()
         } else {
             "off"
         }
@@ -614,85 +575,8 @@ impl App {
         self.git_branch.as_deref()
     }
 
-    pub(crate) const fn subagent_widget_mode(&self) -> crate::config::AgentWidgetMode {
-        self.session_config.subagents.widget_mode
-    }
-
-    pub(super) fn build_agent_for_connection(
-        &mut self,
-        connection: &Connection,
-    ) -> color_eyre::Result<mimir_agent::Agent> {
-        let trace_recorder = self.trace_recorder_for_current_session()?;
-        let classifier_connection = match crate::llm::connection::classifier_connection(
-            connection,
-            &self.session_config,
-            &self.provider_credentials,
-        ) {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.state
-                    .set_status(format!("Config warning: classifier disabled: {error}"));
-                None
-            }
-        };
-        let mode = if self.state.is_plan_mode() {
-            mimir_agent::SessionMode::Plan
-        } else {
-            mimir_agent::SessionMode::Build
-        };
-        let (builder, summary_warning) = agent::MimirAgentBuilder::for_session(
-            self.session_config.clone(),
-            self.mcp.clone(),
-            &self.config_store,
-            &self.provider_credentials,
-        );
-        if let Some(warning) = summary_warning {
-            self.state.set_status(format!("Config warning: {warning}"));
-        }
-        let warnings = crate::subagents::runtime::configure(
-            &self.subagents,
-            connection,
-            &builder,
-            &self.provider_credentials,
-            true,
-        );
-        if let Some(warning) = warnings.first() {
-            self.state
-                .set_status(format!("Subagent config warning: {warning}"));
-        }
-        builder.build_parent(agent::ParentAgentBuild {
-            connection,
-            classifier_connection: classifier_connection.as_ref(),
-            mode,
-            trace_recorder,
-            interactive: true,
-            session_memory: Arc::new(self.memory.clone()),
-            subagents: Some(self.subagents.clone()),
-        })
-    }
-
-    fn trace_recorder_for_current_session(
-        &mut self,
-    ) -> color_eyre::Result<Option<AgentTraceRecorder>> {
-        if !self.session_config.trace.enabled {
-            self.trace_recorder = None;
-            return Ok(None);
-        }
-
-        let session_id = self.session_config.id.as_str();
-        if self
-            .trace_recorder
-            .as_ref()
-            .is_some_and(|recorder| recorder.session_id() != session_id)
-        {
-            self.trace_recorder = None;
-        }
-
-        if self.trace_recorder.is_none() {
-            self.trace_recorder = AgentTraceRecorder::start(&self.session_config)?;
-        }
-
-        Ok(self.trace_recorder.clone())
+    pub(crate) fn subagent_widget_mode(&self) -> crate::config::AgentWidgetMode {
+        self.host.session_config.subagents.widget_mode
     }
 
     #[cfg(test)]
@@ -711,7 +595,7 @@ impl App {
 
     pub(super) fn stream_escape_is_available(&self) -> bool {
         self.stream_control.accepts_rewind_escape()
-            || self.session.active_stream_kind()
+            || self.host.session.active_stream_kind()
                 == Some(crate::session::ActiveStreamKind::AgentTurn)
     }
 
@@ -724,8 +608,14 @@ impl App {
     }
 
     async fn capture_stream_rewind_target(&mut self) -> StreamRewindTarget {
-        let prompt = self.session.last_prompt().unwrap_or_default().to_string();
-        self.session
+        let prompt = self
+            .host
+            .session
+            .last_prompt()
+            .unwrap_or_default()
+            .to_string();
+        self.host
+            .session
             .active_leaf_target()
             .await
             .map(|active_leaf| StreamRewindTarget::from_active_leaf(active_leaf, prompt.clone()))
@@ -736,7 +626,7 @@ impl App {
         self.disarm_quit();
         match std::mem::take(&mut self.stream_control) {
             StreamControl::Idle => {
-                if self.session.active_stream_kind()
+                if self.host.session.active_stream_kind()
                     == Some(crate::session::ActiveStreamKind::AgentTurn)
                 {
                     self.begin_agent_turn_cancel().await;
@@ -763,14 +653,14 @@ impl App {
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;
 
-        if let Some(goal_id) = self.session.active_goal_id().cloned() {
-            self.subagents.settle_goal(&goal_id);
+        if let Some(goal_id) = self.host.session.active_goal_id().cloned() {
+            self.host.subagents.settle_goal(&goal_id);
         } else {
-            self.subagents.stop_all();
+            self.host.subagents.stop_all();
         }
         self.state.end_parent_agent_execution();
 
-        self.session.cancel();
+        self.host.session.cancel();
         self.state.cancel_stream();
     }
 
@@ -778,10 +668,10 @@ impl App {
         self.cancel_pending_follow_ups().await;
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.stream_control = StreamControl::RewindPending(target);
-        if self.session.is_streaming() {
+        if self.host.session.is_streaming() {
             self.state.end_parent_agent_execution();
 
-            self.session.hard_cancel_active_stream();
+            self.host.session.hard_cancel_active_stream();
             self.state.cancel_stream();
             self.state.set_status("Rewinding stream");
         } else {
@@ -805,7 +695,7 @@ impl App {
                     from: Some(from.clone()),
                     summary: TreeSummaryMode::None,
                 };
-                if let Err(error) = self.session.navigate_tree(request) {
+                if let Err(error) = self.host.session.navigate_tree(request) {
                     self.stream_control = StreamControl::Idle;
                     self.state.fail_stream(error.to_string());
                     return true;
@@ -848,22 +738,36 @@ impl App {
     }
 
     pub(crate) async fn run(mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
-        self.mcp.start_connecting();
+        self.host.mcp.start_connecting();
         let result = self.run_loop(terminal).await;
-        self.subagents.reset(self.session_config.id.clone());
         if let Some(task) = self.catalog_refresh.take() {
             task.cancellation.cancel();
             let _ = task.handle.await;
         }
-        self.mcp.shutdown().await;
-        result
+        let shutdown = self.config_store.close_session(&mut self.host).await;
+        if shutdown.completed() {
+            result
+        } else {
+            let cleanup_error = color_eyre::eyre::eyre!(
+                "TUI runtime cleanup did not settle: parent={:?}, subagents_settled={}, mcp_settled={}",
+                shutdown.parent,
+                shutdown.subagents_settled,
+                shutdown.mcp_settled
+            );
+            match result {
+                Ok(()) => Err(cleanup_error),
+                Err(error) => Err(error.wrap_err(cleanup_error.to_string())),
+            }
+        }
     }
 
     async fn run_loop(&mut self, terminal: &mut TerminalHost) -> color_eyre::Result<()> {
         let mut schedule = frame_schedule::FrameSchedule::default();
+        let mut tui_changes = self.tui_broker().subscribe();
         let mut last_render_at = None;
         self.refresh_git_branch_if_due();
         while !self.state.view.should_quit {
+            rebind_tui_changes(self.tui_broker(), &mut tui_changes);
             let now = Instant::now();
             if schedule.take_due(now) {
                 self.refresh_scheduled_state();
@@ -884,21 +788,30 @@ impl App {
             }
             self.schedule_visual_deadline(&mut schedule);
 
-            if self.session.is_streaming() {
-                match self.next_streaming_action(schedule.deadline()).await? {
-                    StreamingAction::Deadline => continue,
+            if self.host.session.is_streaming() {
+                match self
+                    .next_streaming_action(schedule.deadline(), &mut tui_changes)
+                    .await?
+                {
+                    StreamingAction::Deadline => {}
+                    StreamingAction::TuiChanged => self.state.request_redraw(),
                     StreamingAction::Event(event) => self.handle_event(*event).await?,
                     StreamingAction::Agent { kind, events } => {
                         for event in events {
                             self.handle_agent_event_for_stream(kind, event.map(|event| *event))
                                 .await;
                         }
-                        self.finish_stream_action()?;
+                        self.finish_stream_action();
                     }
                 }
             } else {
                 tokio::select! {
                     event = self.events.next() => self.handle_event(event?).await?,
+                    changed = tui_changes.changed() => {
+                        if changed.is_ok() {
+                            self.state.request_redraw();
+                        }
+                    }
                     () = frame_schedule::wait_until(schedule.deadline()) => {}
                 }
             }
@@ -906,9 +819,9 @@ impl App {
         Ok(())
     }
 
-    fn finish_stream_action(&mut self) -> color_eyre::Result<()> {
+    fn finish_stream_action(&mut self) {
         if !self.state.view.is_streaming {
-            self.flush_pending_agent_rebuild_if_idle()?;
+            self.flush_pending_agent_rebuild_if_idle();
         }
         if !self.state.view.is_streaming
             && !self.stream_control_blocks_idle_work()
@@ -916,7 +829,6 @@ impl App {
         {
             self.start_next_follow_up_if_idle();
         }
-        Ok(())
     }
 
     fn schedule_visual_deadline(&self, schedule: &mut frame_schedule::FrameSchedule) {
@@ -927,16 +839,14 @@ impl App {
             .text_selection
             .autoscroll_direction()
             .is_some()
-        {
-            schedule.request(now + VISUAL_FRAME_INTERVAL);
-        } else if self.state.active_thinking_animation_tick().is_some()
+            || self.state.active_thinking_animation_tick().is_some()
             || self.subagent_animation_active
             || self.state.view.inline_subagent_animation_visible
         {
             schedule.request(now + VISUAL_FRAME_INTERVAL);
         } else if self.state.view.is_streaming || self.is_compressing_context() {
             schedule.request(now + STREAMING_STATUS_INTERVAL);
-        } else if self.subagents.has_active_work() {
+        } else if self.host.subagents.has_active_work() {
             schedule.request(now + HIDDEN_SUBAGENT_POLL_INTERVAL);
         }
         if let Some(deadline) = self.resize_redraw.deadline() {
@@ -952,7 +862,7 @@ impl App {
     }
 
     fn render_allowed(&self, last_render_at: Option<Instant>) -> bool {
-        if !self.session.is_streaming() && !self.state.view.is_streaming {
+        if !self.host.session.is_streaming() && !self.state.view.is_streaming {
             return true;
         }
         last_render_at.is_none_or(|last| last.elapsed() >= VISUAL_FRAME_INTERVAL)
@@ -961,18 +871,26 @@ impl App {
     async fn next_streaming_action(
         &mut self,
         deadline: Option<Instant>,
+        tui_changes: &mut tokio::sync::watch::Receiver<u64>,
     ) -> color_eyre::Result<StreamingAction> {
-        let stream_kind = self.session.active_stream_kind();
+        let stream_kind = self.host.session.active_stream_kind();
+        let events = &mut self.events;
+        let session = &mut self.host.session;
         tokio::select! {
             biased;
-            event = self.events.next() => Ok(StreamingAction::Event(Box::new(event?))),
+            event = events.next() => Ok(StreamingAction::Event(Box::new(event?))),
+            changed = tui_changes.changed() => Ok(if changed.is_ok() {
+                StreamingAction::TuiChanged
+            } else {
+                StreamingAction::Deadline
+            }),
             () = frame_schedule::wait_until(deadline) => Ok(StreamingAction::Deadline),
-            agent_event = self.session.next_event() => {
+            agent_event = session.next_event() => {
                 let mut events = vec![agent_event.map(Box::new)];
                 if events[0].as_deref().is_some_and(is_coalescible_stream_event) {
                     let started = Instant::now();
                     while events.len() < 64 && started.elapsed() < Duration::from_millis(2) {
-                        match self.session.try_next_event() {
+                        match session.try_next_event() {
                             Ok(event) if is_coalescible_stream_event(&event) => {
                                 events.push(Some(Box::new(event)));
                             }
@@ -1003,15 +921,15 @@ impl App {
                     self.handle_key_events(key_event).await?;
                 }
                 ratatui::termina::Event::Paste(text) => {
-                    self.handle_paste(&text);
+                    self.handle_paste(&text).await;
                 }
                 ratatui::termina::Event::Mouse(mouse_event) => {
-                    self.handle_mouse_event(mouse_event);
+                    self.handle_mouse_event(mouse_event).await;
                 }
-                ratatui::termina::Event::WindowResized(_) => {
-                    if self.resize_redraw.request(Instant::now()) {
-                        self.state.request_redraw();
-                    }
+                ratatui::termina::Event::WindowResized(_)
+                    if self.resize_redraw.request(Instant::now()) =>
+                {
+                    self.state.request_redraw();
                 }
                 _ => {}
             },
@@ -1028,7 +946,7 @@ impl App {
         match app_event {
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
-                self.submit_prompt(prompt);
+                self.submit_prompt(prompt).await;
             }
 
             AppEvent::ClipboardPasteFinished { request_id, result } => {
@@ -1090,7 +1008,6 @@ impl App {
                 self.handle_stats_loaded(request_id, result);
             }
             AppEvent::FollowUpPromptPersisted {
-                request_id: _,
                 session_id,
                 command_id,
                 agent,
@@ -1106,7 +1023,6 @@ impl App {
                 self.handle_compression_finished(request_id, &session_id, result);
             }
             AppEvent::FollowUpPromptStatusPersisted {
-                request_id: _,
                 session_id,
                 command_id,
                 result,
@@ -1140,7 +1056,7 @@ impl App {
             }
 
             AppEvent::ModelsDevCatalogRefreshed { result } => {
-                self.handle_models_dev_catalog_refreshed(result).await;
+                self.handle_models_dev_catalog_refreshed(result);
             }
             AppEvent::McpCommandFinished {
                 request_id,
@@ -1166,11 +1082,11 @@ impl App {
                 self.handle_provider_reachability_resolved(&provider_id, reachable);
             }
             AppEvent::AgentRebuildRequested { request_id } => {
-                self.handle_agent_rebuild_requested(request_id)?;
+                self.handle_agent_rebuild_requested(request_id);
             }
             AppEvent::AgentRebuilt { request_id, result } => {
                 self.handle_agent_rebuilt(request_id, *result);
-                if !self.session.is_streaming()
+                if !self.host.session.is_streaming()
                     && !self.stream_control_blocks_idle_work()
                     && self.pending_agent_rebuild.is_none()
                 {
@@ -1178,13 +1094,6 @@ impl App {
                 }
             }
 
-            AppEvent::SessionAgentAttached {
-                request_id,
-                session_id,
-                result,
-            } => {
-                self.handle_session_agent_attached(request_id, &session_id, *result);
-            }
             AppEvent::SubagentCompleted { session_id, run_id } => {
                 self.handle_subagent_completed(&session_id, &run_id);
             }
@@ -1207,7 +1116,7 @@ impl App {
             }
             AppEvent::NewSession => {
                 self.disarm_quit();
-                self.start_new_session()?;
+                self.start_new_session().await?;
             }
             AppEvent::OpenTree => {
                 self.disarm_quit();
@@ -1219,7 +1128,9 @@ impl App {
             AppEvent::Quit => {
                 self.cancel_pending_compression();
                 self.cancel_pending_tree_fork_for_transition();
-                self.subagents.reset(self.session_config.id.clone());
+                self.host
+                    .subagents
+                    .reset(self.host.session_config.id.clone());
                 self.state.quit();
             }
         }
@@ -1231,24 +1142,24 @@ impl App {
         if self.pending_compression.is_some() {
             self.cancel_pending_compression();
             self.state.set_status("Compression cancelled");
-        } else if self.session.active_stream_kind()
+        } else if self.host.session.active_stream_kind()
             == Some(crate::session::ActiveStreamKind::AgentTurn)
         {
             self.handle_agent_turn_cancel_app_event().await;
-        } else if self.session.is_cancelling_stream() {
+        } else if self.host.session.is_cancelling_stream() {
             self.clear_stream_control();
             self.cancel_pending_follow_ups().await;
-            self.session.hard_cancel();
+            self.host.session.hard_cancel();
             self.active_agent_turn_interruption = AgentTurnInterruption::None;
 
             self.state.end_parent_agent_execution();
             self.state.abort_stream();
         } else {
-            self.session.cancel();
+            self.host.session.cancel();
             self.state.cancel_stream();
         }
         if !self.stream_control_blocks_idle_work() {
-            self.flush_pending_agent_rebuild_if_idle()?;
+            self.flush_pending_agent_rebuild_if_idle();
         }
         Ok(())
     }
@@ -1257,19 +1168,19 @@ impl App {
         self.clear_stream_control();
         self.cancel_pending_follow_ups().await;
 
-        let stream_goal = self.session.active_stream_goal_id().cloned();
+        let stream_goal = self.host.session.active_stream_goal_id().cloned();
         let pause_error = if stream_goal.is_some() {
-            self.session.pause_goal_for_manual_cancel().await.err()
+            self.host.session.pause_goal_for_manual_cancel().await.err()
         } else {
             None
         };
 
         if let Some(goal_id) = stream_goal {
-            self.subagents.settle_goal(&goal_id);
+            self.host.subagents.settle_goal(&goal_id);
         } else {
-            self.subagents.stop_all();
+            self.host.subagents.stop_all();
         }
-        self.session.hard_cancel();
+        self.host.session.hard_cancel();
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
 
         self.state.end_parent_agent_execution();
@@ -1298,23 +1209,24 @@ impl App {
     }
 
     pub(crate) fn has_active_goal(&self) -> bool {
-        self.session.has_active_goal()
+        self.host.session.has_active_goal()
     }
 
     pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
-        self.session.goal_record()
+        self.host.session.goal_record()
     }
 
     pub(crate) fn goal_timing(&self) -> Option<crate::goal::GoalTiming> {
-        let record = self.session.goal_record()?;
+        let record = self.host.session.goal_record()?;
         if !record.phase.is_running() {
             return None;
         }
-        self.session
+        self.host
+            .session
             .goal_remaining()
             .map(crate::goal::GoalTiming::Remaining)
             .or_else(|| {
-                (self.session.active_stream_goal_id() == Some(&record.id)
+                (self.host.session.active_stream_goal_id() == Some(&record.id)
                     && self.state.view.is_streaming)
                     .then(|| self.state.stream_elapsed())
                     .flatten()
@@ -1347,15 +1259,17 @@ impl App {
 
     fn open_commands(&mut self) {
         self.state.view.command_palette_return = None;
-        self.state.view.overlay =
-            Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog()));
+        self.state.view.overlay = Overlay::Commands(Box::new(
+            crate::commands::CommandPalette::dialog(self.host.command_snapshot()),
+        ));
         self.state.set_status("Commands");
     }
 
     fn open_command_menu(&mut self) {
         self.state.view.command_palette_return = None;
-        self.state.view.overlay =
-            Overlay::CommandMenu(Box::new(crate::commands::CommandPalette::inline()));
+        self.state.view.overlay = Overlay::CommandMenu(Box::new(
+            crate::commands::CommandPalette::inline(self.host.command_snapshot()),
+        ));
         self.state.set_status("Commands");
     }
 
@@ -1368,14 +1282,13 @@ impl App {
     }
 
     fn refresh_inline_subagents(&mut self) -> bool {
+        self.refresh_subagent_waiting();
         let (snapshots, widget_visibility) =
             crate::ui::subagents::tick_snapshots(self, self.state.view.root_area);
         for snapshot in snapshots {
             let shown_in_widget = widget_visibility.shows(&snapshot.id);
-            let outcome = snapshot
-                .status
-                .is_terminal()
-                .then(|| self.subagents.outcome(&snapshot.id).ok().flatten())
+            let outcome = (snapshot.status.is_terminal() && !snapshot.background)
+                .then(|| self.host.subagents.outcome(&snapshot.id).ok().flatten())
                 .flatten();
             let terminal_output = outcome
                 .as_ref()
@@ -1432,7 +1345,7 @@ impl App {
         };
         self.git_branch_refresh_in_flight = true;
         self.last_git_branch_refresh = Some(now);
-        let cwd = self.session_config.cwd.clone();
+        let cwd = self.host.session_config.cwd.clone();
         let sender = self.events.sender();
         handle.spawn(async move {
             let branch = mimir_tools::tool_primitives::git::current_branch(&cwd).await;
@@ -1505,6 +1418,15 @@ fn repeated_key_edits_text(key_event: KeyEvent) -> bool {
             | KeyCode::End
     )
 }
+fn rebind_tui_changes(
+    broker: &mimir_plugin::TuiBrokerService,
+    receiver: &mut tokio::sync::watch::Receiver<u64>,
+) {
+    let current = broker.subscribe();
+    if !receiver.same_channel(&current) {
+        *receiver = current;
+    }
+}
 
 #[cfg(test)]
 impl Default for App {
@@ -1515,6 +1437,8 @@ impl Default for App {
 
 enum StreamingAction {
     Deadline,
+
+    TuiChanged,
     Event(Box<Event>),
     Agent {
         kind: Option<crate::session::ActiveStreamKind>,

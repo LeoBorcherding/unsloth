@@ -1,3 +1,23 @@
+fn prompt_context(
+    content: &str,
+) -> mimir_tools::prompt_context::PromptContextRegistry {
+    let registry = mimir_tools::prompt_context::PromptContextRegistry::new();
+    registry
+        .add_section(
+            mimir_tools::prompt_context::PromptOwner::native("mimir.test"),
+            mimir_tools::prompt_context::PromptSectionSpec {
+                local_name: "guidelines".to_string(),
+                content: content.to_string(),
+                stability: mimir_tools::prompt_context::PromptStability::Stable,
+                layer: mimir_tools::prompt_context::PromptLayer::Project,
+                order: 0,
+            },
+        )
+        .unwrap();
+    registry
+}
+
+
 #[tokio::test]
 async fn mode_selection_only_session_history_restore_remembers_mode_selection() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -60,6 +80,7 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
 async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
 
     let temp = tempfile::tempdir().expect("usage journal tempdir");
@@ -660,6 +681,59 @@ async fn default_build_selection_is_reused_for_tool_loop_and_compatible_followup
     assert!(followup.tool_calls.is_empty());
 }
 
+
+#[tokio::test]
+async fn rewritten_model_tool_input_is_authoritative_in_memory_storage_and_followup() {
+    fn tool_input(messages: &[mimir_types::Message]) -> Option<serde_json::Value> {
+        messages.iter().find_map(|message| {
+            message.content_blocks().into_iter().find_map(|block| match block {
+                mimir_types::ContentBlock::ToolCall {
+                    id, arguments, ..
+                } if id == "tool-call-1" => Some(arguments),
+                _ => None,
+            })
+        })
+    }
+
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let provider = FastToolThenEndProvider::default();
+    let interception = crate::AgentInterception::default();
+    let rewrite = interception.intercept_tool_pre_execution(
+        crate::InterceptionOwner::native("model-input-authority"),
+        crate::InterceptionPlacement::Normal,
+        |mut candidate| async move {
+            assert_eq!(candidate.input, serde_json::json!({}));
+            candidate.input = serde_json::json!({ "effective": true });
+            Ok(crate::ToolPreExecutionOutcome::Continue(candidate))
+        },
+    );
+    let agent = Agent::builder()
+        .provider(provider.clone())
+        .tool(FastTool)
+        .memory(memory.clone())
+        .session_id("effective-model-tool-input")
+        .agent_interception(interception)
+        .build()
+        .expect("agent should build");
+
+    let output = run_agent(&agent, RunInput::new("use the tool"))
+        .await
+        .expect("agent should complete");
+    let effective = serde_json::json!({ "effective": true });
+
+    assert_eq!(output.tool_calls[0].input, effective);
+    assert_eq!(tool_input(&agent.messages()), Some(effective.clone()));
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(tool_input(&requests[1].messages), Some(effective.clone()));
+    let stored = memory
+        .load("effective-model-tool-input")
+        .await
+        .expect("effective history should load");
+    assert_eq!(tool_input(&stored), Some(effective));
+    drop(rewrite);
+}
+
 #[tokio::test]
 async fn routed_run_verify_keeps_write_tools_visible_and_invocable() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
@@ -870,7 +944,9 @@ async fn matching_acceptance_pack_is_injected_only_into_request_guidance() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("project instructions remain authoritative")
+        .prompt_context_registry(prompt_context(
+            "project instructions remain authoritative",
+        ))
         .build()
         .expect("agent should build");
 
@@ -909,7 +985,7 @@ async fn role_prompt_is_separate_from_project_guidelines() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("project instructions")
+        .prompt_context_registry(prompt_context("project instructions"))
         .role_prompt("specialist instructions")
         .build()
         .expect("agent should build");
@@ -941,7 +1017,7 @@ async fn plan_mode_instructions_are_request_local_system_text() {
     let captured = provider.clone();
     let agent = Agent::builder()
         .provider(provider)
-        .system_prompt("base instructions")
+        .prompt_context_registry(prompt_context("base instructions"))
         .build()
         .expect("agent should build");
 

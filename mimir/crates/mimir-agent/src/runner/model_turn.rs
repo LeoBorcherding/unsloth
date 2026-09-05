@@ -21,7 +21,7 @@ use super::{
     guidance::{GuidanceQueue, guidance_trace_names},
     request,
     retry::{self, RetryRequest},
-    tool_hooks, tool_output,
+    tool_output,
     tool_state::ToolExecutionState,
 };
 
@@ -78,28 +78,74 @@ fn fit_request_output_budget(
 )]
 async fn activate_request_frame(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
-    request_bundle: &request::CompletionRequestBundle,
-    analysis: &ContextAnalysis,
+    execution: &ExecutionController,
+    request_bundle: &mut request::CompletionRequestBundle,
+    analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
     guidance_names: Vec<String>,
-) {
+) -> Result<()> {
+    let advertised_tools = request_bundle.request.tools.clone();
+
+    let interception = agent
+        .interception
+        .model_request(request_bundle.request.clone());
+    let grant = execution.grant();
+    request_bundle.request = tokio::select! {
+        biased;
+        result = interception => result
+            .map_err(|failure| MimirError::Other(anyhow::anyhow!(failure)))?,
+        () = tool_state.tool_ctx.cancel_token.cancelled() => return Err(MimirError::Cancelled),
+        () = async {
+            match grant {
+                Some(grant) => tokio::time::sleep_until(grant.deadline).await,
+                None => std::future::pending().await,
+            }
+        } => return Err(MimirError::Cancelled),
+    };
+    request_bundle
+        .model
+        .clone_from(&request_bundle.request.model);
+    request_bundle.message_count = request_bundle.request.messages.len();
+
+    request_bundle.tool_snapshot = request_bundle
+        .tool_snapshot
+        .reconcile_definitions(&advertised_tools, &request_bundle.request.tools)
+        .map_err(MimirError::Provider)?;
+    context_outcome
+        .ledger
+        .replace_from_messages(&request_bundle.request.messages, &agent.runtime.working_dir);
+    *analysis = super::context_events::request_context_analysis(&request_bundle.request);
+
+    let context_window = agent.provider.context_window(&request_bundle.model);
+    if !fit_request_output_budget(request_bundle, analysis.total_tokens, context_window) {
+        return Err(MimirError::Provider(
+            "Intercepted request exceeds the model context window".to_string(),
+        ));
+    }
     let prompt = crate::context_analyzer::reconcile_prompt_tokens(
         &request_bundle.request.messages,
         analysis.total_tokens,
     );
-    let analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
+    *analysis = authoritative_request_analysis(prompt.used_prompt_tokens, analysis);
     tool_state
         .context_ledger
         .replace_with(std::mem::take(&mut context_outcome.ledger));
+
+    tool_state.tool_snapshot = request_bundle.tool_snapshot.clone();
+
+    tool_state
+        .tool_ctx
+        .extensions
+        .insert(request_bundle.prompt_context.clone());
     emit_context_snapshot(
         agent,
         event_tx,
         turn,
         &request_bundle.request.messages,
-        &analysis,
+        analysis,
         prompt,
         &request_bundle.model,
     )
@@ -109,21 +155,13 @@ async fn activate_request_frame(
         event_tx,
         turn,
         request_bundle.message_count,
-        &analysis,
+        analysis,
         guidance_names.clone(),
         acceptance_pack_ids(&guidance_names),
         &request_bundle.request,
     )
     .await;
-    tool_hooks::run_before_model_request_hooks(
-        agent,
-        turn,
-        &request_bundle.model,
-        request_bundle.message_count,
-        &analysis,
-        guidance_names,
-    )
-    .await;
+    Ok(())
 }
 
 fn authoritative_request_analysis(
@@ -143,7 +181,7 @@ fn context_overflow_without_checkpoint(error: &MimirError) -> MimirError {
 
 pub(super) async fn process_active_checkpoint(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     execution: &ExecutionController,
@@ -180,17 +218,18 @@ pub(super) async fn process_active_checkpoint(
 )]
 async fn checkpoint_and_rebuild_after_overflow(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
     tool_state: &mut ToolExecutionState,
     selection: &SelectedMode,
     execution: &ExecutionController,
-    request_guidance: &mut Vec<RequestGuidance>,
-    guidance_names: &mut Vec<String>,
+    request_guidance: &mut [RequestGuidance],
+    guidance_names: &mut [String],
     before_request_tokens: u64,
 
+    prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
     model: &str,
     error: &MimirError,
 ) -> Result<Option<request::CompletionRequestBundle>> {
@@ -225,8 +264,14 @@ async fn checkpoint_and_rebuild_after_overflow(
     }
     let checkpoint_applied = matches!(outcome, crate::HistoryCompressionOutcome::Applied { .. });
 
-    let (mut request_bundle, analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, request_guidance, *selection, execution)?;
+    let (mut request_bundle, mut analysis, mut context_outcome) =
+        context_frame::build_analyzed_request(
+            agent,
+            request_guidance,
+            *selection,
+            Some(prompt_context),
+            execution,
+        )?;
     let context_window = agent.provider.context_window(&request_bundle.model);
     let input_tokens = request_input_tokens(&request_bundle, &analysis);
 
@@ -258,12 +303,13 @@ async fn checkpoint_and_rebuild_after_overflow(
         event_tx,
         tool_state,
         turn,
-        &request_bundle,
-        &analysis,
+        execution,
+        &mut request_bundle,
+        &mut analysis,
         &mut context_outcome,
-        guidance_names.clone(),
+        guidance_names.to_owned(),
     )
-    .await;
+    .await?;
     Ok(Some(request_bundle))
 }
 
@@ -308,7 +354,7 @@ fn initial_cancellation(
 
 async fn fit_assembled_request(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
@@ -374,14 +420,22 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
     clippy::too_many_arguments,
     reason = "checkpoint outcomes rebuild one cohesive request frame"
 )]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the context helper borrows the selected mode alongside the rest of the request snapshot"
+)]
 fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     selection: &SelectedMode,
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
     before_checkpoint_tokens: u64,
-    request_guidance: &mut Vec<RequestGuidance>,
+    request_guidance: &mut [RequestGuidance],
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
@@ -389,10 +443,13 @@ fn apply_assembled_checkpoint_outcome(
 ) -> Result<()> {
     match outcome {
         crate::HistoryCompressionOutcome::Applied { .. } => {
+            let prompt_context = request_bundle.prompt_context.clone();
+
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
+                Some(&prompt_context),
                 execution,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
@@ -406,10 +463,13 @@ fn apply_assembled_checkpoint_outcome(
             );
         }
         crate::HistoryCompressionOutcome::TimeUnavailable => {
+            let prompt_context = request_bundle.prompt_context.clone();
+
             (*request_bundle, *analysis, *context_outcome) = context_frame::build_analyzed_request(
                 agent,
                 request_guidance,
                 *selection,
+                Some(&prompt_context),
                 execution,
             )?;
             *context_window = agent.provider.context_window(&request_bundle.model);
@@ -425,7 +485,7 @@ fn apply_assembled_checkpoint_outcome(
 )]
 async fn prepare_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
@@ -435,8 +495,15 @@ async fn prepare_model_turn(
     execution: &ExecutionController,
 ) -> Result<ModelTurnPreparation> {
     let (mut request_guidance, guidance_names) = prepare_request_guidance(agent, guidance);
+    let prompt_context = tool_state.prompt_context_for_request(agent);
     let (mut request_bundle, mut analysis, mut context_outcome) =
-        context_frame::build_analyzed_request(agent, &request_guidance, *selection, execution)?;
+        context_frame::build_analyzed_request(
+            agent,
+            &request_guidance,
+            *selection,
+            Some(&prompt_context),
+            execution,
+        )?;
     if let Some(completion) =
         initial_cancellation(agent, run_cancel, graceful_cancel, &request_bundle.model)?
     {
@@ -488,12 +555,13 @@ async fn prepare_model_turn(
         event_tx,
         tool_state,
         turn,
-        &request_bundle,
-        &analysis,
+        execution,
+        &mut request_bundle,
+        &mut analysis,
         &mut context_outcome,
         guidance_names.clone(),
     )
-    .await;
+    .await?;
     Ok(ModelTurnPreparation::Ready(Box::new(ModelTurnState {
         request_guidance,
         guidance_names,
@@ -506,6 +574,10 @@ async fn prepare_model_turn(
     })))
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 enum ModelAttemptOutcome {
     Complete(CompletionResponse),
     Failed {
@@ -530,7 +602,7 @@ enum AttemptRecovery {
 )]
 pub(super) async fn stream_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     turn: u32,
@@ -565,7 +637,7 @@ pub(super) async fn stream_model_turn(
                 &state.request_bundle.model,
             )));
         }
-        if let Some(response) = advance_model_turn(
+        if let Some(mut response) = advance_model_turn(
             agent,
             event_tx,
             control_rx,
@@ -579,6 +651,7 @@ pub(super) async fn stream_model_turn(
         )
         .await?
         {
+            set_effective_response_model(&mut response, &state.request_bundle.model);
             return Ok(response);
         }
     }
@@ -590,7 +663,7 @@ pub(super) async fn stream_model_turn(
 )]
 async fn advance_model_turn(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -647,7 +720,7 @@ async fn advance_model_turn(
 )]
 async fn run_model_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -714,11 +787,11 @@ async fn open_model_attempt(
     .await;
     match result {
         Ok((rx, accumulator)) => Ok(OpenAttemptOutcome::Stream(rx, Box::new(accumulator))),
-        Err(error) => normalize_open_error(agent, state, error).await,
+        Err(error) => normalize_open_error(agent, state, error),
     }
 }
 
-async fn normalize_open_error(
+fn normalize_open_error(
     _agent: &Agent,
     state: &ModelTurnState,
     error: request::ModelAttemptError,
@@ -749,7 +822,7 @@ async fn normalize_open_error(
                 }))
             }
         },
-        request::ModelAttemptError::EventDelivery(error) => return Err(error),
+        request::ModelAttemptError::Fatal(error) => return Err(error),
         request::ModelAttemptError::Failed { error, .. } => ModelAttemptOutcome::Failed {
             error,
             semantic_output: false,
@@ -764,7 +837,7 @@ async fn normalize_open_error(
 )]
 async fn collect_model_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -781,6 +854,8 @@ async fn collect_model_attempt(
         request::StreamRequestContext {
             grant: execution.grant(),
             event_tx,
+
+            tool_snapshot: &state.request_bundle.tool_snapshot,
             control_rx,
             turn,
             run_cancel,
@@ -791,23 +866,12 @@ async fn collect_model_attempt(
     )
     .await;
     match result {
-        Ok(response) => {
-            tool_hooks::run_after_model_response_hooks(
-                agent,
-                turn,
-                &state.request_bundle.model,
-                state.request_bundle.message_count,
-                &response.stop_reason,
-                &response.usage,
-            )
-            .await;
-            Ok(ModelAttemptOutcome::Complete(response))
-        }
-        Err(error) => normalize_collection_error(agent, state, error).await,
+        Ok(response) => Ok(ModelAttemptOutcome::Complete(response)),
+        Err(error) => normalize_collection_error(agent, state, error),
     }
 }
 
-async fn normalize_collection_error(
+fn normalize_collection_error(
     _agent: &Agent,
     state: &ModelTurnState,
     error: request::ModelAttemptError,
@@ -836,7 +900,7 @@ async fn normalize_collection_error(
                 }),
             )),
         },
-        request::ModelAttemptError::EventDelivery(error) => Err(error),
+        request::ModelAttemptError::Fatal(error) => Err(error),
         request::ModelAttemptError::Failed {
             error,
             semantic_output,
@@ -853,7 +917,7 @@ async fn normalize_collection_error(
 )]
 async fn recover_failed_attempt(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -927,7 +991,7 @@ async fn recover_failed_attempt(
 )]
 async fn recover_context_overflow(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     turn: u32,
@@ -951,6 +1015,7 @@ async fn recover_context_overflow(
         &mut state.request_guidance,
         &mut state.guidance_names,
         before_request_tokens,
+        &state.request_bundle.prompt_context,
         &state.request_bundle.model,
         error,
     )
@@ -966,7 +1031,7 @@ async fn recover_context_overflow(
 
 async fn handle_retry_refusal(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     state: &ModelTurnState,
     error: MimirError,
     reason: String,
@@ -983,7 +1048,7 @@ async fn handle_retry_refusal(
 )]
 async fn perform_provider_retry(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
@@ -1032,18 +1097,19 @@ async fn perform_provider_retry(
 
 async fn rebuild_retry_request(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     tool_state: &mut ToolExecutionState,
     turn: u32,
     selection: &SelectedMode,
     execution: &ExecutionController,
     state: &mut ModelTurnState,
 ) -> Result<()> {
-    let (mut rebuilt, rebuilt_analysis, mut rebuilt_outcome) =
+    let (mut rebuilt, mut rebuilt_analysis, mut rebuilt_outcome) =
         context_frame::build_analyzed_request(
             agent,
             &state.request_guidance,
             *selection,
+            Some(&state.request_bundle.prompt_context),
             execution,
         )?;
     let context_window = agent.provider.context_window(&rebuilt.model);
@@ -1058,16 +1124,23 @@ async fn rebuild_retry_request(
         event_tx,
         tool_state,
         turn,
-        &rebuilt,
-        &rebuilt_analysis,
+        execution,
+        &mut rebuilt,
+        &mut rebuilt_analysis,
         &mut rebuilt_outcome,
         state.guidance_names.clone(),
     )
-    .await;
+    .await?;
     state.request_bundle = rebuilt;
     state.analysis = rebuilt_analysis;
     state.context_outcome = rebuilt_outcome;
     Ok(())
+}
+
+fn set_effective_response_model(response: &mut CompletionResponse, model: &str) {
+    if let mimir_types::Message::Assistant(message) = &mut response.message {
+        message.model = Some(model.to_string());
+    }
 }
 
 fn attach_request_token_anchor(

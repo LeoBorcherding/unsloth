@@ -6,16 +6,16 @@ use agent_client_protocol::{
     },
 };
 
-use crate::commands::{SESSION_COMMAND_SPECS, SessionCommandArgument};
+use crate::commands::{CommandArgument, CommandSnapshot};
 
-pub(super) fn available_commands() -> Vec<AvailableCommand> {
-    SESSION_COMMAND_SPECS
-        .iter()
-        .map(|spec| {
-            let command = AvailableCommand::new(spec.name, spec.description);
-            match spec.argument {
-                SessionCommandArgument::None => command,
-                SessionCommandArgument::Optional { hint } => command.input(
+pub(super) fn available_commands(snapshot: &CommandSnapshot) -> Vec<AvailableCommand> {
+    snapshot
+        .descriptors()
+        .map(|descriptor| {
+            let command = AvailableCommand::new(&descriptor.name, &descriptor.description);
+            match &descriptor.argument {
+                CommandArgument::None => command,
+                CommandArgument::Optional { hint, .. } => command.input(
                     AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(hint)),
                 ),
             }
@@ -26,10 +26,13 @@ pub(super) fn available_commands() -> Vec<AvailableCommand> {
 pub(super) fn advertise(
     connection: &ConnectionTo<Client>,
     session_id: SessionId,
+    snapshot: &CommandSnapshot,
 ) -> agent_client_protocol::Result<()> {
     connection.send_notification(SessionNotification::new(
         session_id,
-        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(available_commands())),
+        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(available_commands(
+            snapshot,
+        ))),
     ))
 }
 
@@ -38,18 +41,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metadata_is_a_protocol_only_projection_of_shared_specs() {
-        let projected = available_commands();
-        assert_eq!(projected.len(), SESSION_COMMAND_SPECS.len());
-        for (command, spec) in projected.iter().zip(SESSION_COMMAND_SPECS) {
-            assert_eq!(command.name, spec.name);
-            assert_eq!(command.description, spec.description);
-            match (command.input.as_ref(), spec.argument) {
-                (None, SessionCommandArgument::None) => {}
+    fn metadata_is_a_protocol_projection_of_the_live_registry() {
+        let registry = crate::commands::HumanCommandRegistry::new();
+        crate::commands::register_native_commands(&registry, crate::runtime::SessionFrontend::Acp)
+            .unwrap();
+        let snapshot = registry.snapshot();
+        let projected = available_commands(&snapshot);
+        let descriptors = snapshot.descriptors().collect::<Vec<_>>();
+        assert_eq!(projected.len(), descriptors.len());
+        for (command, descriptor) in projected.iter().zip(descriptors) {
+            assert_eq!(command.name, descriptor.name);
+            assert_eq!(command.description, descriptor.description);
+            match (command.input.as_ref(), &descriptor.argument) {
+                (None, CommandArgument::None) => {}
                 (
                     Some(AvailableCommandInput::Unstructured(input)),
-                    SessionCommandArgument::Optional { hint },
-                ) => assert_eq!(input.hint, hint),
+                    CommandArgument::Optional { hint, .. },
+                ) => assert_eq!(&input.hint, hint),
                 other => panic!("metadata mismatch: {other:?}"),
             }
         }

@@ -3,7 +3,7 @@ use std::time::Duration;
 use mimir_tools::{ToolOutputProfile, ToolPresentation};
 use mimir_types::{Message, StopReason, Usage};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentOutput {
     pub message: Message,
     pub usage: Usage,
@@ -22,7 +22,7 @@ impl AgentOutput {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct FinishedTool {
     pub name: String,
     pub id: String,

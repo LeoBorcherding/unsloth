@@ -45,7 +45,7 @@ fn run_lifecycle(run_id: &str, status: RunLifecycleStatus) -> SessionRunLifecycl
         consumed_ms: u64::from(status != RunLifecycleStatus::Started) * 5_000,
         model_calls: u32::from(status != RunLifecycleStatus::Started),
         tool_calls: 0,
-        auxiliary_usage: Default::default(),
+        auxiliary_usage: mimir_types::Usage::default(),
     }
 }
 
@@ -554,7 +554,7 @@ fn branch_summary_projects_as_user_message_without_compaction_entry() {
                 target_leaf_id: Some("01".to_string()),
                 message_count: 1,
                 custom_prompt: None,
-                usage: Default::default(),
+                usage: mimir_types::Usage::default(),
             },
         ),
     ]);

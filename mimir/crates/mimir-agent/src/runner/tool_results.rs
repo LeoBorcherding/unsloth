@@ -1,19 +1,16 @@
 use std::time::Duration;
 
-use mimir_tools::{ToolPresentation, ToolResult};
-use mimir_types::{ContentBlock, Message, MimirError, Result, ToolResultContent};
-use tokio::sync::mpsc;
-
 use crate::{
     Agent, ExecutionController, FinishedTool,
     events::{SessionEvent, ToolEvent},
 };
+use mimir_tools::{ToolPresentation, ToolResult};
+use mimir_types::{ContentBlock, Message, Result, ToolResultContent};
 
 use super::{
     context::{write_canonical_tool_metadata, write_context_visibility_for_result},
     context_events::{
-        emit_agent_event, emit_projected_context_snapshot, emit_required_agent_event,
-        record_auxiliary_usage_event,
+        emit_agent_event, emit_projected_context_snapshot, record_auxiliary_usage_event,
     },
     execution_state,
     guidance::GuidanceQueue,
@@ -25,17 +22,28 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "tool result persistence and observation publication must use the same ordered batch"
+)]
 pub(super) async fn record_tool_results(
     agent: &Agent,
     _execution: &ExecutionController,
     state: &mut ToolExecutionState,
-    event_tx: &mpsc::Sender<SessionEvent>,
+    event_tx: &crate::SessionEventEmitter,
     tool_calls: &mut Vec<FinishedTool>,
     results: Vec<ToolExecutionResult>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
+    history::revise_latest_tool_call_inputs(
+        agent,
+        results
+            .iter()
+            .map(|result| (result.tool_id.clone(), result.tool_input.clone())),
+    )
+    .await?;
+
     let mut result_blocks = Vec::new();
-    let mut event_delivery_error = None;
     let transcript_group_id = transcript_group_id(agent);
     for result in results {
         let ToolExecutionResult {
@@ -61,7 +69,6 @@ pub(super) async fn record_tool_results(
             emit_completed_tool_event(
                 agent,
                 event_tx,
-                &mut event_delivery_error,
                 SessionEvent::Tool(ToolEvent::ResultCompacted(
                     crate::events::ToolResultCompaction::from_reduction(
                         &tool_id,
@@ -109,14 +116,13 @@ pub(super) async fn record_tool_results(
         emit_completed_tool_event(
             agent,
             event_tx,
-            &mut event_delivery_error,
             SessionEvent::Tool(ToolEvent::Finished(finished.clone())),
         )
         .await;
         if let Some(event) =
             plan_event_after_tool_end(state, &tool_name, &tool_id, &result, &details)
         {
-            emit_completed_tool_event(agent, event_tx, &mut event_delivery_error, event).await;
+            emit_completed_tool_event(agent, event_tx, event).await;
         }
 
         let model_content =
@@ -138,20 +144,15 @@ pub(super) async fn record_tool_results(
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
-    event_delivery_error.map_or(Ok(()), Err)
+    Ok(())
 }
 
 async fn emit_completed_tool_event(
     agent: &Agent,
-    event_tx: &mpsc::Sender<SessionEvent>,
-    delivery_error: &mut Option<MimirError>,
+    event_tx: &crate::SessionEventEmitter,
     event: SessionEvent,
 ) {
-    if delivery_error.is_some() {
-        emit_agent_event(agent, event_tx, event).await;
-    } else if let Err(error) = emit_required_agent_event(agent, event_tx, event).await {
-        *delivery_error = Some(error);
-    }
+    emit_agent_event(agent, event_tx, event).await;
 }
 
 pub(super) fn model_visible_tool_result_content(
@@ -205,11 +206,27 @@ pub(super) fn record_runtime_observation(
     result: &ToolResult,
     duration: Duration,
 ) -> Option<mimir_tools::WorkspaceRuntimeState> {
+    record_runtime_observation_with(
+        &agent.runtime.tool_runtime,
+        tool_name,
+        tool_input,
+        result,
+        duration,
+    )
+}
+
+pub(super) fn record_runtime_observation_with(
+    tool_runtime: &mimir_tools::ToolRuntimeState,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+    duration: Duration,
+) -> Option<mimir_tools::WorkspaceRuntimeState> {
     let mut workspace_changed = false;
     if !result.is_error
         && let mimir_tools::ToolOutputProfile::FileChange(profile) = &result.output_profile
     {
-        agent.runtime.tool_runtime.record_workspace_mutation(
+        tool_runtime.record_workspace_mutation(
             tool_name,
             profile.files.iter().map(|file| file.path.clone()),
         );
@@ -226,7 +243,7 @@ pub(super) fn record_runtime_observation(
                 .and_then(serde_json::Value::as_str)
         });
     if is_terminal_validation_attempt(tool_name, result) {
-        agent.runtime.tool_runtime.record_validation(
+        tool_runtime.record_validation(
             command.unwrap_or_default(),
             result.shell_execution.as_ref().is_some_and(|execution| {
                 execution.status == Some(mimir_tools::RetainedTerminalStatus::Completed)
@@ -246,11 +263,8 @@ pub(super) fn record_runtime_observation(
         Some(result.retry_policy.as_str()),
         Some(duration_millis(duration)),
     );
-    agent
-        .runtime
-        .tool_runtime
-        .record_runtime_observation(observation);
-    workspace_changed.then(|| agent.runtime.tool_runtime.workspace_runtime_state())
+    tool_runtime.record_runtime_observation(observation);
+    workspace_changed.then(|| tool_runtime.workspace_runtime_state())
 }
 
 pub(super) fn write_completed_tool_presentation(
@@ -338,28 +352,33 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn event_timeout_persists_completed_tool_result_before_failing_run() {
+    #[tokio::test]
+    async fn completed_tool_result_is_persisted_and_observed() {
         let memory = JsonlSessionStore::temporary();
         let agent = Agent::builder()
             .provider(NoopProvider)
             .memory(memory.clone())
-            .session_id("event-delivery-timeout")
+            .session_id("tool-result-observation")
             .build()
             .expect("agent should build");
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&observed);
+        let _registration = agent.observation_broker().observe(
+            crate::ObservationOwner::native("tool-result-test"),
+            move |observation| {
+                let sink = std::sync::Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(observation.event);
+                    Ok(())
+                }
+            },
+        );
         let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
-        let (event_tx, _event_rx) = mpsc::channel(1);
-        event_tx
-            .send(SessionEvent::Run(crate::events::RunEvent::Status(
-                "queued".to_string(),
-            )))
-            .await
-            .expect("event queue should fill");
+        let event_tx = agent.event_emitter();
         let mut tool_calls = Vec::new();
         let mut guidance = GuidanceQueue::new();
-        let started = tokio::time::Instant::now();
 
-        let error = record_tool_results(
+        record_tool_results(
             &agent,
             &ExecutionController::new(None),
             &mut state,
@@ -376,20 +395,16 @@ mod tests {
             &mut guidance,
         )
         .await
-        .expect_err("blocked required event delivery should fail the run");
+        .expect("tool result recording should succeed");
+        agent.observation_broker().drain().await;
 
-        assert!(
-            error
-                .to_string()
-                .contains("event delivery made no progress")
-        );
-        assert_eq!(
-            started.elapsed(),
-            super::super::context_events::EVENT_DELIVERY_TIMEOUT
-        );
         assert_eq!(tool_calls.len(), 1);
+        assert!(observed.lock().unwrap().iter().any(|event| matches!(
+            event,
+            SessionEvent::Tool(crate::events::ToolEvent::Finished(tool)) if tool.id == "tool-1"
+        )));
         let persisted = memory
-            .load("event-delivery-timeout")
+            .load("tool-result-observation")
             .await
             .expect("completed tool result should be persisted");
         assert!(persisted.iter().any(|message| {
@@ -404,8 +419,20 @@ mod tests {
             .provider(NoopProvider)
             .build()
             .expect("agent should build");
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&observed);
+        let _observation = agent.observation_broker().observe(
+            crate::ObservationOwner::native("model-content-failure"),
+            move |observation| {
+                let sink = std::sync::Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(observation.event);
+                    Ok(())
+                }
+            },
+        );
         let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
-        let (event_tx, mut event_rx) = mpsc::channel(8);
+        let event_tx = agent.event_emitter();
         let mut tool_calls = Vec::new();
         let mut guidance = GuidanceQueue::new();
         let result = ToolResult::success("completed side effect")
@@ -435,14 +462,14 @@ mod tests {
         .await
         .expect_err("missing model image should fail result persistence");
 
-        assert!(
-            std::iter::from_fn(|| event_rx.try_recv().ok()).any(|event| {
-                matches!(
-                    event,
-                    SessionEvent::Tool(ToolEvent::Finished(tool)) if tool.id == "tool-image"
-                )
-            })
-        );
+        agent.observation_broker().drain().await;
+
+        assert!(observed.lock().unwrap().iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::Tool(ToolEvent::Finished(tool)) if tool.id == "tool-image"
+            )
+        }));
     }
 
     #[test]

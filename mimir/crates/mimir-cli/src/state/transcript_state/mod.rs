@@ -1,3 +1,7 @@
+#[cfg(test)]
+use super::conversation::{turns_from_display_items, turns_from_messages};
+#[cfg(test)]
+use mimir_types::Message;
 use std::{collections::HashMap, time::Duration};
 
 use mimir_agent::{
@@ -7,7 +11,7 @@ use mimir_agent::{
 #[cfg(test)]
 use mimir_memory::SessionLeafTarget;
 use mimir_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
-use mimir_types::{Message, SubagentRunPresentation, ThinkingKind};
+use mimir_types::{SubagentRunPresentation, ThinkingKind};
 
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
@@ -17,8 +21,7 @@ use super::{
         SubagentAnimationOwner, SubagentTaskNotice, SubagentToolInput, TextPart, ThinkingPart,
         ToolFinishRestoration, ToolInput, ToolStartedUpdate, decode_tool_finish_restoration,
         find_preparing_tool_mut, find_subagent_launch_mut, find_subagent_task_mut,
-        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
-        turns_from_display_items_with_artifact_root, turns_from_messages,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items_with_artifact_root,
     },
     scroll::TranscriptScroll,
 };
@@ -64,10 +67,6 @@ fn subagent_control_outcome(tool: &ToolCall) -> Option<(String, SubagentTaskNoti
         SubagentToolInput::Message {
             agent_id: Some(agent_id),
         } => agent_id,
-        SubagentToolInput::Result {
-            agent_id: Some(agent_id),
-            ..
-        } if tool.status == ToolStatus::Error => agent_id,
         SubagentToolInput::Launch { .. }
         | SubagentToolInput::Result { .. }
         | SubagentToolInput::Message { agent_id: None } => return None,
@@ -124,6 +123,7 @@ impl OptimisticUserTurn {
         &self.turn
     }
 
+    #[cfg(test)]
     pub fn text_content(&self) -> String {
         self.turn.text_content()
     }
@@ -314,6 +314,14 @@ impl TranscriptState {
     }
 
     pub(crate) fn promote_answered_user_request(&mut self, response: AskUserResponse) -> bool {
+        if let Some(request) = self
+            .active_requests
+            .current()
+            .filter(|request| request.transient)
+        {
+            let id = request.id().to_string();
+            return self.settle_tool_approval(&id);
+        }
         let Some(tool) = self.active_requests.complete_current(response) else {
             return false;
         };
@@ -384,6 +392,7 @@ impl TranscriptState {
             .is_some_and(ActiveRequest::all_answers_committed)
     }
 
+    #[cfg(test)]
     pub fn assistant_turn_count(&self) -> usize {
         self.turns
             .iter()
@@ -391,6 +400,7 @@ impl TranscriptState {
             .count()
     }
 
+    #[cfg(test)]
     pub fn tool_count(&self) -> usize {
         self.turns.iter().map(Turn::tool_count).sum()
     }
@@ -408,6 +418,7 @@ impl TranscriptState {
             .offset_for_dimensions(content_height, viewport_height)
     }
 
+    #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.active_scroll().is_sticky_bottom()
     }
@@ -439,6 +450,21 @@ impl TranscriptState {
         if cleared_requests {
             self.mark_progressing_changed();
         }
+    }
+
+    pub(crate) fn replace_last_user_text(&mut self, expected: &str, replacement: TextPart) -> bool {
+        let Some(index) = self.turns.len().checked_sub(1) else {
+            return false;
+        };
+        let turn = &self.turns[index];
+        if turn.role != TurnRole::User || turn.text_content() != expected {
+            return false;
+        }
+
+        self.turns[index].parts = vec![TurnPart::Text(replacement)];
+        self.mark_turn_render_changed(index);
+        self.mark_transcript_changed();
+        true
     }
 
     pub(crate) fn push_optimistic_user(
@@ -489,25 +515,98 @@ impl TranscriptState {
         &mut self,
         completion: mimir_types::PromptCommandSubagentCompletion,
     ) {
+        self.record_subagent_completion(completion, true);
+    }
+
+    pub(crate) fn record_subagent_completion(
+        &mut self,
+        completion: mimir_types::PromptCommandSubagentCompletion,
+        delivered: bool,
+    ) {
+        use super::conversation::SubagentNotice;
         let run = &completion.run;
-        let output = completion.result_preview.as_str();
-        if let Some(tool) = find_subagent_launch_mut(&mut self.progressing.parts, &run.agent_id) {
-            if update_live_subagent_tool(tool, output, run, SubagentAnimationOwner::None) {
-                self.mark_progressing_changed();
-            }
-            return;
+        let tool_call_id = self.update_subagent_launch(run);
+        let duplicate = self.turns.iter().flat_map(|turn| &turn.parts).chain(&self.progressing.parts).any(|part| {
+            matches!(part, TurnPart::SubagentNotice(SubagentNotice::Completion { completion: prior, delivered: prior_delivered, tool_call_id: prior_id })
+                if prior.run.agent_id == run.agent_id && prior_id == &tool_call_id && (*prior_delivered || !delivered))
+        });
+        if !duplicate {
+            self.push_subagent_notice(SubagentNotice::Completion {
+                completion: Box::new(completion),
+                delivered,
+                tool_call_id,
+            });
         }
-        for index in (0..self.turns.len()).rev() {
-            if let Some(tool) =
-                find_subagent_launch_mut(&mut self.turns[index].parts, &run.agent_id)
-            {
-                if update_live_subagent_tool(tool, output, run, SubagentAnimationOwner::None) {
+    }
+
+    fn update_subagent_launch(&mut self, run: &SubagentRunPresentation) -> Option<String> {
+        let mut tool_call_id = None;
+        if let Some(tool) = find_subagent_launch_mut(&mut self.progressing.parts, &run.agent_id) {
+            tool_call_id = Some(tool.id.clone());
+            tool.presentation.subagent = Some(run.clone());
+            tool.set_subagent_animation_owner(SubagentAnimationOwner::None);
+            self.mark_progressing_changed();
+        } else {
+            for index in (0..self.turns.len()).rev() {
+                if let Some(tool) =
+                    find_subagent_launch_mut(&mut self.turns[index].parts, &run.agent_id)
+                {
+                    tool_call_id = Some(tool.id.clone());
+                    tool.presentation.subagent = Some(run.clone());
+                    tool.set_subagent_animation_owner(SubagentAnimationOwner::None);
                     self.mark_turn_render_changed(index);
                     self.mark_transcript_changed();
+                    break;
                 }
-                return;
             }
         }
+        tool_call_id
+    }
+
+    pub(crate) fn push_subagent_notice(&mut self, notice: super::conversation::SubagentNotice) {
+        if self.progressing.parts.is_empty() {
+            self.push_turn(TurnRole::Assistant, vec![TurnPart::SubagentNotice(notice)]);
+        } else {
+            let waiting = self.progressing.parts.iter().find_map(|part| match part {
+                TurnPart::SubagentNotice(super::conversation::SubagentNotice::Waiting(count)) => {
+                    Some(*count)
+                }
+                _ => None,
+            });
+            self.set_subagent_waiting(0);
+            self.progressing
+                .parts
+                .push(TurnPart::SubagentNotice(notice));
+            if let Some(count) = waiting {
+                self.set_subagent_waiting(count);
+            }
+            self.mark_progressing_changed();
+        }
+    }
+
+    pub(crate) fn set_subagent_waiting(&mut self, remaining: usize) -> bool {
+        use super::conversation::SubagentNotice;
+        let previous = self
+            .progressing
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                TurnPart::SubagentNotice(SubagentNotice::Waiting(count)) => Some(*count),
+                _ => None,
+            })
+            .unwrap_or(0);
+        if previous != remaining {
+            self.progressing.parts.retain(|part| {
+                !matches!(part, TurnPart::SubagentNotice(SubagentNotice::Waiting(_)))
+            });
+            if remaining > 0 {
+                self.progressing
+                    .parts
+                    .push(TurnPart::SubagentNotice(SubagentNotice::Waiting(remaining)));
+            }
+            self.mark_progressing_changed();
+        }
+        previous > 0
     }
 
     pub(crate) fn push_shell(
@@ -585,7 +684,13 @@ impl TranscriptState {
         let Some(checkpoint) = self.model_attempt_checkpoint.clone() else {
             return;
         };
-        self.progressing.parts.truncate(checkpoint.part_count);
+        let notices = self
+            .progressing
+            .parts
+            .drain(checkpoint.part_count..)
+            .filter(|part| matches!(part, TurnPart::SubagentNotice(_)))
+            .collect::<Vec<_>>();
+        self.progressing.parts.extend(notices);
         self.progressing.stream_blocks = checkpoint.stream_blocks;
         self.mark_progressing_changed();
     }
@@ -620,6 +725,31 @@ impl TranscriptState {
         });
         self.progressing.parts.push(TurnPart::Text(text.into()));
         self.mark_progressing_changed();
+    }
+
+    pub(crate) fn start_tool_approval(
+        &mut self,
+        id: &str,
+        name: &str,
+        questions: &[mimir_tools::ask_user::AskUserQuestion],
+    ) {
+        let update = ToolStartedUpdate::from_arguments(
+            id,
+            name,
+            &serde_json::json!({"questions": questions}),
+            ToolPresentation::new(ToolDisplayKind::UserRequest),
+        );
+        if self.active_requests.start_approval(update) {
+            self.mark_progressing_changed();
+        }
+    }
+
+    pub(crate) fn settle_tool_approval(&mut self, id: &str) -> bool {
+        let changed = self.active_requests.finish_tool(id);
+        if changed {
+            self.mark_progressing_changed();
+        }
+        changed
     }
 
     pub(crate) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
@@ -662,6 +792,13 @@ impl TranscriptState {
         let changed = self.progressing.finish_tool(tool, restoration);
         if !changed {
             return false;
+        }
+
+        if tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
+            && let Some(run) = &tool.presentation.subagent
+            && run.status.is_terminal()
+        {
+            self.update_subagent_launch(run);
         }
 
         let control = find_tool_by_id_mut(&mut self.progressing.parts, &tool.id)
@@ -889,6 +1026,7 @@ impl TranscriptState {
     }
 
     pub(crate) fn commit_assistant(&mut self) -> bool {
+        self.set_subagent_waiting(0);
         self.model_attempt_checkpoint = None;
         if self.progressing.is_empty() {
             return false;
@@ -944,6 +1082,7 @@ impl TranscriptState {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.replace_history_turns(turns_from_messages(messages));
     }
@@ -958,6 +1097,7 @@ impl TranscriptState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_history_display_items(
         &mut self,
         session_id: &str,
@@ -1138,6 +1278,7 @@ fn assistant_turn_has_visible_part(turn: &Turn) -> bool {
         | TurnPart::WorkDuration(_)
         | TurnPart::Shell(_)
         | TurnPart::Checkpoint(_)
+        | TurnPart::SubagentNotice(_)
         | TurnPart::BranchSummary(_) => false,
     })
 }
@@ -1617,6 +1758,7 @@ impl ProgressingTranscript {
                 | TurnPart::WorkDuration(_)
                 | TurnPart::Shell(_)
                 | TurnPart::Checkpoint(_)
+                | TurnPart::SubagentNotice(_)
                 | TurnPart::BranchSummary(_) => true,
             })
             .collect::<Vec<_>>();

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{config::ConfigStore, session::SessionConfig, trust::ProjectResource};
+use crate::{session::SessionConfig, trust::ProjectResource};
 
 use super::definition::{AgentDefinition, AgentOrigin, DefinitionValidation, parse_definition};
 
@@ -19,7 +19,7 @@ pub(crate) struct CatalogRoots {
 
 impl CatalogRoots {
     pub(crate) fn for_session(session: &SessionConfig) -> Self {
-        let user_agents_dir = ConfigStore::from_env().agent_dir().join("agents");
+        let user_agents_dir = session.agent_dir.join("agents");
         let project_agents_dir = session
             .project_trusted
             .then(|| ProjectResource::CustomAgents.path(&session.cwd));
@@ -45,12 +45,12 @@ impl std::fmt::Display for CatalogWarning {
 
 /// The validated subagent types available to one Mimir session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AgentCatalog {
+pub(crate) struct AgentDefinitionDiscovery {
     definitions: Vec<AgentDefinition>,
     warnings: Vec<CatalogWarning>,
 }
 
-impl AgentCatalog {
+impl AgentDefinitionDiscovery {
     pub(crate) fn discover(
         session: &SessionConfig,
         known_tools: &[String],
@@ -117,6 +117,7 @@ impl AgentCatalog {
         &self.warnings
     }
 
+    #[cfg(test)]
     pub(crate) fn find(&self, name: &str) -> Option<&AgentDefinition> {
         self.definitions
             .iter()
@@ -246,7 +247,7 @@ mod tests {
     #[test]
     fn catalog_always_contains_builtin_roles() {
         let temp = tempfile::tempdir().unwrap();
-        let catalog = AgentCatalog::from_roots(
+        let catalog = AgentDefinitionDiscovery::from_roots(
             roots(&temp, false),
             &known_tools(),
             &[],
@@ -296,7 +297,7 @@ mod tests {
     #[test]
     fn agent_lookup_is_case_insensitive() {
         let temp = tempfile::tempdir().unwrap();
-        let catalog = AgentCatalog::from_roots(
+        let catalog = AgentDefinitionDiscovery::from_roots(
             roots(&temp, false),
             &known_tools(),
             &[],
@@ -322,7 +323,8 @@ mod tests {
             "---\ndescription: Project reviewer\n---\nReview this project.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
         let reviewer = catalog.find("reviewer").unwrap();
 
         assert_eq!(reviewer.description, "Project reviewer");
@@ -340,7 +342,8 @@ mod tests {
             "---\ndescription: Reviews rendered output\ntools: [view_image, web_search]\n---\nUse optional capabilities when the session provides them.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("visual-reviewer").is_some());
         assert!(catalog.warnings().is_empty());
@@ -357,10 +360,29 @@ mod tests {
             "---\ndescription: Project only\n---\nExplore the project.\n",
         );
 
-        let catalog =
-            AgentCatalog::from_roots(untrusted_roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog = AgentDefinitionDiscovery::from_roots(
+            untrusted_roots,
+            &known_tools(),
+            &[],
+            &known_mcp_servers(),
+        );
 
         assert!(catalog.find("project-only").is_none());
+    }
+
+    #[test]
+    fn discovery_uses_the_sessions_configured_agent_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut session = SessionConfig::with_id(temp.path().join("project"), "isolated");
+        session.agent_dir = temp.path().join("isolated-agent");
+        write_definition(
+            &session.agent_dir.join("agents"),
+            "isolated-reviewer.md",
+            "---\ndescription: Reviews this isolated agent home\n---\nReview the project.\n",
+        );
+        let catalog = AgentDefinitionDiscovery::discover(&session, &known_tools(), &[], &[]);
+        assert!(catalog.find("isolated-reviewer").is_some());
+        assert!(catalog.warnings().is_empty());
     }
 
     #[test]
@@ -373,7 +395,7 @@ mod tests {
             "---\nname: code-reviewer\ndescription: Reviews focused changes\ntools:\n  - read_file\n  - search_contents_by_grep\n  - mcp\ndisallowedTools:\n  - shell\nmcpServers:\n  - github\n  - docs\nmodel: sonnet\nreasoningLevel: medium\ntimeoutSeconds: 720\nskills:\n  - rust-review\n---\nReview the requested code and cite findings.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(
+        let catalog = AgentDefinitionDiscovery::from_roots(
             roots,
             &known_tools(),
             &["rust-review".to_string()],
@@ -408,7 +430,8 @@ mod tests {
             "---\ndescription: Has an empty MCP scope\nmcpServers: []\ntools: [read_file, mcp]\n---\nDo work.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         for name in ["implicit", "empty"] {
             let definition = catalog.find(name).unwrap();
@@ -432,7 +455,8 @@ mod tests {
             "---\ndescription: Denies the gateway\nmcpServers: [github]\ndisallowedTools: [mcp]\n---\nDo work.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("missing-mcp").is_none());
         assert!(catalog.find("denied-mcp").is_none());
@@ -454,7 +478,8 @@ mod tests {
             "---\ndescription: Uses an absent server\nmcpServers: [gitub]\ntools: [mcp]\n---\nDo work.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("missing-server").is_none());
         assert_eq!(catalog.warnings().len(), 1);
@@ -475,7 +500,8 @@ mod tests {
             "---\ndescription: Reviews focused changes\neffort: high\n---\nReview the requested code.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert!(catalog.find("reviewer").is_none());
         assert_eq!(catalog.warnings().len(), 1);
@@ -512,7 +538,8 @@ mod tests {
             "---\ndescription: Missing skill\nskills: [not-installed]\n---\nDo work.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert_eq!(catalog.definitions().len(), 4);
         assert_eq!(catalog.warnings().len(), 5);
@@ -559,7 +586,8 @@ mod tests {
             "---\ndescription: Attempts recursive delegation\ntools: [agent, ask_user, get_subagent_result, send_subagent_message]\n---\nDelegate the requested task.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
         let unrestricted = catalog.find("unrestricted").unwrap();
         for parent_control in [
             mimir_tools::tool_names::ASK_USER,
@@ -592,7 +620,8 @@ mod tests {
             "---\ndescription: Project reviewer\ntools: [missing]\n---\nReview from project config.\n",
         );
 
-        let catalog = AgentCatalog::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
+        let catalog =
+            AgentDefinitionDiscovery::from_roots(roots, &known_tools(), &[], &known_mcp_servers());
 
         assert_eq!(
             catalog.find("reviewer").unwrap().description,

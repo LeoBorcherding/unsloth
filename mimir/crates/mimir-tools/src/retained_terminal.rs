@@ -34,6 +34,10 @@ impl RetainedTerminalStatus {
     }
 
     #[must_use]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "this existing parsing API returns Option for unrecognized wire values; preserve its public contract"
+    )]
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
             "running" => Some(Self::Running),

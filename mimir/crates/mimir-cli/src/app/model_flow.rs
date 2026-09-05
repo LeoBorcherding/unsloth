@@ -57,7 +57,7 @@ impl App {
         }
         let cancellation = CancellationToken::new();
         let task_cancellation = cancellation.clone();
-        let store = self.config_store.clone();
+        let store = self.config_store.config_store().clone();
         let sender = self.events.sender();
         let handle = tokio::spawn(async move {
             loop {
@@ -83,7 +83,7 @@ impl App {
         });
     }
 
-    pub(super) async fn handle_models_dev_catalog_refreshed(
+    pub(super) fn handle_models_dev_catalog_refreshed(
         &mut self,
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     ) {
@@ -100,32 +100,37 @@ impl App {
         };
 
         let selected = self
+            .host
             .session_config
             .default_provider
             .clone()
-            .zip(self.session_config.default_model.clone());
-        let (settings, warnings) = self.config_store.load_settings_with_snapshot(
-            &self.session_config.cwd,
-            self.session_config.project_trusted,
-            &snapshot,
-        );
-        self.session_config.apply_settings(settings);
+            .zip(self.host.session_config.default_model.clone());
+        let (settings, warnings) = self
+            .config_store
+            .config_store()
+            .load_settings_with_snapshot(
+                &self.host.session_config.cwd,
+                self.host.session_config.project_trusted,
+                &snapshot,
+            );
+        self.host.session_config.apply_settings(settings);
         if let Some((provider_id, model)) = selected
             && connection::connection_for_saved_model(
                 &provider_id,
                 &model,
-                &self.session_config,
+                &self.host.session_config,
                 &self.provider_credentials,
             )
             .is_ok()
         {
-            self.session_config.default_provider = Some(provider_id);
-            self.session_config.default_model = Some(model);
+            self.host.session_config.default_provider = Some(provider_id);
+            self.host.session_config.default_model = Some(model);
         }
 
         let choices = self.selectable_model_choices();
+        let hidden_models = self.host.session_config.hidden_models.clone();
         if let Overlay::Model(overlay) = &mut self.state.view.overlay {
-            overlay.replace_choices(choices, self.session_config.hidden_models.clone());
+            overlay.replace_choices(choices, hidden_models);
         }
         if let Some(warning) = warnings.first() {
             self.state
@@ -137,8 +142,8 @@ impl App {
     pub(crate) async fn attach_saved_default_model(&mut self) {
         let cancellation = CancellationToken::new();
         let resolved = connection::saved_default_connection_with_discovery(
-            &self.config_store,
-            &mut self.session_config,
+            self.config_store.config_store(),
+            &mut self.host.session_config,
             &self.provider_credentials,
             &cancellation,
         )
@@ -152,7 +157,7 @@ impl App {
                 Some(connection)
             }
             Ok((None, _)) => connection::first_available_connection(
-                &self.session_config,
+                &self.host.session_config,
                 &self.provider_credentials,
             ),
             Err(error) => {
@@ -187,11 +192,11 @@ impl App {
     pub(super) fn open_model_settings(&mut self) {
         let warnings = self.reload_model_config();
         let choices = self.selectable_model_choices();
-        let selected_provider = self.session_config.default_provider.as_deref();
-        let selected_model = self.session_config.default_model.as_deref();
+        let selected_provider = self.host.session_config.default_provider.as_deref();
+        let selected_model = self.host.session_config.default_model.as_deref();
         let mut overlay = ModelOverlay::new(
             choices,
-            self.session_config.hidden_models.clone(),
+            self.host.session_config.hidden_models.clone(),
             selected_provider,
             selected_model,
         );
@@ -209,7 +214,7 @@ impl App {
 
     fn refresh_provider_models(&mut self, force: bool) {
         let auth = AuthStore::with_credentials(&self.provider_credentials);
-        let registry = connection::registry_for_session(&self.session_config);
+        let registry = connection::registry_for_session(&self.host.session_config);
         let drafts = registry
             .available_providers(&auth)
             .into_iter()
@@ -217,7 +222,13 @@ impl App {
                 connection::model_provider_is_enabled(&provider.id, &self.provider_credentials)
             })
             .filter(|provider| connection::supports_live_model_listing(provider.api_format))
-            .filter(|provider| force || self.config_store.provider_discovery_is_stale(provider))
+            .filter(|provider| {
+                force
+                    || self
+                        .config_store
+                        .config_store()
+                        .provider_discovery_is_stale(provider)
+            })
             .map(|provider| {
                 (
                     provider.clone(),
@@ -279,7 +290,7 @@ impl App {
             let provider_id = queried_provider.id.clone();
             match result {
                 Ok(models) => {
-                    let provider = connection::registry_for_session(&self.session_config)
+                    let provider = connection::registry_for_session(&self.host.session_config)
                         .provider(&provider_id)
                         .cloned();
                     match provider {
@@ -291,6 +302,7 @@ impl App {
                         {
                             match self
                                 .config_store
+                                .config_store()
                                 .replace_discovered_provider_models(&provider, models)
                             {
                                 Ok(()) => refreshed += 1,
@@ -312,7 +324,7 @@ impl App {
         let mut warnings = self.reload_model_config();
         errors.append(&mut warnings);
         let choices = self.selectable_model_choices();
-        let hidden_models = self.session_config.hidden_models.clone();
+        let hidden_models = self.host.session_config.hidden_models.clone();
         let message = format!("Provider models updated ({refreshed} refreshed)");
         let error_count = errors.len();
         if let Overlay::Model(overlay) = &mut self.state.view.overlay
@@ -359,12 +371,12 @@ impl App {
         Ok(())
     }
     fn reload_model_config(&mut self) -> Vec<String> {
-        let (settings, mut warnings) = self.config_store.load_settings_with_project(
-            &self.session_config.cwd,
-            self.session_config.project_trusted,
+        let (settings, mut warnings) = self.config_store.config_store().load_settings_with_project(
+            &self.host.session_config.cwd,
+            self.host.session_config.project_trusted,
         );
-        self.session_config.apply_settings(settings);
-        let (auth, auth_warnings) = self.config_store.load_auth();
+        self.host.session_config.apply_settings(settings);
+        let (auth, auth_warnings) = self.config_store.config_store().load_auth();
         self.provider_credentials = auth;
         warnings.extend(auth_warnings);
         warnings
@@ -373,16 +385,19 @@ impl App {
     fn selectable_model_choices(&self) -> Vec<ModelChoice> {
         let mut choices = Vec::new();
         choices.extend(
-            connection::selectable_model_rows(&self.session_config, &self.provider_credentials)
-                .into_iter()
-                .map(|row| {
-                    ModelChoice::with_name(
-                        row.provider_id,
-                        row.provider_name,
-                        row.model_id,
-                        row.model_name,
-                    )
-                }),
+            connection::selectable_model_rows(
+                &self.host.session_config,
+                &self.provider_credentials,
+            )
+            .into_iter()
+            .map(|row| {
+                ModelChoice::with_name(
+                    row.provider_id,
+                    row.provider_name,
+                    row.model_id,
+                    row.model_name,
+                )
+            }),
         );
 
         choices.sort_by_key(ModelChoice::display_label);
@@ -393,7 +408,7 @@ impl App {
         connection::connection_for_saved_model(
             &choice.provider_id,
             &choice.model,
-            &self.session_config,
+            &self.host.session_config,
             &self.provider_credentials,
         )
     }
@@ -406,10 +421,11 @@ impl App {
     }
 
     fn save_default_choice(&mut self, choice: &ModelChoice) {
-        self.session_config.default_provider = Some(choice.provider_id.clone());
-        self.session_config.default_model = Some(choice.model.clone());
+        self.host.session_config.default_provider = Some(choice.provider_id.clone());
+        self.host.session_config.default_model = Some(choice.model.clone());
         let save_result = self
             .config_store
+            .config_store()
             .save_global_default_model(&choice.provider_id, &choice.model);
         if let Err(error) = save_result {
             self.state
@@ -423,7 +439,7 @@ impl App {
     }
 
     pub(super) fn open_provider_connector(&mut self) {
-        let mut providers = connection::registry_for_session(&self.session_config)
+        let mut providers = connection::registry_for_session(&self.host.session_config)
             .providers()
             .to_vec();
         providers.sort_by_cached_key(|provider| {
@@ -482,6 +498,7 @@ impl App {
         let draft = if force_live
             || self
                 .config_store
+                .config_store()
                 .provider_discovery_is_stale(draft.provider())
         {
             draft
@@ -524,10 +541,14 @@ impl App {
                 if fetched.live
                     && let Some(draft) = draft
                 {
-                    if let Err(error) = self.config_store.replace_discovered_provider_models(
-                        draft.provider(),
-                        fetched.models.clone(),
-                    ) {
+                    if let Err(error) = self
+                        .config_store
+                        .config_store()
+                        .replace_discovered_provider_models(
+                            draft.provider(),
+                            fetched.models.clone(),
+                        )
+                    {
                         if let Overlay::Login(login) = &mut self.state.view.overlay {
                             login.show_error(error.to_string());
                         }
@@ -535,9 +556,10 @@ impl App {
                         return;
                     }
                     self.reload_model_config();
-                    if let Some(provider) = connection::registry_for_session(&self.session_config)
-                        .provider(draft.provider_id())
-                        .cloned()
+                    if let Some(provider) =
+                        connection::registry_for_session(&self.host.session_config)
+                            .provider(draft.provider_id())
+                            .cloned()
                     {
                         if !provider.id.starts_with("custom-") {
                             fetched
@@ -565,7 +587,7 @@ impl App {
 
     fn spawn_provider_reachability_checks(&self) {
         let sender = self.events.sender();
-        for provider in connection::registry_for_session(&self.session_config)
+        for provider in connection::registry_for_session(&self.host.session_config)
             .providers()
             .iter()
             .filter(|entry| !entry.requires_auth())
@@ -599,23 +621,25 @@ impl App {
     pub(super) fn toggle_model_visibility(&mut self, choice: &ModelChoice) {
         match self
             .config_store
+            .config_store()
             .toggle_hidden_model(&choice.provider_id, &choice.model)
         {
             Ok(hidden) => {
-                let (settings, warnings) = self.config_store.load_settings_with_project(
-                    &self.session_config.cwd,
-                    self.session_config.project_trusted,
-                );
-                self.session_config.hidden_models = settings.hidden_models;
+                let (settings, warnings) =
+                    self.config_store.config_store().load_settings_with_project(
+                        &self.host.session_config.cwd,
+                        self.host.session_config.project_trusted,
+                    );
+                self.host.session_config.hidden_models = settings.hidden_models;
                 let effective_hidden = self
+                    .host
                     .session_config
                     .hidden_models
                     .get(&choice.provider_id)
                     .is_some_and(|models| models.iter().any(|model| model == &choice.model));
+                let hidden_models = self.host.session_config.hidden_models.clone();
                 if let Overlay::Model(model) = &mut self.state.view.overlay {
-                    model
-                        .hidden_models
-                        .clone_from(&self.session_config.hidden_models);
+                    model.hidden_models = hidden_models;
                     model.clamp_selection();
                 }
                 if let Some(warning) = warnings.into_iter().next() {
@@ -648,7 +672,7 @@ impl App {
         connection::connection_for_saved_model(
             connection.provider_id(),
             connection.model(),
-            &self.session_config,
+            &self.host.session_config,
             &self.provider_credentials,
         )
         .map_err(|error| eyre!(error))
@@ -674,6 +698,7 @@ impl App {
         let client = reqwest::Client::new();
         let refreshed = crate::oauth::chatgpt::refresh_token(&client, oauth.refresh()).await?;
         self.config_store
+            .config_store()
             .save_provider_credential(CHATGPT_PROVIDER_ID, &refreshed)
             .map_err(|error| error.to_string())?;
         self.provider_credentials
@@ -702,6 +727,7 @@ impl App {
 
         match self
             .config_store
+            .config_store()
             .save_provider_api_key(&provider_id, &api_key)
         {
             Ok(()) => {
@@ -926,6 +952,7 @@ impl App {
         };
         if let Err(error) = self
             .config_store
+            .config_store()
             .save_provider_credential("chatgpt", &credential)
         {
             login.show_error(error.to_string());
@@ -974,13 +1001,19 @@ impl App {
 
         let saved_api_key = if let Some(api_key) = api_key {
             self.config_store
+                .config_store()
                 .save_provider_api_key(&provider_id, &api_key)?;
             Some(api_key)
         } else {
             None
         };
-        self.config_store
-            .save_custom_provider(&provider_id, &name, &base_url, auth, &models)?;
+        self.config_store.config_store().save_custom_provider(
+            &provider_id,
+            &name,
+            &base_url,
+            auth,
+            &models,
+        )?;
         if let Some(api_key) = saved_api_key {
             self.provider_credentials
                 .insert(provider_id.clone(), ProviderCredential::api_key(api_key));

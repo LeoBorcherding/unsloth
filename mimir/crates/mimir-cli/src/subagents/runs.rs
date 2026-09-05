@@ -80,6 +80,8 @@ fn resolve_execution_window(
 type AgentFuture = Pin<Box<dyn Future<Output = Result<Arc<Agent>, String>> + Send>>;
 type AgentBuilder = dyn Fn(SubagentBuildRequest) -> AgentFuture + Send + Sync;
 type LaunchResolver = dyn Fn(SubagentRequest) -> Result<SubagentLaunch, String> + Send + Sync;
+
+type TypeProjector = dyn Fn() -> Vec<SubagentType> + Send + Sync;
 type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 
 /// Optional model configuration for a fresh launch or replacement.
@@ -155,6 +157,7 @@ pub(crate) struct SubagentAttemptInput {
 pub(crate) struct SubagentLaunch {
     pub agent: String,
     pub role: Option<mimir_types::SubagentRole>,
+    pub _profile: Option<mimir_agent::profiles::PinnedAgentProfile>,
 
     pub report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
     pub attempt: SubagentAttemptInput,
@@ -381,7 +384,11 @@ struct SubagentRunsInner {
     builder: RwLock<Option<Arc<AgentBuilder>>>,
     resolver: RwLock<Option<Arc<LaunchResolver>>>,
     types: RwLock<Vec<SubagentType>>,
+
+    type_projector: RwLock<Option<Arc<TypeProjector>>>,
     catalog_warnings: RwLock<Vec<String>>,
+
+    profiles: mimir_agent::profiles::AgentProfileCatalog,
     completion_sink: Arc<CompletionSink>,
     journal: RwLock<Option<mimir_memory::DelegationStore>>,
 }
@@ -489,6 +496,20 @@ impl SubagentRuns {
         max_concurrent: usize,
         completion_sink: impl Fn(SubagentCompletion) + Send + Sync + 'static,
     ) -> Self {
+        Self::with_profiles(
+            session_id,
+            max_concurrent,
+            completion_sink,
+            mimir_agent::profiles::AgentProfileCatalog::new(),
+        )
+    }
+
+    pub(crate) fn with_profiles(
+        session_id: impl Into<String>,
+        max_concurrent: usize,
+        completion_sink: impl Fn(SubagentCompletion) + Send + Sync + 'static,
+        profiles: mimir_agent::profiles::AgentProfileCatalog,
+    ) -> Self {
         Self {
             inner: Arc::new(SubagentRunsInner {
                 state: Mutex::new(RunsState {
@@ -506,12 +527,20 @@ impl SubagentRuns {
                 builder: RwLock::new(None),
                 resolver: RwLock::new(None),
                 types: RwLock::new(Vec::new()),
+
+                type_projector: RwLock::new(None),
                 catalog_warnings: RwLock::new(Vec::new()),
+
+                profiles,
                 journal: RwLock::new(None),
 
                 completion_sink: Arc::new(completion_sink),
             }),
         }
+    }
+
+    pub(crate) fn profiles(&self) -> mimir_agent::profiles::AgentProfileCatalog {
+        self.inner.profiles.clone()
     }
 
     pub(crate) fn set_journal(&self, journal: mimir_memory::DelegationStore) {
@@ -658,6 +687,17 @@ impl SubagentRuns {
             .expect("subagent resolver lock poisoned") = Some(Arc::new(resolver));
     }
 
+    pub(crate) fn set_type_projector(
+        &self,
+        projector: impl Fn() -> Vec<SubagentType> + Send + Sync + 'static,
+    ) {
+        *self
+            .inner
+            .type_projector
+            .write()
+            .expect("subagent type projector lock poisoned") = Some(Arc::new(projector));
+    }
+
     pub(crate) fn set_types(&self, types: Vec<SubagentType>) {
         *self
             .inner
@@ -667,11 +707,26 @@ impl SubagentRuns {
     }
 
     pub(crate) fn types(&self) -> Vec<SubagentType> {
+        if let Some(projector) = self
+            .inner
+            .type_projector
+            .read()
+            .expect("subagent type projector lock poisoned")
+            .as_ref()
+            .cloned()
+        {
+            return projector();
+        }
         self.inner
             .types
             .read()
             .expect("subagent types lock poisoned")
             .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_runtime_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     pub(crate) fn max_concurrent(&self) -> usize {
@@ -696,6 +751,68 @@ impl SubagentRuns {
             .read()
             .expect("subagent catalog warnings lock poisoned")
             .clone()
+    }
+
+    /// Commits staged launch bindings without replacing run history.
+    pub(crate) fn install_runtime_from(&self, staged: &Self) {
+        let builder = staged
+            .inner
+            .builder
+            .read()
+            .expect("staged subagent builder lock poisoned")
+            .clone();
+        let resolver = staged
+            .inner
+            .resolver
+            .read()
+            .expect("staged subagent resolver lock poisoned")
+            .clone();
+
+        let type_projector = staged
+            .inner
+            .type_projector
+            .read()
+            .expect("staged subagent type projector lock poisoned")
+            .clone();
+        let types = staged
+            .inner
+            .types
+            .read()
+            .expect("staged subagent types lock poisoned")
+            .clone();
+        let catalog_warnings = staged
+            .inner
+            .catalog_warnings
+            .read()
+            .expect("staged subagent catalog warnings lock poisoned")
+            .clone();
+
+        *self
+            .inner
+            .builder
+            .write()
+            .expect("subagent builder lock poisoned") = builder;
+        *self
+            .inner
+            .resolver
+            .write()
+            .expect("subagent resolver lock poisoned") = resolver;
+
+        *self
+            .inner
+            .type_projector
+            .write()
+            .expect("subagent type projector lock poisoned") = type_projector;
+        *self
+            .inner
+            .types
+            .write()
+            .expect("subagent types lock poisoned") = types;
+        *self
+            .inner
+            .catalog_warnings
+            .write()
+            .expect("subagent catalog warnings lock poisoned") = catalog_warnings;
     }
 
     pub(crate) fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), String> {
@@ -774,6 +891,10 @@ impl SubagentRuns {
             .expect("subagent journal lock poisoned") = None;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "subagent admission keeps allocation, persistence, and task launch in one lifecycle boundary"
+    )]
     pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<String, String> {
         let builder = self
             .inner
@@ -903,6 +1024,10 @@ impl SubagentRuns {
         Ok(run_id)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "continuation admission keeps immutable attempt identity and predecessor ownership together"
+    )]
     pub(crate) fn continue_handle(
         &self,
         run_id: &str,
@@ -947,10 +1072,11 @@ impl SubagentRuns {
                         "Subagent '{run_id}' is queued or running; use send_subagent_message to steer it"
                     ));
                 }
-                if let Some(retained) = record.retained.as_ref()
-                    && let Some(agent) = retained.agent.as_ref()
-                {
-                    (retained.launch.clone(), Some(Arc::clone(agent)))
+                if let Some(retained) = record.retained.as_ref() {
+                    (
+                        retained.launch.clone(),
+                        retained.agent.as_ref().map(Arc::clone),
+                    )
                 } else {
                     let resolver = resolver.as_ref().ok_or_else(|| {
                         "No subagent catalog is connected for cold continuation".to_string()
@@ -993,13 +1119,22 @@ impl SubagentRuns {
             }
             record.snapshot.continued = true;
             record.snapshot.model = Some(launch.connection.display_label());
-            record.snapshot.description = launch.attempt.description.clone();
+            record
+                .snapshot
+                .description
+                .clone_from(&launch.attempt.description);
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
-            record.snapshot.parent_tool_call_id = launch.attempt.parent_tool_call_id.clone();
+            record
+                .snapshot
+                .parent_tool_call_id
+                .clone_from(&launch.attempt.parent_tool_call_id);
             record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
-            record.snapshot.execution_window = launch.attempt.execution_window.clone();
+            record
+                .snapshot
+                .execution_window
+                .clone_from(&launch.attempt.execution_window);
             record.snapshot.remaining_after = None;
             record.snapshot.phase = "queued".to_string();
             record.snapshot.tool_uses = 0;
@@ -1483,6 +1618,10 @@ impl SubagentRuns {
         record.error = error;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "subagent execution keeps setup, terminal publication, and resource settlement ordered"
+    )]
     async fn run_one(&self, execution: RunExecution) {
         let RunExecution {
             session_id,
@@ -1790,6 +1929,14 @@ impl SubagentRuns {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the child event loop keeps command, cancellation, and completion transitions together"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+    )]
     async fn drive_agent(
         &self,
         generation: u64,
@@ -2334,21 +2481,21 @@ impl RunsState {
         let mut warm = self
             .records
             .iter()
-            .filter_map(|(run_id, record)| {
-                (record.snapshot.status.is_terminal()
+            .filter(|&(_run_id, record)| {
+                record.snapshot.status.is_terminal()
                     && record
                         .retained
                         .as_ref()
-                        .is_some_and(|retained| retained.agent.is_some()))
-                .then(|| {
-                    (
-                        record
-                            .snapshot
-                            .finished_at
-                            .unwrap_or(record.snapshot.queued_at),
-                        run_id.clone(),
-                    )
-                })
+                        .is_some_and(|retained| retained.agent.is_some())
+            })
+            .map(|(run_id, record)| {
+                (
+                    record
+                        .snapshot
+                        .finished_at
+                        .unwrap_or(record.snapshot.queued_at),
+                    run_id.clone(),
+                )
             })
             .collect::<Vec<_>>();
         if warm.len() <= limit {
@@ -2367,6 +2514,10 @@ impl RunsState {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "queued admission applies capacity and ownership policy in one scheduler transition"
+    )]
     fn admit_queued(&mut self) -> Admission {
         let mut admission = Admission::default();
         let mut remaining = self.queued.len();
@@ -2667,9 +2818,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
             SubagentStatus::Completed => Self::Completed,
             SubagentStatus::Failed => Self::Failed,
             SubagentStatus::Deadline => Self::Deadline,
-            SubagentStatus::Stopped => Self::Stopped,
-
-            SubagentStatus::Interrupted => Self::Stopped,
+            SubagentStatus::Stopped | SubagentStatus::Interrupted => Self::Stopped,
         }
     }
 }

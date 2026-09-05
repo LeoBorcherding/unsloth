@@ -84,8 +84,6 @@ pub struct SubmittedPrompt {
 }
 
 impl SubmittedPrompt {
-    #[cfg(test)]
-
     pub(crate) fn new(text: String, references: Vec<RunReference>, skills: Vec<RunSkill>) -> Self {
         Self::with_attachments(text, references, skills, Vec::new(), Vec::new(), None)
     }
@@ -264,6 +262,7 @@ impl PromptComposer {
         self.preferred_visual_column = Some(preferred_column);
     }
 
+    #[cfg(test)]
     pub fn history(&self) -> &[String] {
         &self.history
     }
@@ -558,6 +557,7 @@ impl PromptComposer {
         true
     }
 
+    #[cfg(test)]
     pub fn submit(&mut self) -> Option<SubmittedPrompt> {
         let submitted = self.prepare_submission()?;
         self.commit_submission(&submitted);

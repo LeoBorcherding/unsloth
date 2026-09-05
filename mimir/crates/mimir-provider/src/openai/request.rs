@@ -476,6 +476,10 @@ mod tests {
         );
     }
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn reasoning_controls_emit_expected_chat_completion_fields_matrix() {
         #[derive(Clone, Copy)]
         enum MapKind {

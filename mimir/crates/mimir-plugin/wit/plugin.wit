@@ -1,0 +1,1427 @@
+package mimir:plugin-runtime@1.0.0;
+
+/// Activation-scoped access to immutable effective configuration, opaque
+/// operation identity, coherent cancellation/deadline state, attributed
+/// diagnostics, and explicit lifecycle revision.
+interface plugin-runtime {
+    enum frontend {
+        tui,
+        headless,
+        acp,
+    }
+
+    record operation {
+        frontend: frontend,
+        session-id: string,
+        workspace-id: string,
+        operation-id: string,
+        deadline-remaining-ms: option<u64>,
+        cancelled: bool,
+    }
+
+    enum severity {
+        info,
+        warning,
+        error,
+    }
+
+    configuration: func() -> string;
+    current-operation: func() -> operation;
+    is-cancelled: func() -> bool;
+    emit-diagnostic: func(severity: severity, code: string, message: string);
+    request-revision: func(reason: string) -> result<_, string>;
+}
+
+/// Private transactional state isolated by durable plugin identity and explicit scope.
+interface plugin-state {
+    enum state-scope {
+        session,
+        trusted-project,
+        global,
+    }
+
+    record entry {
+        key: list<u8>,
+        revision: u64,
+        value: list<u8>,
+    }
+
+    record revision-conflict {
+        operation: u32,
+        current: option<u64>,
+    }
+
+    variant state-error {
+        invalid-key,
+        invalid-prefix,
+        value-too-large,
+        quota-exceeded,
+        revision-conflict(revision-conflict),
+        stale-cursor(u64),
+        unavailable(string),
+    }
+
+    record put-mutation {
+        key: list<u8>,
+        expected-revision: option<u64>,
+        value: list<u8>,
+    }
+
+    record delete-mutation {
+        key: list<u8>,
+        expected-revision: u64,
+    }
+
+    variant mutation {
+        put(put-mutation),
+        delete(delete-mutation),
+    }
+
+    variant mutation-result {
+        put(u64),
+        deleted,
+    }
+
+    resource cursor {
+        next: func(limit: u32) -> result<list<entry>, state-error>;
+    }
+
+    get: func(scope: state-scope, key: list<u8>) -> result<option<entry>, state-error>;
+    put: func(scope: state-scope, key: list<u8>, expected-revision: option<u64>, value: list<u8>) -> result<u64, state-error>;
+    delete: func(scope: state-scope, key: list<u8>, expected-revision: u64) -> result<_, state-error>;
+    batch: func(scope: state-scope, mutations: list<mutation>) -> result<list<mutation-result>, state-error>;
+    scan: func(scope: state-scope, prefix: list<u8>) -> result<cursor, state-error>;
+}
+
+/// Host-owned registry for attributed prompt sections and lazy skills.
+interface prompt-context {
+    enum section-stability {
+        stable,
+        request-local,
+    }
+
+    add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    replace-section: func(expected-generation: u64, name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    add-skill: func(name: string, description: string, order: s32) -> result<u64, string>;
+    replace-skill: func(expected-generation: u64, name: string, description: string, order: s32) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+}
+
+
+/// Typed handler resources retained by host registries and dispatched back to
+/// the owning Activation. Human Command and lazy-skill identity is carried by
+/// the resource itself rather than a string callback ID.
+interface callback-handlers {
+    resource human-command {
+        constructor();
+    }
+
+    resource lazy-skill {
+        constructor();
+    }
+
+    resource agent-interceptor {
+        constructor(id: string);
+        id: func() -> string;
+    }
+}
+
+/// Owner-scoped access to the session's sole live Human Command Registry.
+interface human-commands {
+    variant argument {
+        none,
+        optional(string),
+    }
+
+    /// Names are local to the contributing plugin; the host applies the
+    /// deterministic plugin namespace and owns generation identity.
+    record descriptor {
+        name: string,
+        description: string,
+        aliases: list<string>,
+        argument: argument,
+        order: s32,
+    }
+
+
+    add: func(descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, descriptor: descriptor) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+}
+
+/// Optional lazy-skill callback exported by one Activation.
+interface lazy-skill-handler {
+    use callback-handlers.{lazy-skill};
+    record prompt-request {
+        name: string,
+        path: option<string>,
+    }
+    get-handler: func() -> lazy-skill;
+    load-skill: func(handler: borrow<lazy-skill>, request: prompt-request) -> result<string, string>;
+}
+
+/// Optional Human Command callback exported by one Activation.
+interface human-command-handler {
+    use callback-handlers.{human-command};
+    record command-request {
+        name: string,
+        tail: string,
+    }
+
+    variant command-outcome {
+        display(string),
+        prompt(string),
+    }
+
+    get-handler: func() -> human-command;
+    execute-command: func(handler: borrow<human-command>, request: command-request) -> result<command-outcome, string>;
+}
+
+
+/// Owner-scoped access to profiles and runs inside the host-owned Agent Runtime.
+/// Mimir assigns run identity, resolves effective capabilities, persists work,
+/// and normalizes every terminal outcome.
+interface agent-runtime {
+    enum background-hint { either, prefer-foreground, prefer-background }
+    enum isolation { shared-workspace, isolated-workspace }
+
+    record requirements {
+        tools: list<string>,
+        skills: list<string>,
+        mcp-servers: list<string>,
+        trusted-project: bool,
+    }
+
+    record profile {
+        name: string,
+        description: string,
+        instructions: string,
+        allowed-tools: option<list<string>>,
+        denied-tools: list<string>,
+        mcp-servers: list<string>,
+        model-class: option<string>,
+        reasoning-level: option<string>,
+        timeout-seconds: option<u64>,
+        skills: list<string>,
+        background: background-hint,
+        isolation: isolation,
+        requirements: requirements,
+    }
+
+    record brief {
+        objective: string,
+        scope: option<string>,
+        known-findings: list<string>,
+        constraints: list<string>,
+        acceptance-criteria: list<string>,
+        verification: list<string>,
+    }
+
+    record start-request {
+        profile: string,
+        brief: brief,
+        description: string,
+        background: bool,
+        model: option<string>,
+        reasoning-level: option<string>,
+    }
+
+    record continuation {
+        brief: brief,
+        description: string,
+        background: bool,
+    }
+
+    enum run-status { queued, running, completed, failed, deadline, cancelled, interrupted }
+
+    record observation {
+        run-id: string,
+        profile: string,
+        description: string,
+        status: run-status,
+        background: bool,
+        turns: u32,
+        tool-uses: u32,
+        tokens: u64,
+        activity: string,
+    }
+
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        reasoning-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        total-tokens: u64,
+    }
+
+    record outcome {
+        run-id: string,
+        status: run-status,
+        output: option<string>,
+        error: option<string>,
+        changed-files: list<string>,
+        usage: usage,
+    }
+
+    resource run {
+        id: func() -> string;
+        observe: func() -> result<observation, string>;
+        continue-run: func(request: continuation) -> result<_, string>;
+        steer: func(message: string) -> result<_, string>;
+        cancel: func() -> result<_, string>;
+        collect: func() -> result<option<outcome>, string>;
+    }
+
+    contribute-profile: func(profile: profile) -> result<_, string>;
+    start: func(request: start-request) -> result<run, string>;
+}
+
+
+/// Owner-scoped access to the session's sole live Tool Catalog.
+interface tool-catalog {
+    use agent-types.{json-value, tool-result};
+    use callback-handlers.{agent-interceptor};
+
+    enum permission-level { none, read-only, write, execute }
+    enum use-scope { all-modes, plan-only, goal-only }
+
+    /// Complete immutable host tool contract. The host derives owner and
+    /// generation identity; guests supply only an owned typed handler.
+    record descriptor {
+        name: string,
+        summary: string,
+        usage: string,
+        input-schema: json-value,
+        examples: list<string>,
+        recovery: string,
+        permission-level: permission-level,
+        use-scope: use-scope,
+        presentation: json-value,
+    }
+
+    record inspection {
+        generation: u64,
+    }
+
+    resource snapshot {
+        invoke: func(name: string, input: json-value) -> result<tool-result, string>;
+    }
+
+    resource predecessor {
+        invoke: func(input: json-value) -> result<tool-result, string>;
+    }
+
+    inspect: func(name: string) -> option<inspection>;
+    add: func(callback: agent-interceptor, descriptor: descriptor) -> result<_, string>;
+    takeover: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor, pin-predecessor: bool) -> result<_, string>;
+
+    /// Operation-scoped capabilities. Handles are invalidated when their
+    /// admitted callback returns and never resolve live names on invocation.
+    snapshot-current: func() -> result<snapshot, string>;
+    pinned-predecessor: func() -> result<option<predecessor>, string>;
+}
+
+
+/// Immutable event currently being delivered to a guest observer.
+interface session-observation {
+    record source {
+        session-id: string,
+        run-id: string,
+        agent-id: string,
+        parent-agent-id: option<string>,
+        turn: option<u32>,
+        model-attempt: option<u32>,
+        tool-call-id: option<string>,
+    }
+
+    record indexed-value { index: u64, value: string }
+    record indexed { index: u64 }
+    enum thinking-kind { hidden, summary }
+    record thinking-delta { index: u64, value: string, kind: thinking-kind }
+    record display-labels {
+        success: option<string>,
+        error: option<string>,
+        empty: option<string>,
+        no-matches: option<string>,
+    }
+    record subagent-presentation {
+        agent-id: string,
+        agent: string,
+        model: option<string>,
+        description: string,
+        status: string,
+        continued: bool,
+        background: bool,
+        turns: u32,
+        timeout-ms: option<u64>,
+        remaining-ms: option<u64>,
+        phase: string,
+        tool-uses: u32,
+        tokens: u64,
+        context-percent: option<u8>,
+        compactions: u32,
+        elapsed-ms: u64,
+    }
+    record tool-presentation {
+        display-kind: string,
+        result-state: string,
+        preview: string,
+        labels: display-labels,
+        summary: option<string>,
+        subagent: option<subagent-presentation>,
+    }
+    record content-block-start {
+        index: u64,
+        block-type: string,
+        id: option<string>,
+        name: option<string>,
+        presentation: option<tool-presentation>,
+        provider-data-json: string,
+    }
+    record tool-started { name: string, id: string, input-json: string, presentation: tool-presentation }
+    record approval-choice { label: string, description: string }
+    record approval-question { id: string, prompt: string, choices: list<approval-choice> }
+    record tool-approval { id: string, name: string, questions: list<approval-question> }
+    record retrieval-anchor {
+        label: option<string>,
+        read-path: option<string>,
+        start-line: option<u64>,
+        end-line: option<u64>,
+    }
+    record retrieval-profile {
+        subject: string,
+        total: option<u64>,
+        shown: option<u64>,
+        anchors: list<retrieval-anchor>,
+    }
+    record file-read-entry {
+        path: string,
+        include-anchors: bool,
+        file-hash: string,
+        start-line: option<u64>,
+        end-line: option<u64>,
+        total-lines: u64,
+        lines-returned: u64,
+        requested-start-line: option<u64>,
+        requested-end-line: option<u64>,
+        content-fingerprint: string,
+    }
+    record file-read-profile { files: list<file-read-entry>, content-fingerprint: string }
+    record file-change-contents { old-text: option<string>, new-text: string }
+    record file-change-line {
+        old-line: option<u64>,
+        new-line: option<u64>,
+        kind: string,
+        content: string,
+    }
+    record file-change-hunk { lines: list<file-change-line> }
+    record file-change-file {
+        path: string,
+        status: string,
+        additions: u64,
+        deletions: u64,
+        replacements: option<u64>,
+        complete: option<file-change-contents>,
+        hunks: list<file-change-hunk>,
+    }
+    record file-change-profile { files: list<file-change-file> }
+    variant tool-output-profile {
+        generic,
+        file-read(file-read-profile),
+        file-change(file-change-profile),
+        retrieval(retrieval-profile),
+    }
+
+    record tool-finished {
+        name: string,
+        id: string,
+        input-json: string,
+        output: string,
+        model-output: string,
+        is-error: bool,
+        details-json: string,
+        output-profile: tool-output-profile,
+        presentation: tool-presentation,
+        duration-ms: u64,
+    }
+    record tool-status { id: string, is-error: bool }
+    record tool-terminal { id: string, terminal-id: string }
+    record tool-output { tool-call-id: string, output-stream: string, bytes: list<u8> }
+    record tool-progress { id: string, text: string }
+    record tool-compaction {
+        stage: string,
+        reduction-kind: string,
+        tool-call-id: option<string>,
+        tool-name: string,
+        original-bytes: u64,
+        compacted-bytes: u64,
+        strategy: string,
+        detail: string,
+        profile-kind: string,
+        artifact-path: option<string>,
+        artifact-strategy: option<string>,
+    }
+    record plan-section { title: string, body: string }
+    record plan {
+        id: string,
+        session-id: string,
+        name: string,
+        tabs: list<plan-section>,
+        delivery-steps: list<plan-section>,
+    }
+    record selected-mode { mode: string, origin: string }
+    record mode-selected { selected: selected-mode, previous: option<string> }
+
+    record input-accepted { text: string }
+    record turn-started { turn: u32 }
+    record usage { input-tokens: u64, output-tokens: u64, reasoning-tokens: u64, cache-read-tokens: u64, cache-write-tokens: u64 }
+
+    enum openai-responses-phase { commentary, final-answer }
+    record openai-responses-metadata {
+        item-id: string,
+        phase: option<openai-responses-phase>,
+    }
+    record provider-metadata {
+        openai-responses: option<openai-responses-metadata>,
+    }
+    record text-block { text: string, provider-metadata: provider-metadata }
+    record image-source {
+        source-type: string,
+        media-type: option<string>,
+        data: option<string>,
+        url: option<string>,
+        detail: option<string>,
+    }
+    record tool-call-block {
+        id: string,
+        name: string,
+        arguments-json: string,
+        provider-data-json: string,
+        provider-metadata: provider-metadata,
+    }
+    record thinking-block {
+        thinking: string,
+        signature: string,
+        kind: thinking-kind,
+        duration-ms: u64,
+        provider-metadata: provider-metadata,
+    }
+    variant content-block {
+        text(text-block),
+        display-text(string),
+        model-context(string),
+        image(image-source),
+        tool-call(tool-call-block),
+        thinking(thinking-block),
+        redacted-thinking(string),
+    }
+    variant message-content { text(string), blocks(list<content-block>) }
+    record request-token-anchor {
+        confirmed-prompt-tokens: u64,
+        local-prompt-tokens: u64,
+        local-messages-tokens: u64,
+    }
+    record user-message { content: message-content, details-json: string }
+    record assistant-message {
+        content: message-content,
+        model: option<string>,
+        usage: option<usage>,
+        request-token-anchor: option<request-token-anchor>,
+        stop-reason: option<string>,
+        provider-data-json: string,
+    }
+    record system-message { content: message-content }
+    variant tool-result-content { text(string), blocks(list<content-block>) }
+    record tool-result-message {
+        tool-call-id: string,
+        tool-name: string,
+        content: tool-result-content,
+        is-error: bool,
+        details-json: string,
+    }
+    variant message {
+        user(user-message),
+        assistant(assistant-message),
+        system(system-message),
+        tool-result(tool-result-message),
+    }
+    record prompt-token-usage {
+        used-prompt-tokens: u64,
+        confirmed-prompt-tokens: u64,
+        estimated-tail-tokens: s64,
+        provider-confirmed: bool,
+    }
+    record turn-completed { turn: u32, stop-reason: string, usage: usage }
+    record model-request-started {
+        turn: u32,
+        message-count: u64,
+        token-estimate: u64,
+        system-prompt-tokens: u64,
+        tool-definitions-tokens: u64,
+        conversation-history-tokens: u64,
+        tool-results-tokens: u64,
+        attachments-tokens: u64,
+        request-local-guidance: list<string>,
+        acceptance-pack-ids: list<string>,
+        workspace-revision: u64,
+        current-validation-count: u64,
+        stale-validation-count: u64,
+        stable-instructions-hash: string,
+        tool-schema-hash: string,
+        prompt-cache-key-hash: option<string>,
+        provider-session-id-hash: option<string>,
+    }
+    record model-response-started { turn: u32, model: string }
+    record tool-result-stats { tool-name: string, count: u64, chars: u64 }
+
+    record context-snapshot {
+        turn: u32,
+        message-count: u64,
+        used-prompt-tokens: u64,
+        confirmed-prompt-tokens: u64,
+        estimated-tail-tokens: s64,
+        provider-confirmed: bool,
+        system-prompt-tokens: u64,
+        tool-definitions-tokens: u64,
+        conversation-history-tokens: u64,
+        tool-results-tokens: u64,
+        attachments-tokens: u64,
+        context-window: u64,
+        tool-result-chars: u64,
+        tool-results-by-tool: list<tool-result-stats>,
+
+    }
+    enum execution-budget-source { interactive-unbounded, configured-root, goal, subagent-allocation }
+    enum execution-terminal-cause { completed, user-cancelled, parent-cancelled, deadline, provider-failure, error }
+    record execution-snapshot {
+        elapsed-ms: u64,
+        remaining-ms: option<u64>,
+        hard-deadline-reached: bool,
+        model-calls: u32,
+        tool-calls: u32,
+        budget-source: execution-budget-source,
+        finalization-reserve-active: bool,
+    }
+    record execution-summary {
+        budget-source: execution-budget-source,
+        budget-limit-ms: option<u64>,
+        started-at: string,
+        deadline-at: option<string>,
+        consumed-ms: u64,
+        terminal-cause: execution-terminal-cause,
+        model-calls: u32,
+        tool-calls: u32,
+    }
+    record checkpoint {
+        trigger: string,
+        phase: string,
+        reason: option<string>,
+        duration-ms: option<u64>,
+        execution: option<execution-snapshot>,
+    }
+    record checkpoint-measurement {
+        trigger: string,
+        cause: string,
+        before-request-tokens: u64,
+        after-request-tokens: u64,
+        execution: execution-snapshot,
+    }
+    record projection-snapshot {
+        session-id: string,
+        generation: u64,
+        active-leaf: string,
+        projected-entry-count: u64,
+        model-messages: list<message>,
+        display-item-count: u64,
+        selected-mode: option<selected-mode>,
+        cumulative-usage: usage,
+    }
+    record context-projection {
+        projection: projection-snapshot,
+        context-window: u64,
+        prompt-usage: prompt-token-usage,
+    }
+    record token-warning { pct-used: f64, state: string }
+    record tree-navigation { outcome: string, projection: option<projection-snapshot>, editor-text: option<string>, error: option<string> }
+    record cumulative-usage { request: usage, cumulative: usage }
+    record cache-decision { decision: string }
+    record session-loaded { session-id: string, message-count: u64 }
+    record session-saved { session-id: string }
+    record status { text: string }
+    record model-attempt-reset { turn: u32 }
+    record model-retry { attempt: u32, max-attempts: u32, delay-ms: u64, retry-after-ms: option<u64>, reason: string }
+    record run-error { message: string }
+    record goal-completion { outcome: string, verification: string }
+    record run-complete {
+        stop-reason: string,
+        message: message,
+        usage: usage,
+        turns: u32,
+        tool-calls: list<tool-finished>,
+        execution: execution-summary,
+        goal-completion: option<goal-completion>,
+    }
+
+    variant event {
+        content-block-start(content-block-start),
+        text-delta(indexed-value),
+        thinking-delta(thinking-delta),
+        input-json-delta(indexed-value),
+        content-block-stop(indexed),
+        tool-started(tool-started),
+        tool-approval-requested(tool-approval),
+        tool-approval-settled(string),
+        tool-finished(tool-finished),
+        tool-completion-status(tool-status),
+        tool-terminal-attached(tool-terminal),
+        tool-output-delta(tool-output),
+        tool-progress(tool-progress),
+        tool-result-compacted(tool-compaction),
+        plan-submitted(plan),
+        plan-updated(plan),
+        mode-selected(mode-selected),
+
+        input-accepted(input-accepted),
+        turn-started(turn-started),
+        turn-completed(turn-completed),
+        model-request-started(model-request-started),
+        model-response-started(model-response-started),
+        context-snapshot(context-snapshot),
+        history-checkpoint(checkpoint),
+        history-checkpoint-measurement(checkpoint-measurement),
+        context-projection(context-projection),
+        token-warning(token-warning),
+        tree-navigation-finished(tree-navigation),
+        cumulative-usage(cumulative-usage),
+        cache-decision(cache-decision),
+        session-loaded(session-loaded),
+        session-saved(session-saved),
+        status(status),
+        model-attempt-reset(model-attempt-reset),
+        model-retry-scheduled(model-retry),
+        execution-started(execution-snapshot),
+        execution-finished(execution-summary),
+        run-error(run-error),
+        run-complete(run-complete),
+    }
+
+    record observation {
+        sequence: u64,
+        source: source,
+        event: event,
+    }
+
+    current: func() -> option<observation>;
+}
+
+
+/// Shared agent values used by callbacks and host operations. These types have
+/// one identity across both directions of the public contract.
+interface agent-types {
+    enum point {
+        turn-input,
+        model-request,
+        model-response-stream,
+        tool-pre-execution,
+        tool-execution,
+        tool-post-execution,
+        turn-stopping,
+    }
+    enum placement { normal, prepend }
+
+    /// Owned recursive JSON tree used only for genuinely arbitrary JSON values.
+    /// Child indexes refer to entries in `json-value.nodes`; adapters reject cycles,
+    /// duplicate ownership, unreachable nodes, and out-of-range indexes.
+    record json-field { key: string, value: u32 }
+    variant json-node {
+        null,
+        boolean(bool),
+        signed(s64),
+        unsigned(u64),
+        float(f64),
+        string-value(string),
+        array(list<u32>),
+        object(list<json-field>),
+    }
+    record json-value { root: u32, nodes: list<json-node> }
+
+    enum stop-reason {
+        end-turn,
+        max-tokens,
+        tool-use,
+        stop-sequence,
+        content-filter,
+        cancelled,
+        deadline,
+        error,
+    }
+    enum thinking-kind { hidden, summary }
+    enum image-detail { auto, low, high }
+    enum openai-responses-phase { commentary, final-answer }
+    record openai-responses-metadata {
+        item-id: string,
+        phase: option<openai-responses-phase>,
+    }
+    record provider-metadata {
+        openai-responses: option<openai-responses-metadata>,
+    }
+    record text-block { text: string, provider-metadata: provider-metadata }
+    record image-source {
+        source-type: string,
+        media-type: option<string>,
+        data: option<string>,
+        url: option<string>,
+        detail: option<image-detail>,
+    }
+    record tool-call-block {
+        id: string,
+        name: string,
+        arguments: json-value,
+        provider-data: json-value,
+        provider-metadata: provider-metadata,
+    }
+    record thinking-block {
+        thinking: string,
+        signature: string,
+        kind: thinking-kind,
+        duration-ms: u64,
+        provider-metadata: provider-metadata,
+    }
+    variant content-block {
+        text(text-block),
+        display-text(string),
+        model-context(string),
+        image(image-source),
+        tool-call(tool-call-block),
+        thinking(thinking-block),
+        redacted-thinking(string),
+    }
+    variant message-content { text(string), blocks(list<content-block>) }
+    variant tool-result-content { text(string), blocks(list<content-block>) }
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        reasoning-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        total-tokens: u64,
+        provider-usage: json-value,
+    }
+    record request-token-anchor {
+        confirmed-prompt-tokens: u64,
+        local-prompt-tokens: u64,
+        local-messages-tokens: u64,
+    }
+    record user-message { content: message-content, details: json-value }
+    record assistant-message {
+        content: message-content,
+        model: option<string>,
+        usage: option<usage>,
+        request-token-anchor: option<request-token-anchor>,
+        stop-reason: option<stop-reason>,
+        provider-data: json-value,
+    }
+    record system-message { content: message-content }
+    record tool-result-message {
+        tool-call-id: string,
+        tool-name: string,
+        content: tool-result-content,
+        is-error: bool,
+        details: json-value,
+    }
+    variant message {
+        user(user-message),
+        assistant(assistant-message),
+        system(system-message),
+        tool-result(tool-result-message),
+    }
+    record tool-definition {
+        name: string,
+        description: string,
+        input-schema: json-value,
+    }
+
+    enum reasoning-effort { off, minimal, low, medium, high, x-high, max }
+    enum tool-choice { auto, none, required }
+    enum openai-reasoning-summary { auto, concise, detailed, off, on }
+    enum openai-text-verbosity { low, medium, high }
+    enum openai-service-tier { auto, default, flex, priority }
+    enum openai-oauth-transport { auto, web-socket, web-socket-cached, sse }
+    record cache-affinity {
+        prompt-cache-key: option<string>,
+        provider-session-id: option<string>,
+    }
+    record openai-options {
+        reasoning-summary: option<openai-reasoning-summary>,
+        text-verbosity: option<openai-text-verbosity>,
+        service-tier: option<openai-service-tier>,
+        oauth-transport: option<openai-oauth-transport>,
+    }
+    record provider-options {
+        provider-turn-id: option<string>,
+        thinking-budget: option<u32>,
+        reasoning-effort: option<reasoning-effort>,
+        cache-affinity: cache-affinity,
+        prompt-cache-breakpoint: bool,
+        local-cache-prompt: bool,
+        tool-choice: tool-choice,
+        openai: openai-options,
+    }
+
+    record turn-input { visible-text: string }
+    variant turn-input-outcome { continue(turn-input), reject(string) }
+
+    record model-request {
+        model: string,
+        messages: list<message>,
+        stable-instructions: option<string>,
+        request-local-instructions: option<string>,
+        tools: list<tool-definition>,
+        max-tokens: u32,
+        temperature: option<f32>,
+        stop-sequences: list<string>,
+        options: provider-options,
+    }
+    variant model-request-outcome { continue(model-request), reject(string) }
+
+    enum cache-transport { websocket, sse }
+    enum cache-continuation { full, delta }
+    enum cache-reset-reason {
+        request-changed-or-history-not-append-only,
+        previous-response-not-found,
+        websocket-fallback,
+        websocket-retry,
+    }
+    record cache-decision {
+        transport: cache-transport,
+        websocket-reused: bool,
+        continuation: cache-continuation,
+        reset-reason: option<cache-reset-reason>,
+    }
+    record message-start { id: string, model: string }
+    record content-block-start {
+        index: u64,
+        block-type: string,
+        id: option<string>,
+        name: option<string>,
+        provider-data: json-value,
+    }
+    record text-delta { index: u64, text: string }
+    record input-json-delta { index: u64, partial-json: string }
+    record thinking-delta { index: u64, thinking: string, kind: thinking-kind }
+    record thinking-signature-delta { index: u64, signature: string }
+    record content-block-stop { index: u64 }
+    record message-delta { stop-reason: option<stop-reason>, usage: option<usage> }
+    enum provider-failure-kind { retryable, context-overflow, fatal }
+    record provider-failure {
+        kind: provider-failure-kind,
+        message: string,
+        retry-after-ms: option<u64>,
+    }
+    variant model-stream-event {
+        cache-decision(cache-decision),
+        message-start(message-start),
+        content-block-start(content-block-start),
+        text-delta(text-delta),
+        input-json-delta(input-json-delta),
+        thinking-delta(thinking-delta),
+        thinking-signature-delta(thinking-signature-delta),
+        content-block-stop(content-block-stop),
+        message-delta(message-delta),
+        message-stop,
+        error(provider-failure),
+        ping,
+    }
+    /// One pull from a live model response. Around middleware may invoke the
+    /// downstream pull exactly once, transform or replace its events, reject,
+    /// or deliberately produce events without invoking downstream.
+    variant model-stream-poll {
+        events(list<model-stream-event>),
+        end,
+    }
+
+    record tool-pre-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+        context: list<string>,
+        turn: u32,
+        message-count: u64,
+    }
+    record tool-pre-execution-decision {
+        value: tool-pre-execution,
+        reason: string,
+    }
+    variant tool-pre-execution-outcome {
+        continue(tool-pre-execution),
+        ask(tool-pre-execution-decision),
+        deny(tool-pre-execution-decision),
+    }
+
+    record tool-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+    }
+    enum tool-retry-policy { retryable, contract-rejected, policy-denied }
+    record tool-result {
+        content: string,
+
+        model-content: option<list<content-block>>,
+        is-error: bool,
+        metadata: option<json-value>,
+
+        output-profile: json-value,
+        presentation: option<json-value>,
+        retry-policy: tool-retry-policy,
+        model-guidance: option<string>,
+    }
+
+    record tool-post-execution {
+        tool-call-id: string,
+        tool-name: string,
+        input: json-value,
+        output: tool-result,
+        context: list<string>,
+        turn: u32,
+        message-count: u64,
+    }
+
+    record finished-tool {
+        tool-name: string,
+        input: json-value,
+        output: string,
+        is-error: bool,
+    }
+    record turn-stopping {
+        turn: u32,
+        message-count: u64,
+        stop-reason: stop-reason,
+        proposed-stop: bool,
+        tool-calls: list<finished-tool>,
+    }
+    variant turn-stopping-outcome { continue, stop, steer(string) }
+
+}
+
+/// Independently optional typed callbacks, all on the same owning Activation.
+interface turn-input-handler {
+    use agent-types.{turn-input, turn-input-outcome};
+    use callback-handlers.{agent-interceptor};
+    intercept-turn-input: func(callback: borrow<agent-interceptor>, input: turn-input) -> result<turn-input-outcome, string>;
+}
+interface model-request-handler {
+    use agent-types.{model-request, model-request-outcome};
+    use callback-handlers.{agent-interceptor};
+    intercept-model-request: func(callback: borrow<agent-interceptor>, input: model-request) -> result<model-request-outcome, string>;
+}
+interface model-response-stream-handler {
+    use agent-types.{model-stream-poll};
+    use callback-handlers.{agent-interceptor};
+    intercept-model-response-stream: func(callback: borrow<agent-interceptor>) -> result<model-stream-poll, string>;
+}
+interface tool-pre-execution-handler {
+    use agent-types.{tool-pre-execution, tool-pre-execution-outcome};
+    use callback-handlers.{agent-interceptor};
+    intercept-tool-pre-execution: func(callback: borrow<agent-interceptor>, input: tool-pre-execution) -> result<tool-pre-execution-outcome, string>;
+}
+interface tool-execution-handler {
+    use agent-types.{tool-execution, tool-result};
+    use callback-handlers.{agent-interceptor};
+    intercept-tool-execution: func(callback: borrow<agent-interceptor>, input: tool-execution) -> result<tool-result, string>;
+}
+interface tool-post-execution-handler {
+    use agent-types.{tool-post-execution};
+    use callback-handlers.{agent-interceptor};
+    intercept-tool-post-execution: func(callback: borrow<agent-interceptor>, input: tool-post-execution) -> result<tool-post-execution, string>;
+}
+interface turn-stopping-handler {
+    use agent-types.{turn-stopping, turn-stopping-outcome};
+    use callback-handlers.{agent-interceptor};
+    intercept-turn-stopping: func(callback: borrow<agent-interceptor>, input: turn-stopping) -> result<turn-stopping-outcome, string>;
+}
+
+/// Typed registration and explicit downstream authority for mutable agent boundaries.
+interface agent-interception {
+    use agent-types.{point, placement, model-stream-poll, tool-execution, tool-result};
+    use callback-handlers.{agent-interceptor};
+
+    /// Declares one independently identified callback contribution during
+    /// activation. Handler IDs are unique within one activation and allow any
+    /// number of listeners at the same point.
+    register: func(callback: agent-interceptor, point: point, placement: placement) -> result<_, string>;
+
+    /// Pulls the next around listener or provider stream exactly once while the
+    /// guest-produced model response stream remains live.
+    run-next-model-response-stream: func() -> result<model-stream-poll, string>;
+
+    /// Calls the next around listener or canonical tool implementation. This is
+    /// valid exactly once while the guest's tool-execution callback is active.
+    run-next-tool-execution: func(input: tool-execution) -> result<tool-result, string>;
+}
+
+/// Host-owned MCP discovery and typed cancellable operations. Connections,
+/// transports, OAuth, credentials, and provider registration remain host-owned.
+interface mcp-runtime {
+    use agent-types.{json-value};
+
+    record capabilities {
+        tools: bool,
+        resources: bool,
+        resource-subscriptions: bool,
+        prompts: bool,
+        completion: bool,
+        logging: bool,
+    }
+
+    record server {
+        name: string,
+        connected: bool,
+        capabilities: option<capabilities>,
+    }
+
+    variant response {
+        tools(json-value),
+        tool(json-value),
+        resources(json-value),
+        resource-templates(json-value),
+        resource-result(json-value),
+        subscribed,
+        unsubscribed,
+        prompts(json-value),
+        prompt(json-value),
+        direct(json-value),
+    }
+
+    variant terminal {
+        complete(response),
+        cancelled,
+        deadline,
+        failed(string),
+    }
+
+    record progress {
+        progress: f64,
+        total: option<f64>,
+        message: option<string>,
+    }
+
+    variant operation-poll {
+        pending,
+        progress-events(list<progress>),
+        terminal(terminal),
+    }
+
+    resource operation {
+        /// Pull at most limit events; limit must be in 1..=64.
+        pull: func(limit: u32) -> result<operation-poll, string>;
+        cancel: func();
+    }
+
+    servers: func() -> list<server>;
+    list-tools: func(server: string, cursor: option<string>) -> result<operation, string>;
+    call-tool: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
+    list-resources: func(server: string, cursor: option<string>) -> result<operation, string>;
+    list-resource-templates: func(server: string, cursor: option<string>) -> result<operation, string>;
+    read-resource: func(server: string, uri: string) -> result<operation, string>;
+    subscribe-resource: func(server: string, uri: string) -> result<operation, string>;
+    unsubscribe-resource: func(server: string, uri: string) -> result<operation, string>;
+    list-prompts: func(server: string, cursor: option<string>) -> result<operation, string>;
+    get-prompt: func(server: string, name: string, arguments: json-value) -> result<operation, string>;
+    direct-call: func(server: string, method: string, parameters: json-value) -> result<operation, string>;
+}
+
+/// Host-owned model discovery and cancellable inference. Provider credentials,
+/// configuration, registration, and raw response bodies never cross this boundary.
+interface model-runtime {
+    use agent-types.{model-request, model-stream-event, provider-failure, stop-reason, usage};
+
+    record capabilities {
+        streaming: bool,
+        tool-use: bool,
+        vision: bool,
+        thinking: bool,
+        system-prompt: bool,
+        caching: bool,
+    }
+
+    record model {
+        id: string,
+        name: option<string>,
+        context-window: option<u64>,
+        max-output-tokens: option<u32>,
+        capabilities: capabilities,
+    }
+
+    variant terminal {
+        end(stop-reason),
+        cancelled,
+        deadline,
+        lagged,
+        failed(provider-failure),
+    }
+
+    variant stream-poll {
+        pending,
+        events(list<model-stream-event>),
+        terminal(terminal),
+    }
+
+    resource inference {
+        /// Pull at most limit events; limit must be in 1..=32.
+        pull: func(limit: u32) -> result<stream-poll, string>;
+        cancel: func();
+        usage: func() -> option<usage>;
+    }
+
+    catalog: func() -> list<model>;
+    infer: func(request: model-request) -> result<inference, string>;
+}
+
+
+/// Transport-neutral immutable scene contributions. The host alone chooses terminal
+/// geometry, clipping, responsive variants, and final rendering.
+interface tui-broker {
+    record question-choice { label: string, description: string }
+    record question { prompt: string, choices: list<question-choice> }
+    record selected-answer { index: u32, label: string }
+    variant question-answer { selected(selected-answer), custom(string), cancelled }
+
+    /// Waits for one broker-owned question. Native input completes the answer
+    /// without requiring another callback into the waiting guest Activation.
+    ask: func(question: question) -> result<question-answer, string>;
+
+    resource input-handler { constructor(); }
+    resource surface-handle;
+    record callback { handler: borrow<input-handler>, enabled: bool, focusable: bool }
+    flags modifiers { control, alt, shift, super-key }
+    variant key { character(char), escape, tab, back-tab, enter, backspace, delete, up, down, left, right, home, end, page-up, page-down, function(u8) }
+    record keyboard { key: key, modifiers: modifiers }
+    enum pointer-action { down, up, drag, move, scroll-up, scroll-down }
+    record pointer { x: u16, y: u16, action: pointer-action, button: u8, modifiers: modifiers }
+    variant input-event { key(keyboard), pointer(pointer), paste(string), dismiss }
+    enum disposition { consumed, pass }
+    enum tone { normal, muted, accent, success, warning, error }
+    enum emphasis { plain, bold, dim }
+    record span { text: string, tone: tone, emphasis: emphasis }
+    record line { spans: list<span>, callback: option<borrow<input-handler>> }
+    record key-value { key: list<span>, value: list<span> }
+    record progress { label: list<span>, current: u64, total: u64 }
+    variant block {
+        line(line),
+        paragraph(list<span>),
+        item-list(list<line>),
+        key-value(key-value),
+        progress(progress),
+        divider,
+        spacer(u16),
+    }
+    record bounds {
+        min-width: u16,
+        preferred-width: u16,
+        min-height: u16,
+        max-height: u16,
+    }
+    record scene {
+        bounds: bounds,
+        callbacks: list<callback>,
+        blocks: list<block>,
+    }
+    record responsive-scenes {
+        wide: scene,
+        narrow: option<scene>,
+        tiny: option<scene>,
+    }
+    enum panel-role { navigation, inspection, activity }
+    enum host-slot { above-transcript, below-transcript, above-composer }
+    record view { title: string }
+    // Wide fill panels share remaining column height; compact scenes stay content-sized.
+    record panel { role: panel-role, fill-height: bool }
+    record slot-child { slot: host-slot }
+    record overlay { modal: bool }
+    variant surface { view(view), panel(panel), host-slot(slot-child), overlay(overlay) }
+    record contribution {
+        stable-id: string,
+        author-order: s32,
+        surface: surface,
+        scenes: responsive-scenes,
+    }
+
+    record scene-refresh {
+        surface: borrow<surface-handle>,
+        contribution: contribution,
+    }
+
+    /// One call is one all-or-none activation-owned scene commit.
+    commit: func(contributions: list<contribution>) -> result<list<surface-handle>, string>;
+
+    /// Atomically replace current generations during an admitted post-Activation call.
+    refresh: func(refreshes: list<scene-refresh>) -> result<list<surface-handle>, string>;
+    invalidate: func(surface: borrow<surface-handle>) -> result<_, string>;
+    activate-view: func(surface: borrow<surface-handle>) -> result<_, string>;
+    focus: func(surface: borrow<surface-handle>, handler: borrow<input-handler>) -> result<_, string>;
+    present: func(surface: borrow<surface-handle>) -> result<_, string>;
+    dismiss: func(surface: borrow<surface-handle>) -> result<_, string>;
+}
+
+/// Present only on Components which contribute interactive TUI scenes.
+interface tui-input-handler {
+    use tui-broker.{input-handler, surface-handle, input-event, disposition};
+    input: func(handler: borrow<input-handler>, surface: borrow<surface-handle>, event: input-event) -> result<disposition, string>;
+}
+
+world tui-callback {
+    export tui-input-handler;
+}
+
+world tui-input-test {
+    include component;
+    export tui-input-handler;
+}
+
+
+
+
+/// Host-owned local process execution. Process resources are Activation-owned;
+/// dropping one kills and reaps it unless handoff transferred real ownership.
+interface process {
+    record environment-variable {
+        name: string,
+        value: string,
+    }
+
+    record start-options {
+        program: string,
+        arguments: list<string>,
+        working-directory: option<string>,
+        /// Overrides applied to the inherited host launch environment.
+        environment: list<environment-variable>,
+    }
+
+    variant process-error {
+        cancelled,
+        deadline,
+        limit-exhausted,
+        handoff-unsupported(string),
+        failed(string),
+    }
+
+    variant stream-read {
+        data(list<u8>),
+        pending,
+        closed,
+    }
+
+    record exit-status {
+        success: bool,
+        code: option<s32>,
+    }
+
+    resource child {
+        /// Admits the entire buffer in order, waiting cancellably for bounded
+        /// host-side queue space. Success reports bytes queued, not delivery or
+        /// child acknowledgement. Cancellation/deadline kills and reaps the
+        /// process: a partially admitted frame is never left reusable.
+        write-stdin: func(bytes: list<u8>) -> result<u64, process-error>;
+        close-stdin: func() -> result<_, process-error>;
+        read-stdout: func(max-bytes: u64) -> result<stream-read, process-error>;
+        read-stderr: func(max-bytes: u64) -> result<stream-read, process-error>;
+        try-wait: func() -> result<option<exit-status>, process-error>;
+        wait: func() -> result<exit-status, process-error>;
+        cancel: func() -> result<_, process-error>;
+        handoff: func() -> result<_, process-error>;
+    }
+
+    start: func(options: start-options) -> result<child, process-error>;
+}
+
+
+/// The current Mimir plugin contract. Its executable imports are the sole
+/// declarations of required host Services. Only activate is a required export;
+/// plugins select the callback domains they actually implement below.
+world component {
+
+    import callback-handlers;
+    import plugin-runtime;
+    import plugin-state;
+
+    import prompt-context;
+    import human-commands;
+
+    import tui-broker;
+
+    import session-observation;
+
+    import agent-runtime;
+
+    import agent-interception;
+
+    import tool-catalog;
+
+    import model-runtime;
+
+    import mcp-runtime;
+
+    import process;
+
+    export activate: func();
+}
+
+world component-observer {
+    include component;
+    export observe: func();
+}
+
+world component-commands {
+    include component;
+    export human-command-handler;
+}
+
+world component-tools {
+    include component;
+    export tool-execution-handler;
+}
+
+/// Convenience world for plugins implementing all callback domains. Every
+/// domain still dispatches to the same Activation instance.
+world component-full {
+    include component;
+    export observe: func();
+    export human-command-handler;
+    export lazy-skill-handler;
+    export turn-input-handler;
+    export model-request-handler;
+    export model-response-stream-handler;
+    export tool-pre-execution-handler;
+    export tool-execution-handler;
+    export tool-post-execution-handler;
+    export turn-stopping-handler;
+}
+
+
+/// Executable process fixture world used by isolated host/guest contract tests.
+world host-system-process-test {
+    import process;
+    export run: func() -> string;
+}
+
+
+/// Executable Model Runtime fixture world used by isolated host/guest contract tests.
+world model-runtime-test {
+    import model-runtime;
+    export run: func() -> result<string, string>;
+}
+
+/// Executable MCP Runtime fixture world used by isolated host/guest contract tests.
+world mcp-runtime-test {
+    import mcp-runtime;
+    export run: func() -> result<string, string>;
+}
+
+
+/// Executable Agent Runtime fixture world used by isolated host/guest contract tests.
+world agent-runtime-test {
+    import agent-runtime;
+    export run: func() -> result<string, string>;
+}
