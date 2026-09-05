@@ -463,10 +463,12 @@ fn bounded_replay_text(value: &str) -> String {
 }
 
 fn bounded_bytes(value: &str, max_bytes: usize) -> String {
+    const MARKER: &str = "\n…[replay truncated]";
+
     if value.len() <= max_bytes {
         return value.to_string();
     }
-    const MARKER: &str = "\n…[replay truncated]";
+
     let end = max_bytes.saturating_sub(MARKER.len());
     format!(
         "{}{}",

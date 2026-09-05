@@ -15,6 +15,10 @@ use serde_json::json;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(15);
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 fn tui_opens_a_fresh_session_and_settles_on_quit() {
     let sandbox = tempfile::tempdir().expect("create TUI sandbox");
     let sandbox_root = sandbox
@@ -35,7 +39,7 @@ fn tui_opens_a_fresh_session_and_settles_on_quit() {
                 "name": "Process Test", "baseUrl": "http://127.0.0.1:1/v1",
                 "api": "openai-chat-completions", "auth": "none",
                 "models": {"offline": {
-                    "name": "Offline", "limit": {"context": 128000}, "input": ["text"]
+                    "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
                 }}
             }}
         })

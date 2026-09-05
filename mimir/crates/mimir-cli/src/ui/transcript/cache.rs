@@ -781,8 +781,8 @@ impl TranscriptRenderCache {
         );
         let cached = CachedTranscriptSegments {
             key,
-            active_thinking_segment,
             segments,
+            active_thinking_segment,
         };
         match output_mode {
             ToolOutputMode::Preview => self.progressing_preview = Some(cached.clone()),
@@ -818,7 +818,7 @@ impl TranscriptRenderCache {
                 cached
                     .segments
                     .iter()
-                    .map(|segment| Arc::as_ptr(segment) as *const Line<'static> as usize)
+                    .map(|segment| Arc::as_ptr(segment).cast::<Line<'static>>() as usize)
                     .collect()
             })
             .unwrap_or_default()

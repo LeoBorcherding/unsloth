@@ -122,9 +122,9 @@ fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
     let scene = SceneSnapshot {
         bounds: SceneBounds {
             min_width: 1,
-            preferred_width: area.width.min(mimir_plugin::MAX_SCENE_WIDTH).max(1),
-            min_height: area.height.min(mimir_plugin::MAX_SCENE_HEIGHT).max(1),
-            max_height: area.height.min(mimir_plugin::MAX_SCENE_HEIGHT).max(1),
+            preferred_width: area.width.clamp(1, mimir_plugin::MAX_SCENE_WIDTH),
+            min_height: area.height.clamp(1, mimir_plugin::MAX_SCENE_HEIGHT),
+            max_height: area.height.clamp(1, mimir_plugin::MAX_SCENE_HEIGHT),
         },
         callbacks: Vec::new(),
         blocks: Vec::new(),
@@ -378,7 +378,7 @@ mod tests {
             let text = buffer
                 .content
                 .iter()
-                .map(|cell| cell.symbol())
+                .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>();
             assert!(text.contains("Dialog ╱"));
             assert!(text.contains("Coast"));

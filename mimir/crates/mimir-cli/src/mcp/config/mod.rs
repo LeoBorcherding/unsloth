@@ -350,6 +350,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn transport_and_timeout_validation_matrix_covers_invalid_inputs_and_boundaries() {
         let invalid_cases = [
             (

@@ -21,6 +21,10 @@ pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
 pub const MODEL_RUNTIME_MAX_PULL_EVENTS: u32 = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub struct ModelCapabilities {
     pub streaming: bool,
     pub tool_use: bool,
@@ -131,8 +135,11 @@ impl ModelCallContext {
     }
 }
 
+type NextModelEvent =
+    Box<dyn FnMut() -> Pin<Box<dyn Future<Output = Option<ModelStreamEvent>> + Send>> + Send>;
+
 pub struct ModelEventStream {
-    next: Box<dyn FnMut() -> Pin<Box<dyn Future<Output = Option<ModelStreamEvent>> + Send>> + Send>,
+    next: NextModelEvent,
 }
 
 impl ModelEventStream {
@@ -337,12 +344,12 @@ async fn run_inference(
             match &event {
                 ModelStreamEvent::MessageDelta(delta) => {
                     if let Some(reason) = &delta.stop_reason {
-                        stop_reason = reason.clone();
+                        stop_reason = *reason;
                     }
-                    if let Some(usage) = &delta.usage {
-                        if let Ok(mut state) = state.lock() {
-                            state.usage = Some(usage.clone());
-                        }
+                    if let Some(usage) = &delta.usage
+                        && let Ok(mut state) = state.lock()
+                    {
+                        state.usage = Some(usage.clone());
                     }
                 }
                 ModelStreamEvent::Error(failure) => {
@@ -554,13 +561,12 @@ mod tests {
             unreachable!("empty catalog cannot start inference")
         });
         assert!(service.catalog().is_empty());
-        let error = match service.infer(
+        let Err(error) = service.infer(
             request("missing"),
             context(None),
             &tokio::runtime::Handle::current(),
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("unknown model should be rejected"),
+        ) else {
+            panic!("unknown model should be rejected")
         };
         assert!(error.contains("sanitized catalog"));
     }
@@ -687,7 +693,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_deadline_and_lag_are_terminal_and_bounded() {
-        let pending = || ModelEventStream::new(|| std::future::pending());
+        let pending = || ModelEventStream::new(std::future::pending);
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], move |_, _| {
             let stream = pending();
             async move { Ok(stream) }
@@ -732,7 +738,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(terminal(&inference).await, ModelTerminal::Lagged));
-        assert!(matches!(inference.pull(0), Err(_)));
+        assert!(inference.pull(0).is_err());
     }
 
     #[tokio::test]
@@ -787,7 +793,7 @@ mod tests {
     #[tokio::test]
     async fn parent_operation_cancellation_is_terminal() {
         let service = ModelRuntimeService::new(vec![descriptor("p/m")], |_, _| async {
-            Ok(ModelEventStream::new(|| std::future::pending()))
+            Ok(ModelEventStream::new(std::future::pending))
         });
         let parent_cancelled = Arc::new(AtomicBool::new(false));
         let mut call = context(None);

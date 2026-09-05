@@ -13,6 +13,10 @@ pub struct ProjectedMessage {
 
 /// A projected transcript entry.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 pub enum ProjectedSessionEntry {
     Message(ProjectedMessage),
     BranchSummary(ProjectedMessage),

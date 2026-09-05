@@ -117,6 +117,7 @@ impl AgentDefinitionDiscovery {
         &self.warnings
     }
 
+    #[cfg(test)]
     pub(crate) fn find(&self, name: &str) -> Option<&AgentDefinition> {
         self.definitions
             .iter()

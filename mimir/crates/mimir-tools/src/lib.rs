@@ -1,14 +1,11 @@
 //! mimir-tools: Tool contracts, built-in implementations, and runtime primitives.
 #![warn(clippy::pedantic)]
 #![expect(
-    clippy::duration_suboptimal_units,
     clippy::format_push_string,
     clippy::map_unwrap_or,
     clippy::missing_errors_doc,
     clippy::must_use_candidate,
     clippy::needless_pass_by_value,
-    clippy::return_self_not_must_use,
-    clippy::single_match_else,
     clippy::uninlined_format_args,
     reason = "mimir-tools has existing internal tool modules not yet pedantic-clean"
 )]

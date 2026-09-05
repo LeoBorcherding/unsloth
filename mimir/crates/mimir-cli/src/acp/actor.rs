@@ -93,6 +93,10 @@ pub(super) struct SessionActor {
 }
 
 impl SessionActor {
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+    )]
     pub(super) fn new(
         runtime: RuntimeHost,
         host: SessionHost,
@@ -362,6 +366,10 @@ impl SessionActor {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ACP prompt handling keeps command routing, execution, and response settlement together"
+    )]
     async fn run_prompt(
         &self,
         request: PromptRequest,
@@ -468,7 +476,7 @@ impl SessionActor {
                             start_input,
                             None,
                         )
-                        .map_err(|message| invalid_request(message))?;
+                        .map_err(invalid_request)?;
                         match action {
                             crate::goal::GoalAction::Start(goal)
                             | crate::goal::GoalAction::Resume(goal) => {
@@ -491,7 +499,7 @@ impl SessionActor {
                                 send_agent_text(
                                     &connection,
                                     &request.session_id,
-                                    &crate::goal::render(&record),
+                                    crate::goal::render(&record),
                                 )?;
                                 return if crate::goal::interaction(&record).is_some() {
                                     Ok(interaction_required_response(&record))
@@ -505,7 +513,7 @@ impl SessionActor {
                                 send_agent_text(
                                     &connection,
                                     &request.session_id,
-                                    &crate::goal::render(&record),
+                                    crate::goal::render(&record),
                                 )?;
                                 return Ok(PromptResponse::new(StopReason::EndTurn));
                             }
@@ -605,13 +613,10 @@ impl SessionActor {
             let mut attempt_text = String::new();
             loop {
                 let event = if let Some(deadline) = cancel_deadline {
-                    match tokio::time::timeout_at(deadline, host.next_event()).await {
-                        Ok(event) => event,
-                        Err(_) => {
-                            hard_cancelled = true;
-                            host.session_mut().hard_cancel();
-                            return Ok(PromptResponse::new(StopReason::Cancelled));
-                        }
+                    if let Ok(event) = tokio::time::timeout_at(deadline, host.next_event()).await { event } else {
+                        hard_cancelled = true;
+                        host.session_mut().hard_cancel();
+                        return Ok(PromptResponse::new(StopReason::Cancelled));
                     }
                 } else {
                     tokio::select! {
@@ -687,7 +692,6 @@ impl SessionActor {
 
 
                 match event {
-                    SessionEvent::Stream(StreamEvent::TextDelta { .. }) => {}
                     SessionEvent::Run(RunEvent::Complete(output)) => {
                         if output.goal_completion.is_some() {
                             if !streamed_text.ends_with(output.text()) {

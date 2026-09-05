@@ -1742,6 +1742,10 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let temp = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(temp.path(), "session-a");

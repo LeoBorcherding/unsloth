@@ -456,6 +456,10 @@ mod tests {
             .collect()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the trace contract is asserted as one ordered sequence of typed records"
+    )]
     fn assert_trace_records(records: &[Value]) {
         assert_eq!(records.len(), 10);
         assert_eq!(records[0]["event"], "trace_start");

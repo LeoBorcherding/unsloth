@@ -52,7 +52,11 @@ impl DeliveryStep {
         if index == 0 {
             return Err("step.index must be 1 or greater".to_string());
         }
-        let title = title.trim().to_string();
+        let title = if title.trim().len() == title.len() {
+            title
+        } else {
+            title.trim().to_owned()
+        };
         if title.is_empty() {
             return Err("step.title must not be empty".to_string());
         }
@@ -237,6 +241,10 @@ impl AssignmentLedger {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+    )]
     pub(crate) fn finish(
         &mut self,
         worker: &str,
@@ -369,7 +377,6 @@ impl AssignmentLedger {
         self.relation(reference)
     }
     #[cfg(test)]
-
     pub(crate) fn assignment(&self, worker: &str) -> Option<AssignmentRecord> {
         self.assignments
             .get(self.worker_assignments.get(worker)?)

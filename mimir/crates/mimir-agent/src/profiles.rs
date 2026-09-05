@@ -310,6 +310,10 @@ impl AgentProfileCatalog {
         }
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data, conflicting names, stale ownership, or unavailable registry state.
     pub fn add(
         &self,
         owner: AgentProfileOwner,
@@ -320,6 +324,10 @@ impl AgentProfileCatalog {
     }
 
     /// Atomically contributes one activation's profiles behind its publication gate.
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data, conflicting names, stale ownership, or unavailable registry state.
     pub fn add_guest_batch(
         &self,
         owner: AgentProfileOwner,
@@ -334,6 +342,10 @@ impl AgentProfileCatalog {
         self.add_batch(owner, descriptors, Some(publication))
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the admission boundary accepts owned service and publication snapshots that are cloned into independently retained registrations"
+    )]
     fn add_batch(
         &self,
         owner: AgentProfileOwner,
@@ -398,6 +410,14 @@ impl AgentProfileCatalog {
         Ok(contributions)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data, conflicting names, stale ownership, or unavailable registry state.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a validated live generation has no profile slot, indicating a registry invariant violation.
     pub fn replace(
         &self,
         owner: AgentProfileOwner,
@@ -454,6 +474,10 @@ impl AgentProfileCatalog {
     }
 
     /// Atomically replaces all trusted file contributions while preserving built-ins and guests.
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data, conflicting names, stale ownership, or unavailable registry state.
     pub fn replace_file_profiles(
         &self,
         profiles: Vec<(AgentProfileOwner, AgentProfileDescriptor)>,
@@ -526,6 +550,10 @@ impl AgentProfileCatalog {
         Ok(contributions)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalog error for invalid profile data, conflicting names, stale ownership, or unavailable registry state.
     pub fn withdraw(
         &self,
         owner: &AgentProfileOwner,

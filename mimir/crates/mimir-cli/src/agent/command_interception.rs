@@ -554,6 +554,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     async fn interleaved_agent_observations_keep_command_state_in_each_lineage() {
         fn observation(
             sequence: u64,

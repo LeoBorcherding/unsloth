@@ -1,7 +1,11 @@
 #[cfg(test)]
 mod tests;
 
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BrokerState, ContributionGeneration, Ordering, PreparedSurface,
+    SceneBlock, SceneSnapshot, StoredContribution, SurfaceKind, TuiBrokerError, TuiBrokerService,
+    TuiOwner, bump_revision,
+};
 use async_trait::async_trait;
 
 /// An Activation-local typed handler resource, never a global callback name.
@@ -36,6 +40,10 @@ pub enum InputKey {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub struct InputModifiers {
     pub control: bool,
     pub alt: bool,
@@ -89,6 +97,10 @@ pub enum HostFocus {
 
 /// Native eligibility is supplied by the frontend; priority and routing live here.
 #[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub struct HostInputState {
     pub overlay: bool,
     pub user_request: bool,
@@ -337,6 +349,7 @@ impl TuiBrokerService {
         }
     }
 
+    #[must_use]
     pub fn host_focus(&self) -> HostFocus {
         self.inner
             .state
@@ -387,6 +400,10 @@ impl TuiBrokerService {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this owner no longer owns the surface generation or broker state is unavailable.
     pub fn withdraw_surface(
         &self,
         owner: &TuiOwner,
@@ -395,6 +412,10 @@ impl TuiBrokerService {
         self.withdraw(owner, generation)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this owner no longer owns the surface generation or broker state is unavailable.
     pub fn invalidate(
         &self,
         owner: &TuiOwner,
@@ -467,6 +488,7 @@ impl TuiBrokerService {
         }
     }
 
+    #[must_use]
     pub fn focus_target(&self) -> Option<FocusTarget> {
         self.prepare_input();
         let mut state = self.inner.state.lock().ok()?;
@@ -474,6 +496,10 @@ impl TuiBrokerService {
         state.input.focus.clone()
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a stale/unpublished surface, an invalid handler, or unavailable broker state.
     pub fn focus(
         &self,
         owner: &TuiOwner,
@@ -502,6 +528,10 @@ impl TuiBrokerService {
         Ok(())
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the generation is not a current view owned by this caller or broker state is unavailable.
     pub fn activate_view(
         &self,
         owner: &TuiOwner,
@@ -520,6 +550,10 @@ impl TuiBrokerService {
         self.select_view(Some(generation))
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the surface is stale, unpublished, or unavailable.
     pub fn present(
         &self,
         owner: &TuiOwner,
@@ -553,6 +587,10 @@ impl TuiBrokerService {
     }
 
     /// Dismissal changes host state before delivery. Even a failed callback cannot reopen it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the surface cannot be resolved or its dismissal callback fails.
     pub async fn dismiss(
         &self,
         owner: &TuiOwner,
@@ -620,6 +658,14 @@ impl TuiBrokerService {
     }
 
     /// One event has one address. Errors and stale completion are terminal, never Pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if input routing cannot resolve broker state or a guest input callback fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "input dispatch is an ordered state machine for focus, questions, overlays, and guest handlers"
+    )]
     pub async fn route_input(&self, input: TuiInput) -> Result<InputOutcome, String> {
         self.prepare_input();
         if matches!(&input, TuiInput::Key { key: InputKey::Character('c' | 'C'), modifiers } if modifiers.control)

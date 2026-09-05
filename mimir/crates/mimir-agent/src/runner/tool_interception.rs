@@ -305,11 +305,19 @@ pub(super) fn tool_batch_context(results: &[ToolExecutionResult]) -> Vec<String>
         .collect()
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn interception_error(failure: InterceptionFailure) -> ToolResult {
     ToolResult::error(format!("Agent interception failed: {failure}"))
         .with_retry_policy(ToolRetryPolicy::ContractRejected)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn interception_error_with_base(
     failure: InterceptionFailure,
     mut result: ToolResult,

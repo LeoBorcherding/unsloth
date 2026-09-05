@@ -130,7 +130,7 @@ impl std::fmt::Debug for AgentRun {
         formatter
             .debug_struct("AgentRun")
             .field("id", &self.id)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

@@ -156,7 +156,7 @@ fn command_row_text(
                 command.description,
             )
         }
-        CommandRows::Dialog => command.description.to_string(),
+        CommandRows::Dialog => command.description.clone(),
     };
     pad_to_width(row, row_width)
 }

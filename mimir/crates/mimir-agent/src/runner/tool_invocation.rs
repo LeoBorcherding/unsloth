@@ -159,6 +159,10 @@ pub(super) async fn run_tools_parallel(
         .0
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
 fn tool_invocation_broker(
     catalog: mimir_tools::ToolCatalogView,
     interception: crate::AgentInterception,
@@ -327,6 +331,10 @@ pub(super) struct ToolRunRequest {
     pub(super) mode_selection: SelectedMode,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "tool execution keeps approval, cancellation, and terminal outcome publication together"
+)]
 async fn run_single_tool(
     interception: &crate::AgentInterception,
     mut request: ToolRunRequest,

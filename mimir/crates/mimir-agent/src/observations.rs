@@ -123,6 +123,10 @@ struct BrokerState {
     diagnostics: VecDeque<ObservationDiagnostic>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 enum BrokerMessage {
     Observation {
         observation: SessionObservation,
@@ -193,6 +197,10 @@ impl SessionObservationBroker {
     /// Registers a bounded fail-stop observer. Reaching `capacity` excludes the
     /// exact generation and reports overflow to its owning lifecycle.
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics if `capacity` is zero or the observation registry mutex is poisoned.
     pub fn observe_fail_stop<F, Fut, O>(
         &self,
         owner: ObservationOwner,
@@ -327,14 +335,14 @@ impl SessionObservationBroker {
                 &entry.calls,
                 message.clone(),
             );
-            if let Some(overflow) = &entry.overflow {
-                if catch_unwind(AssertUnwindSafe(|| overflow(message))).is_err() {
-                    tracing::warn!(
-                        owner = entry.calls.owner.as_str(),
-                        generation = entry.generation,
-                        "observation overflow handler panicked"
-                    );
-                }
+            if let Some(overflow) = &entry.overflow
+                && catch_unwind(AssertUnwindSafe(|| overflow(message))).is_err()
+            {
+                tracing::warn!(
+                    owner = entry.calls.owner.as_str(),
+                    generation = entry.generation,
+                    "observation overflow handler panicked"
+                );
             }
         }
         self.core
@@ -362,6 +370,10 @@ impl SessionObservationBroker {
 
     /// Enqueues work after all previously accepted observations have finished,
     /// before any subsequently accepted observations are dispatched.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the observation worker has stopped while its broker is still alive.
     pub fn enqueue_after_drain(&self, action: impl FnOnce() + Send + 'static) {
         self.ensure_worker();
         self.core
@@ -371,6 +383,10 @@ impl SessionObservationBroker {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics if the observation registry mutex is poisoned.
     pub fn take_diagnostics(&self) -> Vec<ObservationDiagnostic> {
         self.core
             .state
@@ -572,6 +588,10 @@ fn record_diagnostic(
     });
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the unwind adapter consumes the caught panic payload after rendering its diagnostic"
+)]
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     payload
         .downcast_ref::<&str>()
@@ -698,16 +718,16 @@ impl ObservationPublisher {
             state.stream_tool_calls.clear();
         }
         match event {
-            SessionEvent::Turn(TurnEvent::Started { turn })
-            | SessionEvent::Turn(TurnEvent::Completed { turn, .. })
-            | SessionEvent::Turn(TurnEvent::ModelRequestStarted { turn, .. })
-            | SessionEvent::Turn(TurnEvent::ModelResponseStarted { turn, .. }) => {
-                if state.turn != Some(*turn) {
-                    state.turn = Some(*turn);
-                    state.model_attempt = None;
-                    state.model_attempt_preallocated = false;
-                    state.stream_tool_calls.clear();
-                }
+            SessionEvent::Turn(
+                TurnEvent::Started { turn }
+                | TurnEvent::Completed { turn, .. }
+                | TurnEvent::ModelRequestStarted { turn, .. }
+                | TurnEvent::ModelResponseStarted { turn, .. },
+            ) if state.turn != Some(*turn) => {
+                state.turn = Some(*turn);
+                state.model_attempt = None;
+                state.model_attempt_preallocated = false;
+                state.stream_tool_calls.clear();
             }
             _ => {}
         }
@@ -759,10 +779,12 @@ impl ObservationPublisher {
 
 fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> {
     match event {
-        SessionEvent::Tool(ToolEvent::Started { id, .. })
-        | SessionEvent::Tool(ToolEvent::CompletionStatus { id, .. })
-        | SessionEvent::Tool(ToolEvent::TerminalAttached { id, .. })
-        | SessionEvent::Tool(ToolEvent::Progress { id, .. }) => Some(id.clone()),
+        SessionEvent::Tool(
+            ToolEvent::Started { id, .. }
+            | ToolEvent::CompletionStatus { id, .. }
+            | ToolEvent::TerminalAttached { id, .. }
+            | ToolEvent::Progress { id, .. },
+        ) => Some(id.clone()),
         SessionEvent::Tool(ToolEvent::Finished(tool)) => Some(tool.id.clone()),
         SessionEvent::Tool(ToolEvent::OutputDelta(delta)) => Some(delta.tool_call_id.clone()),
         SessionEvent::Tool(ToolEvent::ResultCompacted(compaction)) => {
@@ -774,10 +796,9 @@ fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> 
         SessionEvent::Stream(StreamEvent::ContentBlockStart { id, name, .. }) if name.is_some() => {
             id.clone()
         }
-        SessionEvent::Stream(StreamEvent::InputJsonDelta { index, .. })
-        | SessionEvent::Stream(StreamEvent::ContentBlockStop { index }) => {
-            state.stream_tool_calls.get(index).cloned()
-        }
+        SessionEvent::Stream(
+            StreamEvent::InputJsonDelta { index, .. } | StreamEvent::ContentBlockStop { index },
+        ) => state.stream_tool_calls.get(index).cloned(),
         _ => None,
     }
 }

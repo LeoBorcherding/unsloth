@@ -110,6 +110,7 @@ impl MimirSession {
         self.agent = Some(agent);
     }
 
+    #[cfg(test)]
     pub fn detach_agent(&mut self) {
         self.hard_cancel();
         self.clear_plan_artifact();
@@ -133,10 +134,6 @@ impl MimirSession {
         if let Some(agent) = &self.agent {
             agent.set_mode(mode);
         }
-    }
-
-    pub fn mode(&self) -> Option<SessionMode> {
-        self.agent.as_ref().map(|agent| agent.mode())
     }
 
     pub fn status_items(&self) -> Vec<mimir_tools::status_update::StatusItem> {
@@ -231,7 +228,7 @@ impl MimirSession {
 
     pub(crate) fn settle_terminal_goal(&mut self) -> Option<mimir_types::GoalId> {
         let goal_id = self.goal.finish();
-        self.finished_goal = goal_id.clone();
+        self.finished_goal.clone_from(&goal_id);
         goal_id
     }
 

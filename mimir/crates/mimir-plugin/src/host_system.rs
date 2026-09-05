@@ -231,14 +231,12 @@ mod tests {
         let mut filesystem = WasiFilesystemView::filesystem(&mut state);
         let preopened = preopens::Host::get_directories(&mut filesystem).unwrap();
         assert!(preopened.iter().any(|(_, path)| path == "/" || path == "."));
-        drop(filesystem);
 
         let mut sockets = WasiSocketsView::sockets(&mut state);
         let network = instance_network::Host::instance_network(&mut sockets).unwrap();
         let socket =
             tcp_create_socket::Host::create_tcp_socket(&mut sockets, IpAddressFamily::Ipv4)
                 .unwrap();
-        drop(sockets);
 
         state.table().delete(socket).unwrap();
         state.table().delete(network).unwrap();

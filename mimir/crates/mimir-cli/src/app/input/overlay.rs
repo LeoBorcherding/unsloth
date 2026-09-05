@@ -17,6 +17,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the overlay effect dispatcher explicitly covers each UI transition"
+    )]
     async fn apply_overlay_effect(&mut self, effect: OverlayEffect) -> color_eyre::Result<()> {
         match effect {
             OverlayEffect::None => {}

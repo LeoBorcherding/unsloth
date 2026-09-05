@@ -1,3 +1,7 @@
+#[cfg(test)]
+use super::conversation::{turns_from_display_items, turns_from_messages};
+#[cfg(test)]
+use mimir_types::Message;
 use std::{collections::HashMap, time::Duration};
 
 use mimir_agent::{
@@ -7,7 +11,7 @@ use mimir_agent::{
 #[cfg(test)]
 use mimir_memory::SessionLeafTarget;
 use mimir_tools::{ToolDisplayKind, ToolPresentation, ask_user::AskUserResponse};
-use mimir_types::{Message, SubagentRunPresentation, ThinkingKind};
+use mimir_types::{SubagentRunPresentation, ThinkingKind};
 
 #[cfg(test)]
 use super::conversation::turns_from_transcript_target;
@@ -17,8 +21,7 @@ use super::{
         SubagentAnimationOwner, SubagentTaskNotice, SubagentToolInput, TextPart, ThinkingPart,
         ToolFinishRestoration, ToolInput, ToolStartedUpdate, decode_tool_finish_restoration,
         find_preparing_tool_mut, find_subagent_launch_mut, find_subagent_task_mut,
-        find_tool_by_id_mut, find_tool_mut, turns_from_display_items,
-        turns_from_display_items_with_artifact_root, turns_from_messages,
+        find_tool_by_id_mut, find_tool_mut, turns_from_display_items_with_artifact_root,
     },
     scroll::TranscriptScroll,
 };
@@ -120,6 +123,7 @@ impl OptimisticUserTurn {
         &self.turn
     }
 
+    #[cfg(test)]
     pub fn text_content(&self) -> String {
         self.turn.text_content()
     }
@@ -388,6 +392,7 @@ impl TranscriptState {
             .is_some_and(ActiveRequest::all_answers_committed)
     }
 
+    #[cfg(test)]
     pub fn assistant_turn_count(&self) -> usize {
         self.turns
             .iter()
@@ -395,6 +400,7 @@ impl TranscriptState {
             .count()
     }
 
+    #[cfg(test)]
     pub fn tool_count(&self) -> usize {
         self.turns.iter().map(Turn::tool_count).sum()
     }
@@ -412,6 +418,7 @@ impl TranscriptState {
             .offset_for_dimensions(content_height, viewport_height)
     }
 
+    #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.active_scroll().is_sticky_bottom()
     }
@@ -1075,6 +1082,7 @@ impl TranscriptState {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_history(&mut self, messages: &[Message]) {
         self.replace_history_turns(turns_from_messages(messages));
     }
@@ -1089,6 +1097,7 @@ impl TranscriptState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_history_display_items(
         &mut self,
         session_id: &str,

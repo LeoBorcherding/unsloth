@@ -86,6 +86,10 @@ pub(crate) fn session_tool_catalog(
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub(crate) fn tool_view_for_agent(
     catalog: &mimir_tools::ToolCatalog,
     interactive: bool,

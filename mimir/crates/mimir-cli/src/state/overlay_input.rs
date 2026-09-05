@@ -201,8 +201,7 @@ fn prompt_effect_from_filter(commands: &CommandPalette) -> Option<OverlayEffect>
 fn dispatch_selected_command(commands: &CommandPalette) -> OverlayEffect {
     commands
         .accept_selected()
-        .map(command_effect)
-        .unwrap_or(OverlayEffect::None)
+        .map_or(OverlayEffect::None, command_effect)
 }
 
 fn command_effect(

@@ -1,6 +1,9 @@
 //! JSONL session store.
 
-use super::*;
+use super::{
+    CachedSession, JsonlSessionStore, MimirError, PathBuf, Result, SessionEntry, SessionForkOrigin,
+    SessionHeader, SessionLeafTarget,
+};
 
 struct ForkPlan {
     target_path: PathBuf,

@@ -63,6 +63,10 @@ pub(crate) fn configure(
 }
 
 /// Reloads definitions and model resolution without replacing the child builder.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 pub(crate) fn refresh_catalog(
     runs: &SubagentRuns,
     parent_connection: &Connection,
@@ -86,6 +90,14 @@ pub(crate) fn refresh_catalog(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the admission boundary accepts owned service and publication snapshots that are cloned into independently retained registrations"
+)]
 fn configure_catalog(
     runs: &SubagentRuns,
     parent_connection: &Connection,
@@ -416,6 +428,10 @@ struct ProfilePolicy {
     permission_levels: HashMap<String, PermissionLevel>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "profile availability is an ordered policy decision table with specific diagnostics"
+)]
 fn unavailable_reason(
     descriptor: &AgentProfileDescriptor,
     policy: &ProfilePolicy,

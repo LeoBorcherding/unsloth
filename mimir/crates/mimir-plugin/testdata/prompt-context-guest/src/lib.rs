@@ -1,3 +1,7 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
 wit_bindgen::generate!({
     path: "../../wit",
     inline: r#"package mimir:fixture;
@@ -64,9 +68,10 @@ impl lazy_skill_handler::Guest for PromptContextGuest {
             }
         }
 
-        if request.path.as_deref() == Some("trap") {
-            panic!("requested lazy-skill trap");
-        }
+        assert!(
+            request.path.as_deref() != Some("trap"),
+            "requested lazy-skill trap"
+        );
 
         match request.path {
             None => Ok("new guest body".into()),

@@ -230,7 +230,7 @@ async fn consumer_closure_completes_and_drops_pending_source_within_bound() {
 
     tokio::time::timeout(
         Duration::from_millis(100),
-        parse_byte_stream(stream, tx, Duration::from_secs(60)),
+        parse_byte_stream(stream, tx, Duration::from_mins(1)),
     )
     .await
     .expect("parser must observe receiver closure instead of waiting for provider data");

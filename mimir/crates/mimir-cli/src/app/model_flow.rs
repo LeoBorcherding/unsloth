@@ -83,7 +83,7 @@ impl App {
         });
     }
 
-    pub(super) async fn handle_models_dev_catalog_refreshed(
+    pub(super) fn handle_models_dev_catalog_refreshed(
         &mut self,
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     ) {

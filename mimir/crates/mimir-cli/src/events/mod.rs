@@ -443,6 +443,10 @@ pub(crate) struct ModelRequestStarted<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names retain explicit units and domain identity in serialized data or contract assertions"
+)]
 pub(crate) struct CumulativeUsage {
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
@@ -549,28 +553,8 @@ impl EventRunState {
                 duration_ms: tool.duration_ms(),
                 result_bytes: tool.result_bytes(),
             }),
-            EventOutcome::ToolCompletionStatus { .. } => {}
-            EventOutcome::ModeSelected { selected, .. } => {
-                self.mode = Some(selected.session_mode());
-            }
-            EventOutcome::TurnCompleted { usage, .. } => {
-                self.usage.get_or_insert_with(|| usage.clone());
-            }
-            EventOutcome::CumulativeUsage(usage) => {
-                self.usage = Some(usage.to_usage());
-            }
-            EventOutcome::ExecutionFinished(summary) => {
-                self.latest_execution = Some(summary.clone());
-            }
-
-            EventOutcome::RunError(message) => self.error = Some(message.to_string()),
-            EventOutcome::RunComplete(output) => {
-                self.usage = Some(output.usage.clone());
-                self.total_turns = self.total_turns.saturating_add(output.turns);
-                merge_execution_summary(&mut self.aggregate_execution, &output.execution);
-                self.output = Some(output.clone());
-            }
-            EventOutcome::ContentBlockStart { .. }
+            EventOutcome::ToolCompletionStatus { .. }
+            | EventOutcome::ContentBlockStart { .. }
             | EventOutcome::ThinkingDelta { .. }
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
@@ -595,8 +579,28 @@ impl EventRunState {
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::ExecutionStarted(_)
-            | EventOutcome::Lifecycle(_) => {}
-            EventOutcome::CacheDecision(_) => {}
+            | EventOutcome::Lifecycle(_)
+            | EventOutcome::CacheDecision(_) => {}
+            EventOutcome::ModeSelected { selected, .. } => {
+                self.mode = Some(selected.session_mode());
+            }
+            EventOutcome::TurnCompleted { usage, .. } => {
+                self.usage.get_or_insert_with(|| usage.clone());
+            }
+            EventOutcome::CumulativeUsage(usage) => {
+                self.usage = Some(usage.to_usage());
+            }
+            EventOutcome::ExecutionFinished(summary) => {
+                self.latest_execution = Some(summary.clone());
+            }
+
+            EventOutcome::RunError(message) => self.error = Some(message.to_string()),
+            EventOutcome::RunComplete(output) => {
+                self.usage = Some(output.usage.clone());
+                self.total_turns = self.total_turns.saturating_add(output.turns);
+                merge_execution_summary(&mut self.aggregate_execution, &output.execution);
+                self.output = Some(output.clone());
+            }
         }
     }
 
@@ -757,7 +761,8 @@ impl EventRunStats {
             EventOutcome::HistoryCheckpoint(_)
             | EventOutcome::HistoryCheckpointMeasurement(_)
             | EventOutcome::ContextProjection { .. }
-            | EventOutcome::TreeNavigationFinished(_) => {}
+            | EventOutcome::TreeNavigationFinished(_)
+            | EventOutcome::CacheDecision(_) => {}
             EventOutcome::RunComplete(output) => {
                 self.final_output_length = output.text().len();
                 self.record_turn(Some(output.turns));
@@ -792,7 +797,6 @@ impl EventRunStats {
             | EventOutcome::Lifecycle(_) => {
                 self.record_turn(outcome.turn());
             }
-            EventOutcome::CacheDecision(_) => {}
         }
     }
 

@@ -325,6 +325,10 @@ impl HostImport {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the sole import registry exhaustively maps supported interfaces to their typed linker bindings"
+    )]
     pub(crate) fn add_to_linker(
         self,
         linker: &mut component::Linker<GuestStore>,

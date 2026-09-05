@@ -89,8 +89,7 @@ struct AppAreas {
     messages: Rect,
 
     inline_menu: Option<Rect>,
-    above_transcript: Option<Rect>,
-    below_transcript: Option<Rect>,
+    #[cfg(test)]
     above_composer: Option<Rect>,
     composer_panel: Option<Rect>,
     composer_status: Option<Rect>,
@@ -187,11 +186,7 @@ pub(crate) fn update_selection_snapshot(
         SelectionSnapshot::from_buffer(buffer, prepared.areas.root)
     } else {
         match &prepared.content {
-            PreparedContent::Goal(_) => {
-                SelectionSnapshot::from_buffer(buffer, prepared.areas.messages)
-            }
-
-            PreparedContent::Plan(_) => {
+            PreparedContent::Goal(_) | PreparedContent::Plan(_) => {
                 SelectionSnapshot::from_buffer(buffer, prepared.areas.messages)
             }
             PreparedContent::Transcript(transcript) => {
@@ -441,29 +436,21 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
     let mut index = 0;
     let header = chunks[index];
     index += 1;
-    let above_transcript = if host_slots.above_transcript > 0 {
-        let slot = chunks[index];
+    if host_slots.above_transcript > 0 {
         index += 1;
-        Some(slot)
-    } else {
-        None
-    };
+    }
     let messages = chunks[index];
     index += 2; // transcript and its protected bottom gap
-    let below_transcript = if host_slots.below_transcript > 0 {
+    if host_slots.below_transcript > 0 {
+        index += 1;
+    }
+    let above_composer = (host_slots.above_composer > 0).then(|| {
         let slot = chunks[index];
         index += 1;
-        Some(slot)
-    } else {
-        None
-    };
-    let above_composer = if host_slots.above_composer > 0 {
-        let slot = chunks[index];
-        index += 1;
-        Some(slot)
-    } else {
-        None
-    };
+        slot
+    });
+    #[cfg(not(test))]
+    let _ = above_composer;
     let inline_menu = if inline_menu_height > 0 {
         let slot = chunks[index];
         index += 1;
@@ -505,8 +492,7 @@ fn app_areas(area: Rect, spec: AppAreaSpec) -> AppAreas {
         messages: inset_x(messages, 1),
 
         inline_menu,
-        above_transcript,
-        below_transcript,
+        #[cfg(test)]
         above_composer,
         composer_panel,
         composer_status,
@@ -1071,8 +1057,8 @@ mod tests {
         let agents_row = (area.top()..area.bottom())
             .find(|row| row_text(&buffer, area, *row).contains("Agents"))
             .expect("agents title");
-        assert_eq!(u16::try_from(tasks.area.y).unwrap(), tasks_row);
-        assert_eq!(u16::try_from(agents.area.y).unwrap(), agents_row);
+        assert_eq!(tasks.area.y, tasks_row);
+        assert_eq!(agents.area.y, agents_row);
         assert!(tasks_row < agents_row);
     }
 

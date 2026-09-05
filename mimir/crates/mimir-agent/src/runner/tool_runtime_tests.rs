@@ -2428,6 +2428,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     async fn approval_decisions_gate_effects_and_clear_the_pending_question() {
         use mimir_tools::ask_user::{AskUserAnswer, AskUserResponse};
 

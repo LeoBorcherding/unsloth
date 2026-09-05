@@ -41,6 +41,10 @@ impl ServerState {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+    )]
     fn initialize(
         &self,
         request: InitializeRequest,
@@ -118,6 +122,10 @@ async fn advertise_live_commands(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "ACP protocol registration lists all request handlers in one connection lifecycle"
+)]
 pub(crate) async fn run(
     runtime: crate::runtime::RuntimeHost,
     args: AcpArgs,

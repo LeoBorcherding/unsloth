@@ -108,6 +108,10 @@ impl PluginStateService {
         self
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid namespace/key, an unavailable scope, or a storage failure.
     pub fn get(
         &self,
         plugin_id: &str,
@@ -124,6 +128,10 @@ impl PluginStateService {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input, quota exhaustion, a revision conflict, or unavailable storage.
     pub fn put(
         &self,
         plugin_id: &str,
@@ -147,6 +155,10 @@ impl PluginStateService {
         Ok(revision)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input, a revision conflict, or unavailable storage.
     pub fn delete(
         &self,
         plugin_id: &str,
@@ -165,6 +177,10 @@ impl PluginStateService {
         Ok(())
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any mutation is invalid, conflicts with a revision, exceeds quota, or cannot be persisted. The batch is atomic.
     pub fn batch(
         &self,
         plugin_id: &str,
@@ -233,6 +249,10 @@ impl PluginStateService {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid namespace/prefix or unavailable storage.
     pub fn cursor(
         &self,
         plugin_id: &str,
@@ -254,6 +274,10 @@ impl PluginStateService {
     }
 
     /// Explicitly purges one plugin namespace. Package removal never calls this.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the namespace is invalid or its storage cannot be accessed.
     pub fn purge(&self, plugin_id: &str, scope: StateScope) -> Result<(), StateError> {
         self.with_namespace_mut(plugin_id, scope, |namespace| {
             namespace.revision = namespace.revision.checked_add(1).ok_or_else(|| {
@@ -385,6 +409,10 @@ pub struct StateCursor {
 }
 
 impl StateCursor {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cursor is stale or its backing storage cannot be read.
     pub fn next(&mut self, limit: u32) -> Result<Vec<StateEntry>, StateError> {
         let entries = self.service.page(
             &self.plugin_id,
@@ -537,6 +565,10 @@ fn write_namespace(directory: &Path, namespace: &StoredNamespace) -> Result<(), 
     Ok(())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn state_io(error: std::io::Error) -> StateError {
     StateError::Unavailable(error.to_string())
 }
@@ -673,6 +705,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::similar_names,
+        reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+    )]
     fn prefix_cursor_is_ordered_paginated_and_revision_bound() {
         let temp = tempfile::tempdir().unwrap();
         let state = service(temp.path(), "project");

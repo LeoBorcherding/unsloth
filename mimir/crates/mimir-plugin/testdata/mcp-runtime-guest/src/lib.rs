@@ -1,3 +1,7 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
 wit_bindgen::generate!({
     path: "../../wit",
     world: "mcp-runtime-test",

@@ -891,6 +891,10 @@ impl SubagentRuns {
             .expect("subagent journal lock poisoned") = None;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "subagent admission keeps allocation, persistence, and task launch in one lifecycle boundary"
+    )]
     pub(crate) fn launch(&self, mut launch: SubagentLaunch) -> Result<String, String> {
         let builder = self
             .inner
@@ -1020,6 +1024,10 @@ impl SubagentRuns {
         Ok(run_id)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "continuation admission keeps immutable attempt identity and predecessor ownership together"
+    )]
     pub(crate) fn continue_handle(
         &self,
         run_id: &str,
@@ -1111,13 +1119,22 @@ impl SubagentRuns {
             }
             record.snapshot.continued = true;
             record.snapshot.model = Some(launch.connection.display_label());
-            record.snapshot.description = launch.attempt.description.clone();
+            record
+                .snapshot
+                .description
+                .clone_from(&launch.attempt.description);
             record.snapshot.status = SubagentStatus::Queued;
             record.snapshot.background = launch.attempt.run_in_background;
-            record.snapshot.parent_tool_call_id = launch.attempt.parent_tool_call_id.clone();
+            record
+                .snapshot
+                .parent_tool_call_id
+                .clone_from(&launch.attempt.parent_tool_call_id);
             record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
-            record.snapshot.execution_window = launch.attempt.execution_window.clone();
+            record
+                .snapshot
+                .execution_window
+                .clone_from(&launch.attempt.execution_window);
             record.snapshot.remaining_after = None;
             record.snapshot.phase = "queued".to_string();
             record.snapshot.tool_uses = 0;
@@ -1601,6 +1618,10 @@ impl SubagentRuns {
         record.error = error;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "subagent execution keeps setup, terminal publication, and resource settlement ordered"
+    )]
     async fn run_one(&self, execution: RunExecution) {
         let RunExecution {
             session_id,
@@ -1908,6 +1929,14 @@ impl SubagentRuns {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the child event loop keeps command, cancellation, and completion transitions together"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+    )]
     async fn drive_agent(
         &self,
         generation: u64,
@@ -2452,21 +2481,21 @@ impl RunsState {
         let mut warm = self
             .records
             .iter()
-            .filter_map(|(run_id, record)| {
-                (record.snapshot.status.is_terminal()
+            .filter(|&(_run_id, record)| {
+                record.snapshot.status.is_terminal()
                     && record
                         .retained
                         .as_ref()
-                        .is_some_and(|retained| retained.agent.is_some()))
-                .then(|| {
-                    (
-                        record
-                            .snapshot
-                            .finished_at
-                            .unwrap_or(record.snapshot.queued_at),
-                        run_id.clone(),
-                    )
-                })
+                        .is_some_and(|retained| retained.agent.is_some())
+            })
+            .map(|(run_id, record)| {
+                (
+                    record
+                        .snapshot
+                        .finished_at
+                        .unwrap_or(record.snapshot.queued_at),
+                    run_id.clone(),
+                )
             })
             .collect::<Vec<_>>();
         if warm.len() <= limit {
@@ -2485,6 +2514,10 @@ impl RunsState {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "queued admission applies capacity and ownership policy in one scheduler transition"
+    )]
     fn admit_queued(&mut self) -> Admission {
         let mut admission = Admission::default();
         let mut remaining = self.queued.len();
@@ -2785,9 +2818,7 @@ impl From<SubagentStatus> for SubagentRunStatus {
             SubagentStatus::Completed => Self::Completed,
             SubagentStatus::Failed => Self::Failed,
             SubagentStatus::Deadline => Self::Deadline,
-            SubagentStatus::Stopped => Self::Stopped,
-
-            SubagentStatus::Interrupted => Self::Stopped,
+            SubagentStatus::Stopped | SubagentStatus::Interrupted => Self::Stopped,
         }
     }
 }

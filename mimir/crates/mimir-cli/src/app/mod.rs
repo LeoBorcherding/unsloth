@@ -188,6 +188,10 @@ fn home_dir_for_context_label() -> Option<PathBuf> {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub(crate) struct App {
     pub state: AppState,
     host: crate::runtime::SessionHost,
@@ -513,6 +517,10 @@ impl App {
             || settings.default_model.as_deref() != Some(model)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "startup consumes the collected warning batch after presenting it"
+    )]
     fn show_startup_warnings(&mut self, warnings: Vec<String>) {
         if warnings.is_empty() {
             return;
@@ -785,7 +793,7 @@ impl App {
                     .next_streaming_action(schedule.deadline(), &mut tui_changes)
                     .await?
                 {
-                    StreamingAction::Deadline => continue,
+                    StreamingAction::Deadline => {}
                     StreamingAction::TuiChanged => self.state.request_redraw(),
                     StreamingAction::Event(event) => self.handle_event(*event).await?,
                     StreamingAction::Agent { kind, events } => {
@@ -793,7 +801,7 @@ impl App {
                             self.handle_agent_event_for_stream(kind, event.map(|event| *event))
                                 .await;
                         }
-                        self.finish_stream_action()?;
+                        self.finish_stream_action();
                     }
                 }
             } else {
@@ -811,9 +819,9 @@ impl App {
         Ok(())
     }
 
-    fn finish_stream_action(&mut self) -> color_eyre::Result<()> {
+    fn finish_stream_action(&mut self) {
         if !self.state.view.is_streaming {
-            self.flush_pending_agent_rebuild_if_idle()?;
+            self.flush_pending_agent_rebuild_if_idle();
         }
         if !self.state.view.is_streaming
             && !self.stream_control_blocks_idle_work()
@@ -821,7 +829,6 @@ impl App {
         {
             self.start_next_follow_up_if_idle();
         }
-        Ok(())
     }
 
     fn schedule_visual_deadline(&self, schedule: &mut frame_schedule::FrameSchedule) {
@@ -832,9 +839,7 @@ impl App {
             .text_selection
             .autoscroll_direction()
             .is_some()
-        {
-            schedule.request(now + VISUAL_FRAME_INTERVAL);
-        } else if self.state.active_thinking_animation_tick().is_some()
+            || self.state.active_thinking_animation_tick().is_some()
             || self.subagent_animation_active
             || self.state.view.inline_subagent_animation_visible
         {
@@ -921,10 +926,10 @@ impl App {
                 ratatui::termina::Event::Mouse(mouse_event) => {
                     self.handle_mouse_event(mouse_event).await;
                 }
-                ratatui::termina::Event::WindowResized(_) => {
-                    if self.resize_redraw.request(Instant::now()) {
-                        self.state.request_redraw();
-                    }
+                ratatui::termina::Event::WindowResized(_)
+                    if self.resize_redraw.request(Instant::now()) =>
+                {
+                    self.state.request_redraw();
                 }
                 _ => {}
             },
@@ -1003,7 +1008,6 @@ impl App {
                 self.handle_stats_loaded(request_id, result);
             }
             AppEvent::FollowUpPromptPersisted {
-                request_id: _,
                 session_id,
                 command_id,
                 agent,
@@ -1019,7 +1023,6 @@ impl App {
                 self.handle_compression_finished(request_id, &session_id, result);
             }
             AppEvent::FollowUpPromptStatusPersisted {
-                request_id: _,
                 session_id,
                 command_id,
                 result,
@@ -1053,7 +1056,7 @@ impl App {
             }
 
             AppEvent::ModelsDevCatalogRefreshed { result } => {
-                self.handle_models_dev_catalog_refreshed(result).await;
+                self.handle_models_dev_catalog_refreshed(result);
             }
             AppEvent::McpCommandFinished {
                 request_id,
@@ -1079,7 +1082,7 @@ impl App {
                 self.handle_provider_reachability_resolved(&provider_id, reachable);
             }
             AppEvent::AgentRebuildRequested { request_id } => {
-                self.handle_agent_rebuild_requested(request_id)?;
+                self.handle_agent_rebuild_requested(request_id);
             }
             AppEvent::AgentRebuilt { request_id, result } => {
                 self.handle_agent_rebuilt(request_id, *result);
@@ -1156,7 +1159,7 @@ impl App {
             self.state.cancel_stream();
         }
         if !self.stream_control_blocks_idle_work() {
-            self.flush_pending_agent_rebuild_if_idle()?;
+            self.flush_pending_agent_rebuild_if_idle();
         }
         Ok(())
     }

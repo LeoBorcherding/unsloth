@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use mimir_provider::{CompletionRequest, CompletionResponse};
 use mimir_types::{Message, Result, StopReason, ToolResultContent, Usage};
@@ -27,6 +28,10 @@ pub(super) async fn emit_turn_start(
     .await;
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 pub(super) async fn emit_model_request_start(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -88,10 +93,11 @@ pub(super) async fn emit_model_request_start(
 
 fn diagnostic_hash(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut output = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
 }
 
 pub(super) async fn emit_context_snapshot(

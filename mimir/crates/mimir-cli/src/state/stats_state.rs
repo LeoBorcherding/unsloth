@@ -21,6 +21,10 @@ pub struct StatsState {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names retain explicit units and domain identity in serialized data or contract assertions"
+)]
 pub struct CumulativeUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,

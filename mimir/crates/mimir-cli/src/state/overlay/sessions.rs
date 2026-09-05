@@ -38,13 +38,6 @@ impl SessionsOverlay {
         }
     }
 
-    pub fn with_error(error: impl Into<String>) -> Self {
-        Self {
-            error: Some(error.into()),
-            ..Self::new(Vec::new())
-        }
-    }
-
     pub fn finish_loading(&mut self, request_id: u64, sessions: Vec<SessionListItem>) -> bool {
         if !self.loading || self.request_id != Some(request_id) {
             return false;

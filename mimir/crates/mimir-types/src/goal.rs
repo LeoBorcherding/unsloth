@@ -159,6 +159,10 @@ impl GoalController {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics if the goal controller mutex is poisoned.
     pub fn snapshot(&self) -> Option<GoalRecord> {
         self.0
             .lock()
@@ -167,6 +171,14 @@ impl GoalController {
             .clone()
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if goal state is unavailable, the revision is stale, or `mutate` rejects the proposed change.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the goal controller mutex is poisoned.
     pub fn change(
         &self,
         expected_revision: u64,
@@ -193,6 +205,10 @@ impl GoalController {
         Ok(snapshot)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
     pub fn start_round(&self, expected_revision: u64) -> Result<GoalRecord, String> {
         self.change(expected_revision, |record| {
             if record.phase != GoalPhase::Active {
@@ -205,6 +221,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a terminal goal.
     pub fn edit(&self, expected_revision: u64, objective: String) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase.is_terminal() {
@@ -223,6 +243,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is neither active nor checking.
     pub fn pause(
         &self,
         expected_revision: u64,
@@ -240,6 +264,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
     pub fn block(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase != GoalPhase::Active {
@@ -252,6 +280,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is neither paused nor blocked.
     pub fn resume(
         &self,
         expected_revision: u64,
@@ -273,6 +305,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not active.
     pub fn propose(
         &self,
         expected_revision: u64,
@@ -291,6 +327,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal without a checking phase and completion proposal.
     pub fn accept(&self, expected_revision: u64) -> Result<GoalRecord, String> {
         self.change(expected_revision, |record| {
             if record.phase != GoalPhase::Checking {
@@ -311,6 +351,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a goal that is not checking.
     pub fn retry(&self, expected_revision: u64, reason: String) -> Result<GoalRecord, String> {
         self.change(expected_revision, move |record| {
             if record.phase != GoalPhase::Checking {
@@ -324,6 +368,10 @@ impl GoalController {
         })
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or an already cleared goal.
     pub fn clear(&self, expected_revision: u64) -> Result<GoalRecord, String> {
         self.change(expected_revision, |record| {
             if record.phase == GoalPhase::Cleared {
@@ -340,6 +388,10 @@ impl GoalController {
     }
 
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// Panics if the goal controller mutex is poisoned.
     pub fn pending_changes(&self) -> Vec<GoalChange> {
         self.0
             .lock()
@@ -348,6 +400,14 @@ impl GoalController {
             .clone()
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable state, a stale revision, or a rollback with a different goal identity or non-earlier revision.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the goal controller mutex is poisoned.
     pub fn rollback_unpersisted(
         &self,
         expected_revision: u64,
@@ -374,6 +434,10 @@ impl GoalController {
         Ok(restored)
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if the goal controller mutex is poisoned.
     pub fn acknowledge_through(&self, revision: u64) {
         self.0
             .lock()

@@ -1,6 +1,10 @@
 use super::*;
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
     let root = tempfile::tempdir().unwrap();
     let memory = JsonlSessionStore::temporary();
@@ -298,18 +302,15 @@ async fn release_owned_publication_completes_and_removes_unpersisted_bytes() {
         release_unpersisted_artifacts(&release_agent, &[message]).await;
     });
 
-    let completed_promptly = match tokio::time::timeout(Duration::from_secs(2), &mut release).await
-    {
-        Ok(result) => {
+    let completed_promptly =
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(2), &mut release).await {
             result.unwrap();
             true
-        }
-        Err(_) => {
+        } else {
             agent.runtime.in_flight_artifacts.lock().clear();
             release.await.unwrap();
             false
-        }
-    };
+        };
 
     assert!(
         completed_promptly,

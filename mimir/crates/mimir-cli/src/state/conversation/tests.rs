@@ -1030,6 +1030,10 @@ fn typed_completion_updates_the_existing_background_launch() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 fn restored_continuation_completion_updates_the_latest_attempt() {
     fn details(run: mimir_types::SubagentRunPresentation) -> serde_json::Value {
         let mut details = serde_json::Value::Null;

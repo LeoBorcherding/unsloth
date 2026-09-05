@@ -419,7 +419,10 @@ mod tests {
         assert_eq!(full.used_prompt_tokens, 116_000 + message_delta);
         assert_eq!(projected.used_prompt_tokens, full.used_prompt_tokens);
         assert_eq!(full.confirmed_prompt_tokens, 116_000);
-        assert_eq!(full.estimated_tail_tokens, message_delta as i64);
+        assert_eq!(
+            full.estimated_tail_tokens,
+            i64::try_from(message_delta).expect("value is within the supported range")
+        );
         assert!(full.provider_confirmed);
     }
 
@@ -476,7 +479,10 @@ mod tests {
 
         let usage = reconcile_prompt_tokens(&messages, current_messages + 6_500);
         assert_eq!(usage.used_prompt_tokens, 90_000 + tail + 1_500);
-        assert_eq!(usage.estimated_tail_tokens, (tail + 1_500) as i64);
+        assert_eq!(
+            usage.estimated_tail_tokens,
+            i64::try_from(tail + 1_500).expect("value is within the supported range")
+        );
 
         let compacted = vec![messages[3].clone()];
         let compacted_tokens = analyze_context(None, None, &compacted).total_tokens;

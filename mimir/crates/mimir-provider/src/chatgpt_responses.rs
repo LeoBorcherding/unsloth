@@ -784,6 +784,10 @@ fn chatgpt_websocket_request_id() -> String {
     format!("mimir-{}", uuid::Uuid::new_v4())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the retry state machine keeps WebSocket failure, HTTP fallback, and cancellation ordering together"
+)]
 async fn run_with_websocket_fallback(
     run: ChatGptWebSocketRun,
     cancel: tokio_util::sync::CancellationToken,

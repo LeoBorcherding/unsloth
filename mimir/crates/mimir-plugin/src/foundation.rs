@@ -180,9 +180,7 @@ impl OperationContext {
         deadline: Option<tokio::time::Instant>,
     ) -> Self {
         let mut context = self.clone();
-        let identity = identity
-            .map(str::to_owned)
-            .unwrap_or_else(|| sequence.to_string());
+        let identity = identity.map_or_else(|| sequence.to_string(), str::to_owned);
         context.operation_id = opaque_id(
             "operation",
             format!("{}:{kind}:{identity}", self.operation_id).as_bytes(),
@@ -289,6 +287,7 @@ pub enum DiagnosticSeverity {
 }
 
 impl DiagnosticSeverity {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Info => "info",
@@ -310,6 +309,7 @@ pub struct FoundationDiagnostic {
 }
 
 impl FoundationDiagnostic {
+    #[must_use]
     pub fn attributed(&self, frontend: Frontend) -> String {
         format!(
             "plugin={} frontend={} stage=diagnostic owner={} generation={} operation={} severity={} code={}: {}",
@@ -545,6 +545,7 @@ impl FoundationHost {
         }
     }
 
+    #[must_use]
     pub fn take_diagnostics(&self, plugin_id: &str) -> Vec<FoundationDiagnostic> {
         self.plugin_runtime.diagnostics.take_for(plugin_id)
     }

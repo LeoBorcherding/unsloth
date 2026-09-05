@@ -85,6 +85,10 @@ pub(super) async fn execute_tool_calls(
     .await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one tool attempt keeps admission, execution, and result accounting ordered"
+)]
 pub(super) async fn execute_tool_once(
     agent: &Agent,
     tool_name: String,

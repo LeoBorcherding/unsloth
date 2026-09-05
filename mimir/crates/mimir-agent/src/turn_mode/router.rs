@@ -215,6 +215,14 @@ impl ModeRouter {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the routing prompt assembles all explicitly labelled context sections together"
+)]
+#[expect(
+    clippy::similar_names,
+    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+)]
 fn router_user_message(input: &RunInput, messages: &[Message], context: &RoutingContext) -> String {
     let mut text = String::new();
     text.push_str("## CURRENT USER REQUEST\n");

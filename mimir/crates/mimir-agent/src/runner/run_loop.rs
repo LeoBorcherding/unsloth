@@ -351,6 +351,10 @@ async fn run_streaming_turns(
     clippy::too_many_arguments,
     reason = "turn progression needs the active control channels and execution boundary"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "turn transitions keep steering, goal checks, and shutdown ordering explicit"
+)]
 async fn run_turn_loop(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -508,6 +512,10 @@ async fn run_turn_loop(
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "goal-check settlement keeps persistence and follow-up admission in one lifecycle operation"
+)]
 async fn settle_pending_goal_check(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -1452,7 +1460,7 @@ async fn activate_selected_mode(
     event_tx: &crate::SessionEventEmitter,
     selected: SelectedMode,
 ) -> Result<()> {
-    let previous_mode = agent.selected_mode().map(|selection| selection.mode());
+    let previous_mode = agent.selected_mode().map(mimir_types::SelectedMode::mode);
     agent.remember_selected_mode(selected);
     persist_selected_mode(agent, selected).await?;
     emit_mode_selected_event(agent, event_tx, selected, previous_mode).await;
@@ -1661,10 +1669,6 @@ async fn handle_stop_reason(
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the exhaustive stop boundary receives the response and current run context"
-)]
 async fn handle_stop_reason_base(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -1714,10 +1718,6 @@ async fn handle_stop_reason_base(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "tool-use handling needs the response, run state, and execution boundary"
-)]
 async fn handle_tool_use_stop(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,

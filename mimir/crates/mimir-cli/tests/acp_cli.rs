@@ -228,6 +228,10 @@ fn text_completion(text: &str) -> String {
     )
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
 fn tool_completion(id: &str, name: &str, arguments: Value) -> String {
     format!(
         "data: {}\n\ndata: [DONE]\n\n",
@@ -269,7 +273,7 @@ impl AcpProcess {
                     "name": "Process Test", "baseUrl": base_url,
                     "api": "openai-chat-completions", "auth": "none",
                     "models": {"offline": {
-                        "name": "Offline", "limit": {"context": 128000}, "input": ["text"]
+                        "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
                     }}
                 }}
             })
@@ -330,6 +334,10 @@ impl AcpProcess {
         cwd.canonicalize().expect("canonical session cwd")
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+    )]
     fn send(&mut self, id: u64, method: &str, params: Value) {
         self.send_raw(
             &json!({

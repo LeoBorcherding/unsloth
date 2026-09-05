@@ -29,8 +29,9 @@ pub(super) fn user_request_area_height(
     };
     let answer_rows =
         user_request_answer_rows(&app.state.prompt, prompt_width, app.session_id(), cache);
-    let extra_question_rows =
-        (question_lines(request, prompt_width).len() as u16).saturating_sub(1);
+    let extra_question_rows = u16::try_from(question_lines(request, prompt_width).len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(1);
     if request.current_display_option_count() == 0 {
         return answer_rows
             .saturating_add(6)
@@ -107,7 +108,8 @@ pub(super) fn render_user_request_action_chooser(
             })
     };
     let question = question_lines(request, area.width);
-    let question_rows = (question.len() as u16)
+    let question_rows = u16::try_from(question.len())
+        .unwrap_or(u16::MAX)
         .min(area.height.saturating_sub(body_rows.saturating_add(5)))
         .max(u16::from(!question.is_empty() && area.height >= 5));
     let content_row = question_rows

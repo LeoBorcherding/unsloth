@@ -1,6 +1,10 @@
 //! A question is answered inside the broker, so its waiting guest never needs
 //! to re-enter its own Activation actor to receive keyboard or pointer input.
-use super::*;
+use super::{
+    Arc, Emphasis, InputHandlerId, InputKey, Ordering, PointerAction, ResponsiveScenes, SceneBlock,
+    SceneBounds, SceneCallback, SceneLine, SceneSnapshot, SceneSpan, SurfaceContribution,
+    SurfaceKind, Tone, TuiBrokerService, TuiInput, TuiOwner, TuiRegistration, bump_revision,
+};
 use std::sync::mpsc;
 
 #[derive(Clone, Debug)]
@@ -28,6 +32,10 @@ pub struct QuestionHandle {
 }
 
 impl QuestionHandle {
+    ///
+    /// # Errors
+    ///
+    /// Returns `Timeout` if no answer arrives before the deadline, or `Disconnected` if the question sender is gone.
     pub fn receive_timeout(
         &self,
         timeout: std::time::Duration,
@@ -88,7 +96,9 @@ impl QuestionState {
             choices.extend(wrapped(
                 &text,
                 width,
-                Some(InputHandlerId(index as u32)),
+                Some(InputHandlerId(
+                    u32::try_from(index).expect("value is within the supported range"),
+                )),
                 index == self.selected,
             ));
             if index == self.selected {
@@ -114,7 +124,9 @@ impl QuestionState {
         );
         let callbacks = (0..=self.request.choices.len())
             .map(|index| SceneCallback {
-                handler: InputHandlerId(index as u32),
+                handler: InputHandlerId(
+                    u32::try_from(index).expect("value is within the supported range"),
+                ),
                 enabled: true,
                 focusable: true,
             })
@@ -124,7 +136,8 @@ impl QuestionState {
                 min_width: 1,
                 preferred_width: width,
                 min_height: 1,
-                max_height: height.min(512) as u16,
+                max_height: u16::try_from(height.min(512))
+                    .expect("value is within the supported range"),
             },
             callbacks,
             blocks: lines.into_iter().map(SceneBlock::Line).collect(),
@@ -142,12 +155,20 @@ impl QuestionState {
             TuiInput::Key {
                 key: InputKey::Down | InputKey::Tab,
                 ..
+            }
+            | TuiInput::Pointer {
+                action: PointerAction::ScrollDown,
+                ..
             } => {
                 self.selected = (self.selected + 1) % count;
                 None
             }
             TuiInput::Key {
                 key: InputKey::Up | InputKey::BackTab,
+                ..
+            }
+            | TuiInput::Pointer {
+                action: PointerAction::ScrollUp,
                 ..
             } => {
                 self.selected = (self.selected + count - 1) % count;
@@ -159,7 +180,8 @@ impl QuestionState {
             } => {
                 if let Some(choice) = self.request.choices.get(self.selected) {
                     Some(QuestionAnswer::Selected {
-                        index: self.selected as u32,
+                        index: u32::try_from(self.selected)
+                            .expect("value is within the supported range"),
                         label: choice.label.clone(),
                     })
                 } else if !self.custom.trim().is_empty() {
@@ -208,20 +230,6 @@ impl QuestionState {
                 if let Some(index) = clicked {
                     self.selected = index;
                 }
-                None
-            }
-            TuiInput::Pointer {
-                action: PointerAction::ScrollDown,
-                ..
-            } => {
-                self.selected = (self.selected + 1) % count;
-                None
-            }
-            TuiInput::Pointer {
-                action: PointerAction::ScrollUp,
-                ..
-            } => {
-                self.selected = (self.selected + count - 1) % count;
                 None
             }
             _ => None,
@@ -275,6 +283,10 @@ fn wrapped(
 }
 
 impl TuiBrokerService {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the question cannot be validated, committed, or presented by the broker.
     pub fn begin_question(
         &self,
         owner: TuiOwner,
@@ -399,6 +411,7 @@ impl TuiBrokerService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::{HostFocus, HostFrame, InputModifiers, InputOutcome};
     use std::time::Duration;
 
     fn request() -> Question {
@@ -470,7 +483,8 @@ mod tests {
         broker
             .route_input(TuiInput::Pointer {
                 x: surface.content_area().x,
-                y: surface.content_area().y + row as u16,
+                y: surface.content_area().y
+                    + u16::try_from(row).expect("value is within the supported range"),
                 action: PointerAction::Down,
                 button: 1,
                 modifiers: InputModifiers::default(),

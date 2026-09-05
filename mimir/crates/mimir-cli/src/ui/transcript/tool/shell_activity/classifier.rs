@@ -40,7 +40,7 @@ fn has_windows_command_extension(command: &str) -> bool {
 
 pub(super) fn activity_from_command(command: &str) -> Option<ShellActivity> {
     let activities = activities_from_command(command, &ShellState::default())?;
-    (!activities.is_empty()).then(|| ShellActivity { activities })
+    (!activities.is_empty()).then_some(ShellActivity { activities })
 }
 
 fn activities_from_command(command: &str, initial_state: &ShellState) -> Option<Vec<ToolActivity>> {

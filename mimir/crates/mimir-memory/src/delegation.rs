@@ -55,6 +55,7 @@ impl JournalFileLock {
         }
         let mut file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(lock_path(path))?;
@@ -85,7 +86,7 @@ impl JournalFileLock {
             .ok_or_else(|| io::Error::other("delegation lock revision exhausted"))?;
         self.file.set_len(0)?;
         self.file.seek(SeekFrom::Start(0))?;
-        write!(self.file, "{revision}\n")?;
+        writeln!(self.file, "{revision}")?;
         self.file.flush()?;
         self.file.sync_all()?;
         self.revision = revision;
@@ -102,6 +103,10 @@ enum TestCompactionFault {
 
 impl DelegationStore {
     /// Creates a journal below a parent-scoped directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `parent_session_id` is not a valid session identity.
     pub fn new(root: impl AsRef<Path>, parent_session_id: &str) -> Result<Self> {
         crate::validate_session_id(parent_session_id)?;
         let path = root.as_ref().join(format!("{parent_session_id}.jsonl"));
@@ -115,6 +120,10 @@ impl DelegationStore {
     }
 
     /// Appends a monotonic complete snapshot for one immutable attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal cannot be locked, read, serialized, or written, or its blocking task fails.
     pub async fn append(&self, record: &DelegationAttemptRecord) -> Result<()> {
         let store = self.clone();
         let record = record.clone();
@@ -126,6 +135,10 @@ impl DelegationStore {
     }
 
     /// Loads the latest monotonic snapshot for each attempt in first-seen order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal cannot be locked or synchronized from disk.
     pub fn load(&self) -> Result<Vec<DelegationAttemptRecord>> {
         let mut state = self.state.lock();
         if state.deleted {
@@ -149,6 +162,10 @@ impl DelegationStore {
     /// Deletes journals for one exact session id across persisted cwd roots.
     ///
     /// This also finds orphan journals whose transcript was already removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid session identity, filesystem failure, or failed blocking task.
     pub async fn delete_session(
         sessions_root: impl AsRef<Path>,
         parent_session_id: &str,

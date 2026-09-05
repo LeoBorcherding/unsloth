@@ -57,6 +57,10 @@ pub enum TuiCommand {
     Help,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the native command catalog keeps descriptors and their handlers adjacent"
+)]
 pub(crate) fn register_native_commands(
     registry: &HumanCommandRegistry,
     frontend: SessionFrontend,
@@ -247,6 +251,10 @@ pub(crate) fn test_command_snapshot() -> CommandSnapshot {
     registry.snapshot()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 fn register<const N: usize>(
     registry: &HumanCommandRegistry,
     owner: &CommandOwner,

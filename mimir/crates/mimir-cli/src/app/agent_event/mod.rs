@@ -32,6 +32,10 @@ impl App {
 
     // This intentionally flat match is the single exhaustive SessionEvent projection boundary.
     // Cohesive handlers own all effects; keeping every variant here makes enum growth a compile error.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the event outcome dispatcher preserves frontend effect ordering across all variants"
+    )]
     async fn handle_event_outcome(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
@@ -85,7 +89,14 @@ impl App {
                 self.state.update_tool_completion_status(id, is_error);
             }
 
-            EventOutcome::ToolTerminalAttached { .. } => {}
+            EventOutcome::ToolTerminalAttached { .. }
+            | EventOutcome::ModelRequestStarted(_)
+            | EventOutcome::CacheDecision(_)
+            | EventOutcome::TokenWarning
+            | EventOutcome::HistoryCheckpointMeasurement(_)
+            | EventOutcome::Lifecycle(
+                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
+            ) => {}
 
             EventOutcome::ToolOutputDelta(delta) => self
                 .state
@@ -162,13 +173,6 @@ impl App {
                 self.state.view.clear_model_retry();
             }
             EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
-            EventOutcome::ModelRequestStarted(_)
-            | EventOutcome::CacheDecision(_)
-            | EventOutcome::TokenWarning
-            | EventOutcome::HistoryCheckpointMeasurement(_)
-            | EventOutcome::Lifecycle(
-                LifecycleEvent::Loaded { .. } | LifecycleEvent::Saved { .. },
-            ) => {}
         }
     }
 }
@@ -370,6 +374,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "this is one selected mention span, intentionally an array containing a range"
+    )]
     fn accepted_turn_input_is_the_authoritative_user_echo() {
         let mut app = app();
         app.pending_turn_input_echo = Some(TextPart::new("original", [0..8]));

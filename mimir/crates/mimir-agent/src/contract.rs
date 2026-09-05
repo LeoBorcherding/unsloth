@@ -84,11 +84,10 @@ impl RequestGuidance {
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
             Self::ToolOutcome(text) => tool_outcome_guidance(text),
 
-            Self::AcceptancePacks { text, .. } => text.clone(),
+            Self::AcceptancePacks { text, .. } | Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
 
             Self::FileContextChanged(paths) => file_context_changed_guidance(paths),
-            Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
-        }
+            }
     }
 }
 

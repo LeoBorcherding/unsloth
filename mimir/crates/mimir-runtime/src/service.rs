@@ -14,6 +14,7 @@ pub struct ServiceKey<T> {
 }
 
 impl<T> ServiceKey<T> {
+    #[must_use]
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
@@ -21,6 +22,7 @@ impl<T> ServiceKey<T> {
         }
     }
 
+    #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
     }
@@ -72,6 +74,7 @@ pub struct ComponentSpec {
 }
 
 impl ComponentSpec {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

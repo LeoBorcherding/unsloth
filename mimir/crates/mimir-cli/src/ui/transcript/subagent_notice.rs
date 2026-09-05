@@ -82,9 +82,11 @@ mod tests {
 
     #[test]
     fn subagent_notice_expands_exact_delivered_preview_and_complete_report() {
-        let preview = (0..250)
-            .map(|index| format!("Delivered line {index:03}: exact response.\n"))
-            .collect::<String>();
+        use std::fmt::Write as _;
+        let mut preview = String::new();
+        for index in 0..250 {
+            let _ = writeln!(preview, "Delivered line {index:03}: exact response.");
+        }
         assert!(preview.len() > 4_000);
         let mut completion = PromptCommandSubagentCompletion::new(
             "run",

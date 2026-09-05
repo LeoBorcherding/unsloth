@@ -30,6 +30,7 @@ impl TranscriptScroll {
         }
     }
 
+    #[cfg(test)]
     pub const fn is_sticky_bottom(self) -> bool {
         self.sticky_bottom
     }

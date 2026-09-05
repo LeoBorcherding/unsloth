@@ -203,6 +203,10 @@ struct PreparedShellCommand {
 }
 
 impl PreparedShellCommand {
+    #[expect(
+        clippy::result_large_err,
+        reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+    )]
     fn new(input: &ShellInput, ctx: &ToolContext, session_id: u32) -> Result<Self, ToolResult> {
         if input.command.trim().is_empty() {
             return Err(ToolResult::error("action=run requires a non-empty command"));
@@ -326,7 +330,7 @@ fn command_with_env_removals(kind: ShellKind, removed: &[String], command: &str)
                 prefix.push_str(&key.replace('\'', "'\"'\"'"));
                 prefix.push('\'');
             }
-            prefix.push_str("\n");
+            prefix.push('\n');
         }
         ShellKind::PowerShell => {
             for key in removed {
@@ -603,6 +607,14 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
 }
 
 #[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "process startup keeps pipe ownership and cleanup paths together"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+)]
 fn start_retained_command(
     input: &ShellInput,
     ctx: &ToolContext,
@@ -991,7 +1003,7 @@ fn terminal_result(
         "hasUnreadOutput": has_unread_output,
         "timedOut": terminal.termination_reason.as_deref() == Some("timeout"),
         "requestedTimeoutSeconds": terminal.timeout.requested_seconds,
-        "grantedTimeoutSeconds": terminal.timeout.granted_ms as f64 / 1000.0,
+        "grantedTimeoutSeconds": std::time::Duration::from_millis(terminal.timeout.granted_ms).as_secs_f64(),
         "deadlineLimited": terminal.timeout.deadline_limited,
     });
     if let Some(wait_info) = wait_info
@@ -1130,9 +1142,8 @@ fn read_terminal_output(
     let output_limit = usize::try_from(output_limit).unwrap_or(64 * 1024);
     let candidate = bytes.len().min(output_limit);
     let mut consumed = match std::str::from_utf8(&bytes[..candidate]) {
-        Ok(_) => candidate,
         Err(error) if error.error_len().is_none() => error.valid_up_to(),
-        Err(_) => candidate,
+        Ok(_) | Err(_) => candidate,
     };
     if !terminal {
         consumed = bytes[..consumed]
@@ -1715,9 +1726,12 @@ mod tests {
         assert!(!started.is_error, "{}", started.content);
         assert_eq!(started.metadata.as_ref().unwrap()["status"], "completed");
         assert_eq!(started.metadata.as_ref().unwrap()["hasUnreadOutput"], true);
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("completed output session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("completed output session"),
+        )
+        .expect("value is within the supported range");
 
         let mut output = started.content;
         loop {
@@ -1749,9 +1763,12 @@ mod tests {
             )
             .await;
         assert!(!started.is_error, "{}", started.content);
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("numeric session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("value is within the supported range");
         assert!((1_000..100_000).contains(&session_id));
         assert!(started.content.contains("first"));
 
@@ -1799,9 +1816,12 @@ mod tests {
                 &ctx,
             )
             .await;
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("numeric session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("value is within the supported range");
         assert_eq!(started.metadata.as_ref().unwrap()["status"], "running");
 
         ctx.cancel_token.cancel();
@@ -1835,9 +1855,12 @@ mod tests {
                 &ctx,
             )
             .await;
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("numeric session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("value is within the supported range");
 
         let before = Instant::now();
         let waiting = ShellTool
@@ -2050,9 +2073,12 @@ mod tests {
                 &ctx,
             )
             .await;
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("numeric session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("value is within the supported range");
 
         let first_ctx = ctx.clone();
         let first = tokio::spawn(async move {
@@ -2105,9 +2131,12 @@ mod tests {
                 &ctx,
             )
             .await;
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .expect("numeric session") as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .expect("numeric session"),
+        )
+        .expect("value is within the supported range");
         let drain_lock = ctx
             .tool_runtime
             .terminal_drain_lock(session_id)
@@ -2154,9 +2183,12 @@ mod tests {
                 &ctx,
             )
             .await;
-        let session_id = started.metadata.as_ref().unwrap()["sessionId"]
-            .as_u64()
-            .unwrap() as u32;
+        let session_id = u32::try_from(
+            started.metadata.as_ref().unwrap()["sessionId"]
+                .as_u64()
+                .unwrap(),
+        )
+        .expect("value is within the supported range");
         let result = ShellTool
             .execute(
                 serde_json::json!({"action": "terminate", "session_id": session_id}),

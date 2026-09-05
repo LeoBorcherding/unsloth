@@ -766,6 +766,10 @@ impl HistoryProcessor {
         clippy::too_many_arguments,
         reason = "checkpoint commit orchestration keeps lifecycle diagnostics adjacent"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "checkpoint application keeps persistence, publication, and acknowledgement ordering together"
+    )]
     async fn apply(
         &self,
         agent: &Agent,
@@ -1120,10 +1124,18 @@ fn compact_report_value(value: &mut serde_json::Value, max_items: usize, max_cha
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip predicates require a borrowed field"
+)]
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip predicates require a borrowed field"
+)]
 const fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -2149,6 +2161,10 @@ mod tests {
     use mimir_types::{ContentBlock, ProviderMetadata, StopReason, StreamEvent};
 
     #[derive(Clone)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+    )]
     struct SummaryCapture {
         requests: Arc<Mutex<Vec<CompletionRequest>>>,
         active: Arc<AtomicUsize>,
@@ -2335,6 +2351,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn subagent_checkpoint_upserts_terminal_records_and_preserves_ids_and_truncation() {
         let mut replaced = SubagentRunPresentation::new(
             "agent-replaced",
@@ -2430,7 +2450,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -2515,7 +2535,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         };
         let mut facts = CheckpointFacts::default();
 
@@ -3529,7 +3549,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: mimir_memory::SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         })
     }
 
@@ -3947,7 +3967,7 @@ mod tests {
             file_context_records: Vec::new(),
             workspace_runtime_state: mimir_types::WorkspaceRuntimeState::default(),
             transcript_counts: SessionTranscriptCounts::default(),
-            usage: Default::default(),
+            usage: mimir_types::Usage::default(),
         });
         (snapshot, artifact)
     }

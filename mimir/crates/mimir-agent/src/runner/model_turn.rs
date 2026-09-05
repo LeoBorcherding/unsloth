@@ -145,7 +145,7 @@ async fn activate_request_frame(
         event_tx,
         turn,
         &request_bundle.request.messages,
-        &analysis,
+        analysis,
         prompt,
         &request_bundle.model,
     )
@@ -155,7 +155,7 @@ async fn activate_request_frame(
         event_tx,
         turn,
         request_bundle.message_count,
-        &analysis,
+        analysis,
         guidance_names.clone(),
         acceptance_pack_ids(&guidance_names),
         &request_bundle.request,
@@ -225,8 +225,8 @@ async fn checkpoint_and_rebuild_after_overflow(
     tool_state: &mut ToolExecutionState,
     selection: &SelectedMode,
     execution: &ExecutionController,
-    request_guidance: &mut Vec<RequestGuidance>,
-    guidance_names: &mut Vec<String>,
+    request_guidance: &mut [RequestGuidance],
+    guidance_names: &mut [String],
     before_request_tokens: u64,
 
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
@@ -307,7 +307,7 @@ async fn checkpoint_and_rebuild_after_overflow(
         &mut request_bundle,
         &mut analysis,
         &mut context_outcome,
-        guidance_names.clone(),
+        guidance_names.to_owned(),
     )
     .await?;
     Ok(Some(request_bundle))
@@ -420,6 +420,14 @@ fn assembled_overflow_error(input_tokens: u64, context_window: u64, reason: &str
     clippy::too_many_arguments,
     reason = "checkpoint outcomes rebuild one cohesive request frame"
 )]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the context helper borrows the selected mode alongside the rest of the request snapshot"
+)]
 fn apply_assembled_checkpoint_outcome(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -427,7 +435,7 @@ fn apply_assembled_checkpoint_outcome(
     execution: &ExecutionController,
     outcome: crate::HistoryCompressionOutcome,
     before_checkpoint_tokens: u64,
-    request_guidance: &mut Vec<RequestGuidance>,
+    request_guidance: &mut [RequestGuidance],
     request_bundle: &mut request::CompletionRequestBundle,
     analysis: &mut ContextAnalysis,
     context_outcome: &mut super::context::ContextFrameOutcome,
@@ -566,6 +574,10 @@ async fn prepare_model_turn(
     })))
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 enum ModelAttemptOutcome {
     Complete(CompletionResponse),
     Failed {
@@ -775,11 +787,11 @@ async fn open_model_attempt(
     .await;
     match result {
         Ok((rx, accumulator)) => Ok(OpenAttemptOutcome::Stream(rx, Box::new(accumulator))),
-        Err(error) => normalize_open_error(agent, state, error).await,
+        Err(error) => normalize_open_error(agent, state, error),
     }
 }
 
-async fn normalize_open_error(
+fn normalize_open_error(
     _agent: &Agent,
     state: &ModelTurnState,
     error: request::ModelAttemptError,
@@ -855,11 +867,11 @@ async fn collect_model_attempt(
     .await;
     match result {
         Ok(response) => Ok(ModelAttemptOutcome::Complete(response)),
-        Err(error) => normalize_collection_error(agent, state, error).await,
+        Err(error) => normalize_collection_error(agent, state, error),
     }
 }
 
-async fn normalize_collection_error(
+fn normalize_collection_error(
     _agent: &Agent,
     state: &ModelTurnState,
     error: request::ModelAttemptError,

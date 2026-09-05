@@ -16,7 +16,7 @@ fn running_agent_renders_semantic_inline_progress() {
                 .error("Agent failed"),
         ),
     );
-    tool.set_live_output("↻3≤30 · 2 tool uses · 12.4k token (8%) · 4.1s\n⎿ searching…".to_string());
+    tool.set_live_output("↻3≤30 · 2 tool uses · 12.4k token (8%) · 4.1s\n⎿ searching…");
 
     let rendered = tool_lines(&tool, 90, ToolOutputMode::Preview)
         .iter()
@@ -63,7 +63,7 @@ fn running_agent_renders_compact_activity_when_widget_has_details() {
         }),
         RuntimeToolPresentation::new(ToolDisplayKind::Agent),
     );
-    tool.set_live_output("searching…".to_string());
+    tool.set_live_output("searching…");
 
     let rendered = tool_lines(&tool, 40, ToolOutputMode::Preview)
         .iter()
@@ -191,7 +191,7 @@ fn typed_inline_agent_uses_inline_spinner_and_previews_terminal_output() {
             .with_preview(ToolPreviewPolicy::Compact)
             .with_subagent(running),
     );
-    running_tool.set_live_output("0 turns · 0 tools · 0 tokens\n⎿ working…".to_string());
+    running_tool.set_live_output("0 turns · 0 tools · 0 tokens\n⎿ working…");
 
     assert!(
         running_tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline)

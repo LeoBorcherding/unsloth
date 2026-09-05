@@ -240,6 +240,7 @@ async fn usage_events_report_session_total() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
 async fn lifecycle_interception_uses_effective_values_in_boundary_order() {
     let records = Arc::new(Mutex::new(Vec::new()));
     let interception = crate::AgentInterception::default();

@@ -157,6 +157,10 @@ async fn run_event_stream(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 async fn consume_connection(
     client: &reqwest::Client,
     event_url: &Url,
@@ -222,7 +226,7 @@ async fn handle_event(
                 let _ = ready.send(Ok(()));
             }
         }
-        None | Some("") | Some("message") => {
+        None | Some("" | "message") => {
             let Some(data) = event.data else {
                 return Ok(());
             };

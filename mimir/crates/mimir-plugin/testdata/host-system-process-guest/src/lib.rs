@@ -1,3 +1,7 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
 wit_bindgen::generate!({
     path: "../../wit",
     world: "host-system-process-test",
@@ -29,7 +33,7 @@ impl Guest for ProcessGuest {
                 .expect("stdout should remain readable")
             {
                 process::StreamRead::Data(bytes) => output.extend(bytes),
-                process::StreamRead::Pending => continue,
+                process::StreamRead::Pending => {}
                 process::StreamRead::Closed => break,
             }
         }
@@ -40,7 +44,9 @@ impl Guest for ProcessGuest {
             environment: Vec::new(),
         })
         .expect("large-frame process should start");
-        let frame: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+        let frame: Vec<u8> = (0..256 * 1024)
+            .map(|index| u8::try_from(index % 251).expect("frame byte is below 251"))
+            .collect();
         assert_eq!(large.write_stdin(&frame).unwrap(), frame.len() as u64);
         large.close_stdin().unwrap();
         assert!(large.wait().unwrap().success);
@@ -48,7 +54,7 @@ impl Guest for ProcessGuest {
         loop {
             match large.read_stdout(64 * 1024).unwrap() {
                 process::StreamRead::Data(bytes) => received.extend(bytes),
-                process::StreamRead::Pending => continue,
+                process::StreamRead::Pending => {}
                 process::StreamRead::Closed => break,
             }
         }

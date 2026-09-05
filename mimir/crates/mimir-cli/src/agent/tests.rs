@@ -81,6 +81,10 @@ fn custom_provider_with_cap(
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 fn tool_view_for_test(
     session: &SessionConfig,
     interactive: bool,
@@ -428,7 +432,7 @@ fn build_summary_parent_and_child(
                     relations: crate::subagents::assignment::DelegationRelations::default(),
                     handoff: None,
                     execution_window: Some(mimir_agent::ExecutionWindow::new(
-                        std::time::Duration::from_secs(60),
+                        std::time::Duration::from_mins(1),
                         mimir_agent::ExecutionBudgetSource::SubagentAllocation,
                     )),
                     run_in_background: false,

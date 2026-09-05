@@ -426,6 +426,7 @@ async fn stream_forwarding_stops_at_deadline() {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
 async fn stream_collection_forwards_block_events_in_order() {
     let provider = CapturingProvider::new([StopReason::EndTurn]);
     let agent = Agent::builder()

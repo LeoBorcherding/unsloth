@@ -103,7 +103,7 @@ pub(crate) fn assemble(
     }
     if !parent.issue_updates.is_empty() {
         if !parent_task.is_empty() {
-            parent_task.push_str("\n");
+            parent_task.push('\n');
         }
         parent_task.push_str("## Request history\n");
         let mut history = String::new();
@@ -232,6 +232,8 @@ fn render_dependency_results(output: &mut String, results: &[DependencyResult]) 
 }
 
 fn render_dependency_result(result: &DependencyResult, budget: usize) -> String {
+    const DESCRIPTION_LABEL: &str = "\n- Description: ";
+
     let handle = bounded_inline(&result.handle, DEPENDENCY_HANDLE_CHARS);
     let agent = bounded_inline(&result.agent, DEPENDENCY_AGENT_CHARS);
     let description = bounded_inline(&result.description, DEPENDENCY_DESCRIPTION_CHARS);
@@ -281,7 +283,7 @@ fn render_dependency_result(result: &DependencyResult, budget: usize) -> String 
         entry.push_str(&agent_line);
         metadata_budget -= agent_line.chars().count();
     }
-    const DESCRIPTION_LABEL: &str = "\n- Description: ";
+
     if metadata_budget > DESCRIPTION_LABEL.chars().count() {
         entry.push_str(DESCRIPTION_LABEL);
         push_exactly_bounded(

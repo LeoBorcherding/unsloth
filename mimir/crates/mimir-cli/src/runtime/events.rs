@@ -16,6 +16,10 @@ const MAX_PENDING_PLAN_OUTCOMES: usize = 64;
 
 /// Durable frontend-neutral handling for runtime events that require product storage.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names retain explicit units and domain identity in serialized data or contract assertions"
+)]
 pub(crate) struct SessionEventPersistence {
     plan_document: Option<PlanDocument>,
     plan_outcomes: BTreeMap<String, VecDeque<Option<PlanDocument>>>,
@@ -149,6 +153,10 @@ impl SessionEventPersistence {
         }
     }
 
+    #[expect(
+        clippy::option_option,
+        reason = "the outer option records whether an outcome arrived; the inner option records whether that outcome contains a plan"
+    )]
     fn take_plan_outcome(&mut self, tool_id: &str) -> Option<Option<PlanDocument>> {
         let outcome = self
             .plan_outcomes

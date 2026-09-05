@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 mod lowering;
 mod runtime;
 mod view;
@@ -162,7 +163,7 @@ pub(crate) fn band(record: &mimir_types::GoalRecord, timing: Option<GoalTiming>)
             GoalTiming::Remaining(duration) => (duration, "left"),
             GoalTiming::Elapsed(duration) => (duration, "elapsed"),
         };
-        prefix.push_str(&format!(" · {} {suffix}", compact_duration(duration)));
+        let _ = write!(prefix, " · {} {suffix}", compact_duration(duration));
     }
     format!("{prefix} · {slug}")
 }

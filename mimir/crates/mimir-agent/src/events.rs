@@ -633,6 +633,10 @@ impl AgentStream {
     }
 
     /// Try to receive the next event without waiting, preserving channel order.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Empty` if no event is ready, or `Disconnected` once all event senders are gone.
     pub fn try_next(&mut self) -> Result<SessionEvent, tokio::sync::mpsc::error::TryRecvError> {
         self.rx.try_recv()
     }

@@ -74,14 +74,21 @@ impl ContextDiagnostic {
         }
     }
 
+    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context or parent scope is closed, or the component specification cannot be admitted.
     pub const fn mount(&self) -> MountId {
         self.mount
     }
 
+    #[must_use]
     pub const fn stage(&self) -> DiagnosticStage {
         self.stage
     }
 
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -104,6 +111,7 @@ pub struct DependencyCycle {
 }
 
 impl DependencyCycle {
+    #[must_use]
     pub fn mounts(&self) -> &[MountId] {
         &self.mounts
     }
@@ -177,6 +185,10 @@ impl UseGate {
     }
 
     /// Pins this activation for one in-flight operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UseRejected` after this activation stops accepting new uses.
     pub fn acquire(&self) -> Result<UseLease, UseRejected> {
         if !self.inner.accepting.load(Ordering::SeqCst) {
             return Err(UseRejected);
@@ -192,6 +204,7 @@ impl UseGate {
         }
     }
 
+    #[must_use]
     pub fn is_accepting(&self) -> bool {
         self.inner.accepting.load(Ordering::SeqCst)
     }
@@ -276,11 +289,13 @@ pub struct Context {
 }
 
 impl Context {
+    #[must_use]
     pub fn new() -> Self {
         Self::with_retirement_timeout(DEFAULT_RETIREMENT_TIMEOUT)
     }
 
     /// Creates a Context with one host-wide outer deadline for retirement.
+    #[must_use]
     pub fn with_retirement_timeout(retirement_timeout: Duration) -> Self {
         Self {
             inner: Arc::new(ContextInner {
@@ -301,6 +316,10 @@ impl Context {
     /// Missing requirements leave the mount ordinarily inactive. When it is
     /// ready, this call drives all immediately available lifecycle work before
     /// returning.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context or parent scope is closed, or the component specification cannot be admitted.
     pub async fn mount(&self, component: Arc<dyn Component>) -> Result<MountHandle, ContextError> {
         self.inner.clone().insert(None, component).await
     }
@@ -388,21 +407,32 @@ pub struct ActivationScope {
 }
 
 impl ActivationScope {
+    #[must_use]
     pub const fn owner(&self) -> MountId {
         self.owner
     }
 
     /// Returns the host-assigned generation of this activation.
+    #[must_use]
     pub const fn generation(&self) -> u64 {
         self.generation
     }
 
+    #[must_use]
     pub const fn parent(&self) -> Option<MountId> {
         self.parent
     }
 
     /// Borrows a declared service and pins its exact provider activation until
     /// the returned value is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an undeclared service or a scope/provider that has stopped accepting uses.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an admitted activation has an incomplete or incorrectly typed service snapshot, indicating a runtime invariant violation.
     pub async fn require<T>(&self, key: ServiceKey<T>) -> Result<ServiceBorrow<T>, ContextError>
     where
         T: Clone + Send + Sync + 'static,
@@ -437,11 +467,16 @@ impl ActivationScope {
 
     /// Returns the activation's common admission gate. Domain services retain
     /// this gate beside owner-attributed callbacks, streams, and carrier calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this activation scope has closed.
     pub async fn use_gate(&self) -> Result<UseGate, ContextError> {
         self.ensure_open().await?;
         Ok(self.uses.clone())
     }
 
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         !self.uses.is_accepting()
     }
@@ -453,6 +488,10 @@ impl ActivationScope {
     /// Stages one declared provision for this activation.
     ///
     /// Staged values do not resolve for consumers until activation completes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an undeclared or duplicate provision, or a closed activation scope.
     pub async fn provide<T>(&self, key: ServiceKey<T>, value: T) -> Result<(), ContextError>
     where
         T: Clone + Send + Sync + 'static,
@@ -490,6 +529,10 @@ impl ActivationScope {
         Ok(())
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the effect fails or the activation closes before its output is admitted. Applied effects remain owned for recovery.
     pub async fn install<T>(&self, effect: Effect<T>) -> Result<T, ContextError>
     where
         T: Send + 'static,
@@ -528,6 +571,10 @@ impl ActivationScope {
         Ok(applied.output)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context or parent scope is closed, or the component specification cannot be admitted.
     pub async fn mount(&self, component: Arc<dyn Component>) -> Result<MountHandle, ContextError> {
         self.ensure_open().await?;
         self.context
@@ -562,6 +609,7 @@ pub struct MountHandle {
 }
 
 impl MountHandle {
+    #[must_use]
     pub const fn id(&self) -> MountId {
         self.id
     }
@@ -573,6 +621,10 @@ impl MountHandle {
 
     /// Retires this Mount completely, then inserts its Component as a fresh
     /// Mount. The old instance and Effects are gone before replacement begins.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if retirement remains incomplete or the replacement cannot be admitted.
     pub async fn revise(&self) -> Result<MountHandle, ContextError> {
         self.context.clone().retire(self.id).await;
         if self.stuck_retiring().await.is_some() {
@@ -998,6 +1050,10 @@ async fn run_recoveries(mut recoveries: Vec<Recovery>) -> Vec<String> {
     errors
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the unwind adapter consumes the caught panic payload after rendering its diagnostic"
+)]
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
@@ -1071,6 +1127,10 @@ impl ContextState {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the scheduler transition table keeps admission and recovery precedence visible in one match"
+    )]
     fn next_action(&mut self) -> Action {
         self.prepare_transitions();
         let mut ids = self.mounts.keys().copied().collect::<Vec<_>>();

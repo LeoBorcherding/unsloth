@@ -94,6 +94,10 @@ impl SessionRegistry {
         Ok(NewSessionResponse::new(id).config_options(options))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+    )]
     pub(super) async fn activate_existing(
         &self,
         session_id: SessionId,
@@ -194,6 +198,10 @@ impl SessionRegistry {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "session initialization keeps persistence rollback and actor ownership transfer together"
+    )]
     async fn open_actor(
         &self,
         id: String,
@@ -204,6 +212,8 @@ impl SessionRegistry {
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
     ) -> agent_client_protocol::Result<Arc<SessionActor>> {
+        // Retain initialization and rollback state on the heap across suspension.
+        Box::pin(async move {
         let store = self.runtime.config_store();
         let (mut config, config_warnings) = SessionConfig::for_cwd_with_launch_options(
             store,
@@ -311,6 +321,7 @@ impl SessionRegistry {
                 Err(error)
             }
         }
+            }).await
     }
 
     async fn close_opened_host(&self, host: &mut crate::runtime::SessionHost) {
@@ -548,15 +559,12 @@ impl SessionRegistry {
                 }
                 retry
             };
-            match tokio::time::timeout_at(deadline, round).await {
-                Ok(retry) => pending = retry,
-                Err(_) => {
-                    tasks.abort_all();
-                    eprintln!(
-                        "ACP cleanup warning: session cleanup exceeded the connection deadline"
-                    );
-                    return;
-                }
+            if let Ok(retry) = tokio::time::timeout_at(deadline, round).await {
+                pending = retry;
+            } else {
+                tasks.abort_all();
+                eprintln!("ACP cleanup warning: session cleanup exceeded the connection deadline");
+                return;
             }
         }
         if !pending.is_empty() {
@@ -597,6 +605,10 @@ async fn shutdown_actor(actor: &Arc<SessionActor>) -> agent_client_protocol::Res
         .map_err(|_| internal("session cleanup exceeded the lifecycle deadline"))?
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the request boundary consumes the supplied path and returns its canonical replacement"
+)]
 fn validate_cwd(cwd: PathBuf) -> agent_client_protocol::Result<PathBuf> {
     if !cwd.is_absolute() {
         return Err(invalid_params("session cwd must be absolute"));

@@ -583,6 +583,10 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 fn continued_agent_progress_updates_the_latest_attempt_card() {
     let mut transcript = TranscriptState::default();
     let mut initial = mimir_types::SubagentRunPresentation::new(

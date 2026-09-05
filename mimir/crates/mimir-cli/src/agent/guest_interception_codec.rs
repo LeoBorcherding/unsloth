@@ -143,7 +143,7 @@ pub(crate) fn stream_event_to_wit(event: &StreamEvent) -> Result<wit::ModelStrea
                 message: failure.message.clone(),
                 retry_after_ms: failure
                     .retry_after()
-                    .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64),
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
             })
         }
         StreamEvent::Ping => wit::ModelStreamEvent::Ping,
@@ -486,45 +486,11 @@ pub(crate) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
     Ok(wit::JsonValue { root, nodes })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "decoding consumes the received wire packet after validating its exclusively owned tree"
+)]
 pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
-    if value.nodes.is_empty() {
-        return Err("WIT JSON tree has no nodes".to_string());
-    }
-    let root =
-        usize::try_from(value.root).map_err(|_| "WIT JSON root is out of range".to_string())?;
-    if root >= value.nodes.len() {
-        return Err("WIT JSON root is out of range".to_string());
-    }
-
-    let mut parents = vec![0_u32; value.nodes.len()];
-    for node in &value.nodes {
-        let children: Box<dyn Iterator<Item = u32> + '_> = match node {
-            wit::JsonNode::Array(children) => Box::new(children.iter().copied()),
-            wit::JsonNode::Object(fields) => Box::new(fields.iter().map(|field| field.value)),
-            _ => Box::new(std::iter::empty()),
-        };
-        for child in children {
-            let child = usize::try_from(child)
-                .map_err(|_| "WIT JSON child index is out of range".to_string())?;
-            let Some(count) = parents.get_mut(child) else {
-                return Err("WIT JSON child index is out of range".to_string());
-            };
-            *count = count
-                .checked_add(1)
-                .ok_or_else(|| "WIT JSON parent count overflowed".to_string())?;
-        }
-    }
-    if parents[root] != 0 {
-        return Err("WIT JSON root cannot be owned by another node".to_string());
-    }
-    if parents
-        .iter()
-        .enumerate()
-        .any(|(index, count)| index != root && *count != 1)
-    {
-        return Err("WIT JSON nodes must form one exclusively owned tree".to_string());
-    }
-
     fn decode(
         index: usize,
         nodes: &[wit::JsonNode],
@@ -570,6 +536,44 @@ pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
         };
         visiting[index] = false;
         Ok(decoded)
+    }
+
+    if value.nodes.is_empty() {
+        return Err("WIT JSON tree has no nodes".to_string());
+    }
+    let root =
+        usize::try_from(value.root).map_err(|_| "WIT JSON root is out of range".to_string())?;
+    if root >= value.nodes.len() {
+        return Err("WIT JSON root is out of range".to_string());
+    }
+
+    let mut parents = vec![0_u32; value.nodes.len()];
+    for node in &value.nodes {
+        let children: Box<dyn Iterator<Item = u32> + '_> = match node {
+            wit::JsonNode::Array(children) => Box::new(children.iter().copied()),
+            wit::JsonNode::Object(fields) => Box::new(fields.iter().map(|field| field.value)),
+            _ => Box::new(std::iter::empty()),
+        };
+        for child in children {
+            let child = usize::try_from(child)
+                .map_err(|_| "WIT JSON child index is out of range".to_string())?;
+            let Some(count) = parents.get_mut(child) else {
+                return Err("WIT JSON child index is out of range".to_string());
+            };
+            *count = count
+                .checked_add(1)
+                .ok_or_else(|| "WIT JSON parent count overflowed".to_string())?;
+        }
+    }
+    if parents[root] != 0 {
+        return Err("WIT JSON root cannot be owned by another node".to_string());
+    }
+    if parents
+        .iter()
+        .enumerate()
+        .any(|(index, count)| index != root && *count != 1)
+    {
+        return Err("WIT JSON nodes must form one exclusively owned tree".to_string());
     }
 
     decode(root, &value.nodes, &mut vec![false; value.nodes.len()])

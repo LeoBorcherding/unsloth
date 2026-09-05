@@ -1,3 +1,7 @@
+#[cfg(test)]
+use crate::state::InputSurface;
+#[cfg(test)]
+use mimir_types::Message;
 use std::time::Duration;
 
 use mimir_agent::{
@@ -7,13 +11,13 @@ use mimir_agent::{
 use mimir_memory::SessionProjectionSnapshot;
 #[cfg(test)]
 use mimir_memory::{SessionLeafTarget, SessionTranscript};
-use mimir_types::{ImageSource, Message};
+use mimir_types::ImageSource;
 
 use crate::file_reference::MentionPicker;
 
 use super::{
-    ActiveTaskMetrics, HistoryCheckpointNotice, HistoryCheckpointState, InputMode, InputSurface,
-    PlanState, PromptComposer, StatsState, SubmittedPrompt, TextEdit, TextPart, ToolStartedUpdate,
+    ActiveTaskMetrics, HistoryCheckpointNotice, HistoryCheckpointState, InputMode, PlanState,
+    PromptComposer, StatsState, SubmittedPrompt, TextEdit, TextPart, ToolStartedUpdate,
     TranscriptExpansion, TranscriptState, ViewState, input_mode::InputModeState,
     status::StatusState,
 };
@@ -310,6 +314,7 @@ impl AppState {
         self.scroll_to_bottom();
     }
 
+    #[cfg(test)]
     pub fn replace_history(&mut self, messages: &[Message]) {
         self.transcript.replace_history(messages);
         self.status = StatusState::from_messages(messages);
@@ -329,18 +334,6 @@ impl AppState {
         transcript: &SessionTranscript,
     ) -> mimir_types::Result<Vec<Message>> {
         self.replace_history_transcript_target(transcript, &SessionLeafTarget::Default)
-    }
-
-    #[cfg(test)]
-    pub fn replace_history_transcript_at(
-        &mut self,
-        transcript: &SessionTranscript,
-        leaf_id: &str,
-    ) -> mimir_types::Result<Vec<Message>> {
-        self.replace_history_transcript_target(
-            transcript,
-            &SessionLeafTarget::Entry(leaf_id.to_string()),
-        )
     }
 
     #[cfg(test)]
@@ -364,6 +357,7 @@ impl AppState {
         Ok(messages)
     }
 
+    #[cfg(test)]
     pub fn replace_history_projection(&mut self, projection: &SessionProjectionSnapshot) {
         self.transcript
             .replace_history_display_items(&projection.session_id, &projection.display_items);
@@ -502,11 +496,6 @@ impl AppState {
         self.prompt.is_browsing_history()
     }
 
-    pub fn stream_elapsed_secs(&self) -> Option<u64> {
-        self.stream_elapsed()
-            .map(|elapsed| elapsed.as_secs().max(1))
-    }
-
     pub const fn transcript_generation(&self) -> u64 {
         self.transcript.transcript_generation()
     }
@@ -535,6 +524,7 @@ impl AppState {
         self.transcript.transcript_expansion()
     }
 
+    #[cfg(test)]
     pub const fn transcript_expansion_is_open(&self) -> bool {
         self.transcript.transcript_expansion_is_open()
     }
@@ -568,6 +558,7 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    #[cfg(test)]
     pub fn insert_str(&mut self, text: &str) {
         self.prompt.insert_str(text);
         self.view.dirty = true;
@@ -599,6 +590,7 @@ impl AppState {
         self.view.dirty = true;
     }
 
+    #[cfg(test)]
     pub fn submit_input(&mut self) -> Option<SubmittedPrompt> {
         let submitted = self.prepare_input_submission()?;
         self.commit_input_submission(&submitted);
@@ -650,15 +642,7 @@ impl AppState {
         self.transcript.transcript_scroll_offset()
     }
 
-    pub fn transcript_scroll_offset_for_dimensions(
-        &self,
-        content_height: usize,
-        viewport_height: u16,
-    ) -> usize {
-        self.transcript
-            .transcript_scroll_offset_for_dimensions(content_height, viewport_height)
-    }
-
+    #[cfg(test)]
     pub fn is_sticky_bottom(&self) -> bool {
         self.transcript.is_sticky_bottom()
     }

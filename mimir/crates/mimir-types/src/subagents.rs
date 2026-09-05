@@ -32,6 +32,10 @@ pub struct SubagentBrief {
 
 impl SubagentBrief {
     /// Trims empty optional values and validates the bounded launch contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the normalized delegation brief fails validation.
     pub fn normalize(mut self) -> Result<Self, String> {
         self.objective =
             normalize_required(self.objective, "brief.objective", MAX_OBJECTIVE_CHARS)?;
@@ -94,6 +98,11 @@ pub struct SubagentReport {
 }
 
 impl SubagentReport {
+    /// Validates the summary and the payload for the selected role.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if report fields are invalid or the payload does not match the role.
     pub fn validate(&self) -> Result<(), String> {
         validate_text(&self.summary, "summary", MAX_REPORT_TEXT_CHARS)?;
         match (&self.role, &self.payload) {
@@ -528,18 +537,24 @@ fn generated_schema<T: JsonSchema>() -> serde_json::Value {
 }
 
 fn tagged_payload_schema(kind: &str, data: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
+    let mut schema = serde_json::json!({
         "type": "object",
         "additionalProperties": false,
-        "properties": {"kind": {"const": kind}, "data": data},
+        "properties": {"kind": {"const": kind}},
         "required": ["kind", "data"]
-    })
+    });
+    schema["properties"]["data"] = data;
+    schema
 }
 
 fn normalize_required(value: String, field: &str, max: usize) -> Result<String, String> {
-    let value = value.trim();
-    validate_text(value, field, max)?;
-    Ok(value.to_string())
+    let trimmed = value.trim();
+    validate_text(trimmed, field, max)?;
+    if trimmed.len() == value.len() {
+        Ok(value)
+    } else {
+        Ok(trimmed.to_owned())
+    }
 }
 
 fn normalize_optional(
@@ -548,8 +563,7 @@ fn normalize_optional(
     max: usize,
 ) -> Result<Option<String>, String> {
     value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(|value| normalize_required(value, field, max))
         .transpose()
 }

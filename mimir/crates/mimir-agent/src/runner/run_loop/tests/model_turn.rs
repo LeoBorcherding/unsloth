@@ -847,6 +847,7 @@ async fn admitted_tool_use_executes_and_continues() {
 
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
 async fn streaming_request_executes_its_pinned_generation_after_replacement_and_suppression() {
     let provider = CatalogStreamingProvider::new();
     let catalog = mimir_tools::ToolCatalog::new();

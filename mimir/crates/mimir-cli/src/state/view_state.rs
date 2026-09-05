@@ -287,8 +287,10 @@ mod tests {
     }
 
     fn input_surface_prioritizes_tree_overlay_over_plan_review() {
-        let mut view = ViewState::default();
-        view.overlay = Overlay::Tree(Box::new(crate::state::TreeOverlay::with_error("test")));
+        let view = ViewState {
+            overlay: Overlay::Tree(Box::new(crate::state::TreeOverlay::with_error("test"))),
+            ..ViewState::default()
+        };
         let mut plan = PlanState::new();
         plan.review_submitted_plan(plan_document());
         let transcript = TranscriptState::default();

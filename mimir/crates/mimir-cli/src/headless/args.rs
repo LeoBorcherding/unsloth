@@ -179,10 +179,10 @@ pub(super) fn parse_acp_args(args: &[String]) -> Result<Command> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--approve" => {
-                set_project_trust_override(&mut project_trust_override, true, "--approve")?
+                set_project_trust_override(&mut project_trust_override, true, "--approve")?;
             }
             "--no-approve" => {
-                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?
+                set_project_trust_override(&mut project_trust_override, false, "--no-approve")?;
             }
             flag if flag.starts_with('-') => {
                 return Err(eyre!("unknown flag: {flag}\n\n{USAGE}"));

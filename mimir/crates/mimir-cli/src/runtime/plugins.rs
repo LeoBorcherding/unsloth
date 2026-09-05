@@ -33,6 +33,10 @@ impl PluginSelectionPlan {
 
 /// Keep lifecycle details available for debugging without turning informational
 /// service notes into user-facing startup warnings.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "startup drains owned diagnostics into frontend-attributed messages"
+)]
 pub(crate) fn startup_diagnostic(
     diagnostic: FoundationDiagnostic,
     frontend: Frontend,
@@ -98,15 +102,17 @@ pub(crate) fn select_plugins(
         .collect::<Vec<_>>();
 
     let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
-    let project = project_trusted
-        .then(|| {
+    let project = if project_trusted {
+        {
             read_plugin_settings(
                 &ProjectResource::Settings.path(cwd),
                 frontend,
                 &mut diagnostics,
             )
-        })
-        .unwrap_or_default();
+        }
+    } else {
+        PluginSettings::default()
+    };
     let installed = packages
         .iter()
         .map(|package| package.id.as_str())

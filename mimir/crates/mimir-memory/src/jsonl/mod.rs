@@ -1498,6 +1498,14 @@ struct SessionSummaryParser {
     usage: Usage,
 }
 
+type SessionSummaryParts = (
+    SessionHeader,
+    Vec<SessionSummaryEntry>,
+    Option<SessionSummaryActiveLeaf>,
+    u64,
+    Usage,
+);
+
 impl SessionSummaryParser {
     fn push_line(&mut self, line_number: usize, line: &str) -> Result<()> {
         if line.trim().is_empty() {
@@ -1645,15 +1653,7 @@ impl SessionSummaryParser {
         });
     }
 
-    fn finish(
-        self,
-    ) -> Result<(
-        SessionHeader,
-        Vec<SessionSummaryEntry>,
-        Option<SessionSummaryActiveLeaf>,
-        u64,
-        Usage,
-    )> {
+    fn finish(self) -> Result<SessionSummaryParts> {
         if self.non_empty_line_count == 0 {
             return Err(MimirError::Config(
                 "Session transcript is empty".to_string(),

@@ -409,21 +409,19 @@ fn resolve_skills_from_catalog(
             ));
             continue;
         };
-        let content =
-            match loaded.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded()) {
-                Ok(content) => content,
-                Err(_) => {
-                    if !rendered.is_empty() {
-                        rendered.push('\n');
-                    }
-                    rendered.push_str(&skill_error(
-                        skill,
-                        Some(&loaded),
-                        "selected skill could not be loaded",
-                    ));
-                    continue;
-                }
-            };
+        let Ok(content) =
+            loaded.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+        else {
+            if !rendered.is_empty() {
+                rendered.push('\n');
+            }
+            rendered.push_str(&skill_error(
+                skill,
+                Some(&loaded),
+                "selected skill could not be loaded",
+            ));
+            continue;
+        };
 
         if !rendered.is_empty() {
             rendered.push('\n');

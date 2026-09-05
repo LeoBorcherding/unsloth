@@ -173,7 +173,12 @@ async fn accepted_steering_refreshes_the_watchdog_while_building() {
     let run_id = runs.launch(unbounded).expect("unbounded launch");
     let (_, _, release) = next_build_start(&mut starts).await;
 
-    tokio::time::advance(UNBOUNDED_WATCHDOG_TIMEOUT - Duration::from_mins(10)).await;
+    tokio::time::advance(
+        UNBOUNDED_WATCHDOG_TIMEOUT
+            .checked_sub(Duration::from_mins(10))
+            .unwrap(),
+    )
+    .await;
     runs.steer(&run_id, "Keep building")
         .expect("running child should accept guidance");
     wait_for_snapshot(&runs, &run_id, |snapshot| {
@@ -563,8 +568,9 @@ fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
     assert_eq!(
         runs.snapshot("model-activity")
             .expect("child snapshot")
-            .context_percent,
-        50.0
+            .context_percent
+            .to_bits(),
+        50.0_f64.to_bits()
     );
 }
 

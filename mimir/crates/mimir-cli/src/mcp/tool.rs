@@ -493,6 +493,10 @@ fn remote_tool_json(tool: &RemoteTool, include_schema: bool) -> Value {
     value
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "MCP content conversion keeps all typed content variants and presentation rules together"
+)]
 fn call_result(
     server: &str,
     tool: &str,
@@ -753,10 +757,12 @@ fn safe_resource_link(resource: Resource) -> Resource {
 }
 
 fn bounded_display_text(value: &str) -> String {
+    const MARKER: &str = "\n…[truncated]";
+
     if value.len() <= MAX_DISPLAY_TEXT_BYTES {
         return value.to_string();
     }
-    const MARKER: &str = "\n…[truncated]";
+
     let end = MAX_DISPLAY_TEXT_BYTES.saturating_sub(MARKER.len());
     format!(
         "{}{}",

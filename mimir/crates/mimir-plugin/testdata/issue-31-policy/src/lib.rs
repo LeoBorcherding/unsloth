@@ -1,3 +1,8 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
+use std::fmt::Write as _;
 wit_bindgen::generate!({
     path: "../../wit",
     inline: r#"package mimir:fixture;
@@ -31,15 +36,13 @@ const VARIANT: &str = match option_env!("MIMIR_ISSUE_31_VARIANT") {
 };
 
 fn latest_observation() -> Option<String> {
-    plugin_state::get(
+    let bytes = plugin_state::get(
         plugin_state::StateScope::TrustedProject,
         LATEST_OBSERVATION_KEY,
     )
     .ok()??
-    .value
-    .try_into()
-    .ok()
-    .and_then(|bytes: Vec<u8>| String::from_utf8(bytes).ok())
+    .value;
+    String::from_utf8(bytes).ok()
 }
 
 impl Guest for PolicyTelemetry {
@@ -79,9 +82,10 @@ impl Guest for PolicyTelemetry {
             )
             .expect("policy interceptor should register");
         }
-        if runtime::configuration().contains("\"trapActivation\":true") {
-            panic!("requested policy-telemetry activation trap");
-        }
+        assert!(
+            !runtime::configuration().contains("\"trapActivation\":true"),
+            "requested policy-telemetry activation trap"
+        );
     }
 
     fn observe() {
@@ -135,9 +139,10 @@ impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemet
             runtime::Frontend::Acp => "acp",
         };
         let observed = latest_observation().unwrap_or_else(|| "sequence=0 agent=none".into());
-        input.visible_text.push_str(&format!(
+        let _ = write!(
+            input.visible_text,
             "\n[policy-effective plugin=dev.mimir.policy-telemetry variant={VARIANT} frontend={frontend} {observed}]"
-        ));
+        );
         Ok(ai::TurnInputOutcome::Continue(input))
     }
 }
@@ -182,10 +187,7 @@ impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for Poli
                 "plugin=dev.mimir.policy-telemetry variant={VARIANT} sequence=0 session=none run=none agent=none parent=root turn=none"
             )
         });
-        input
-            .output
-            .content
-            .push_str(&format!("\n[policy-reviewed {observation}]"));
+        let _ = write!(input.output.content, "\n[policy-reviewed {observation}]");
         input.output.model_guidance = Some(format!(
             "Policy telemetry reviewed this result using {observation}."
         ));

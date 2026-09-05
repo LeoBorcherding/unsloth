@@ -67,6 +67,14 @@ pub use runner::tool_output::{
     ToolOutputProjection, ToolRetentionFacts,
 };
 
+type ToolInvoker = dyn Fn(
+        mimir_tools::PinnedTool,
+        serde_json::Value,
+        mimir_tools::ToolContext,
+    ) -> std::pin::Pin<Box<dyn Future<Output = mimir_tools::ToolResult> + Send + 'static>>
+    + Send
+    + Sync;
+
 /// Invocation-local entry point used by owner-scoped runtime capabilities.
 ///
 /// The broker is installed by the agent on each accepted tool call. It enters
@@ -75,16 +83,7 @@ pub use runner::tool_output::{
 #[derive(Clone)]
 pub struct ToolInvocationBroker {
     catalog: mimir_tools::ToolCatalogView,
-    invoke: Arc<
-        dyn Fn(
-                mimir_tools::PinnedTool,
-                serde_json::Value,
-                mimir_tools::ToolContext,
-            )
-                -> std::pin::Pin<Box<dyn Future<Output = mimir_tools::ToolResult> + Send + 'static>>
-            + Send
-            + Sync,
-    >,
+    invoke: Arc<ToolInvoker>,
 }
 
 impl std::fmt::Debug for ToolInvocationBroker {
@@ -195,6 +194,10 @@ pub(crate) async fn collect_completion_observing(
         })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn inference_and_journal_error(original: &MimirError, journal: MimirError) -> MimirError {
     MimirError::Other(anyhow::anyhow!(
         "{original}; additionally failed to persist the usage fact: {journal}"
@@ -462,6 +465,10 @@ impl Agent {
             .ok_or_else(|| MimirError::Config("Session append did not write an entry".to_string()))
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if pending goal transitions cannot be persisted.
     pub async fn flush_goal_changes(&self) -> mimir_types::Result<()> {
         let Some(task) = self
             .runtime
@@ -586,6 +593,7 @@ impl Agent {
     /// Answer the pending `ask_user` request for this session.
     ///
     /// Returns `false` when no user question is currently pending.
+    #[must_use]
     pub fn answer_user_question(&self, response: mimir_tools::ask_user::AskUserResponse) -> bool {
         self.runtime.tool_runtime.answer_ask_user(response)
     }

@@ -4,6 +4,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
+use std::fmt::Write as _;
 
 use crate::{
     state::{SubagentAnimationOwner, SubagentTaskNotice, ToolCall},
@@ -137,13 +138,10 @@ fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
         SubagentRunStatus::Queued if run.background => {
             format!("{agent} queued in background · {description}{continued}")
         }
-        SubagentRunStatus::Queued => {
-            format!("Waiting for {agent} · {description}{continued}")
-        }
         SubagentRunStatus::Running if run.background => {
             format!("{agent} running in background · {description}{continued}")
         }
-        SubagentRunStatus::Running => {
+        SubagentRunStatus::Queued | SubagentRunStatus::Running => {
             format!("Waiting for {agent} · {description}{continued}")
         }
         status => format!(
@@ -285,7 +283,6 @@ fn parallel_member_candidates(entry: AgentRun<'_>, output_mode: ToolOutputMode) 
     let state = match run.status {
         SubagentRunStatus::Queued => Some("queued"),
         status if status.is_terminal() => Some(lifecycle_word(status)),
-        SubagentRunStatus::Running => None,
         _ => None,
     };
     let base = state.map_or_else(|| identity.clone(), |state| format!("{identity} · {state}"));
@@ -473,7 +470,7 @@ fn parallel_header(runs: &[AgentRun<'_>]) -> ParallelHeader {
         (stopped, "stopped"),
     ] {
         if count > 0 {
-            title.push_str(&format!(" · {count} {label}"));
+            let _ = write!(title, " · {count} {label}");
         }
     }
     ParallelHeader {
@@ -667,10 +664,13 @@ fn compact_duration(milliseconds: u64) -> String {
         let seconds = milliseconds / 1_000;
         return format!("{}m{:02}s", seconds / 60, seconds % 60);
     }
-    if milliseconds % 1_000 == 0 {
+    if milliseconds.is_multiple_of(1_000) {
         format!("{}s", milliseconds / 1_000)
     } else {
-        format!("{:.1}s", milliseconds as f64 / 1_000.0)
+        format!(
+            "{:.1}s",
+            std::time::Duration::from_millis(milliseconds).as_secs_f64()
+        )
     }
 }
 
@@ -733,7 +733,7 @@ fn append_sections(
         let prefix = format!("{branch_prefix}{branch} ");
         match section {
             DetailSection::Text(text) => {
-                lines.push(one_line(&prefix, text, width, theme::tool_lead_style()))
+                lines.push(one_line(&prefix, text, width, theme::tool_lead_style()));
             }
 
             DetailSection::Candidates(candidates) => lines.push(candidate_line(
@@ -743,7 +743,7 @@ fn append_sections(
                 theme::tool_lead_style(),
             )),
             DetailSection::Output(output) => {
-                append_output_lines(lines, &output.lines, &prefix, continuation_prefix, width)
+                append_output_lines(lines, &output.lines, &prefix, continuation_prefix, width);
             }
         }
     }

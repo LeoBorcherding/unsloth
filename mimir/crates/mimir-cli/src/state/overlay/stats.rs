@@ -50,6 +50,7 @@ impl StatsPeriod {
         }
     }
 
+    #[cfg(test)]
     pub const fn previous(self) -> Self {
         match self {
             Self::Overall => Self::Month,
@@ -83,6 +84,7 @@ impl StatsOverlay {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn loaded(snapshot: UsageSnapshot) -> Self {
         Self {
             snapshot: Some(snapshot),
@@ -109,6 +111,7 @@ impl StatsOverlay {
         self.select_period(self.period.next());
     }
 
+    #[cfg(test)]
     pub fn select_previous_period(&mut self) {
         self.select_period(self.period.previous());
     }

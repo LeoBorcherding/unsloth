@@ -20,6 +20,10 @@ pub const MCP_RUNTIME_MAX_PULL_EVENTS: u32 = 64;
 pub const MCP_RUNTIME_STREAM_CAPACITY: usize = 256;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
+)]
 pub struct McpCapabilities {
     pub tools: bool,
     pub resources: bool,
@@ -84,6 +88,7 @@ pub enum McpRequest {
 }
 
 impl McpRequest {
+    #[must_use]
     pub fn server(&self) -> &str {
         match self {
             Self::ListTools { server, .. }
@@ -183,6 +188,10 @@ pub struct McpCallContext {
 }
 
 impl McpCallContext {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation is cancelled or its progress receiver is no longer available.
     pub fn emit_progress(&self, progress: McpProgress) -> Result<(), String> {
         let Some(events) = &self.events else {
             return Err("MCP operation stream is not active".to_string());
@@ -469,11 +478,11 @@ mod tests {
             unreachable!("empty catalog cannot start an operation")
         });
         assert!(service.catalog().is_empty());
-        let error =
-            match service.start(request(), context(None), &tokio::runtime::Handle::current()) {
-                Ok(_) => panic!("empty catalog must reject an unknown server"),
-                Err(error) => error,
-            };
+        let Err(error) =
+            service.start(request(), context(None), &tokio::runtime::Handle::current())
+        else {
+            panic!("empty catalog must reject an unknown server")
+        };
         assert!(error.contains("sanitized catalog"));
     }
 

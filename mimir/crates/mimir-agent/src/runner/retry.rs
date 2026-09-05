@@ -90,10 +90,6 @@ pub(super) async fn handle_failed_provider_attempt(
     Ok(retry_plan.request)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "retry waiting receives the active cancellation channels and retry facts"
-)]
 async fn wait_for_retry(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,

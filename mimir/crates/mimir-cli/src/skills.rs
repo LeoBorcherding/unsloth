@@ -216,6 +216,7 @@ fn skill_loader(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn prompt_context_registry_for_session(
     session: &SessionConfig,
 ) -> PromptContextRegistry {
@@ -280,9 +281,9 @@ mod tests {
         .expect("skill should be written");
     }
 
-    fn guideline<'a>(
-        snapshot: &'a mimir_tools::prompt_context::PromptContextSnapshot,
-    ) -> mimir_tools::prompt_context::PinnedPromptSection<'a> {
+    fn guideline(
+        snapshot: &mimir_tools::prompt_context::PromptContextSnapshot,
+    ) -> mimir_tools::prompt_context::PinnedPromptSection<'_> {
         snapshot
             .sections(PromptStability::Stable)
             .find(|section| section.owner().id() == INSTRUCTIONS_OWNER)

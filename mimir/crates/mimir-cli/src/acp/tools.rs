@@ -315,11 +315,10 @@ fn semantic_title_unbounded(
                 (Some(server), Some(tool), _) => format!("MCP {server}.{tool}"),
                 (Some(server), None, Some(action)) => format!("MCP {server}: {action}"),
                 (None, None, Some(action)) => format!("MCP {action}"),
-                _ => presentation
-                    .summary
-                    .clone()
-                    .map(|summary| format!("MCP {summary}"))
-                    .unwrap_or_else(|| "Call MCP tool".to_string()),
+                _ => presentation.summary.clone().map_or_else(
+                    || "Call MCP tool".to_string(),
+                    |summary| format!("MCP {summary}"),
+                ),
             }
         }
         _ => presentation.summary.clone().unwrap_or_else(|| {
@@ -572,6 +571,10 @@ fn bounded_locations(
         .collect()
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+)]
 fn file_diffs(
     cwd: &Path,
     profile: &ToolOutputProfile,
@@ -1100,6 +1103,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn semantic_titles_and_locations_are_stable_across_lifecycle() {
         let cases = [
             (

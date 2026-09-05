@@ -123,7 +123,7 @@ fn test_run_lifecycle(
         consumed_ms: u64::from(status != mimir_memory::RunLifecycleStatus::Started) * 1_000,
         model_calls: u32::from(status != mimir_memory::RunLifecycleStatus::Started),
         tool_calls: 0,
-        auxiliary_usage: Default::default(),
+        auxiliary_usage: mimir_types::Usage::default(),
     }
 }
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {

@@ -231,7 +231,6 @@ pub(super) struct WrittenArtifact {
 
 #[cfg(test)]
 #[allow(dead_code, reason = "test helper uses the canonical runtime writer")]
-
 pub(super) async fn write_raw_output_artifact(
     agent: &Agent,
     raw_output: &str,
@@ -670,6 +669,13 @@ fn inject_artifact_fault(agent: &Agent, expected: u8) -> std::io::Result<()> {
     inject_artifact_fault_runtime(&agent.runtime, expected)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "test builds inject filesystem errors through this same fallible call boundary"
+    )
+)]
 fn inject_artifact_fault_runtime(runtime: &RuntimeSettings, expected: u8) -> std::io::Result<()> {
     #[cfg(test)]
     if runtime

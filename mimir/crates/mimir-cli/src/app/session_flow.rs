@@ -295,41 +295,42 @@ impl App {
         });
     }
 
-    pub(super) fn handle_agent_rebuild_requested(
-        &mut self,
-        request_id: u64,
-    ) -> color_eyre::Result<()> {
+    pub(super) fn handle_agent_rebuild_requested(&mut self, request_id: u64) {
         if !matches!(
             self.pending_agent_rebuild,
             Some(AgentRebuildState::Scheduled(id)) if id == request_id
         ) {
-            return Ok(());
+            return;
         }
         if self.host.session.is_streaming() {
             self.state.set_status("Settings · apply after current run");
-            return Ok(());
+            return;
         }
-        self.spawn_agent_rebuild_task(request_id)
+        self.spawn_agent_rebuild_task(request_id);
     }
 
-    fn spawn_agent_rebuild_task(&mut self, request_id: u64) -> color_eyre::Result<()> {
+    fn spawn_agent_rebuild_task(&mut self, request_id: u64) {
         let Some(connection) = self.host.connected_provider.clone() else {
-            return Ok(());
+            return;
         };
         self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
         self.spawn_agent_build_task(
             request_id,
             connection,
             AgentBuildDestination::SettingsRebuild,
-        )
+        );
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+    )]
     fn spawn_agent_build_task(
         &mut self,
         request_id: u64,
         connection: Connection,
         destination: AgentBuildDestination,
-    ) -> color_eyre::Result<()> {
+    ) {
         let mode = self.session_mode();
         let supports_thinking = connection.model_supports_thinking();
         let result = self
@@ -355,7 +356,6 @@ impl App {
             },
         };
         self.events.send(app_event);
-        Ok(())
     }
 
     pub(super) fn handle_agent_rebuilt(
@@ -377,13 +377,13 @@ impl App {
         self.apply_agent_rebuild_result(result);
     }
 
-    pub(super) fn flush_pending_agent_rebuild_if_idle(&mut self) -> color_eyre::Result<()> {
+    pub(super) fn flush_pending_agent_rebuild_if_idle(&mut self) {
         if self.host.session.is_streaming() || self.stream_control_blocks_idle_work() {
-            return Ok(());
+            return;
         }
         match self.pending_agent_rebuild.take() {
             Some(AgentRebuildState::Scheduled(request_id)) => {
-                self.spawn_agent_rebuild_task(request_id)?;
+                self.spawn_agent_rebuild_task(request_id);
             }
             Some(AgentRebuildState::Ready(result)) => {
                 self.apply_agent_rebuild_result(*result);
@@ -393,7 +393,6 @@ impl App {
             }
             None => {}
         }
-        Ok(())
     }
 
     fn attach_rebuilt_agent(&mut self, mut rebuilt: RebuiltAgent) {
@@ -482,6 +481,8 @@ impl App {
         connection: Option<Connection>,
         projection: Option<&SessionProjectionSnapshot>,
     ) -> color_eyre::Result<Vec<String>> {
+        // Retain initialization and rollback state on the heap across suspension.
+        Box::pin(async move {
         let event_sender = self.events.sender();
         let mode = self.session_mode();
         let (next, warnings) = self
@@ -524,6 +525,7 @@ impl App {
             ));
         }
         Ok(warnings)
+            }).await
     }
     pub(super) fn arm_quit(&mut self) {
         if self.quit_armed {

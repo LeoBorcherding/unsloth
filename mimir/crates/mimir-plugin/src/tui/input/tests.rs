@@ -1,5 +1,10 @@
 use super::*;
+use crate::tui::{
+    HostFrame, PanelRole, PreparedScene, ResponsiveScenes, SceneBounds, SceneLine, SceneSpan,
+    SurfaceContribution, SurfaceRefresh,
+};
 use mimir_runtime::{ActivationScope, Component, ComponentResult, ComponentSpec, Context, UseGate};
+use std::sync::Mutex;
 
 struct CaptureGate(Arc<Mutex<Option<UseGate>>>);
 #[async_trait]

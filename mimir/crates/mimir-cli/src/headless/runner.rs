@@ -171,6 +171,10 @@ enum HeadlessRunEnd {
     Agent,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "headless execution keeps follow-ups, observations, and shutdown in one run lifecycle"
+)]
 async fn drive_prepared_headless(
     args: &RunArgs,
     execution_window: Option<ExecutionWindow>,

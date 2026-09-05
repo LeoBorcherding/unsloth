@@ -304,6 +304,10 @@ impl McpRuntime {
             .collect()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the MCP request dispatcher exhaustively covers protocol operation families"
+    )]
     pub(crate) async fn plugin_request(
         &self,
         request: mimir_plugin::McpRequest,

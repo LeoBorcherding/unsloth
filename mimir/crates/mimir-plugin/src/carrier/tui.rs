@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    Arc, Duration, Emphasis, GuestActivationGuard, GuestCallbackGuard, GuestInterceptor,
+    GuestInterrupt, GuestInvocation, GuestStore, HashMap, HashSet, HostSlot, Ordering, PanelRole,
+    Resource, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine, SceneSnapshot, SceneSpan,
+    SurfaceContribution, SurfaceKind, SurfaceRefresh, Tone, TuiBrokerService, TuiOwner,
+    async_trait, bindings,
+};
 use crate::tui::{
     ContributionGeneration, InputDisposition, InputHandlerId, InputKey, InputModifiers,
     PointerAction, SceneCallback, TuiInput, TuiInputHandler,
@@ -302,6 +308,10 @@ impl Drop for InputCancellation {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
+)]
 #[async_trait]
 impl TuiInputHandler for GuestInterceptor {
     async fn input(
@@ -494,5 +504,118 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
         }),
         TuiInput::Paste(text) => wit::InputEvent::Paste(text),
         TuiInput::Dismiss => wit::InputEvent::Dismiss,
+    }
+}
+
+fn host_tui_span(span: bindings::mimir::plugin::tui_broker::Span) -> SceneSpan {
+    use bindings::mimir::plugin::tui_broker as wit;
+    SceneSpan {
+        text: span.text,
+        tone: match span.tone {
+            wit::Tone::Normal => Tone::Normal,
+            wit::Tone::Muted => Tone::Muted,
+            wit::Tone::Accent => Tone::Accent,
+            wit::Tone::Success => Tone::Success,
+            wit::Tone::Warning => Tone::Warning,
+            wit::Tone::Error => Tone::Error,
+        },
+        emphasis: match span.emphasis {
+            wit::Emphasis::Plain => Emphasis::Plain,
+            wit::Emphasis::Bold => Emphasis::Bold,
+            wit::Emphasis::Dim => Emphasis::Dim,
+        },
+    }
+}
+
+fn host_tui_spans(spans: Vec<bindings::mimir::plugin::tui_broker::Span>) -> Vec<SceneSpan> {
+    spans.into_iter().map(host_tui_span).collect()
+}
+
+fn host_tui_line(line: bindings::mimir::plugin::tui_broker::Line) -> SceneLine {
+    SceneLine {
+        spans: host_tui_spans(line.spans),
+        callback: line
+            .callback
+            .map(|handler| crate::tui::InputHandlerId(handler.rep())),
+    }
+}
+
+fn host_tui_scene(scene: bindings::mimir::plugin::tui_broker::Scene) -> SceneSnapshot {
+    use bindings::mimir::plugin::tui_broker as wit;
+    SceneSnapshot {
+        bounds: SceneBounds {
+            min_width: scene.bounds.min_width,
+            preferred_width: scene.bounds.preferred_width,
+            min_height: scene.bounds.min_height,
+            max_height: scene.bounds.max_height,
+        },
+        callbacks: scene
+            .callbacks
+            .into_iter()
+            .map(|callback| crate::tui::SceneCallback {
+                handler: crate::tui::InputHandlerId(callback.handler.rep()),
+                enabled: callback.enabled,
+                focusable: callback.focusable,
+            })
+            .collect(),
+        blocks: scene
+            .blocks
+            .into_iter()
+            .map(|block| match block {
+                wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
+                wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
+                wit::Block::ItemList(lines) => {
+                    SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
+                }
+                wit::Block::KeyValue(pair) => SceneBlock::KeyValue {
+                    key: host_tui_spans(pair.key),
+                    value: host_tui_spans(pair.value),
+                },
+                wit::Block::Progress(progress) => SceneBlock::Progress {
+                    label: host_tui_spans(progress.label),
+                    current: progress.current,
+                    total: progress.total,
+                },
+                wit::Block::Divider => SceneBlock::Divider,
+                wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
+            })
+            .collect(),
+    }
+}
+
+fn host_tui_contribution(
+    contribution: bindings::mimir::plugin::tui_broker::Contribution,
+) -> SurfaceContribution {
+    use bindings::mimir::plugin::tui_broker as wit;
+    let kind = match contribution.surface {
+        wit::Surface::View(view) => SurfaceKind::View { title: view.title },
+        wit::Surface::Panel(panel) => SurfaceKind::Panel {
+            fill_height: panel.fill_height,
+            role: match panel.role {
+                wit::PanelRole::Navigation => PanelRole::Navigation,
+                wit::PanelRole::Inspection => PanelRole::Inspection,
+                wit::PanelRole::Activity => PanelRole::Activity,
+            },
+        },
+        wit::Surface::HostSlot(child) => SurfaceKind::HostSlot {
+            slot: match child.slot {
+                wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
+                wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
+                wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
+            },
+        },
+        wit::Surface::Overlay(overlay) => SurfaceKind::Overlay {
+            modal: overlay.modal,
+        },
+    };
+    SurfaceContribution {
+        stable_id: contribution.stable_id,
+        author_order: contribution.author_order,
+        kind,
+        scenes: ResponsiveScenes {
+            wide: host_tui_scene(contribution.scenes.wide),
+            narrow: contribution.scenes.narrow.map(host_tui_scene),
+            tiny: contribution.scenes.tiny.map(host_tui_scene),
+        },
     }
 }

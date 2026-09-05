@@ -329,6 +329,7 @@ impl AgentBuilder {
         self.conversation.root_session_id = Some(id.into());
         self
     }
+    #[must_use]
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.conversation.session_id = Some(id.into());
         self
@@ -418,6 +419,10 @@ impl AgentBuilder {
     /// # Errors
     ///
     /// Returns an error when no provider is configured.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "agent assembly validates and transfers each configured service in one construction boundary"
+    )]
     pub fn build(self) -> mimir_types::Result<Agent> {
         let provider = self
             .provider

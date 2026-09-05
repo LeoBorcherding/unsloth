@@ -22,128 +22,32 @@ use crate::{
     SessionObservationRegistration, SessionObservationService,
 };
 
-const VALID_COMPONENT: &str = r#"
-(component
-  (core module $module
-    (func (export "activate")))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const VALID_COMPONENT: &str = include_str!("carrier_tests/testdata/valid_component.wat");
 
-const SPINNING_ACTIVATION: &str = r#"
-(component
-  (core module $module
-    (func $activate (export "activate")
-      (loop $spin
-        br $spin)))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const SPINNING_ACTIVATION: &str = include_str!("carrier_tests/testdata/spinning_activation.wat");
 
-const TRAPPING_ACTIVATION: &str = r#"
-(component
-  (core module $module
-    (func (export "activate") unreachable))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const TRAPPING_ACTIVATION: &str = include_str!("carrier_tests/testdata/trapping_activation.wat");
 
-const SPINNING_INSTANTIATION: &str = r#"
-(component
-  (core module $module
-    (func $start
-      (loop $spin
-        br $spin))
-    (start $start)
-    (func (export "activate")))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const SPINNING_INSTANTIATION: &str =
+    include_str!("carrier_tests/testdata/spinning_instantiation.wat");
 
-const MISSING_EXPORT_WITH_TRAPPING_START: &str = r#"
+const MISSING_EXPORT_WITH_TRAPPING_START: &str = r"
 (component
   (core module $module
     (func $start unreachable)
     (start $start))
   (core instance $instance (instantiate $module)))
-"#;
+";
 
-const OVERSIZED_MEMORY_GROWTH: &str = r#"
-(component
-  (core module $module
-    (memory 1)
-    (func $activate (export "activate")
-      i32.const 1024
-      memory.grow
-      drop))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const OVERSIZED_MEMORY_GROWTH: &str =
+    include_str!("carrier_tests/testdata/oversized_memory_growth.wat");
 
-const IMPORTING_COMPONENT: &str = r#"
-(component
-  (type $host-type (func))
-  (import "ambient-authority" (func $host (type $host-type)))
-  (core module $module
-    (func (export "activate")))
-  (core instance $instance (instantiate $module))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const IMPORTING_COMPONENT: &str = include_str!("carrier_tests/testdata/importing_component.wat");
 
-const OPERATION_CONTEXT_COMPONENT: &str = r#"
-(component
-  (type $plugin-runtime-type
-    (instance
-      (type $is-cancelled-type (func (result bool)))
-      (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin-runtime/plugin-runtime@1.0.0"
-    (instance $plugin-runtime (type $plugin-runtime-type)))
-  (alias export $plugin-runtime "is-cancelled" (func $is-cancelled))
-  (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
-  (core module $module
-    (import "host" "is-cancelled" (func $is-cancelled (result i32)))
-    (func (export "activate")
-      call $is-cancelled
-      drop))
-  (core instance $host
-    (export "is-cancelled" (func $is-cancelled-lowered)))
-  (core instance $instance
-    (instantiate $module
-      (with "host" (instance $host))))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
-const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str = r#"
-(component
-  (type $plugin-runtime-type
-    (instance
-      (type $is-cancelled-type (func (result bool)))
-      (export "is-cancelled" (func (type $is-cancelled-type)))))
-  (import "mimir:plugin-runtime/plugin-runtime@1.0.0"
-    (instance $plugin-runtime (type $plugin-runtime-type)))
-  (alias export $plugin-runtime "is-cancelled" (func $is-cancelled))
-  (core func $is-cancelled-lowered (canon lower (func $is-cancelled)))
-  (core module $module
-    (import "host" "is-cancelled" (func $is-cancelled (result i32)))
-    (func $start
-      call $is-cancelled
-      drop)
-    (start $start)
-    (func (export "activate")))
-  (core instance $host
-    (export "is-cancelled" (func $is-cancelled-lowered)))
-  (core instance $instance
-    (instantiate $module
-      (with "host" (instance $host))))
-  (func $activate (canon lift (core func $instance "activate")))
-  (export "activate" (func $activate)))
-"#;
+const OPERATION_CONTEXT_COMPONENT: &str =
+    include_str!("carrier_tests/testdata/operation_context_component.wat");
+const INITIALIZER_OPERATION_CONTEXT_COMPONENT: &str =
+    include_str!("carrier_tests/testdata/initializer_operation_context_component.wat");
 
 const PROMPT_CONTEXT_COMPONENT: &[u8] = include_bytes!("prompt_context_guest.wasm");
 
@@ -621,6 +525,10 @@ async fn foundation_imports_are_scoped_before_guest_initializers_run() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     use mimir_tools::prompt_context::{
         PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
@@ -884,41 +792,13 @@ async fn nonterminating_activation_deadline_is_sibling_isolated() {
 
     let failure = failed.failure().await.unwrap();
     assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
-    assert!(failure[0].message().contains("deadline"));
+    assert!(failure[0].message().contains("deadline exceeded"));
     assert!(sibling.failure().await.is_none());
     assert_eq!(runtime.live_instance_count(), 1);
 
     context.shutdown().await;
     assert_eq!(runtime.live_instance_count(), 0);
 }
-#[tokio::test]
-async fn activation_deadline_is_enforced_and_attributed_as_activation_failure() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime =
-        PluginRuntime::with_activation_timeout(std::time::Duration::from_millis(20)).unwrap();
-    let spinning = package(
-        temp.path(),
-        "com.example.deadline",
-        &component(SPINNING_ACTIVATION),
-    );
-    let spinning = runtime.compile(&spinning).unwrap().instantiate().unwrap();
-    let context = Context::new();
-
-    let failed = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        context.mount(Arc::new(spinning)),
-    )
-    .await
-    .expect("deadline must settle activation")
-    .unwrap();
-    let failure = failed.failure().await.unwrap();
-    assert_eq!(failure[0].stage(), ContextDiagnosticStage::Activation);
-    assert!(failure[0].message().contains("deadline exceeded"));
-
-    context.shutdown().await;
-    assert_eq!(runtime.live_instance_count(), 0);
-}
-
 #[tokio::test]
 async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery() {
     let temp = tempfile::tempdir().unwrap();
@@ -1091,6 +971,10 @@ async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = PluginRuntime::new().unwrap();
@@ -1404,6 +1288,10 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn real_guest_registers_and_executes_every_agent_interception_point() {
     use crate::agent_types as ai;
 
@@ -1510,7 +1398,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
             },
             Arc::new(move |input| {
                 tool_runtime.block_on(tool_inner.intercept_tool_execution(
-                    tool_inner_id.clone(),
+                    tool_inner_id,
                     input,
                     Arc::new(|_| {
                         Ok(ai::ToolResult {
@@ -1535,7 +1423,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     let (spinning_handler_id, spinning_interceptor) = registrations
         .iter()
         .find(|(_, _, _, point, _, _)| *point == ai::Point::TurnInput)
-        .map(|(_, _, handler_id, _, _, interceptor)| (handler_id.clone(), interceptor.clone()))
+        .map(|(_, _, handler_id, _, _, interceptor)| (*handler_id, interceptor.clone()))
         .expect("turn-input interceptor should be registered");
 
     for (plugin_id, activation, handler_id, point, _, interceptor) in registrations {
@@ -1627,7 +1515,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     message_count: 3,
                 };
                 let asked = interceptor
-                    .intercept_tool_pre_execution(handler_id.clone(), pre_input("ask"))
+                    .intercept_tool_pre_execution(handler_id, pre_input("ask"))
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -1638,7 +1526,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     }) if context == ["before", "guest-ask-context"] && reason == "guest asks"
                 ));
                 let denied = interceptor
-                    .intercept_tool_pre_execution(handler_id.clone(), pre_input("deny"))
+                    .intercept_tool_pre_execution(handler_id, pre_input("deny"))
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -1736,7 +1624,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
 
     let admitted_before_overlap = spinning_interceptor.admitted_call_count();
     let active_interceptor = spinning_interceptor.clone();
-    let active_handler_id = spinning_handler_id.clone();
+    let active_handler_id = spinning_handler_id;
     let active = tokio::spawn(async move {
         active_interceptor
             .intercept_turn_input(
@@ -1758,7 +1646,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     let mut queued = Vec::new();
     for _ in 1..64 {
         let queued_interceptor = spinning_interceptor.clone();
-        let queued_handler_id = spinning_handler_id.clone();
+        let queued_handler_id = spinning_handler_id;
         queued.push(tokio::spawn(async move {
             queued_interceptor
                 .intercept_turn_input(
@@ -1784,7 +1672,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     );
 
     let overflow_interceptor = spinning_interceptor.clone();
-    let overflow_handler_id = spinning_handler_id.clone();
+    let overflow_handler_id = spinning_handler_id;
     let overflow = tokio::spawn(async move {
         overflow_interceptor
             .intercept_turn_input(
@@ -1891,7 +1779,7 @@ async fn guest_interception_contract_violation_fails_the_activation() {
             outer_id,
             Arc::new(move || {
                 runtime_handle.block_on(inner.intercept_model_response_stream(
-                    inner_id.clone(),
+                    inner_id,
                     Arc::new(|| Ok(ai::ModelStreamPoll::End)),
                 ))
             }),
@@ -1984,6 +1872,10 @@ async fn caught_reused_continuation_still_fails_the_activation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_through_wit() {
     use crate::agent_types as ai;
 
@@ -2137,6 +2029,10 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         )
         .unwrap();
 
+    #[expect(
+        clippy::default_trait_access,
+        reason = "these defaults use transitive tool-context types without adding direct dependencies for a fixture"
+    )]
     let tool_context = mimir_tools::ToolContext {
         working_dir: temp.path().to_path_buf(),
         session_id: "tool-catalog-wit".to_string(),

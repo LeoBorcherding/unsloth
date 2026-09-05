@@ -80,6 +80,7 @@ async fn default_build_selection_overrides_incompatible_persisted_plan_selection
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
 async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
 
     let temp = tempfile::tempdir().expect("usage journal tempdir");

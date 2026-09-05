@@ -1,3 +1,7 @@
+#![allow(
+    clippy::same_length_and_capacity,
+    reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
+)]
 wit_bindgen::generate!({
     path: "../../wit",
     inline: r#"package mimir:fixture;
@@ -131,9 +135,10 @@ impl Guest for ToolCatalogGuest {
             )
             .unwrap();
         }
-        if configuration == "trap-after-register" {
-            panic!("requested activation trap");
-        }
+        assert!(
+            configuration != "trap-after-register",
+            "requested activation trap"
+        );
         tool_catalog::add(
             callback_handlers::AgentInterceptor::new("temporary"),
             &descriptor("GuestTemporary"),

@@ -181,13 +181,21 @@
       (type (;174;) (option 172))
       (type (;175;) (record (field "stop-reason" string) (field "message" 116) (field "usage" 79) (field "turns" u32) (field "tool-calls" 173) (field "execution" 138) (field "goal-completion" 174)))
       (export (;176;) "run-complete" (type (eq 175)))
-      (type (;177;) (variant (case "content-block-start" 23) (case "text-delta" 5) (case "thinking-delta" 11) (case "input-json-delta" 5) (case "content-block-stop" 7) (case "tool-started" 25) (case "tool-finished" 53) (case "tool-completion-status" 55) (case "tool-terminal-attached" 57) (case "tool-output-delta" 60) (case "tool-progress" 62) (case "tool-result-compacted" 64) (case "plan-submitted" 69) (case "plan-updated" 69) (case "mode-selected" 73) (case "input-accepted" 75) (case "turn-started" 77) (case "turn-completed" 120) (case "model-request-started" 123) (case "model-response-started" 125) (case "context-snapshot" 130) (case "history-checkpoint" 141) (case "history-checkpoint-measurement" 143) (case "context-projection" 149) (case "token-warning" 151) (case "tree-navigation-finished" 154) (case "cumulative-usage" 156) (case "cache-decision" 158) (case "session-loaded" 160) (case "session-saved" 162) (case "status" 164) (case "model-attempt-reset" 166) (case "model-retry-scheduled" 168) (case "execution-started" 136) (case "execution-finished" 138) (case "run-error" 170) (case "run-complete" 176)))
-      (export (;178;) "event" (type (eq 177)))
-      (type (;179;) (record (field "sequence" u64) (field "source" 3) (field "event" 178)))
-      (export (;180;) "observation" (type (eq 179)))
-      (type (;181;) (option 180))
-      (type (;182;) (func (result 181)))
-      (export (;0;) "current" (func (type 182)))
+      (type (;177;) (record (field "label" string) (field "description" string)))
+      (export (;178;) "approval-choice" (type (eq 177)))
+      (type (;179;) (list 178))
+      (type (;180;) (record (field "id" string) (field "prompt" string) (field "choices" 179)))
+      (export (;181;) "approval-question" (type (eq 180)))
+      (type (;182;) (list 181))
+      (type (;183;) (record (field "id" string) (field "name" string) (field "questions" 182)))
+      (export (;184;) "tool-approval" (type (eq 183)))
+      (type (;185;) (variant (case "content-block-start" 23) (case "text-delta" 5) (case "thinking-delta" 11) (case "input-json-delta" 5) (case "content-block-stop" 7) (case "tool-started" 25) (case "tool-approval-requested" 184) (case "tool-approval-settled" string) (case "tool-finished" 53) (case "tool-completion-status" 55) (case "tool-terminal-attached" 57) (case "tool-output-delta" 60) (case "tool-progress" 62) (case "tool-result-compacted" 64) (case "plan-submitted" 69) (case "plan-updated" 69) (case "mode-selected" 73) (case "input-accepted" 75) (case "turn-started" 77) (case "turn-completed" 120) (case "model-request-started" 123) (case "model-response-started" 125) (case "context-snapshot" 130) (case "history-checkpoint" 141) (case "history-checkpoint-measurement" 143) (case "context-projection" 149) (case "token-warning" 151) (case "tree-navigation-finished" 154) (case "cumulative-usage" 156) (case "cache-decision" 158) (case "session-loaded" 160) (case "session-saved" 162) (case "status" 164) (case "model-attempt-reset" 166) (case "model-retry-scheduled" 168) (case "execution-started" 136) (case "execution-finished" 138) (case "run-error" 170) (case "run-complete" 176)))
+      (export (;186;) "event" (type (eq 185)))
+      (type (;187;) (record (field "sequence" u64) (field "source" 3) (field "event" 186)))
+      (export (;188;) "observation" (type (eq 187)))
+      (type (;189;) (option 188))
+      (type (;190;) (func (result 189)))
+      (export (;0;) "current" (func (type 190)))
     )
   )
   (import "mimir:plugin-runtime/session-observation@1.0.0" (instance (;0;) (type 0)))
@@ -244,7 +252,7 @@
         i32.const 32 i32.load i32.load i32.const 1818847331 i32.ne if unreachable end
         i32.const 80 i32.load8_u
         global.get $count i32.const 1 i32.eq
-        if (result i32) i32.const 10 else i32.const 9 end
+        if (result i32) i32.const 12 else i32.const 11 end
         i32.ne if unreachable end
       end
       global.get $count i32.const 1 i32.add global.set $count))

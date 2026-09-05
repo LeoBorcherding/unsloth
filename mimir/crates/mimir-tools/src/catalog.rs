@@ -414,6 +414,10 @@ impl ToolCatalogBatch {
         self.checks.push((name.into(), expected));
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if a successful single-add batch produces no committed contribution.
     pub fn add(&mut self, tool: Arc<dyn Tool>) -> Result<(), ToolCatalogError> {
         let descriptor = ToolDescriptor::from_tool(tool.as_ref())?;
         self.stage_name(descriptor.name())?;
@@ -422,6 +426,10 @@ impl ToolCatalogBatch {
         Ok(())
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if a successful single-takeover batch produces no committed contribution.
     pub fn takeover(
         &mut self,
         expected: ToolGeneration,
@@ -447,6 +455,14 @@ impl ToolCatalogBatch {
         }
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if a takeover predecessor disappears after validation while the catalog lock is held, indicating a catalog invariant violation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "atomic catalog validation and publication share one lock and rollback boundary"
+    )]
     pub fn commit(self) -> Result<Vec<CommittedTool>, ToolCatalogError> {
         let mut state = self.catalog.inner.state.lock();
 
@@ -656,6 +672,10 @@ impl ToolCatalog {
         }
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if a successful single-add batch produces no committed contribution.
     pub fn add(
         &self,
         owner: ToolOwner,
@@ -670,6 +690,10 @@ impl ToolCatalog {
             .contribution)
     }
 
+    ///
+    /// # Panics
+    ///
+    /// Panics if a successful single-takeover batch produces no committed contribution.
     pub fn takeover(
         &self,
         owner: ToolOwner,

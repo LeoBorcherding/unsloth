@@ -22,6 +22,10 @@ use super::{
     tool_state::ToolExecutionState,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "tool result persistence and observation publication must use the same ordered batch"
+)]
 pub(super) async fn record_tool_results(
     agent: &Agent,
     _execution: &ExecutionController,

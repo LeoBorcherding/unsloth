@@ -356,6 +356,10 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
         text.push('\n');
     }
 }
+#[expect(
+    clippy::similar_names,
+    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+)]
 fn append_workspace_facts(text: &mut String, agent: &Agent) {
     let state = agent.runtime.tool_runtime.workspace_runtime_state();
     if state.revision == 0 && state.mutations.is_empty() && state.validations.is_empty() {

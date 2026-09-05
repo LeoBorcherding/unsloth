@@ -14,7 +14,7 @@ fn connected_provider_initializes_context_window_before_first_turn() {
 
 #[tokio::test]
 async fn web_search_setting_replaces_the_live_generation_without_retargeting_pins() {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     struct EnvRestore {
         name: &'static str,
         previous: Option<std::ffi::OsString>,
@@ -39,7 +39,7 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         }
     }
 
-    let _lock = ENV_LOCK.lock().expect("web-search env lock");
+    let _lock = ENV_LOCK.lock().await;
     let _exa = EnvRestore::set("EXA_API_KEY", "exa-test-key");
     let _brave = EnvRestore::set("MIMIR_SEARCH_API_KEY", "brave-test-key");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");

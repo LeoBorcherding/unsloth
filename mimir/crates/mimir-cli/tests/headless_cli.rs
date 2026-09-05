@@ -115,7 +115,7 @@ fn headless_surfaces_every_attributed_plugin_diagnostic() {
                         "name": "Process Test", "baseUrl": "http://127.0.0.1:1/v1",
                         "api": "openai-chat-completions", "auth": "none",
                         "models": {"offline": {
-                            "name": "Offline", "limit": {"context": 128000}, "input": ["text"]
+                            "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
                         }}
                     }}
                 })

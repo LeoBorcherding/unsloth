@@ -34,6 +34,7 @@ impl ActiveRequest {
         &self.tool.id
     }
 
+    #[cfg(test)]
     pub fn tool(&self) -> &ToolCall {
         &self.tool
     }
@@ -50,18 +51,6 @@ impl ActiveRequest {
             [question] => question.prompt.clone(),
             _ => format!("Answer {} questions", questions.len()),
         }
-    }
-
-    pub fn current_title(&self) -> String {
-        let question_count = self.question_count();
-        if question_count <= 1 {
-            return self.title();
-        }
-        format!(
-            "Question {}/{}",
-            self.current_question_index.saturating_add(1),
-            question_count
-        )
     }
 
     pub fn current_question_prompt(&self) -> Option<&str> {

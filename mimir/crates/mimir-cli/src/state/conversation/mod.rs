@@ -519,6 +519,7 @@ impl Turn {
         content
     }
 
+    #[cfg(test)]
     pub fn tool_count(&self) -> usize {
         self.parts
             .iter()
@@ -843,6 +844,7 @@ pub(crate) fn decode_tool_finish_restoration(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_messages(messages: &[Message]) -> Vec<Turn> {
     turns_from_messages_with_artifact_root(messages, None)
 }
@@ -917,6 +919,7 @@ pub(crate) fn turns_from_transcript_target(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn turns_from_display_items(
     session_id: &str,
     items: &[SessionDisplayItem],
@@ -938,6 +941,10 @@ pub(crate) fn turns_from_display_items_with_artifact_root(
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 enum TranscriptItem {
     Message(Message),
     SubagentCompletions(Vec<mimir_types::PromptCommandSubagentCompletion>),

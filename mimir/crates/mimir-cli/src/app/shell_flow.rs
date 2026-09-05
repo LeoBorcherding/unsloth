@@ -9,6 +9,14 @@ use super::events::{AppEvent, Event};
 use super::{App, PendingShellCommand};
 
 impl App {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shell startup keeps UI task ownership and terminal cleanup together"
+    )]
+    #[expect(
+        clippy::similar_names,
+        reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+    )]
     pub(super) fn run_user_shell(&mut self, command: &str) {
         let command = command.trim();
         self.state.exit_shell_mode();

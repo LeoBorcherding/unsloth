@@ -287,6 +287,10 @@ impl SendSubagentMessageTool {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the component lifecycle keeps staged effects and their exact inverse recoveries in one activation operation"
+)]
 #[async_trait::async_trait]
 impl Tool for AgentTool {
     fn name(&self) -> &str {

@@ -431,6 +431,10 @@ pub(super) fn provider_error_response(model: &str, error: &MimirError) -> Comple
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "failure returns the complete owned outcome for diagnostics or rollback without an additional error-path allocation"
+)]
 fn hard_cancelled_stream_response(
     accumulator: StreamAccumulator,
     model: &str,
@@ -506,6 +510,10 @@ fn attempt_error_has_response(error: &ModelAttemptError) -> bool {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the stream event loop keeps terminal events and cancellation handling in one state machine"
+)]
 async fn collect_stream_response_inner(
     agent: &Agent,
     mut rx: CompletionStream,
@@ -746,6 +754,10 @@ fn observe_attempt_event(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
+)]
 async fn process_stream_event_bounded(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
@@ -797,7 +809,7 @@ async fn process_stream_event_bounded(
                 )
                 .await?;
             }
-            process_stream_event(agent, event_tx, tool_snapshot, event).await
+            process_stream_event(agent, event_tx, tool_snapshot, event)
         } => {
             result.map_err(|error| ModelAttemptError::Failed {
                 error,
@@ -844,7 +856,7 @@ fn model_stalled(stage: &str, semantic_output: bool) -> ModelAttemptError {
     }
 }
 
-async fn process_stream_event(
+fn process_stream_event(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
 
@@ -880,8 +892,7 @@ async fn process_stream_event(
                     presentation,
                     provider_data: provider_data.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::TextDelta { index, text } => {
@@ -892,8 +903,7 @@ async fn process_stream_event(
                     index: *index,
                     text: text.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::ThinkingDelta {
@@ -909,8 +919,7 @@ async fn process_stream_event(
                     thinking: thinking.clone(),
                     kind: *kind,
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::InputJsonDelta {
@@ -924,8 +933,7 @@ async fn process_stream_event(
                     index: *index,
                     partial_json: partial_json.clone(),
                 },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::ContentBlockStop { index } => {
@@ -933,8 +941,7 @@ async fn process_stream_event(
                 agent,
                 event_tx,
                 crate::events::StreamEvent::ContentBlockStop { index: *index },
-            )
-            .await;
+            );
             Ok(())
         }
         ProviderStreamEvent::Error { failure } => Err(MimirError::ProviderStream {
@@ -948,7 +955,7 @@ async fn process_stream_event(
     }
 }
 
-async fn emit_session_stream_event(
+fn emit_session_stream_event(
     _agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     stream_event: crate::events::StreamEvent,
@@ -1463,6 +1470,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+    )]
     fn request_pins_prompt_and_skill_generations_across_live_replacement() {
         use mimir_tools::prompt_context::{
             PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,

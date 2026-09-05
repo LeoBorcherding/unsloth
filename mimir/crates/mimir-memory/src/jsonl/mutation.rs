@@ -11,6 +11,10 @@ use mimir_types::{MimirError, Result};
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the error adapter consumes the failed operation outcome and is used at owned error conversion boundaries"
+)]
 fn rollback_task_error(error: tokio::task::JoinError) -> MimirError {
     MimirError::Config(format!("Session rollback task failed: {error}"))
 }

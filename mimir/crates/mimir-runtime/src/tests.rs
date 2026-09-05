@@ -400,9 +400,8 @@ impl Component for ServiceProbe {
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         let _declared = scope.require(REGISTRY).await?;
-        let error = match scope.require(FOREIGN_REGISTRY).await {
-            Ok(_) => panic!("undeclared key must be unavailable through this scope"),
-            Err(error) => error,
+        let Err(error) = scope.require(FOREIGN_REGISTRY).await else {
+            panic!("undeclared key must be unavailable through this scope")
         };
         *self.observed_undeclared.lock().expect("probe lock") = matches!(
             error,
@@ -501,6 +500,10 @@ fn push(trace: &Trace, entry: impl Into<String>) {
     trace.lock().expect("trace lock").push(entry.into());
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
+)]
 fn traced_effect(
     trace: Trace,
     owner: &'static str,
@@ -699,8 +702,8 @@ async fn equal_valued_replacements_use_fresh_identity_and_latest_target_during_r
         entries(&trace, "consumer:activate"),
         ["consumer:activate:7"]
     );
-    assert!(entries(&trace, "consumer:recover:start").len() == 1);
-    assert!(entries(&trace, "provider-2:activate").len() == 1);
+    assert_eq!(entries(&trace, "consumer:recover:start").len(), 1);
+    assert_eq!(entries(&trace, "provider-2:activate").len(), 1);
     assert!(
         entries(&trace, "provider-1:recover:start").is_empty(),
         "provider recovered before its committed dependent"
@@ -808,12 +811,11 @@ async fn conflicting_provision_is_rejected_before_activation_or_effects() {
         .mount(provider("first", 1, trace.clone(), None))
         .await
         .expect("first provider");
-    let error = match context
+    let Err(error) = context
         .mount(provider("conflict", 2, trace.clone(), None))
         .await
-    {
-        Ok(_) => panic!("conflicting provider must not mount"),
-        Err(error) => error,
+    else {
+        panic!("conflicting provider must not mount")
     };
 
     assert!(matches!(
@@ -1046,20 +1048,18 @@ impl Component for FailingActivation {
                 .install(Effect::new(move |_| async move {
                     Ok::<_, BoxError>(AppliedEffect::new((), move || async move {
                         push(&recoveries, label);
-                        if label != "A" {
+                        if label == "A" {
+                            Ok::<_, BoxError>(())
+                        } else {
                             Err::<(), BoxError>(
                                 std::io::Error::other(format!("{label} recovery failed")).into(),
                             )
-                        } else {
-                            Ok::<_, BoxError>(())
                         }
                     }))
                 }))
                 .await?;
         }
-        if self.should_panic {
-            panic!("activation panic");
-        }
+        assert!(!self.should_panic, "activation panic");
         Err(std::io::Error::other("activation trap").into())
     }
 }
@@ -1349,9 +1349,8 @@ async fn aborting_mount_caller_does_not_cancel_reserved_activation_or_recovery()
         .expect("activation owner");
 
     mount_task.abort();
-    let join_error = match mount_task.await {
-        Ok(_) => panic!("aborted mount caller completed"),
-        Err(error) => error,
+    let Err(join_error) = mount_task.await else {
+        panic!("aborted mount caller completed")
     };
     assert!(join_error.is_cancelled());
     let retire_context = context.clone();
@@ -1487,12 +1486,11 @@ async fn shutdown_closes_admission_before_waiting_for_quiescence() {
     let shutdown_context = context.clone();
     let shutdown = tokio::spawn(async move { shutdown_context.shutdown().await });
     wait_until_gate_closes(&gate).await;
-    let error = match context
+    let Err(error) = context
         .mount(Arc::new(QuiescenceComponent::default()))
         .await
-    {
-        Ok(_) => panic!("shutdown admitted a concurrent mount"),
-        Err(error) => error,
+    else {
+        panic!("shutdown admitted a concurrent mount")
     };
     assert!(matches!(error, ContextError::ShuttingDown));
     drop(lease);
@@ -1501,12 +1499,11 @@ async fn shutdown_closes_admission_before_waiting_for_quiescence() {
         .expect("shutdown timeout")
         .expect("shutdown task");
 
-    let error = match context
+    let Err(error) = context
         .mount(Arc::new(QuiescenceComponent::default()))
         .await
-    {
-        Ok(_) => panic!("closed Context admitted a mount"),
-        Err(error) => error,
+    else {
+        panic!("closed Context admitted a mount")
     };
     assert!(matches!(error, ContextError::ShuttingDown));
 }

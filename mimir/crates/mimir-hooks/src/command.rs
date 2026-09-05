@@ -223,6 +223,10 @@ pub struct CommandProcess {
 }
 
 impl CommandProcess {
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error when the command definition is incompatible with the selected command point.
     pub fn from_definition_with_source(
         point: CommandPoint,
         definition: CommandDefinition,
@@ -508,9 +512,13 @@ fn parse_stdout(name: &str, stdout: &[u8]) -> CommandOutput {
 }
 
 fn push_context(context: &mut Vec<String>, value: String) {
-    let value = value.trim();
-    if !value.is_empty() {
-        context.push(value.to_string());
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        if trimmed.len() == value.len() {
+            context.push(value);
+        } else {
+            context.push(trimmed.to_owned());
+        }
     }
 }
 

@@ -32,6 +32,14 @@ pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionServi
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "each interception point has a distinct typed adapter in this exhaustive dispatch"
+)]
+#[expect(
+    clippy::similar_names,
+    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
+)]
 fn register(
     interception: &AgentInterception,
     owner: InterceptionOwner,
@@ -417,4 +425,8 @@ async fn send_model_stream_error(
         .await;
 }
 
-use super::guest_interception_codec::*;
+use super::guest_interception_codec::{
+    apply_model_request, apply_tool_result, model_request_to_wit, stream_event_from_wit,
+    stream_event_to_wit, tool_execution_from_wit, tool_execution_to_wit, tool_post_from_wit,
+    tool_post_to_wit, tool_pre_from_wit, tool_pre_to_wit, tool_result_to_wit, turn_stopping_to_wit,
+};

@@ -214,7 +214,6 @@ impl App {
                 .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
                 AppEvent::FollowUpPromptPersisted {
-                    request_id,
                     session_id,
                     command_id,
                     agent: crate::app::events::FollowUpPromptAgent(event_agent),
@@ -381,7 +380,6 @@ impl App {
         parent: mimir_memory::SessionAppendParent,
         agent: Option<std::sync::Arc<mimir_agent::Agent>>,
     ) {
-        let request_id = self.next_background_request_id();
         let session_id = follow_up.session_id().to_string();
         let command_id = follow_up.command_id().to_string();
         let agent = agent.or_else(|| {
@@ -398,7 +396,6 @@ impl App {
                     .map_err(|error| error.to_string());
             let _ = sender.send(crate::app::events::Event::App(
                 AppEvent::FollowUpPromptStatusPersisted {
-                    request_id,
                     session_id,
                     command_id,
                     result,
@@ -414,8 +411,8 @@ impl App {
             && self.pending_compression.is_none()
             && !self.stream_control_blocks_idle_work()
             && !self.host.session.has_pending_follow_ups()
-            && !(self.host.session.goal_record().is_some()
-                && !self.host.session.goal_phase_is_active())
+            && (self.host.session.goal_record().is_none()
+                || self.host.session.goal_phase_is_active())
             && !self.state.plan.lifecycle().is_some_and(|lifecycle| {
                 lifecycle.status == mimir_memory::PlanLifecycleStatus::ReviewPending
             });
@@ -765,8 +762,7 @@ impl App {
             Ok(CommandOutcome::Native(command)) => {
                 let allowed_while_streaming = matches!(
                     command,
-                    TuiCommand::Session(SessionCommand::Goal(_))
-                        | TuiCommand::Session(SessionCommand::Plan { .. })
+                    TuiCommand::Session(SessionCommand::Goal(_) | SessionCommand::Plan { .. })
                             if self.host.session.has_active_goal()
                 );
                 if self.host.session.is_streaming() && !allowed_while_streaming {
@@ -816,7 +812,7 @@ impl App {
             TuiCommand::Stats => self.open_stats(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Effort(effort) => {
-                self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default())
+                self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default());
             }
             TuiCommand::Quit => self.events.send(AppEvent::Quit),
         }
@@ -835,6 +831,10 @@ impl App {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the session command dispatcher keeps frontend command behavior in one exhaustive match"
+    )]
     pub(super) fn execute_session_command(
         &mut self,
         command: SessionCommand,

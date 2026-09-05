@@ -151,6 +151,10 @@ type TurnInputCallback = Arc<dyn Fn(TurnInput) -> CallbackFuture<TurnInputOutcom
 
 /// Model-request waterfall decision.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the owned response variant stays inline to avoid an allocation for each message or completion; the larger enum size is intentional"
+)]
 pub enum ModelRequestOutcome {
     Continue(CompletionRequest),
     Reject(String),
@@ -327,6 +331,10 @@ pub struct ModelResponseStreamNext {
 }
 
 impl ModelResponseStreamNext {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn run(&self) -> Result<CompletionStream, ModelStreamError> {
         let invoke = {
             let mut inner = self.state.inner.lock().map_err(|_| {
@@ -558,6 +566,10 @@ pub struct ToolExecutionNext {
 impl ToolExecutionNext {
     /// Invokes the next listener or canonical tool exactly once while this
     /// listener callback remains active.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn run(&self, execution: ToolExecution) -> Result<ToolResult, ToolExecutionError> {
         let invoke = {
             let mut inner = self.state.inner.lock().map_err(|_| {
@@ -850,9 +862,11 @@ impl Point {
     }
 }
 
+type RetireInterception = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
 /// Exact registration identity retained for exclusion and quiescent recovery.
 pub struct InterceptionRegistration {
-    retire: Option<Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>>,
+    retire: Option<RetireInterception>,
 }
 
 impl InterceptionRegistration {
@@ -1064,6 +1078,14 @@ impl AgentInterception {
         )
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an interception registry mutex is poisoned.
     pub async fn turn_input(&self, mut input: TurnInput) -> Result<TurnInput, InterceptionFailure> {
         let entries = self
             .core
@@ -1082,6 +1104,14 @@ impl AgentInterception {
         Ok(input)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an interception registry mutex is poisoned.
     pub async fn model_request(
         &self,
         mut request: CompletionRequest,
@@ -1104,6 +1134,14 @@ impl AgentInterception {
     }
 
     /// Applies a generation-pinned around chain to one live provider stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an interception registry mutex is poisoned.
     pub async fn model_response_stream(
         &self,
         source: CompletionStream,
@@ -1135,6 +1173,10 @@ impl AgentInterception {
         Ok(pin_model_stream(effective, entries, lifetime))
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn tool_pre_execution(
         &self,
         input: ToolPreExecution,
@@ -1177,6 +1219,10 @@ impl AgentInterception {
         Ok(ToolPreExecutionOutcome::Continue(input))
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn tool_execution<F, Fut>(
         &self,
         input: ToolExecution,
@@ -1216,6 +1262,10 @@ impl AgentInterception {
         invoke_tool_chain(entries, 0, input, terminal, cancel, accepted, guard).await
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
     pub async fn tool_post_execution(
         &self,
         input: ToolPostExecution,
@@ -1245,6 +1295,14 @@ impl AgentInterception {
         Ok(input)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an interceptor fails, violates its continuation contract, or is cancelled before completing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an interception registry mutex is poisoned.
     pub async fn turn_stopping(
         &self,
         input: TurnStopping,
@@ -1336,9 +1394,11 @@ fn point_registry_remove<C: Send + Sync + 'static>(
     None
 }
 
+type CallbackEntry<T, O> = Arc<Entry<Arc<dyn Fn(T) -> CallbackFuture<O> + Send + Sync>>>;
+
 async fn invoke<T, O>(
     point: Point,
-    entry: &Arc<Entry<Arc<dyn Fn(T) -> CallbackFuture<O> + Send + Sync>>>,
+    entry: &CallbackEntry<T, O>,
     input: T,
 ) -> Result<O, InterceptionFailure> {
     let future = catch_unwind(AssertUnwindSafe(|| (entry.callback)(input)))
@@ -1569,6 +1629,10 @@ fn failure(point: Point, calls: &CallState, message: String) -> InterceptionFail
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the unwind adapter consumes the caught panic payload after rendering its diagnostic"
+)]
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     payload
         .downcast_ref::<&str>()
@@ -1998,9 +2062,8 @@ mod tests {
         )
         .await
         .expect("listener error must cancel and drain active downstream work");
-        let failure = match outcome {
-            Ok(_) => panic!("the outer listener error must fail the boundary"),
-            Err(failure) => failure,
+        let Err(failure) = outcome else {
+            panic!("the outer listener error must fail the boundary")
         };
         assert_eq!(failure.owner.as_str(), "native:failing-outer");
         assert_eq!(failure.message, "outer failed");

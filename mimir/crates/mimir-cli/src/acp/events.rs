@@ -80,7 +80,6 @@ impl EventTranslator {
             SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) if !text.is_empty() => {
                 vec![SessionUpdate::AgentMessageChunk(text_chunk(text))]
             }
-            SessionEvent::Stream(_) => Vec::new(),
             SessionEvent::Tool(ToolEvent::Started {
                 name,
                 id,
@@ -91,14 +90,6 @@ impl EventTranslator {
             SessionEvent::Tool(ToolEvent::TerminalAttached { id, terminal_id }) => {
                 self.terminal_attached(id, terminal_id)
             }
-            SessionEvent::Tool(
-                ToolEvent::ApprovalRequested { .. }
-                | ToolEvent::ApprovalSettled { .. }
-                | ToolEvent::OutputDelta(_)
-                | ToolEvent::Progress { .. }
-                | ToolEvent::CompletionStatus { .. }
-                | ToolEvent::ResultCompacted(_),
-            ) => Vec::new(),
             SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => {
                 let snapshot = plans::proposal_snapshot(plan);
                 let mut updates = self.plan_update(snapshot);
@@ -126,7 +117,16 @@ impl EventTranslator {
                 self.usage()
             }
             SessionEvent::Usage(UsageEvent::Cumulative { .. }) => self.usage(),
-            SessionEvent::Context(_)
+            SessionEvent::Stream(_)
+            | SessionEvent::Tool(
+                ToolEvent::ApprovalRequested { .. }
+                | ToolEvent::ApprovalSettled { .. }
+                | ToolEvent::OutputDelta(_)
+                | ToolEvent::Progress { .. }
+                | ToolEvent::CompletionStatus { .. }
+                | ToolEvent::ResultCompacted(_),
+            )
+            | SessionEvent::Context(_)
             | SessionEvent::Turn(_)
             | SessionEvent::Tree(_)
             | SessionEvent::Lifecycle(_)

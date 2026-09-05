@@ -50,11 +50,10 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
             Ok(HumanCommandRegistration::new(
                 generation.get(),
                 move || async move {
-                    let registry_result = retirement_registry
+                    retirement_registry
                         .withdraw(&owner, generation)
                         .await
-                        .map_err(|error| error.to_string());
-                    registry_result
+                        .map_err(|error| error.to_string())
                 },
             ))
         },

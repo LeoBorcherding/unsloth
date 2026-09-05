@@ -656,7 +656,7 @@ mod tests {
             consumed_ms: u64::from(terminal) * 1_000,
             model_calls: u32::from(terminal),
             tool_calls: 0,
-            auxiliary_usage: Default::default(),
+            auxiliary_usage: mimir_types::Usage::default(),
         }
     }
 

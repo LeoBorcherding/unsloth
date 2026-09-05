@@ -686,6 +686,10 @@ fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
     );
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the fixture constructs the optional event shape consumed directly by the stream coalescer"
+)]
 fn shell_delta(
     id: &str,
     stream: mimir_tools::ShellOutputStream,
@@ -700,8 +704,8 @@ fn shell_delta(
     ))))
 }
 
-fn delta_bytes(event: &Option<Box<SessionEvent>>) -> Option<&[u8]> {
-    match event.as_deref() {
+fn delta_bytes(event: Option<&SessionEvent>) -> Option<&[u8]> {
+    match event {
         Some(SessionEvent::Tool(ToolEvent::OutputDelta(delta))) => Some(&delta.bytes),
         _ => None,
     }
@@ -728,7 +732,7 @@ fn adjacent_shell_deltas_coalesce_raw_bytes_before_utf8_decode() {
     ]);
 
     assert_eq!(events.len(), 1);
-    let bytes = delta_bytes(&events[0]).expect("merged output delta should remain typed");
+    let bytes = delta_bytes(events[0].as_deref()).expect("merged output delta should remain typed");
     assert_eq!(bytes, "a€b".as_bytes());
     assert_eq!(String::from_utf8_lossy(bytes), "a€b");
 }
@@ -819,9 +823,9 @@ fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
     ]);
 
     assert_eq!(events.len(), 15);
-    assert_eq!(delta_bytes(&events[0]), Some(b"ab".as_slice()));
-    assert_eq!(delta_bytes(&events[1]), Some(b"c".as_slice()));
-    assert_eq!(delta_bytes(&events[2]), Some(b"d".as_slice()));
+    assert_eq!(delta_bytes(events[0].as_deref()), Some(b"ab".as_slice()));
+    assert_eq!(delta_bytes(events[1].as_deref()), Some(b"c".as_slice()));
+    assert_eq!(delta_bytes(events[2].as_deref()), Some(b"d".as_slice()));
     assert!(events[13].is_none());
 }
 

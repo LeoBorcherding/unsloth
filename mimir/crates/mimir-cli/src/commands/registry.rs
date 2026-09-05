@@ -312,6 +312,10 @@ impl HumanCommandRegistry {
         )
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the admission boundary accepts owned service and publication snapshots that are cloned into independently retained registrations"
+    )]
     fn register<F, Fut>(
         &self,
         owner: CommandOwner,
@@ -332,7 +336,7 @@ impl HumanCommandRegistry {
             .iter()
             .map(|alias| owner.effective_name(alias))
             .collect::<Vec<_>>();
-        descriptor.aliases = effective_aliases.clone();
+        descriptor.aliases.clone_from(&effective_aliases);
 
         let mut state = self.inner.state.lock();
         if let Some(expected) = expected {
@@ -523,7 +527,7 @@ impl fmt::Debug for CommandSnapshot {
         formatter
             .debug_struct("CommandSnapshot")
             .field("commands", &self.entries.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -548,9 +552,8 @@ impl CommandSnapshot {
             .split_once(char::is_whitespace)
             .map_or((command, ""), |(name, tail)| (name, tail.trim()));
         let entry = self.names.get(name)?;
-        let (lease, activation_lease) = match entry.acquire() {
-            Some(leases) => leases,
-            None => return Some(Err(CommandRegistryError::Retired(entry.generation))),
+        let Some((lease, activation_lease)) = entry.acquire() else {
+            return Some(Err(CommandRegistryError::Retired(entry.generation)));
         };
         Some(Ok(AcceptedCommand {
             entry: Arc::clone(entry),
@@ -620,7 +623,7 @@ impl fmt::Debug for AcceptedCommand {
             .field("name", &self.entry.descriptor.name)
             .field("generation", &self.entry.generation)
             .field("tail", &self.tail)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
