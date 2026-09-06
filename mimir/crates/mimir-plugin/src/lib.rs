@@ -66,13 +66,16 @@ pub use state::{
 };
 
 pub use tui::{
-    ContributionGeneration, Emphasis, FocusTarget, HostFocus, HostFrame, HostInputState, HostSlot,
-    HostSlotHeights, InputDisposition, InputHandlerId, InputKey, InputModifiers, InputOutcome,
-    LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH, PanelRole, PointerAction, PreparedScene,
+    ContributionGeneration, ControlEvent, Emphasis, FocusTarget, HostFocus, HostFrame,
+    HostInputState, HostRegion, HostSlot, HostSlotHeights, InputDisposition, InputHandlerId,
+    InputKey, InputModifiers, InputOutcome, LayoutClass, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH,
+    PanelRole, PointerAction, PreparedContent, PreparedHostFrame, PreparedRow, PreparedScene,
     PreparedSurface, Question, QuestionAnswer, QuestionChoice, QuestionHandle, ResponsiveScenes,
-    SceneBlock, SceneBounds, SceneCallback, SceneLine, SceneRect, SceneSnapshot, SceneSpan,
-    SurfaceContribution, SurfaceKind, SurfaceRefresh, TUI_BROKER_SERVICE, Tone, TuiBrokerError,
-    TuiBrokerService, TuiDiagnostic, TuiInput, TuiInputHandler, TuiOwner, TuiRegistration,
+    SceneBlock, SceneBounds, SceneCallback, SceneControl, SceneItem, SceneLine, SceneRect,
+    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceFocus, SurfaceKind, SurfaceRefresh,
+    TUI_BROKER_SERVICE, TabPosition, Tone, TuiBrokerError, TuiBrokerService, TuiDiagnostic,
+    TuiInput, TuiInputHandler, TuiInputTarget, TuiOwner, TuiRegistration, ViewExtent,
+    split_viewport, tab_positions,
 };
 
 mod package;

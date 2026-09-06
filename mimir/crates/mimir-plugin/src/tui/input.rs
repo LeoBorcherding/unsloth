@@ -3,8 +3,7 @@ mod tests;
 
 use super::{
     Arc, BTreeMap, BTreeSet, BrokerState, ContributionGeneration, Ordering, PreparedSurface,
-    SceneBlock, SceneSnapshot, StoredContribution, SurfaceKind, TuiBrokerError, TuiBrokerService,
-    TuiOwner, bump_revision,
+    StoredContribution, SurfaceKind, TuiBrokerError, TuiBrokerService, TuiOwner, bump_revision,
 };
 use async_trait::async_trait;
 
@@ -75,7 +74,28 @@ pub enum TuiInput {
         modifiers: InputModifiers,
     },
     Paste(String),
+    Control(ControlEvent),
     Dismiss,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ControlEvent {
+    Change {
+        control: String,
+        value: String,
+    },
+    Selection {
+        control: String,
+        value: String,
+    },
+    Submit {
+        control: String,
+        value: String,
+    },
+    Activate {
+        control: String,
+        item: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,7 +157,68 @@ pub enum FocusTarget {
         owner: TuiOwner,
         generation: ContributionGeneration,
         handler: Option<InputHandlerId>,
+        control: Option<String>,
     },
+}
+
+/// Address raw callback rows or one stable typed control without allocating a handler per control.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SurfaceFocus {
+    Handler(InputHandlerId),
+    Control(String),
+}
+
+#[derive(Clone)]
+pub(super) enum RememberedFocus {
+    Host(HostFocus),
+    Surface {
+        owner: TuiOwner,
+        stable_id: String,
+        handler: Option<InputHandlerId>,
+        control: Option<String>,
+    },
+}
+
+impl RememberedFocus {
+    fn capture(state: &BrokerState, target: FocusTarget) -> Option<Self> {
+        match target {
+            FocusTarget::Host(host) => Some(Self::Host(host)),
+            FocusTarget::Surface {
+                owner,
+                generation,
+                handler,
+                control,
+            } => state
+                .contributions
+                .get(&generation)
+                .map(|stored| Self::Surface {
+                    owner,
+                    stable_id: stored.contribution.stable_id.clone(),
+                    handler,
+                    control,
+                }),
+        }
+    }
+
+    fn resolve(&self, state: &BrokerState) -> Option<FocusTarget> {
+        match self {
+            Self::Host(host) => Some(FocusTarget::Host(*host)),
+            Self::Surface {
+                owner,
+                stable_id,
+                handler,
+                control,
+            } => state
+                .current
+                .get(&(owner.clone(), stable_id.clone()))
+                .map(|generation| FocusTarget::Surface {
+                    owner: owner.clone(),
+                    generation: *generation,
+                    handler: *handler,
+                    control: control.clone(),
+                }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,11 +228,26 @@ pub enum InputOutcome {
     Reserved,
 }
 
+/// One admitted input addresses a surface lifetime, independent of later scene refreshes.
+#[derive(Clone, Debug)]
+pub struct TuiInputTarget {
+    generation: ContributionGeneration,
+    identity: ContributionGeneration,
+    stable_id: String,
+}
+
+impl TuiInputTarget {
+    #[must_use]
+    pub const fn generation(&self) -> ContributionGeneration {
+        self.generation
+    }
+}
+
 #[async_trait]
 pub trait TuiInputHandler: Send + Sync {
     async fn input(
         &self,
-        generation: ContributionGeneration,
+        target: TuiInputTarget,
         handler: InputHandlerId,
         input: TuiInput,
     ) -> Result<InputDisposition, String>;
@@ -166,19 +262,52 @@ pub(super) struct InputSource {
 #[derive(Default)]
 pub(super) struct InteractionState {
     pub sources: BTreeMap<TuiOwner, InputSource>,
-    pub dismissed: BTreeSet<ContributionGeneration>,
+    pub dismissed: BTreeSet<(TuiOwner, String)>,
     pub prepared: Vec<PreparedSurface>,
     pub focus: Option<FocusTarget>,
-    pub remembered: BTreeMap<Option<ContributionGeneration>, FocusTarget>,
+    pub remembered: BTreeMap<Option<(TuiOwner, String)>, RememberedFocus>,
     pub modal: Option<ContributionGeneration>,
-    pub view: Option<ContributionGeneration>,
+    pub view: Option<(TuiOwner, String)>,
     pub host: HostInputState,
+    pub controls: BTreeMap<(TuiOwner, String), super::controls::SurfaceState>,
 }
 
 impl BrokerState {
+    fn input_target(&self, generation: ContributionGeneration) -> Option<TuiInputTarget> {
+        self.contributions
+            .get(&generation)
+            .map(|stored| TuiInputTarget {
+                generation,
+                identity: stored.identity,
+                stable_id: stored.contribution.stable_id.clone(),
+            })
+    }
+
+    fn input_surface(
+        &self,
+        owner: &TuiOwner,
+        target: &TuiInputTarget,
+    ) -> Option<&StoredContribution> {
+        self.current
+            .get(&(owner.clone(), target.stable_id.clone()))
+            .and_then(|generation| self.contributions.get(generation))
+            .filter(|stored| {
+                stored.identity == target.identity
+                    && stored.publication.load(Ordering::Acquire)
+                    && self
+                        .input
+                        .sources
+                        .get(owner)
+                        .is_none_or(|source| source.gate.is_accepting())
+            })
+    }
+
     pub(super) fn live(&self, stored: &StoredContribution) -> bool {
         stored.publication.load(Ordering::Acquire)
-            && !self.input.dismissed.contains(&stored.generation)
+            && !self
+                .input
+                .dismissed
+                .contains(&(stored.owner.clone(), stored.contribution.stable_id.clone()))
             && self
                 .input
                 .sources
@@ -207,17 +336,15 @@ impl BrokerState {
                 continue;
             }
             let mut any = false;
-            for (row, handler) in rows(&surface.scene) {
-                if row >= surface.content_area().height {
-                    continue;
-                }
+            for (handler, control) in &surface.content.targets {
                 if surface.scene.callbacks.iter().any(|callback| {
-                    callback.handler == handler && callback.enabled && callback.focusable
+                    callback.handler == *handler && callback.enabled && callback.focusable
                 }) {
                     let target = FocusTarget::Surface {
                         owner: surface.owner.clone(),
                         generation: surface.generation,
-                        handler: Some(handler),
+                        handler: Some(*handler),
+                        control: control.clone(),
                     };
                     if !targets.contains(&target) {
                         targets.push(target);
@@ -235,29 +362,45 @@ impl BrokerState {
                     owner: surface.owner.clone(),
                     generation: surface.generation,
                     handler: None,
+                    control: None,
                 });
             }
         }
-        if self.input.modal.is_none() {
+        let terminal_view = self.input.prepared.iter().any(|surface| {
+            Some(surface.generation) == self.selected_view
+                && matches!(
+                    surface.kind,
+                    SurfaceKind::View {
+                        extent: super::ViewExtent::Terminal,
+                        ..
+                    }
+                )
+        });
+        if self.input.modal.is_none() && !terminal_view {
             targets.push(FocusTarget::Host(self.input.host.focus()));
         }
         targets
     }
 
     pub(super) fn reconcile_input(&mut self) {
+        self.remap_input();
         self.input
             .prepared
             .retain(|surface| self.contributions.contains_key(&surface.generation));
         self.input
             .dismissed
-            .retain(|generation| self.contributions.contains_key(generation));
-        self.input.remembered.retain(|view, target| {
-            view.is_none_or(|generation| self.contributions.contains_key(&generation))
+            .retain(|key| self.current.contains_key(key));
+        self.input.remembered.retain(|scope, target| {
+            scope
+                .as_ref()
+                .is_none_or(|key| self.current.contains_key(key))
                 && match target {
-                    FocusTarget::Host(_) => true,
-                    FocusTarget::Surface { generation, .. } => {
-                        self.contributions.contains_key(generation)
-                    }
+                    RememberedFocus::Host(_) => true,
+                    RememberedFocus::Surface {
+                        owner, stable_id, ..
+                    } => self
+                        .current
+                        .contains_key(&(owner.clone(), stable_id.clone())),
                 }
         });
         let modal = self
@@ -270,23 +413,34 @@ impl BrokerState {
                     && matches!(surface.kind, SurfaceKind::Overlay { modal: true })
             })
             .map(|surface| surface.generation);
-        let changed_scope = self.input.modal != modal || self.input.view != self.selected_view;
+        let view = self
+            .input
+            .prepared
+            .iter()
+            .find(|surface| {
+                Some(surface.generation) == self.selected_view
+                    && self.current_surface(&surface.owner, surface.generation)
+            })
+            .map(|surface| (surface.owner.clone(), surface.stable_id.clone()));
+        // Suspending the view beneath a modal must not reset that modal's focus.
+        let changed_scope = self.input.modal != modal || modal.is_none() && self.input.view != view;
         if changed_scope
             && self.input.modal.is_none()
             && let Some(focus) = self.input.focus.take()
+            && let Some(focus) = RememberedFocus::capture(self, focus)
         {
-            self.input.remembered.insert(self.input.view, focus);
+            self.input.remembered.insert(self.input.view.clone(), focus);
         }
         self.input.modal = modal;
-        self.input.view = self.selected_view;
+        self.input.view.clone_from(&view);
         let targets = self.targets();
         if changed_scope {
             self.input.focus = if modal.is_none() {
                 self.input
                     .remembered
-                    .get(&self.selected_view)
+                    .get(&view)
+                    .and_then(|target| target.resolve(self))
                     .filter(|target| targets.contains(target))
-                    .cloned()
             } else {
                 None
             };
@@ -297,7 +451,7 @@ impl BrokerState {
             .as_ref()
             .is_none_or(|focus| !targets.contains(focus))
         {
-            self.input.focus = if modal.is_none() && self.selected_view.is_none() {
+            self.input.focus = if modal.is_none() && view.is_none() {
                 targets
                     .iter()
                     .find(|target| matches!(target, FocusTarget::Host(_)))
@@ -310,33 +464,66 @@ impl BrokerState {
     }
 }
 
-fn rows(scene: &SceneSnapshot) -> Vec<(u16, InputHandlerId)> {
-    let mut row = 0u16;
-    let mut handlers = Vec::new();
-    for block in &scene.blocks {
-        match block {
-            SceneBlock::Line(line) => {
-                if let Some(handler) = line.callback {
-                    handlers.push((row, handler));
-                }
-                row = row.saturating_add(1);
-            }
-            SceneBlock::List(lines) => {
-                for line in lines {
-                    if let Some(handler) = line.callback {
-                        handlers.push((row, handler));
-                    }
-                    row = row.saturating_add(1);
-                }
-            }
-            SceneBlock::Spacer(height) => row = row.saturating_add(*height),
-            _ => row = row.saturating_add(1),
-        }
-    }
-    handlers
-}
-
 impl TuiBrokerService {
+    pub(crate) fn resolve_input(
+        &self,
+        owner: &TuiOwner,
+        target: &TuiInputTarget,
+        handler: InputHandlerId,
+        input: &TuiInput,
+    ) -> Result<Option<ContributionGeneration>, String> {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| "TUI Broker unavailable".to_string())?;
+        let Some(stored) = state.input_surface(owner, target) else {
+            return Ok(None);
+        };
+        if !matches!(input, TuiInput::Dismiss) && !state.live(stored) {
+            return Ok(None);
+        }
+        let Some(scenes) = &stored.contribution.scenes else {
+            return Ok(None);
+        };
+        let class = state
+            .preparation
+            .map_or(super::LayoutClass::Wide, |(width, _, _, _)| {
+                super::LayoutClass::for_width(width)
+            });
+        let scene = super::layout::select_scene(scenes, class);
+        if !scene
+            .callbacks
+            .iter()
+            .any(|callback| callback.handler == handler && callback.enabled)
+        {
+            return Ok(None);
+        }
+        let control = match input {
+            TuiInput::Control(
+                ControlEvent::Change { control, .. }
+                | ControlEvent::Selection { control, .. }
+                | ControlEvent::Submit { control, .. }
+                | ControlEvent::Activate { control, .. },
+            ) => Some(control),
+            _ => None,
+        };
+        if control.is_some_and(|id| {
+            !scene
+                .header
+                .iter()
+                .chain(&scene.blocks)
+                .chain(&scene.footer)
+                .any(|block| {
+                    super::controls::block_control(block)
+                        .is_some_and(|control| &control.id == id && control.handler == handler)
+                })
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(stored.generation))
+    }
+
     fn prepare_input(&self) {
         let preparation = self
             .inner
@@ -387,9 +574,15 @@ impl TuiBrokerService {
         self.inner.state.lock().is_ok_and(|state| {
             state.contributions.values().any(|stored| {
                 &stored.owner == owner
-                    && std::iter::once(&stored.contribution.scenes.wide)
-                        .chain(stored.contribution.scenes.narrow.iter())
-                        .chain(stored.contribution.scenes.tiny.iter())
+                    && stored
+                        .contribution
+                        .scenes
+                        .iter()
+                        .flat_map(|scenes| {
+                            std::iter::once(&scenes.wide)
+                                .chain(scenes.narrow.iter())
+                                .chain(scenes.tiny.iter())
+                        })
                         .any(|scene| {
                             scene
                                 .callbacks
@@ -437,14 +630,23 @@ impl TuiBrokerService {
             .state
             .lock()
             .map_err(|_| TuiBrokerError::Unavailable)?;
-        if !state
+        let stored = state
             .contributions
             .get(&generation)
-            .is_some_and(|stored| matches!(stored.contribution.kind, SurfaceKind::Overlay { .. }))
-        {
-            return Err(TuiBrokerError::StaleGeneration(generation.get()));
-        }
-        if state.input.dismissed.insert(generation) {
+            .ok_or(TuiBrokerError::StaleGeneration(generation.get()))?;
+        let key = (owner.clone(), stored.contribution.stable_id.clone());
+        let changed = match stored.contribution.kind {
+            SurfaceKind::Overlay { .. } => state.input.dismissed.insert(key),
+            SurfaceKind::View { .. } => {
+                let selected = state.selected_view == Some(generation);
+                if selected {
+                    state.selected_view = None;
+                }
+                selected
+            }
+            _ => return Err(TuiBrokerError::StaleGeneration(generation.get())),
+        };
+        if changed {
             let revision = bump_revision(&mut state);
             drop(state);
             self.inner.changes.send_replace(revision);
@@ -482,6 +684,7 @@ impl TuiBrokerService {
     }
 
     pub fn set_host_input(&self, host: HostInputState) {
+        self.prepare_input();
         if let Ok(mut state) = self.inner.state.lock() {
             state.input.host = host;
             state.reconcile_input();
@@ -504,7 +707,7 @@ impl TuiBrokerService {
         &self,
         owner: &TuiOwner,
         generation: ContributionGeneration,
-        handler: InputHandlerId,
+        focus: &SurfaceFocus,
     ) -> Result<(), TuiBrokerError> {
         self.prepare_input();
         let mut state = self
@@ -513,15 +716,26 @@ impl TuiBrokerService {
             .lock()
             .map_err(|_| TuiBrokerError::Unavailable)?;
         state.reconcile_input();
-        let target = FocusTarget::Surface {
-            owner: owner.clone(),
-            generation,
-            handler: Some(handler),
-        };
-        if !state.targets().contains(&target) {
-            return Err(TuiBrokerError::StaleGeneration(generation.get()));
-        }
+        let target = state
+            .targets()
+            .into_iter()
+            .find(|target| match target {
+                FocusTarget::Surface {
+                    owner: target_owner,
+                    generation: target_generation,
+                    handler,
+                    control,
+                } if target_owner == owner && *target_generation == generation => match focus {
+                    SurfaceFocus::Handler(expected) => {
+                        handler == &Some(*expected) && control.is_none()
+                    }
+                    SurfaceFocus::Control(expected) => control.as_ref() == Some(expected),
+                },
+                _ => false,
+            })
+            .ok_or(TuiBrokerError::StaleGeneration(generation.get()))?;
         state.input.focus = Some(target);
+        state.reveal_focus();
         let revision = bump_revision(&mut state);
         drop(state);
         self.inner.changes.send_replace(revision);
@@ -579,7 +793,8 @@ impl TuiBrokerService {
         {
             return Err(TuiBrokerError::StaleGeneration(generation.get()));
         }
-        state.input.dismissed.remove(&generation);
+        let key = (owner.clone(), stored.contribution.stable_id.clone());
+        state.input.dismissed.remove(&key);
         let revision = bump_revision(&mut state);
         drop(state);
         self.inner.changes.send_replace(revision);
@@ -597,40 +812,61 @@ impl TuiBrokerService {
         generation: ContributionGeneration,
     ) -> Result<(), String> {
         self.prepare_input();
+        let target = {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| "TUI Broker unavailable".to_string())?;
+            state
+                .input_target(generation)
+                .filter(|target| state.input_surface(owner, target).is_some())
+                .ok_or_else(|| "stale TUI surface".to_string())?
+        };
+        self.dismiss_input(owner, target).await
+    }
+
+    async fn dismiss_input(&self, owner: &TuiOwner, target: TuiInputTarget) -> Result<(), String> {
         let callback = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .map_err(|_| "TUI Broker unavailable".to_string())?;
-            let stored = state
-                .contributions
-                .get(&generation)
-                .ok_or_else(|| "stale TUI surface".to_string())?;
+            let Some(stored) = state.input_surface(owner, &target) else {
+                return Ok(());
+            };
+            let generation = stored.generation;
             if &stored.owner != owner
-                || !matches!(stored.contribution.kind, SurfaceKind::Overlay { .. })
+                || !matches!(
+                    stored.contribution.kind,
+                    SurfaceKind::Overlay { .. } | SurfaceKind::View { .. }
+                )
             {
-                return Err("stale TUI overlay".to_string());
+                return Err("stale TUI surface".to_string());
             }
-            if state.input.dismissed.contains(&generation) {
+            let key = (owner.clone(), stored.contribution.stable_id.clone());
+            if state.input.dismissed.contains(&key)
+                || (matches!(stored.contribution.kind, SurfaceKind::View { .. })
+                    && state.selected_view != Some(generation))
+            {
                 return Ok(());
             }
             if !state.current_surface(owner, generation) {
                 return Err("retiring TUI surface".to_string());
             }
-            let handler = state
-                .input
-                .prepared
-                .iter()
-                .find(|surface| surface.generation == generation)
-                .and_then(|surface| {
-                    surface
-                        .scene
-                        .callbacks
-                        .iter()
-                        .find(|callback| callback.enabled)
-                        .map(|callback| callback.handler)
+            let class = state
+                .preparation
+                .map_or(super::LayoutClass::Wide, |(width, _, _, _)| {
+                    super::LayoutClass::for_width(width)
                 });
+            let handler = stored.contribution.scenes.as_ref().and_then(|scenes| {
+                super::layout::select_scene(scenes, class)
+                    .callbacks
+                    .iter()
+                    .find(|callback| callback.enabled)
+                    .map(|callback| callback.handler)
+            });
             let callback = state
                 .input
                 .sources
@@ -642,7 +878,11 @@ impl TuiBrokerService {
                     Ok::<_, String>((source, handler, borrow))
                 })
                 .transpose()?;
-            state.input.dismissed.insert(generation);
+            if state.selected_view == Some(generation) {
+                state.selected_view = None;
+            } else {
+                state.input.dismissed.insert(key);
+            }
             let revision = bump_revision(&mut state);
             state.reconcile_input();
             self.inner.changes.send_replace(revision);
@@ -651,7 +891,7 @@ impl TuiBrokerService {
         if let Some((source, handler, _borrow)) = callback {
             source
                 .handler
-                .input(generation, handler, TuiInput::Dismiss)
+                .input(target, handler, TuiInput::Dismiss)
                 .await?;
         }
         Ok(())
@@ -667,13 +907,12 @@ impl TuiBrokerService {
         reason = "input dispatch is an ordered state machine for focus, questions, overlays, and guest handlers"
     )]
     pub async fn route_input(&self, input: TuiInput) -> Result<InputOutcome, String> {
+        use super::controls::ControlInput;
+
         self.prepare_input();
         if matches!(&input, TuiInput::Key { key: InputKey::Character('c' | 'C'), modifiers } if modifiers.control)
         {
             return Ok(InputOutcome::Reserved);
-        }
-        if self.route_question(&input)? {
-            return Ok(InputOutcome::Consumed);
         }
         let dismissal = {
             let mut state = self
@@ -682,6 +921,9 @@ impl TuiBrokerService {
                 .lock()
                 .map_err(|_| "TUI Broker unavailable".to_string())?;
             state.reconcile_input();
+            if state.input.host.user_request || state.input.host.plan_review {
+                return Ok(InputOutcome::Native(state.input.host.focus()));
+            }
             if matches!(
                 &input,
                 TuiInput::Key {
@@ -703,17 +945,31 @@ impl TuiBrokerService {
                                 .modal
                                 .is_none_or(|modal| modal == surface.generation)
                     })
+                    .or_else(|| {
+                        state
+                            .input
+                            .prepared
+                            .iter()
+                            .find(|surface| Some(surface.generation) == state.selected_view)
+                    })
                     .filter(|surface| matches!(surface.owner, TuiOwner::Guest { .. }))
-                    .map(|surface| (surface.owner.clone(), surface.generation))
+                    .and_then(|surface| {
+                        state
+                            .input_target(surface.generation)
+                            .map(|target| (surface.owner.clone(), target))
+                    })
             } else {
                 None
             }
         };
-        if let Some((owner, generation)) = dismissal {
-            self.dismiss(&owner, generation).await?;
+        if self.route_question(&input)? {
             return Ok(InputOutcome::Consumed);
         }
-        let (source, generation, handler, borrow, target, view, modal) = {
+        if let Some((owner, target)) = dismissal {
+            self.dismiss_input(&owner, target).await?;
+            return Ok(InputOutcome::Consumed);
+        }
+        let (source, address, handler, borrow, target, view, modal, dispatched, typed) = {
             let mut state = self
                 .inner
                 .state
@@ -724,7 +980,7 @@ impl TuiBrokerService {
                 return Ok(InputOutcome::Native(HostFocus::Overlay));
             }
             let target = if let TuiInput::Pointer { x, y, action, .. } = &input {
-                let hit = state.input.prepared.iter().rev().find(|surface| {
+                let surface = state.input.prepared.iter().rev().find(|surface| {
                     state.current_surface(&surface.owner, surface.generation)
                         && state
                             .input
@@ -735,33 +991,33 @@ impl TuiBrokerService {
                         && *x < surface.area.x.saturating_add(surface.area.width)
                         && *y < surface.area.y.saturating_add(surface.area.height)
                 });
-                if let Some(surface) = hit {
-                    let content = surface.content_area();
-                    let handler = rows(&surface.scene)
-                        .into_iter()
-                        .find(|(row, handler)| {
-                            *x >= content.x
-                                && *x < content.x.saturating_add(content.width)
-                                && *row < content.height
-                                && content.y.saturating_add(*row) == *y
+                if let Some(surface) = surface {
+                    let hit =
+                        surface.content.hits.iter().find(|hit| {
+                            hit.contains(*x, *y)
                                 && surface.scene.callbacks.iter().any(|callback| {
-                                    callback.handler == *handler && callback.enabled
+                                    callback.handler == hit.handler && callback.enabled
                                 })
-                        })
-                        .map(|(_, handler)| handler);
+                        });
                     let target = FocusTarget::Surface {
                         owner: surface.owner.clone(),
                         generation: surface.generation,
-                        handler,
+                        handler: hit.map(|hit| hit.handler),
+                        control: hit.and_then(|hit| hit.control.clone()),
                     };
                     if *action == PointerAction::Down && state.targets().contains(&target) {
                         state.input.focus = Some(target.clone());
+                        state.reveal_focus();
                     }
                     Some(target)
                 } else if state.input.modal.is_some() {
                     None
                 } else {
-                    Some(FocusTarget::Host(state.input.host.focus()))
+                    let target = FocusTarget::Host(state.input.host.focus());
+                    if *action == PointerAction::Down {
+                        state.input.focus = Some(target.clone());
+                    }
+                    Some(target)
                 }
             } else {
                 state.input.focus.clone()
@@ -773,6 +1029,7 @@ impl TuiBrokerService {
                 if matches!(&input, TuiInput::Key { key: InputKey::Tab, modifiers } if modifiers.control)
                 {
                     cycle_focus(&mut state, false);
+                    self.inner.changes.send_replace(bump_revision(&mut state));
                     return Ok(InputOutcome::Consumed);
                 }
                 return Ok(InputOutcome::Native(host));
@@ -781,6 +1038,7 @@ impl TuiBrokerService {
                 ref owner,
                 generation,
                 handler,
+                ..
             } = target
             else {
                 unreachable!()
@@ -788,7 +1046,40 @@ impl TuiBrokerService {
             if matches!(owner, TuiOwner::Native(_)) {
                 return Ok(InputOutcome::Native(state.input.host.focus()));
             }
+            if let TuiInput::Key {
+                key: InputKey::Tab | InputKey::BackTab,
+                modifiers,
+            } = &input
+            {
+                cycle_focus(
+                    &mut state,
+                    modifiers.shift
+                        || matches!(
+                            input,
+                            TuiInput::Key {
+                                key: InputKey::BackTab,
+                                ..
+                            }
+                        ),
+                );
+                self.inner.changes.send_replace(bump_revision(&mut state));
+                return Ok(InputOutcome::Consumed);
+            }
+            let (dispatched, typed) = match state.control_input(&target, &input) {
+                ControlInput::Consumed => {
+                    self.inner.changes.send_replace(bump_revision(&mut state));
+                    return Ok(InputOutcome::Consumed);
+                }
+                ControlInput::Event(event) => {
+                    self.inner.changes.send_replace(bump_revision(&mut state));
+                    (TuiInput::Control(event), true)
+                }
+                ControlInput::Unhandled => (input.clone(), false),
+            };
             let Some(handler) = handler else {
+                return Ok(InputOutcome::Consumed);
+            };
+            let Some(address) = state.input_target(generation) else {
                 return Ok(InputOutcome::Consumed);
             };
             let source = state
@@ -800,20 +1091,21 @@ impl TuiBrokerService {
             let borrow = source.gate.acquire().map_err(|error| error.to_string())?;
             (
                 source,
-                generation,
+                address,
                 handler,
                 borrow,
                 target,
                 state.selected_view,
                 state.input.modal,
+                dispatched,
+                typed,
             )
         };
-        let outcome = source
-            .handler
-            .input(generation, handler, input.clone())
-            .await;
+        let generation = address.generation;
+        let outcome = source.handler.input(address, handler, dispatched).await;
         drop(borrow);
         let outcome = outcome?;
+        self.prepare_input();
         let mut state = self
             .inner
             .state
@@ -823,7 +1115,8 @@ impl TuiBrokerService {
         let FocusTarget::Surface { owner, .. } = &target else {
             unreachable!()
         };
-        if !state.current_surface(owner, generation)
+        if typed
+            || !state.current_surface(owner, generation)
             || state.selected_view != view
             || state.input.modal != modal
         {
@@ -853,6 +1146,7 @@ fn cycle_focus(state: &mut BrokerState, backwards: bool) {
         (index + 1) % targets.len()
     };
     state.input.focus = Some(targets[index].clone());
+    state.reveal_focus();
 }
 
 fn fallback(state: &mut BrokerState, input: &TuiInput) -> InputOutcome {
@@ -872,7 +1166,7 @@ fn fallback(state: &mut BrokerState, input: &TuiInput) -> InputOutcome {
             ),
         );
         InputOutcome::Consumed
-    } else if state.input.modal.is_some() {
+    } else if state.input.modal.is_some() || state.selected_view.is_some() {
         InputOutcome::Consumed
     } else {
         InputOutcome::Native(state.input.host.focus())

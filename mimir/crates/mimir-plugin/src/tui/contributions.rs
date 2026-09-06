@@ -43,6 +43,7 @@ impl TuiBrokerService {
                 StoredContribution {
                     owner: owner.clone(),
                     generation,
+                    identity: generation,
                     contribution,
                     publication: Arc::clone(&publication),
                 },
@@ -147,6 +148,7 @@ impl TuiBrokerService {
                 StoredContribution {
                     owner: owner.clone(),
                     generation,
+                    identity: generation,
                     contribution,
                     publication: Arc::clone(&publication),
                 },
@@ -156,6 +158,9 @@ impl TuiBrokerService {
                 state.selected_view = Some(generation);
             }
         }
+        let BrokerState { current, input, .. } = &mut *state;
+        input.controls.retain(|key, _| current.contains_key(key));
+        input.dismissed.retain(|key| current.contains_key(key));
         let revision = bump_revision(&mut state);
         drop(state);
         self.inner.changes.send_replace(revision);
@@ -205,6 +210,11 @@ impl TuiBrokerService {
         if state.current.get(&key).copied() != Some(expected) {
             return Err(TuiBrokerError::StaleGeneration(expected.get()));
         }
+        let identity = state
+            .contributions
+            .get(&expected)
+            .ok_or(TuiBrokerError::StaleGeneration(expected.get()))?
+            .identity;
         let was_selected = state.selected_view == Some(expected);
         let preserves_selection = matches!(&contribution.kind, SurfaceKind::View { .. });
         state.current.insert(key, generation);
@@ -214,6 +224,7 @@ impl TuiBrokerService {
             StoredContribution {
                 owner: owner.clone(),
                 generation,
+                identity,
                 contribution,
                 publication,
             },
@@ -273,6 +284,11 @@ impl TuiBrokerService {
             let was_selected = state.selected_view == Some(refresh.expected);
             let preserves_selection =
                 matches!(&refresh.contribution.kind, SurfaceKind::View { .. });
+            let identity = state
+                .contributions
+                .get(&refresh.expected)
+                .expect("refresh targets were revalidated while holding the lock")
+                .identity;
             let publication = state
                 .contributions
                 .get(&refresh.expected)
@@ -289,6 +305,7 @@ impl TuiBrokerService {
                 StoredContribution {
                     owner: owner.clone(),
                     generation,
+                    identity,
                     contribution: refresh.contribution,
                     publication,
                 },

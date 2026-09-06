@@ -1,0 +1,71 @@
+//! An MCP grant retains the shared session until its isolated cleanup settles.
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use mimir_plugin::session_control::PluginMcpAttachment;
+use tokio::sync::watch;
+
+use crate::runtime::session_registry::SessionAttachment;
+
+type Completion = Option<Result<(), String>>;
+
+pub(super) struct McpGrant {
+    pub(super) owner: String,
+    cleanup: Mutex<Option<(Arc<SessionAttachment>, watch::Sender<Completion>)>>,
+    completed: watch::Receiver<Completion>,
+}
+
+impl McpGrant {
+    pub(super) fn new(session: Arc<SessionAttachment>) -> Arc<Self> {
+        let (sender, completed) = watch::channel(None);
+        Arc::new(Self {
+            owner: mimir_memory::new_session_id(),
+            cleanup: Mutex::new(Some((session, sender))),
+            completed,
+        })
+    }
+
+    fn start_cleanup(&self) {
+        let Some((session, completed)) = self
+            .cleanup
+            .lock()
+            .expect("MCP grant cleanup mutex poisoned")
+            .take()
+        else {
+            return;
+        };
+        let owner = self.owner.clone();
+        // Once started, cleanup outlives a cancelled close() wait.
+        tokio::spawn(async move {
+            let result = session.controller.mcp.detach_servers(&owner).await;
+            session.controller.refresh_capabilities();
+            let release = SessionAttachment::release_plugin(session).await;
+            completed.send_replace(Some(result.and(release)));
+        });
+    }
+}
+
+#[async_trait]
+impl PluginMcpAttachment for McpGrant {
+    async fn close(&self) -> Result<(), String> {
+        self.start_cleanup();
+        self.completed
+            .clone()
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| "MCP attachment cleanup completion was lost".to_string())?
+            .as_ref()
+            .expect("completed MCP cleanup")
+            .clone()
+    }
+}
+
+impl Drop for McpGrant {
+    fn drop(&mut self) {
+        self.start_cleanup();
+    }
+}

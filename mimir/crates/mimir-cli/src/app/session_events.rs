@@ -79,18 +79,7 @@ impl App {
                     .prompt_command_id()
                     .is_some_and(|id| self.state.promote_optimistic_user(id));
                 let automatic = !input.subagent_completions().is_empty();
-                let waiting = self.state.transcript.set_subagent_waiting(0);
-                if automatic && waiting {
-                    let names = input
-                        .subagent_completions()
-                        .iter()
-                        .map(|completion| completion.run.description.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    self.state
-                        .transcript
-                        .push_subagent_notice(crate::state::SubagentNotice::Resuming(names));
-                }
+                self.state.transcript.set_subagent_waiting(0);
                 for completion in input.subagent_completions() {
                     self.state.push_subagent_completion(completion.clone());
                 }

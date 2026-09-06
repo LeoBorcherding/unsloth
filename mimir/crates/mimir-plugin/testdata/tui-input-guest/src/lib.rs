@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin-runtime/component@2.0.0; export mimir:plugin-runtime/tui-input-handler@2.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin-runtime/component@3.0.0; export mimir:plugin-runtime/tui-input-handler@3.0.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::plugin_runtime::tui_input_handler;
 use mimir::plugin_runtime::tui_broker as tui;
@@ -21,32 +21,36 @@ fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
     tui::Contribution {
         stable_id: "fixture".into(),
         author_order: 0,
-        surface: tui::Surface::Overlay(tui::Overlay { modal: true }),
-        scenes: tui::ResponsiveScenes {
-            wide: tui::Scene {
-                bounds: tui::Bounds {
-                    min_width: 1,
-                    preferred_width: 40,
-                    min_height: 1,
-                    max_height: 1,
-                },
-                callbacks: vec![tui::Callback {
-                    handler,
-                    enabled: true,
-                    focusable: true,
-                }],
-                blocks: vec![tui::Block::Line(tui::Line {
-                    spans: vec![tui::Span {
-                        text: format!("calls:{calls}"),
-                        tone: tui::Tone::Normal,
-                        emphasis: tui::Emphasis::Plain,
+        surface: tui::Surface::Overlay(tui::Overlay {
+            modal: true,
+            scenes: tui::ResponsiveScenes {
+                wide: tui::Scene {
+                    header: Vec::new(),
+                    footer: Vec::new(),
+                    bounds: tui::Bounds {
+                        min_width: 1,
+                        preferred_width: 40,
+                        min_height: 1,
+                        max_height: 1,
+                    },
+                    callbacks: vec![tui::Callback {
+                        handler,
+                        enabled: true,
+                        focusable: true,
                     }],
-                    callback: Some(handler),
-                })],
+                    blocks: vec![tui::Block::Line(tui::Line {
+                        spans: vec![tui::Span {
+                            text: format!("calls:{calls}"),
+                            tone: tui::Tone::Normal,
+                            emphasis: tui::Emphasis::Plain,
+                        }],
+                        callback: Some(handler),
+                    })],
+                },
+                narrow: None,
+                tiny: None,
             },
-            narrow: None,
-            tiny: None,
-        },
+        }),
     }
 }
 

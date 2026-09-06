@@ -30,8 +30,8 @@ pub(crate) use conversation::ThinkingPart;
 #[cfg(test)]
 pub(crate) use conversation::turns_from_messages;
 pub(crate) use conversation::{
-    DirectShellMessageDetails, McpInvocation, SubagentAnimationOwner, SubagentTaskNotice,
-    SubagentToolInput, ToolStartedUpdate, shell_transcript_output,
+    DirectShellMessageDetails, McpInvocation, SubagentAnimationOwner, SubagentToolInput,
+    ToolStartedUpdate, shell_transcript_output,
 };
 pub use conversation::{
     PlanReadyPreview, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,

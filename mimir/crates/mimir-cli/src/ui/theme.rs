@@ -9,6 +9,12 @@ use opaline::{
 use ratatui::style::{Color, Modifier, Style};
 use syntect::highlighting::Theme as SyntectTheme;
 
+pub(crate) fn pending_tool_marker_color(bright: Color, elapsed: std::time::Duration) -> Color {
+    let phase = u32::try_from(elapsed.as_millis() % 1_600).unwrap_or_default();
+    let intensity = u8::try_from(phase.min(1_600 - phase) * 255 / 800).unwrap_or(u8::MAX);
+    blend_color(muted_color(), bright, intensity)
+}
+
 pub(crate) const DEFAULT_THEME_NAME: &str = "silkcircuit-neon";
 
 const PROMPT_BG_TOKEN: &str = "mimir.prompt.bg";

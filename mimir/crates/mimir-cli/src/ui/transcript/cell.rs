@@ -2,7 +2,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use std::{ops::Range, sync::Arc};
 
-use crate::state::{PlanReadyPreview, ShellTranscript, TextPart, ToolCall};
+use crate::state::{PlanReadyPreview, ShellTranscript, TextPart};
 
 use super::super::{
     markdown,
@@ -16,7 +16,6 @@ use super::formatting::{
     ASSISTANT_CONTINUATION_MARKER, ASSISTANT_MARKER, normalize_tool_output_line, prefixed_line,
     tool_body_continuation_indent,
 };
-use super::tool::{ToolOutputMode, tool_lines};
 
 const USER_MARKER: &str = "> ";
 const SHELL_OUTPUT_PREFIX: &str = "  │ ";
@@ -37,10 +36,6 @@ pub(super) enum TranscriptCell<'a> {
     },
     BranchSummary {
         content: &'a str,
-    },
-    Tool {
-        tool: &'a ToolCall,
-        output_mode: ToolOutputMode,
     },
     PlanReady {
         preview: &'a PlanReadyPreview,
@@ -79,7 +74,6 @@ impl TranscriptCell<'_> {
             Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
             Self::BranchSummary { content } => branch_summary_lines(content, width),
-            Self::Tool { tool, output_mode } => tool_lines(tool, width, *output_mode),
             Self::PlanReady { preview } => plan_ready_lines(preview, width),
             Self::Shell { transcript } => shell_transcript_lines(transcript, width),
             Self::Thinking {

@@ -1,7 +1,7 @@
 use super::{
     BTreeSet, InputHandlerId, MAX_BLOCKS_PER_SCENE, MAX_SCENE_HEIGHT, MAX_SCENE_WIDTH,
     MAX_SPANS_PER_SCENE, MAX_SURFACES_PER_COMMIT, MAX_TEXT_BYTES_PER_SCENE, SceneBlock,
-    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, TuiBrokerError, measure_scene,
+    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, TuiBrokerError,
 };
 
 pub(super) fn validate_batch(contributions: &[SurfaceContribution]) -> Result<(), TuiBrokerError> {
@@ -21,19 +21,29 @@ pub(super) fn validate_batch(contributions: &[SurfaceContribution]) -> Result<()
             ));
         }
         match &contribution.kind {
-            SurfaceKind::View { title } if title.trim().is_empty() => {
+            SurfaceKind::View { title, .. } if title.trim().is_empty() => {
                 return Err(TuiBrokerError::InvalidIdentity(
                     contribution.stable_id.clone(),
                 ));
             }
             _ => {}
         }
-        validate_scene(&contribution.stable_id, &contribution.scenes.wide)?;
-        if let Some(scene) = &contribution.scenes.narrow {
-            validate_scene(&contribution.stable_id, scene)?;
-        }
-        if let Some(scene) = &contribution.scenes.tiny {
-            validate_scene(&contribution.stable_id, scene)?;
+        match (&contribution.kind, &contribution.scenes) {
+            (SurfaceKind::Hidden { .. }, None) => {}
+            (SurfaceKind::Hidden { .. }, Some(_)) | (_, None) => {
+                return invalid_scene(
+                    &contribution.stable_id,
+                    "surface content does not match its kind",
+                );
+            }
+            (_, Some(scenes)) => {
+                for scene in std::iter::once(&scenes.wide)
+                    .chain(scenes.narrow.iter())
+                    .chain(scenes.tiny.iter())
+                {
+                    validate_scene(&contribution.stable_id, scene)?;
+                }
+            }
         }
     }
     Ok(())
@@ -58,7 +68,7 @@ pub(super) fn validate_scene(surface: &str, scene: &SceneSnapshot) -> Result<(),
     {
         return invalid_scene(surface, "declared bounds are inconsistent or oversized");
     }
-    if scene.blocks.len() > MAX_BLOCKS_PER_SCENE {
+    if scene.header.len() + scene.blocks.len() + scene.footer.len() > MAX_BLOCKS_PER_SCENE {
         return invalid_scene(surface, "too many semantic blocks");
     }
     let callback_set = scene
@@ -71,45 +81,101 @@ pub(super) fn validate_scene(surface: &str, scene: &SceneSnapshot) -> Result<(),
     }
     let mut spans = 0usize;
     let mut bytes = 0usize;
-    for block in &scene.blocks {
-        match block {
-            SceneBlock::Line(line) => {
-                validate_callback(surface, line.callback.as_ref(), &callback_set)?;
-                count_spans(&line.spans, &mut spans, &mut bytes);
+    let mut control_ids = BTreeSet::new();
+    for block in scene
+        .header
+        .iter()
+        .chain(&scene.blocks)
+        .chain(&scene.footer)
+    {
+        if let Some(control) = super::controls::block_control(block) {
+            if !valid_id(&control.id) || !control_ids.insert(&control.id) {
+                return invalid_scene(
+                    surface,
+                    "control IDs must be valid and unique within a scene",
+                );
             }
-            SceneBlock::Paragraph(line) => count_spans(line, &mut spans, &mut bytes),
-            SceneBlock::List(lines) => {
-                for line in lines {
-                    validate_callback(surface, line.callback.as_ref(), &callback_set)?;
-                    count_spans(&line.spans, &mut spans, &mut bytes);
-                }
-            }
-            SceneBlock::KeyValue { key, value } => {
-                count_spans(key, &mut spans, &mut bytes);
-                count_spans(value, &mut spans, &mut bytes);
-            }
-            SceneBlock::Progress {
-                label,
-                current,
-                total,
-            } => {
-                if *total == 0 || current > total {
-                    return invalid_scene(surface, "progress value is outside its total");
-                }
-                count_spans(label, &mut spans, &mut bytes);
-            }
-            SceneBlock::Spacer(rows) if *rows > MAX_SCENE_HEIGHT => {
-                return invalid_scene(surface, "spacer is oversized");
-            }
-            SceneBlock::Divider | SceneBlock::Spacer(_) => {}
+            validate_callback(surface, Some(&control.handler), &callback_set)?;
         }
+        validate_block(surface, block, &callback_set, &mut spans, &mut bytes)?;
     }
     if spans > MAX_SPANS_PER_SCENE || bytes > MAX_TEXT_BYTES_PER_SCENE {
         return invalid_scene(surface, "semantic content exceeds scene limits");
     }
-    let measured = measure_scene(scene);
-    if measured.0 > bounds.preferred_width || measured.1 > bounds.max_height {
-        return invalid_scene(surface, "measured content exceeds declared bounds");
+    Ok(())
+}
+
+fn validate_block(
+    surface: &str,
+    block: &SceneBlock,
+    callbacks: &BTreeSet<&InputHandlerId>,
+    spans: &mut usize,
+    bytes: &mut usize,
+) -> Result<(), TuiBrokerError> {
+    match block {
+        SceneBlock::AlignedRow { left, right } => {
+            count_spans(left, spans, bytes);
+            count_spans(right, spans, bytes);
+        }
+        SceneBlock::Tabs {
+            items, selected, ..
+        }
+        | SceneBlock::SelectList {
+            items,
+            selected: Some(selected),
+            ..
+        } => {
+            validate_items(surface, items, Some(selected), spans, bytes)?;
+        }
+        SceneBlock::SelectList {
+            items,
+            selected: None,
+            ..
+        } => {
+            validate_items(surface, items, None, spans, bytes)?;
+        }
+        SceneBlock::TextField {
+            label,
+            value,
+            placeholder,
+            ..
+        } => {
+            count_spans(label, spans, bytes);
+            *bytes += value.len() + placeholder.len();
+            if value.contains(['\n', '\r']) {
+                return invalid_scene(surface, "text fields are single-line");
+            }
+        }
+        SceneBlock::Action { label, .. } => count_spans(label, spans, bytes),
+        SceneBlock::Line(line) => {
+            validate_callback(surface, line.callback.as_ref(), callbacks)?;
+            count_spans(&line.spans, spans, bytes);
+        }
+        SceneBlock::Paragraph(line) => count_spans(line, spans, bytes),
+        SceneBlock::List(lines) => {
+            for line in lines {
+                validate_callback(surface, line.callback.as_ref(), callbacks)?;
+                count_spans(&line.spans, spans, bytes);
+            }
+        }
+        SceneBlock::KeyValue { key, value } => {
+            count_spans(key, spans, bytes);
+            count_spans(value, spans, bytes);
+        }
+        SceneBlock::Progress {
+            label,
+            current,
+            total,
+        } => {
+            if *total == 0 || current > total {
+                return invalid_scene(surface, "progress value is outside its total");
+            }
+            count_spans(label, spans, bytes);
+        }
+        SceneBlock::Spacer(rows) if *rows > MAX_SCENE_HEIGHT => {
+            return invalid_scene(surface, "spacer is oversized");
+        }
+        SceneBlock::Divider | SceneBlock::Spacer(_) => {}
     }
     Ok(())
 }
@@ -135,4 +201,27 @@ pub(super) fn validate_callback(
 pub(super) fn count_spans(spans: &[SceneSpan], count: &mut usize, bytes: &mut usize) {
     *count = count.saturating_add(spans.len());
     *bytes = bytes.saturating_add(spans.iter().map(|span| span.text.len()).sum::<usize>());
+}
+
+fn validate_items(
+    surface: &str,
+    items: &[super::SceneItem],
+    selected: Option<&String>,
+    spans: &mut usize,
+    bytes: &mut usize,
+) -> Result<(), TuiBrokerError> {
+    let mut ids = BTreeSet::new();
+    for item in items {
+        if !valid_id(&item.id) || !ids.insert(&item.id) {
+            return invalid_scene(
+                surface,
+                "item IDs must be valid and unique within a control",
+            );
+        }
+        count_spans(&item.label, spans, bytes);
+    }
+    if selected.is_some_and(|id| !ids.contains(id)) {
+        return invalid_scene(surface, "selected item is absent");
+    }
+    Ok(())
 }

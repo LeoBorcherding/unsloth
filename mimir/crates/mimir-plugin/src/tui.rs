@@ -2,12 +2,13 @@ mod contributions;
 mod scene;
 pub use scene::*;
 mod layout;
-use layout::measure_scene;
 mod validation;
 use validation::validate_batch;
 
 mod input;
 pub use input::*;
+mod controls;
+pub use controls::{PreparedContent, PreparedRow, TabPosition, split_viewport, tab_positions};
 mod question;
 pub use question::{Question, QuestionAnswer, QuestionChoice, QuestionHandle};
 
@@ -61,6 +62,7 @@ struct BrokerState {
 struct StoredContribution {
     owner: TuiOwner,
     generation: ContributionGeneration,
+    identity: ContributionGeneration,
     contribution: SurfaceContribution,
     publication: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -157,6 +159,18 @@ impl TuiBrokerService {
             .collect()
     }
 
+    /// Whether the native frontend may prepare and animate this region.
+    #[must_use]
+    pub fn native_region_visible(&self, region: HostRegion) -> bool {
+        let Ok(state) = self.inner.state.lock() else {
+            return false;
+        };
+        !state.contributions.values().filter(|stored| state.live(stored)).any(|stored| {
+            matches!(stored.contribution.kind, SurfaceKind::View { extent: ViewExtent::Terminal, .. }) && state.selected_view == Some(stored.generation)
+                || matches!(stored.owner, TuiOwner::Guest { .. }) && matches!(stored.contribution.kind, SurfaceKind::Replacement { region: target } | SurfaceKind::Hidden { region: target } if target == region)
+        })
+    }
+
     #[must_use]
     pub fn revision(&self) -> u64 {
         self.inner.state.lock().map_or(0, |state| state.revision)
@@ -213,8 +227,11 @@ impl TuiBrokerService {
             return Err(TuiBrokerError::StaleGeneration(generation.get()));
         }
         let stable_id = stored.contribution.stable_id.clone();
+        let input_key = (owner.clone(), stable_id.clone());
         state.contributions.remove(&generation);
         state.questions.remove(&generation);
+        state.input.controls.remove(&input_key);
+        state.input.dismissed.remove(&input_key);
         if state
             .current
             .get(&(owner.clone(), stable_id.clone()))
@@ -266,6 +283,8 @@ mod tests {
 
     fn scene(text: &str, width: u16) -> SceneSnapshot {
         SceneSnapshot {
+            header: Vec::new(),
+            footer: Vec::new(),
             bounds: SceneBounds {
                 min_width: 1,
                 preferred_width: width,
@@ -285,11 +304,11 @@ mod tests {
             stable_id: id.to_string(),
             author_order: order,
             kind,
-            scenes: ResponsiveScenes {
+            scenes: Some(ResponsiveScenes {
                 wide: scene(id, 40),
                 narrow: Some(scene("narrow", 20)),
                 tiny: Some(scene("tiny", 10)),
-            },
+            }),
         }
     }
 
@@ -376,7 +395,13 @@ mod tests {
                 fill_height: false,
             },
         );
-        malformed.scenes.wide.bounds.preferred_width = 2;
+        malformed
+            .scenes
+            .as_mut()
+            .unwrap()
+            .wide
+            .bounds
+            .preferred_width = 0;
         assert!(
             broker
                 .replace(
@@ -562,7 +587,7 @@ mod tests {
                 fill_height: false,
             },
         );
-        latest.scenes.wide = scene("latest", 40);
+        latest.scenes.as_mut().unwrap().wide = scene("latest", 40);
         let refreshed = broker
             .refresh(
                 owner.clone(),
@@ -577,7 +602,7 @@ mod tests {
         assert_eq!(*changes.borrow_and_update(), broker.revision());
         assert_eq!(broker.snapshot()[0].1, refreshed.generation());
         assert_eq!(
-            broker.snapshot()[0].2.scenes.wide.blocks[0],
+            broker.snapshot()[0].2.scenes.as_ref().unwrap().wide.blocks[0],
             scene("latest", 40).blocks[0]
         );
 
@@ -613,6 +638,7 @@ mod tests {
                     "view",
                     0,
                     SurfaceKind::View {
+                        extent: crate::ViewExtent::Content,
                         title: "View".to_string(),
                     },
                 )],
@@ -655,6 +681,7 @@ mod tests {
                     "view",
                     0,
                     SurfaceKind::View {
+                        extent: crate::ViewExtent::Content,
                         title: "View".to_string(),
                     },
                 )],
@@ -673,6 +700,7 @@ mod tests {
                         "view",
                         0,
                         SurfaceKind::View {
+                            extent: crate::ViewExtent::Content,
                             title: "View".to_string(),
                         },
                     ),
@@ -726,6 +754,7 @@ mod tests {
                     "view",
                     0,
                     SurfaceKind::View {
+                        extent: crate::ViewExtent::Content,
                         title: "View".to_string(),
                     },
                 )],
@@ -737,40 +766,17 @@ mod tests {
             "view",
             0,
             SurfaceKind::View {
+                extent: crate::ViewExtent::Content,
                 title: "View".to_string(),
             },
         );
-        changed.scenes.wide = scene("changed", 40);
+        changed.scenes.as_mut().unwrap().wide = scene("changed", 40);
         let replacement = broker.sync_owner(owner, vec![changed]).unwrap()[0];
 
         assert_ne!(replacement, first);
         assert_eq!(
             broker.prepare(120, 24, 0, HostFrame::default()).surfaces[0].generation,
             replacement
-        );
-    }
-
-    #[test]
-    fn progress_measurement_includes_full_u64_suffix() {
-        let label = vec![SceneSpan::plain("p")];
-        let snapshot = SceneSnapshot {
-            bounds: SceneBounds {
-                min_width: 1,
-                preferred_width: 64,
-                min_height: 1,
-                max_height: 1,
-            },
-            callbacks: Vec::new(),
-            blocks: vec![SceneBlock::Progress {
-                label,
-                current: u64::MAX,
-                total: u64::MAX,
-            }],
-        };
-
-        assert_eq!(
-            measure_scene(&snapshot).0,
-            u16::try_from(format!("p {}/{}", u64::MAX, u64::MAX).width()).unwrap()
         );
     }
 
@@ -786,6 +792,7 @@ mod tests {
                         "one",
                         0,
                         SurfaceKind::View {
+                            extent: crate::ViewExtent::Content,
                             title: "One".to_string(),
                         },
                     ),
@@ -853,7 +860,7 @@ mod tests {
                 fill_height: false,
             },
         );
-        invalid.scenes.wide.blocks[0] = SceneBlock::Line(SceneLine {
+        invalid.scenes.as_mut().unwrap().wide.blocks[0] = SceneBlock::Line(SceneLine {
             spans: vec![SceneSpan::plain("ok")],
             callback: Some(InputHandlerId(42)),
         });

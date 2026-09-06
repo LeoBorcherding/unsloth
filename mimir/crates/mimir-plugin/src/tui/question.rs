@@ -129,6 +129,8 @@ impl QuestionState {
             })
             .collect();
         SceneSnapshot {
+            header: Vec::new(),
+            footer: Vec::new(),
             bounds: SceneBounds {
                 min_width: 1,
                 preferred_width: width,
@@ -320,11 +322,11 @@ impl TuiBrokerService {
             stable_id: "question".into(),
             author_order: i32::MAX,
             kind: SurfaceKind::Overlay { modal: true },
-            scenes: ResponsiveScenes {
+            scenes: Some(ResponsiveScenes {
                 wide: question.scene(76, 30),
                 narrow: None,
                 tiny: None,
-            },
+            }),
         };
         let registration = self
             .commit(owner, vec![contribution], publication.clone())
@@ -395,8 +397,10 @@ impl TuiBrokerService {
             .get_mut(&generation)
             .expect("question exists")
             .input(input, clicked)
+            && let Some(stored) = state.contributions.get(&generation)
         {
-            state.input.dismissed.insert(generation);
+            let key = (stored.owner.clone(), stored.contribution.stable_id.clone());
+            state.input.dismissed.insert(key);
         }
         let revision = bump_revision(&mut state);
         drop(state);
@@ -408,7 +412,7 @@ impl TuiBrokerService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::{HostFocus, HostFrame, InputModifiers, InputOutcome};
+    use crate::tui::{HostFocus, HostFrame, HostInputState, InputModifiers, InputOutcome};
 
     fn request() -> Question {
         Question {
@@ -445,6 +449,25 @@ mod tests {
         broker.prepare(80, 24, 0, HostFrame::default());
         let owner = TuiOwner::guest("test.question", "episode-1");
         let mut pending = broker.begin_question(owner, request()).unwrap();
+        for expected in [HostFocus::PlanReview, HostFocus::UserRequest] {
+            broker.set_host_input(HostInputState {
+                plan_review: expected == HostFocus::PlanReview,
+                user_request: expected == HostFocus::UserRequest,
+                ..Default::default()
+            });
+            assert_eq!(
+                broker
+                    .route_input(TuiInput::Key {
+                        key: InputKey::Enter,
+                        modifiers: InputModifiers::default(),
+                    })
+                    .await
+                    .unwrap(),
+                InputOutcome::Native(expected)
+            );
+            assert!(pending.answer.try_recv().is_err());
+        }
+        broker.set_host_input(HostInputState::default());
         key(&broker, InputKey::Down).await;
         key(&broker, InputKey::Enter).await;
         assert_eq!(
@@ -541,7 +564,7 @@ mod tests {
                 height,
                 1,
                 HostFrame {
-                    bottom_reserved: 3,
+                    input_height: 3,
                     ..HostFrame::default()
                 },
             );

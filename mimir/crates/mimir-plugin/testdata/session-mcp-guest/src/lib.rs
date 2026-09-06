@@ -1,0 +1,43 @@
+use mimir_plugin_sdk::{
+    Commands, Context, Plugin,
+    exports::human_command_handler::{CommandOutcome, CommandRequest},
+    raw::{human_commands, session_control as api},
+};
+use serde::Deserialize;
+
+struct Probe;
+
+#[derive(Deserialize)]
+struct Attach {
+    id: String,
+    servers: Vec<api::McpServer>,
+}
+
+impl Plugin for Probe {
+    async fn activate(_: &Context) -> Result<Self, String> {
+        human_commands::add(&human_commands::Descriptor {
+            name: "session-mcp".into(),
+            description: "Exercise MCP admission ownership".into(),
+            aliases: vec![],
+            argument: human_commands::Argument::Optional("JSON action".into()),
+            order: 0,
+        })?;
+        Ok(Self)
+    }
+}
+
+impl Commands for Probe {
+    async fn command(
+        &self,
+        context: &Context,
+        request: CommandRequest,
+    ) -> Result<CommandOutcome, String> {
+        let request: Attach = serde_json::from_str(&request.tail).map_err(|e| e.to_string())?;
+        let session = api::open(context, request.id).await?;
+        let grant = session.attach_mcp(context, request.servers).await?;
+        grant.close().await?;
+        Ok(CommandOutcome::Display("closed".into()))
+    }
+}
+
+mimir_plugin_sdk::export!(Probe, commands);

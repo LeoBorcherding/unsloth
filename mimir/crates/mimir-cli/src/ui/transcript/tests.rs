@@ -27,8 +27,8 @@ use crate::{
 use super::{
     TranscriptRenderCache,
     cell::{StreamingAssistantMessageCache, ThinkingState, TranscriptCell},
-    prepare_transcript_viewport, replace_inline_subagent_placeholders,
-    tool::{ToolOutputMode, tool_is_groupable_subagent},
+    prepare_transcript_viewport, pulse_pending_headers,
+    tool::{self, ToolOutputMode},
     turn::{
         LivePartsRenderCache, render_live_parts_segments_with_cache, render_parts, turn_lines,
         turn_lines_with_mode,
@@ -253,437 +253,159 @@ fn inline_agent_tool(
 }
 
 #[test]
-fn parallel_agents_use_compact_default_rows_and_expanded_diagnostics() {
-    let mut review = inline_agent_tool(
-        "agent-private-review",
-        "review",
-        "Review PR live proof",
-        SubagentRunStatus::Running,
-    );
-    let review_run = review.presentation.subagent.as_mut().expect("review run");
-    review_run.model = Some("chatgpt/gpt-5.6-terra".to_string());
-    review_run.turns = 9;
-    review_run.tool_uses = 32;
-    review_run.tokens = 412_900;
-    review_run.phase = "validate".to_string();
-    review_run.context_percent = Some(41);
-    review_run.compactions = 2;
-    review.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model……");
-    assert!(review.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-
-    let mut explore = inline_agent_tool(
-        "agent-private-explore",
-        "explore",
-        "Trace auth flow",
-        SubagentRunStatus::Running,
-    );
-    let explore_run = explore.presentation.subagent.as_mut().expect("explore run");
-    explore_run.model = Some("anthropic/claude-sonnet-4.5".to_string());
-    explore_run.turns = 3;
-    explore_run.tool_uses = 8;
-    explore_run.tokens = 54_100;
-    explore_run.phase = "inspect".to_string();
-    explore_run.context_percent = Some(18);
-    explore.set_live_output("3 turns · 8 tools · 54.1k tokens\n└─ searching call sites...");
-
-    let mut queued = inline_agent_tool(
-        "agent-private-plan",
-        "plan",
-        "Draft fix",
-        SubagentRunStatus::Queued,
-    );
-    queued
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("plan run")
-        .model = Some("chatgpt/gpt-5.6-sol".to_string());
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(review),
-            TurnPart::Tool(explore),
-            TurnPart::Tool(queued),
-        ],
-    };
-
-    let preview = turn_lines(&turn, 120)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        preview,
-        [
-            "⠋ Waiting for 3 agents",
-            "  ├ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
-            "  ├ Trace auth flow · 3 turns · 8 tools · 54.1k tokens",
-            "  └ Draft fix · queued",
-        ]
-    );
-    assert!(preview.iter().skip(1).all(|line| {
-        !line.contains("Review ·")
-            && !line.contains("Explore ·")
-            && !line.contains("Plan ·")
-            && !line.contains("model")
-            && !line.contains("searching")
-    }));
-
-    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        expanded,
-        [
-            "⠋ Waiting for 3 agents",
-            "  ├ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
-            "  │  ├ Review · chatgpt/gpt-5.6-terra · waiting for model…",
-            "  │  └ validate · 12s left · 41% context · 2 compactions",
-            "  ├ Trace auth flow · 3 turns · 8 tools · 54.1k tokens",
-            "  │  ├ Explore · anthropic/claude-sonnet-4.5 · searching call sites…",
-            "  │  └ inspect · 12s left · 18% context",
-            "  └ Draft fix · queued",
-            "     └ Plan · chatgpt/gpt-5.6-sol · queued · 12s left",
-        ]
-    );
-    assert_eq!(
-        expanded
-            .iter()
-            .filter(|line| line.contains("412.9k tokens"))
-            .count(),
-        1
-    );
-    assert!(!expanded.join("\n").contains("⎿"));
-    assert!(!expanded.join("\n").contains("agent-private"));
-    assert!(!expanded.join("\n").contains("◆︎ Agent"));
-}
-
-#[test]
-fn mixed_parallel_states_report_remaining_work_and_terminal_outcomes() {
-    let mut completed = inline_agent_tool(
-        "agent-private-completed",
-        "explore",
-        "Trace auth flow",
+fn subagent_rows_keep_assignments_outcomes_and_expanded_evidence() {
+    let mut parts = Vec::new();
+    for (index, status) in [
         SubagentRunStatus::Completed,
-    );
-    let completed_run = completed
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("completed run");
-    completed_run.turns = 3;
-    completed_run.tool_uses = 8;
-    completed_run.tokens = 54_100;
-
-    let mut failed = inline_agent_tool(
-        "agent-private-failed",
-        "review",
-        "Check API contract",
         SubagentRunStatus::Failed,
-    );
-    let failed_run = failed.presentation.subagent.as_mut().expect("failed run");
-    failed_run.turns = 2;
-    failed_run.tool_uses = 4;
-    failed_run.tokens = 21_000;
-
-    let mut running = inline_agent_tool(
-        "agent-private-running",
-        "review",
-        "Review PR live proof",
+        SubagentRunStatus::Stopped,
+        SubagentRunStatus::Interrupted,
+        SubagentRunStatus::Queued,
         SubagentRunStatus::Running,
-    );
-    let running_run = running.presentation.subagent.as_mut().expect("running run");
-    running_run.turns = 9;
-    running_run.tool_uses = 32;
-    running_run.tokens = 412_900;
-    assert!(running.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tool = inline_agent_tool(
+            &format!("worker-{index}"),
+            "general-purpose",
+            &format!("Assignment {index}"),
+            status,
+        );
+        let run = tool.presentation.subagent.as_mut().unwrap();
+        run.attempt = Some(2);
+        run.continued = true;
+        run.model = Some("chatgpt/gpt-5.6-luna".into());
+        run.tool_uses = 31;
+        run.tokens = 123_456;
+        tool.set_live_output(if status.is_terminal() {
+            "Evidence first line\nEvidence last line"
+        } else {
+            "searching…"
+        });
+        tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline);
+        parts.push(TurnPart::Tool(tool));
+    }
     let turn = Turn {
         role: TurnRole::Assistant,
-        parts: vec![
-            TurnPart::Tool(completed),
-            TurnPart::Tool(failed),
-            TurnPart::Tool(running),
-        ],
+        parts,
     };
-    let rendered = turn_lines(&turn, 120)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rendered,
-        [
-            "⠋ Waiting for 1 of 3 agents",
-            "  ├ ✓ Trace auth flow · completed · 3 turns · 8 tools · 54.1k tokens",
-            "  ├ ✗ Check API contract · failed · 2 turns · 4 tools · 21.0k tokens",
-            "  └ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
-        ]
-    );
+    let preview = rendered_text(&turn_lines(&turn, 120));
+    assert!(preview.contains("✓ Assignment 0"));
+    assert!(preview.contains("✗ Assignment 1 · failed"));
+    assert!(preview.contains("■ Assignment 2 · stopped"));
+    assert!(preview.contains("■ Assignment 3 · interrupted"));
+    assert!(preview.contains("○ Queued · Assignment 4"));
+    assert!(preview.contains("◆ Assignment 5"));
+    for bookkeeping in [
+        "General-purpose",
+        "worker-",
+        "continued",
+        "completed",
+        "tokens",
+        "result received",
+    ] {
+        assert!(!preview.contains(bookkeeping), "{bookkeeping}: {preview}");
+    }
+    let full = rendered_text(&turn_lines_with_mode(&turn, 120, ToolOutputMode::Full));
+    for evidence in [
+        "worker-0",
+        "attempt 2",
+        "chatgpt/gpt-5.6-luna",
+        "31 tools",
+        "123.5k tokens",
+        "Evidence last line",
+    ] {
+        assert!(full.contains(evidence), "{evidence}: {full}");
+    }
+    for width in [1, 4, 18, 40] {
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            for line in turn_lines_with_mode(&turn, width, mode) {
+                assert!(line.width() <= usize::from(width));
+            }
+        }
+    }
 }
 
 #[test]
-fn mixed_foreground_and_background_runs_keep_distinct_semantics() {
-    let mut foreground = inline_agent_tool(
-        "agent-private-foreground",
-        "review",
-        "Review foreground",
-        SubagentRunStatus::Running,
-    );
-    assert!(foreground.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-
+fn agent_grouping_preserves_mixed_ownership_order_and_text_boundaries() {
     let mut background = inline_agent_tool(
-        "agent-private-background",
+        "background",
         "explore",
-        "Trace background",
+        "First assignment",
         SubagentRunStatus::Running,
     );
     background
         .presentation
         .subagent
         .as_mut()
-        .expect("background run")
+        .unwrap()
         .background = true;
-    assert!(background.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(foreground), TurnPart::Tool(background)],
-    };
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rendered,
-        [
-            "⠋ Waiting for Review · Review foreground",
-            "  ├ working…",
-            "  └ 0 turns · 0 tools · 0 tokens",
-            "⠋ Explore running in background · Trace background",
-            "  ├ working…",
-            "  └ 0 turns · 0 tools · 0 tokens",
-        ]
-    );
-}
-
-#[test]
-fn partial_background_group_reports_active_and_total_counts() {
-    let mut completed = inline_agent_tool(
-        "agent-private-completed-background",
+    background.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget);
+    let foreground = inline_agent_tool(
+        "foreground",
         "review",
-        "Completed background",
-        SubagentRunStatus::Completed,
-    );
-    completed
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("completed background run")
-        .background = true;
-
-    let mut running = inline_agent_tool(
-        "agent-private-running-background",
-        "explore",
-        "Running background",
+        "Second assignment",
         SubagentRunStatus::Running,
     );
-    running
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("running background run")
-        .background = true;
-    assert!(running.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(completed), TurnPart::Tool(running)],
-    };
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "⠋ 1 of 2 agents running in background");
-    assert!(!rendered.join("\n").contains("Waiting for"));
-}
-
-#[test]
-fn parallel_terminal_output_stays_scoped_and_rows_obey_narrow_widths() {
-    let mut completed = inline_agent_tool(
-        "agent-private-completed-output",
-        "review",
-        "Review proof",
+    let mut later = inline_agent_tool(
+        "later",
+        "general-purpose",
+        "Third assignment",
         SubagentRunStatus::Completed,
     );
-    let completed_run = completed
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("completed run");
-    completed_run.turns = 1;
-    completed_run.tool_uses = 2;
-    completed_run.tokens = 3_000;
-    completed.set_complete_output("Linux verified\nmacOS verified");
-
-    let mut failed = inline_agent_tool(
-        "agent-private-failed-output",
-        "explore",
-        "Check API",
-        SubagentRunStatus::Failed,
-    );
-    let failed_run = failed.presentation.subagent.as_mut().expect("failed run");
-    failed_run.turns = 2;
-    failed_run.tool_uses = 4;
-    failed_run.tokens = 21_000;
-    failed.set_complete_output("API rejected");
-
+    later.presentation.subagent.as_mut().unwrap().background = true;
     let turn = Turn {
         role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(completed), TurnPart::Tool(failed)],
+        parts: vec![
+            TurnPart::Tool(background),
+            TurnPart::Tool(foreground),
+            TurnPart::Text("Parent explains the next step".into()),
+            TurnPart::Tool(later),
+        ],
     };
-    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        expanded,
-        [
-            "✗ 2 agents finished · 1 failed",
-            "  ├ ✓ Review proof · completed · 1 turn · 2 tools · 3.0k tokens",
-            "  │  ├ Review · 4.1s elapsed",
-            "  │  └ Linux verified",
-            "  │    macOS verified",
-            "  └ ✗ Check API · failed · 2 turns · 4 tools · 21.0k tokens",
-            "     ├ Explore · 4.1s elapsed",
-            "     └ API rejected",
-        ]
-    );
-
-    for width in [16_u16, 24, 40] {
-        let rendered = turn_lines(&turn, width)
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>();
-        assert!(
-            rendered
-                .iter()
-                .all(|line| line.chars().count() <= usize::from(width))
-        );
-        assert!(!rendered.join("\n").contains("agent-private"));
-        assert!(!rendered.join("\n").contains("Review ·"));
-        assert!(!rendered.join("\n").contains("Explore ·"));
-    }
+    let text = rendered_text(&turn_lines(&turn, 100));
+    let positions = [
+        "First assignment",
+        "Second assignment",
+        "Parent explains",
+        "Third assignment",
+    ]
+    .map(|needle| text.find(needle).unwrap());
+    assert!(positions.windows(2).all(|window| window[0] < window[1]));
+    assert!(!text.contains("result received"));
+    assert!(!text.contains("General-purpose"));
 }
 
 #[test]
-fn foreground_agent_grouping_requires_agent_tool_identity() {
-    let input = serde_json::json!({
-        "agent": "explore",
-        "brief": {"objective": "Shape only"},
-        "description": "Not an agent tool",
-        "run_in_background": false
-    });
-    let tool = ToolCall::running(
-        "generic-call",
-        "synthetic",
-        &input,
-        ToolPresentation::new(ToolDisplayKind::Generic),
+fn continued_assignment_keeps_history_and_uses_one_pending_header() {
+    let mut historical = inline_agent_tool(
+        "worker",
+        "explore",
+        "Inspect auth",
+        SubagentRunStatus::Completed,
     );
-    assert!(!tool_is_groupable_subagent(&tool));
-}
-
-#[test]
-fn rejected_agent_launch_without_a_run_is_not_grouped() {
-    let tool = ToolCall::running(
-        "rejected-agent",
-        "agent",
-        &serde_json::json!({
-            "operation": {"kind": "launch", "agent": "plan"},
-            "brief": {"objective": "Wait for researchers"},
-            "description": "Plan the fix",
-            "run_in_background": false
-        }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
-    );
-    assert!(!tool_is_groupable_subagent(&tool));
-}
-
-#[test]
-fn widget_owned_agent_collapses_in_preview_and_expands_without_a_second_spinner() {
-    let mut tool = inline_agent_tool(
-        "agent-private-background",
-        "review",
-        "Review PR live proof",
+    historical.set_complete_output("Initial evidence");
+    let mut continuation = inline_agent_tool(
+        "worker",
+        "explore",
+        "Verify auth",
         SubagentRunStatus::Running,
     );
-    let run = tool
+    continuation
         .presentation
         .subagent
         .as_mut()
-        .expect("subagent presentation");
-    run.background = true;
-    run.turns = 9;
-    run.tool_uses = 32;
-    run.tokens = 412_900;
-    run.phase = "validate".to_string();
-    run.context_percent = Some(41);
-    run.compactions = 2;
-    tool.set_live_output("9 turns · 32 tools · 412.9k tokens\n⎿ waiting for model…");
-    assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget));
-    let mut turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(tool)],
-    };
-
-    let preview = turn_lines(&turn, 120)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(preview, ["↓ 1 agent running in background"]);
-
-    let expanded = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        expanded,
-        [
-            "↓ 1 agent running in background",
-            "  └ Review PR live proof · 9 turns · 32 tools · 412.9k tokens",
-            "     ├ Review · waiting for model…",
-            "     └ validate · 12s left · 41% context · 2 compactions",
-        ]
-    );
-    assert!(!expanded.iter().any(|line| line.starts_with('⠋')));
-    let TurnPart::Tool(tool) = &mut turn.parts[0] else {
-        panic!("expected widget-owned agent tool");
-    };
-    tool.subagent_task_notice = Some(crate::state::SubagentTaskNotice::Error(
-        "Subagent 'agent-private-background' is not running".to_string(),
-    ));
-    let failed_control = turn_lines(&turn, 120)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        failed_control,
-        [
-            "↓ 1 agent running in background",
-            "  └ control failed · Subagent is not running",
-        ]
-    );
-    let expanded_failure = turn_lines_with_mode(&turn, 120, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        expanded_failure
-            .iter()
-            .filter(|line| line.contains("control failed"))
-            .count(),
-        1
-    );
-    assert!(!expanded_failure.join("\n").contains("agent-private"));
+        .unwrap()
+        .continued = true;
+    continuation.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline);
+    let historical = tool::grouped_subagent_lines(&[&historical], 100, ToolOutputMode::Preview);
+    let continuation = tool::grouped_subagent_lines(&[&continuation], 100, ToolOutputMode::Preview);
+    assert_eq!(rendered_text(&historical.lines), "✓ Inspect auth");
+    assert!(historical.pending_headers.is_empty());
+    assert_eq!(continuation.pending_headers.as_slice(), &[0]);
+    assert!(rendered_text(&continuation.lines).starts_with("◆ Waiting · Verify auth"));
+    assert!(!rendered_text(&continuation.lines).contains("continued"));
 }
 
 #[test]
@@ -743,148 +465,8 @@ fn inline_agent_grouping_honors_persisted_round_boundaries() {
     );
 }
 
-#[test]
-fn single_inline_agent_uses_waiting_activity_and_metric_rows() {
-    let mut tool = inline_agent_tool(
-        "single",
-        "review",
-        "Inspect TUI",
-        SubagentRunStatus::Running,
-    );
-    let run = tool.presentation.subagent.as_mut().expect("single run");
-    run.model = Some("chatgpt/gpt-5.6-terra".to_string());
-    run.turns = 1;
-    run.tool_uses = 1;
-    run.tokens = 1;
-    tool.set_live_output("1 turn · 1 tool · 1 token\n⎿   model   responding......");
-    assert!(tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline));
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(tool)],
-    };
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rendered,
-        [
-            "⠋ Waiting for Review · Inspect TUI",
-            "  ├ model responding…",
-            "  └ 1 turn · 1 tool · 1 token",
-        ]
-    );
-    let expanded = turn_lines_with_mode(&turn, 100, ToolOutputMode::Full)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        expanded,
-        [
-            "⠋ Waiting for Review · Inspect TUI",
-            "  ├ Review · chatgpt/gpt-5.6-terra · model responding…",
-            "  ├ 1 turn · 1 tool · 1 token",
-            "  └ 12s left",
-        ]
-    );
-}
-
-#[test]
-fn continued_agent_keeps_private_identity_out_of_the_semantic_card() {
-    let mut tool = inline_agent_tool(
-        "agent-private",
-        "explore",
-        "Verify restore path",
-        SubagentRunStatus::Running,
-    );
-    tool.presentation
-        .subagent
-        .as_mut()
-        .expect("subagent presentation")
-        .continued = true;
-    let turn = Turn {
-        role: TurnRole::Assistant,
-        parts: vec![TurnPart::Tool(tool)],
-    };
-    let rendered = turn_lines(&turn, 100)
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        rendered[0],
-        "∗ Waiting for Explore · Verify restore path · continued"
-    );
-    assert!(!rendered.join("\n").contains("attempt"));
-    assert!(!rendered.join("\n").contains("agent-private"));
-}
-
-#[test]
-fn continued_agent_renders_below_immutable_history_with_one_spinner() {
-    let mut historical = inline_agent_tool(
-        "agent-private",
-        "explore",
-        "Inspect auth",
-        SubagentRunStatus::Completed,
-    );
-    historical.set_complete_output("Initial result");
-
-    let mut continuation = inline_agent_tool(
-        "agent-private",
-        "explore",
-        "Verify auth",
-        SubagentRunStatus::Running,
-    );
-    continuation
-        .presentation
-        .subagent
-        .as_mut()
-        .expect("continuation presentation")
-        .continued = true;
-    continuation.set_live_output("1 tool\n⎿ testing…");
-    assert!(
-        continuation.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Inline)
-    );
-
-    let rendered = [historical, continuation]
-        .into_iter()
-        .flat_map(|tool| {
-            turn_lines(
-                &Turn {
-                    role: TurnRole::Assistant,
-                    parts: vec![TurnPart::Tool(tool)],
-                },
-                100,
-            )
-        })
-        .map(|line| line_text(&line))
-        .collect::<Vec<_>>();
-    let history_index = rendered
-        .iter()
-        .position(|line| line.contains("Inspect auth"))
-        .expect("historical row");
-    let continuation_index = rendered
-        .iter()
-        .position(|line| line.contains("Verify auth · continued"))
-        .expect("continuation row");
-
-    assert!(history_index < continuation_index);
-    assert_eq!(
-        rendered.iter().filter(|line| line.starts_with('⠋')).count(),
-        1
-    );
-    assert!(rendered[history_index].starts_with('✓'));
-    assert!(rendered[continuation_index].starts_with('⠋'));
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| line.contains(" · continued"))
-            .count(),
-        1
-    );
-}
-
 #[tokio::test]
-async fn agent_control_outcomes_render_on_the_existing_task_row() {
+async fn failed_guidance_stays_chronological_while_success_is_folded() {
     let mut app = App::new();
     let mut run = SubagentRunPresentation::new(
         "agent-private",
@@ -1107,7 +689,7 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
 }
 
 #[tokio::test]
-async fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
+async fn pending_headers_pulse_without_changing_text_or_cached_live_segments() {
     let mut app = App::new();
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "agent-call",
@@ -1128,7 +710,7 @@ async fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
     );
     let update = app.state.update_live_subagent(
         Some("agent-call"),
-        "3 turns · 2 tools · 12.4k tokens\n⎿ searching…",
+        "searching…",
         &run,
         crate::state::SubagentAnimationOwner::Inline,
     );
@@ -1136,33 +718,122 @@ async fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
 
     let mut cache = TranscriptRenderCache::default();
     let first_viewport = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
-    assert!(first_viewport.inline_subagent_animation_visible());
+    assert!(!first_viewport.pending_headers.is_empty());
     let first = first_viewport.visible_lines;
     let live_renders = cache.progressing_segment_render_count();
     let second = all_viewport_lines(&app, 80, &mut cache);
     assert_eq!(cache.progressing_segment_render_count(), live_renders);
-    let braille = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-    assert!(
-        braille
-            .iter()
-            .any(|frame| rendered_text(&first).contains(*frame))
+    assert_eq!(rendered_text(&first), rendered_text(&second));
+    assert!(rendered_text(&first).contains('◆'));
+    let mut dim = cache.viewport(&app, 80, 0, u16::MAX);
+    let mut bright = dim.clone();
+    pulse_pending_headers(&mut dim.visible_lines, &dim.pending_headers, Duration::ZERO);
+    pulse_pending_headers(
+        &mut bright.visible_lines,
+        &bright.pending_headers,
+        Duration::from_millis(800),
     );
-    assert!(
-        braille
-            .iter()
-            .any(|frame| rendered_text(&second).contains(*frame))
+    assert_eq!(
+        rendered_text(&dim.visible_lines),
+        rendered_text(&bright.visible_lines)
     );
+    assert_ne!(dim.visible_lines, bright.visible_lines);
+    for (row, (dim_line, bright_line)) in dim
+        .visible_lines
+        .iter()
+        .zip(&bright.visible_lines)
+        .enumerate()
+    {
+        if dim.pending_headers.contains(&row) {
+            assert_eq!(dim_line.spans[1..], bright_line.spans[1..]);
+        } else {
+            assert_eq!(dim_line, bright_line);
+        }
+    }
 
-    let mut deterministic = vec![Line::from(format!(
-        "{} agent",
-        super::tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER
-    ))];
-    replace_inline_subagent_placeholders(&mut deterministic, '⠙');
-    assert_eq!(line_text(&deterministic[0]), "⠙ agent");
+    // Identical glyphs in model text are ordinary content, never animation markers.
+    let mut ordinary_text = vec![Line::from("◆︎ ⠋ user-provided text")];
+    let unchanged = ordinary_text.clone();
+    pulse_pending_headers(&mut ordinary_text, &[], Duration::from_millis(800));
+    assert_eq!(ordinary_text, unchanged);
 
     app.state.push_system("history above the live row");
     let hidden = prepare_transcript_viewport(&app, 80, &mut cache, 0, 1);
-    assert!(!hidden.inline_subagent_animation_visible());
+    assert!(hidden.pending_headers.is_empty());
+}
+
+#[tokio::test]
+async fn tool_pulses_follow_pending_status_and_exact_viewport_bounds() {
+    for (name, kind, input) in [
+        (
+            "shell",
+            ToolDisplayKind::Shell,
+            serde_json::json!({"command": "sleep 1"}),
+        ),
+        (
+            "search_contents_by_grep",
+            ToolDisplayKind::FileContentSearch,
+            serde_json::json!({"pattern": "TODO", "path": "src"}),
+        ),
+        (
+            "mcp__catalog__search",
+            ToolDisplayKind::Mcp,
+            serde_json::json!({"query": "small"}),
+        ),
+        (
+            "plugin_download",
+            ToolDisplayKind::Generic,
+            serde_json::json!({"model": "small"}),
+        ),
+    ] {
+        let mut app = App::new();
+        app.state.push_system("◆︎ ordinary history");
+        let presentation = ToolPresentation::new(kind);
+        app.state.start_tool(ToolStartedUpdate::from_arguments(
+            "pending",
+            name,
+            &input,
+            presentation.clone(),
+        ));
+        let mut cache = TranscriptRenderCache::default();
+        let viewport = cache.viewport(&app, 80, 0, u16::MAX);
+        assert_eq!(viewport.pending_headers.len(), 1, "{name}");
+        let header = viewport.pending_headers[0];
+        assert_eq!(
+            viewport.visible_lines[header].spans[0]
+                .content
+                .trim()
+                .trim_end_matches('\u{fe0e}'),
+            "◆",
+            "only the diamond span pulses: {name}"
+        );
+        let hidden =
+            prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::try_from(header).unwrap());
+        assert!(
+            hidden.pending_headers.is_empty(),
+            "overscan is not visible: {name}"
+        );
+        let visible = prepare_transcript_viewport(&app, 80, &mut cache, header, 1);
+        assert!(!visible.pending_headers.is_empty(), "{name}");
+        assert!(
+            prepare_transcript_viewport(&app, 80, &mut cache, header, 0)
+                .pending_headers
+                .is_empty()
+        );
+        assert!(
+            prepare_transcript_viewport(&app, 80, &mut cache, header + 1, 1)
+                .pending_headers
+                .is_empty()
+        );
+        app.state
+            .finish_tool(&finished("pending", name, "done", false, presentation));
+        assert!(
+            prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX)
+                .pending_headers
+                .is_empty(),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1740,7 +1411,7 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
     )
     .0
     .into_iter()
-    .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+    .flat_map(|segment| segment.lines.iter().cloned().collect::<Vec<_>>())
     .collect::<Vec<_>>();
     let committed = render_parts(
         &final_parts,
@@ -3248,4 +2919,58 @@ fn long_session_profile() {
             selection.as_micros(),
         );
     }
+}
+
+#[test]
+fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcomes() {
+    let mut parts = Vec::new();
+    for (id, status) in [
+        ("queued", SubagentRunStatus::Queued),
+        ("running", SubagentRunStatus::Running),
+    ] {
+        let mut run = SubagentRunPresentation::new(id, "general-purpose", id, status);
+        run.background = true;
+        parts.push(TurnPart::Tool(ToolCall::running(
+            id,
+            "get_subagent_result",
+            &serde_json::json!({"agent_id":id,"wait":true}),
+            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
+        )));
+    }
+    let (segments, _) = render_live_parts_segments_with_cache(
+        &parts,
+        100,
+        ToolOutputMode::Preview,
+        ThinkingState::Complete,
+        &mut LivePartsRenderCache::default(),
+    );
+    assert_eq!(
+        segments
+            .iter()
+            .flat_map(|segment| &segment.pending_headers)
+            .count(),
+        1
+    );
+    let waiting = segments
+        .iter()
+        .flat_map(|segment| segment.lines.iter())
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(waiting.contains("Waiting · 2 assignments"));
+    assert!(!waiting.contains("General-purpose"));
+    let TurnPart::Tool(completed) = &mut parts[0] else {
+        unreachable!()
+    };
+    completed.status = crate::state::ToolStatus::Done;
+    completed.presentation.subagent.as_mut().unwrap().status = SubagentRunStatus::Completed;
+    let rendered = rendered_text(&render_parts(
+        &parts,
+        100,
+        ToolOutputMode::Preview,
+        ThinkingState::Complete,
+    ));
+    assert!(rendered.contains("✓ queued"));
+    assert!(rendered.contains("Waiting · running"));
+    assert!(!rendered.contains("2 assignments"));
 }

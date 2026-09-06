@@ -100,12 +100,12 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         Ok::<_, color_eyre::Report>((attachment, warnings))
     };
     tokio::pin!(preparation);
-    let mut setup_interrupted = false;
+    let mut interrupted = false;
     let (attachment, warnings) = tokio::select! {
         biased;
         signal = &mut interrupt => {
             signal.wrap_err("failed to listen for Ctrl+C")?;
-            setup_interrupted = true;
+            interrupted = true;
             preparation.await?
         }
         () = wait_for_deadline(execution_window.as_ref()) => {
@@ -128,10 +128,12 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         prompt,
         &attachment.controller,
         &mut interrupt,
-        setup_interrupted,
+        &mut interrupted,
     )
     .await;
-    if result.is_ok() && !setup_interrupted {
+    // A display-only command can succeed after the monitor consumed Ctrl+C.
+    // Do not poll that completed future again or wait for another interruption.
+    if result.is_ok() && !interrupted {
         tokio::select! {
             biased;
             signal = &mut interrupt => { signal.wrap_err("failed to listen for Ctrl+C")?; }
@@ -163,7 +165,7 @@ async fn run_prepared_headless(
     prompt: String,
     controller: &std::sync::Arc<SessionController>,
     interrupt: &mut (impl Future<Output = io::Result<()>> + Unpin),
-    initially_cancelled: bool,
+    interrupted: &mut bool,
 ) -> Result<()> {
     let (session, connection) = controller
         .connected_context()
@@ -174,8 +176,7 @@ async fn run_prepared_headless(
     let mut updates = controller.subscribe();
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session, &connection);
-    let mut interrupted = initially_cancelled;
-    if interrupted {
+    if *interrupted {
         state.request_cancel();
         controller.cancel();
     }
@@ -190,9 +191,9 @@ async fn run_prepared_headless(
     let completed = loop {
         tokio::select! {
             biased;
-            signal = &mut *interrupt, if !interrupted => {
+            signal = &mut *interrupt, if !*interrupted => {
                 signal.wrap_err("failed to listen for Ctrl+C")?;
-                interrupted = true;
+                *interrupted = true;
                 state.request_cancel();
                 controller.cancel();
             }
@@ -751,6 +752,7 @@ mod cancellation_tests {
             )),
         ));
         let attachment = opening.attach(controller.clone());
+        let mut interrupted = false;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             run_prepared_headless(
@@ -759,12 +761,13 @@ mod cancellation_tests {
                 "wait".into(),
                 &controller,
                 &mut interrupt,
-                false,
+                &mut interrupted,
             ),
         )
         .await
         .unwrap();
         assert_eq!(result.unwrap_err().to_string(), "run cancelled");
+        assert!(interrupted);
         assert!(controller.acquire_prompt().is_ok());
         attachment.release().await.unwrap();
         let records: Vec<Value> = std::fs::read_to_string(config.trace_path())

@@ -33,8 +33,6 @@ const RESERVED_NON_WIDGET_HEIGHT: u16 = 9;
 const MIN_AGENT_LABEL_WIDTH: usize = 6;
 const COMFORTABLE_AGENT_LABEL_WIDTH: usize = 32;
 const MIN_TRUNCATED_METRICS_WIDTH: usize = 12;
-// Less space would show only truncation dots instead of a recognizable description.
-const MIN_DESCRIPTION_WIDTH: usize = 4;
 
 #[derive(Debug, Clone)]
 pub(super) struct PreparedAgentsWidget {
@@ -49,6 +47,22 @@ impl PreparedAgentsWidget {
 
     pub(super) fn scene_lines(&self, width: u16) -> Vec<Line<'static>> {
         snapshot_lines(&self.snapshots, width, self.height)
+    }
+
+    pub(super) fn pending_markers(&self) -> Vec<(String, u16, u16)> {
+        let snapshots = self.snapshots.iter().collect::<Vec<_>>();
+        visible_snapshots(&snapshots, self.height)
+            .iter()
+            .enumerate()
+            .filter(|(_, snapshot)| snapshot.status == SubagentStatus::Running)
+            .map(|(index, snapshot)| {
+                (
+                    snapshot.id.clone(),
+                    u16::try_from(index).expect("bounded widget row") + 1,
+                    3,
+                )
+            })
+            .collect()
     }
 }
 
@@ -201,11 +215,7 @@ fn visible_widget_snapshots(app: &App) -> Vec<SubagentSnapshot> {
         return Vec::new();
     };
     app.subagents()
-        .query_live(crate::subagents::runs::SubagentLiveQuery::snapshots(
-            scope,
-            std::time::Duration::ZERO,
-        ))
-        .snapshots
+        .live_snapshots(scope, std::time::Duration::ZERO)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,42 +234,23 @@ pub(crate) fn tick_snapshots(
     app: &App,
     terminal: Option<Rect>,
 ) -> (Vec<SubagentSnapshot>, WidgetVisibility) {
-    use crate::subagents::runs::{SubagentLiveQuery, SubagentRunScope};
+    use crate::subagents::runs::SubagentRunScope;
 
     let widget_terminal = terminal.filter(|terminal| widget_surface_available(app, *terminal));
-    let widget_scope = widget_terminal.and_then(|_| widget_scope(app.subagent_widget_mode()));
     // Inline foreground tools need one terminal snapshot even when the widget is hidden or
     // scoped to background runs; otherwise parallel siblings leave a stale running row.
     let snapshot_retention = std::time::Duration::from_secs(2);
-    let mut query = SubagentLiveQuery::snapshots(SubagentRunScope::All, snapshot_retention);
-    if let Some(scope) = widget_scope {
-        query = query.with_presence(scope, std::time::Duration::ZERO, std::time::Duration::ZERO);
-    }
-    let result = app.subagents().query_live(query);
+    let result = app
+        .subagents()
+        .live_snapshots(SubagentRunScope::All, snapshot_retention);
     let visible_ids = widget_terminal
-        .and_then(|terminal| {
-            let snapshots = result
-                .snapshots
-                .iter()
-                .filter(|snapshot| {
-                    !snapshot.status.is_terminal()
-                        && app.subagent_widget_mode().shows(snapshot.background)
-                })
-                .collect::<Vec<_>>();
-            let height = widget_height(&snapshots, terminal.height)?;
-            Some(
-                visible_snapshots(&snapshots, height)
-                    .into_iter()
-                    .map(|snapshot| snapshot.id.clone())
-                    .collect(),
-            )
-        })
+        .map(|_| app.state.view.visible_subagent_ids.clone())
         .unwrap_or_default();
     (
-        result.snapshots,
+        result,
         WidgetVisibility {
+            animation_active: !visible_ids.is_empty(),
             visible_ids,
-            animation_active: result.presence.animating,
         },
     )
 }
@@ -277,12 +268,15 @@ pub(crate) fn widget_surface_available(app: &App, terminal: Rect) -> bool {
     terminal.height >= MIN_TERMINAL_HEIGHT
         && terminal.width > 2
         && app.subagent_widget_mode() != AgentWidgetMode::Off
+        && app
+            .tui_broker()
+            .native_region_visible(mimir_plugin::HostRegion::Subagents)
         && !app.state.mentions.is_active()
         && !app.state.view.overlay.is_open()
 }
 
 fn run_summary_line(snapshot: &SubagentSnapshot, connector: &str, width: usize) -> Line<'static> {
-    let prefix = format!("{connector} {} ", spinner(snapshot.elapsed));
+    let prefix = format!("{connector} ◆︎ ");
     let prefix_width = usize::from(prefix.as_str().cell_width());
     if prefix_width >= width {
         return Line::from(Span::styled(
@@ -366,18 +360,17 @@ pub(crate) fn presentation_metric_candidates(run: &SubagentRunPresentation) -> [
         format!(" · ⇊{}", run.compactions)
     };
     let context = run.context_percent.unwrap_or_default();
-    let continued = if run.continued { "continued · " } else { "" };
     let full = format!(
-        "{continued}{remaining} · {} tools · {} token ({context}%{compactions})",
+        "{remaining} · {} tools · {} token ({context}%{compactions})",
         run.tool_uses,
         compact_count(run.tokens)
     );
     let compact = format!(
-        "{continued}{remaining} · {} tools · {} · {context}%{compactions}",
+        "{remaining} · {} tools · {} · {context}%{compactions}",
         run.tool_uses,
         compact_count(run.tokens)
     );
-    let minimal = format!("{continued}{remaining} · {}", compact_count(run.tokens));
+    let minimal = format!("{remaining} · {}", compact_count(run.tokens));
     [full, compact, minimal]
 }
 
@@ -418,29 +411,16 @@ fn agent_label_spans(snapshot: &SubagentSnapshot, width: usize) -> Vec<Span<'sta
     if width == 0 {
         return Vec::new();
     }
-    let name = display_agent_name(&snapshot.agent);
-    let name_width = usize::from(name.as_str().cell_width());
-    if name_width >= width {
-        return vec![Span::styled(
-            truncate_to_width_with_ellipsis(&name, width),
-            Style::default().add_modifier(Modifier::BOLD),
-        )];
-    }
-
-    let mut spans = vec![Span::styled(
-        name,
-        Style::default().add_modifier(Modifier::BOLD),
-    )];
     let description = single_line(&snapshot.description);
-    let description_width = width.saturating_sub(name_width).saturating_sub(2);
-    if !description.is_empty() && description_width >= MIN_DESCRIPTION_WIDTH {
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            truncate_to_width_with_ellipsis(&description, description_width),
-            Style::default().fg(text_color()),
-        ));
-    }
-    spans
+    let label = if description.is_empty() {
+        "Assignment"
+    } else {
+        &description
+    };
+    vec![Span::styled(
+        truncate_to_width_with_ellipsis(label, width),
+        Style::default().fg(text_color()),
+    )]
 }
 
 fn tail_summary(hidden_running: usize, queued: usize) -> String {
@@ -454,32 +434,20 @@ fn tail_summary(hidden_running: usize, queued: usize) -> String {
     parts.join(" · ")
 }
 
-pub(crate) fn inline_progress(snapshot: &SubagentSnapshot, shown_in_widget: bool) -> String {
-    let activity = single_line(&snapshot.activity);
-    let activity = if activity.is_empty() {
-        "working".to_string()
-    } else {
-        activity.trim_end_matches(['.', '…']).to_string()
-    };
-    if shown_in_widget {
-        format!("{activity}…")
-    } else {
-        let metrics = presentation_work_metrics(&snapshot.presentation());
-        format!("{metrics}\n⎿ {activity}…")
-    }
-}
-
-pub(crate) fn inline_progress_with_terminal_output(
+pub(crate) fn inline_progress(
     snapshot: &SubagentSnapshot,
-    shown_in_widget: bool,
     terminal_output: Option<&str>,
 ) -> String {
-    terminal_output
-        .filter(|output| !output.trim().is_empty())
-        .map_or_else(
-            || inline_progress(snapshot, shown_in_widget),
-            ToOwned::to_owned,
-        )
+    if let Some(output) = terminal_output.filter(|output| !output.trim().is_empty()) {
+        return output.to_string();
+    }
+    let activity = single_line(&snapshot.activity);
+    let activity = if activity.is_empty() {
+        "working"
+    } else {
+        activity.trim_end_matches(['.', '…'])
+    };
+    format!("{activity}…")
 }
 
 pub(crate) fn single_line(value: &str) -> String {
@@ -523,19 +491,6 @@ fn duration(value: std::time::Duration) -> String {
     }
 }
 
-pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> char {
-    const FRAMES: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-    let frame_count = u128::try_from(FRAMES.len()).expect("spinner frame count should fit u128");
-    let interval = crate::app::VISUAL_FRAME_INTERVAL.as_nanos();
-    let frame = usize::try_from((elapsed.as_nanos() / interval) % frame_count)
-        .expect("spinner frame index should fit usize");
-    FRAMES[frame]
-}
-
-fn spinner(elapsed: std::time::Duration) -> char {
-    spinner_frame(elapsed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +520,7 @@ mod tests {
         description: &str,
     ) -> SubagentSnapshot {
         SubagentSnapshot {
+            attempt: 1,
             id: id.to_string(),
             agent: "explore".to_string(),
             model: None,
@@ -629,7 +585,13 @@ mod tests {
 
     #[tokio::test]
     async fn tick_visibility_tracks_only_runs_rendered_by_the_widget() {
-        let app = app_with_mode(AgentWidgetMode::Background);
+        use mimir_plugin::{
+            ResponsiveScenes, SceneBounds, SceneSnapshot, SurfaceContribution, SurfaceKind,
+            TuiOwner,
+        };
+        let mut app = app_with_mode(AgentWidgetMode::Background);
+        let mut transcript_cache = crate::ui::transcript::TranscriptRenderCache::default();
+        let mut prompt_cache = crate::ui::prompt::PromptRenderCache::default();
         for index in 0..5 {
             insert(
                 &app,
@@ -646,23 +608,75 @@ mod tests {
             snapshot("queued", SubagentStatus::Queued, true, "Queued work"),
         );
 
-        let (snapshots, visibility) = tick_snapshots(&app, Some(Rect::new(0, 0, 80, 24)));
-
-        assert!(visibility.shows("running-0"));
-        assert!(visibility.shows("running-1"));
-        assert!(visibility.shows("running-2"));
-        assert!(visibility.shows("running-3"));
-        assert!(visibility.shows("running-4"));
-        assert!(!visibility.shows("queued"));
-        for snapshot in snapshots {
-            let progress = inline_progress(&snapshot, visibility.shows(&snapshot.id));
-            if visibility.shows(&snapshot.id) {
-                assert!(!progress.contains('\n'));
-            } else {
-                assert!(progress.contains("3 turns · 5 tools · 12.4k tokens"));
-                assert!(progress.contains("\n⎿ "));
-            }
+        let terminal = Rect::new(0, 0, 80, 24);
+        crate::ui::prepare_app_view(&mut app, terminal, &mut transcript_cache, &mut prompt_cache);
+        let (_, visibility) = tick_snapshots(&app, Some(terminal));
+        assert_eq!(
+            visibility.visible_ids,
+            [
+                "running-0",
+                "running-1",
+                "running-2",
+                "running-3",
+                "running-4"
+            ]
+        );
+        for (prompt, expected_visible) in [("", 1), ("line\n".repeat(8).as_str(), 0)] {
+            app.state.prompt.replace_text(prompt);
+            let small = Rect::new(0, 0, 80, 12);
+            crate::ui::prepare_app_view(&mut app, small, &mut transcript_cache, &mut prompt_cache);
+            let (_, visibility) = tick_snapshots(&app, Some(small));
+            assert_eq!(visibility.visible_ids.len(), expected_visible);
+            assert_eq!(visibility.animation_active, expected_visible > 0);
         }
+        let narrow = Rect::new(0, 0, 3, 24);
+        crate::ui::prepare_app_view(&mut app, narrow, &mut transcript_cache, &mut prompt_cache);
+        let (_, visibility) = tick_snapshots(&app, Some(narrow));
+        assert!(!visibility.animation_active);
+        assert!(visibility.visible_ids.is_empty());
+
+        app.state.prompt.clear();
+        let owner = TuiOwner::guest("model-browser", "test");
+        for modal in [false, true] {
+            app.tui_broker()
+                .sync_owner(
+                    owner.clone(),
+                    vec![SurfaceContribution {
+                        stable_id: "model-dialog".into(),
+                        author_order: 0,
+                        kind: SurfaceKind::Overlay { modal },
+                        scenes: Some(ResponsiveScenes {
+                            wide: SceneSnapshot {
+                                bounds: SceneBounds {
+                                    min_width: 80,
+                                    preferred_width: 80,
+                                    min_height: 24,
+                                    max_height: 24,
+                                },
+                                callbacks: vec![],
+                                header: vec![],
+                                blocks: vec![],
+                                footer: vec![],
+                            },
+                            narrow: None,
+                            tiny: None,
+                        }),
+                    }],
+                )
+                .unwrap();
+            crate::ui::prepare_app_view(
+                &mut app,
+                terminal,
+                &mut transcript_cache,
+                &mut prompt_cache,
+            );
+            let (_, visibility) = tick_snapshots(&app, Some(terminal));
+            assert!(!visibility.animation_active);
+            assert!(visibility.visible_ids.is_empty());
+        }
+        app.tui_broker().sync_owner(owner, Vec::new()).unwrap();
+        crate::ui::prepare_app_view(&mut app, terminal, &mut transcript_cache, &mut prompt_cache);
+        assert!(tick_snapshots(&app, Some(terminal)).1.animation_active);
     }
 
     fn insert(app: &App, snapshot: SubagentSnapshot) {
@@ -731,7 +745,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ◆︎ Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
                 ],
             ),
             (
@@ -739,7 +753,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ⠸ Explore  Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "└─ ◆︎ Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
                 ],
             ),
         ];

@@ -1,0 +1,184 @@
+use std::{collections::BTreeSet, net::TcpListener, process::Command};
+
+use mimir_plugin::session_control::SessionControl;
+use mimir_provider::registry::ProviderCredential;
+use serde_json::{Value, json};
+
+use crate::{
+    config::ConfigStore,
+    llm::connection,
+    runtime::{RuntimeHost, SessionFrontend},
+    session::SessionConfig,
+};
+
+const CHILD: &str = "MIMIR_SESSION_CATALOG_TEST_CHILD";
+const ENV_KEY: &str = "MIMIR_SESSION_CATALOG_TEST_KEY";
+const SECRET: &str = "catalog-regression-private-credential";
+
+#[test]
+fn session_catalog_matches_picker_availability_without_exposing_credentials() {
+    if std::env::var_os(CHILD).is_none() {
+        // Keep HOME, auth, models and ambient keys isolated without mutating the
+        // parallel test process, or rebuilding/replacing the CLI executable.
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let temp = tempfile::tempdir_in(target).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::controller::plugin::catalog_tests::session_catalog_matches_picker_availability_without_exposing_credentials",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("USERPROFILE", temp.path())
+            .env("MIMIR_CODING_AGENT_DIR", temp.path().join("agent"))
+            .env("MIMIR_MODELS_PATH", temp.path().join("catalog.json"))
+            .env("MIMIR_DISABLE_MODELS_FETCH", "1")
+            .env(CHILD, "1")
+            .env(ENV_KEY, SECRET)
+            .current_dir(temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout).replace(SECRET, "[REDACTED]"),
+            String::from_utf8_lossy(&output.stderr).replace(SECRET, "[REDACTED]")
+        );
+        return;
+    }
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(async { exercise() });
+}
+
+fn exercise() {
+    let root = std::env::current_dir().unwrap();
+    let store = ConfigStore::from_agent_dir(root.join("agent"));
+    std::fs::create_dir_all(root.join("agent")).unwrap();
+    // The native picker probes no-auth providers with a bounded TCP connect.
+    // Keeping this listener open makes the custom local provider usable.
+    let local = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", local.local_addr().unwrap());
+    let provider = |auth: &str, env: &[&str]| -> Value {
+        json!({
+            "name":"Fixture", "api":"openai-chat-completions", "baseUrl":url,
+            "auth":auth, "env":env,
+            "models":{"fixture-model":{"name":"Fixture model", "input":["text"], "limit":{"context":8192}}}
+        })
+    };
+    let mut offline = provider("none", &[]);
+    offline["baseUrl"] = json!("http://127.0.0.1:0/v1");
+    std::fs::write(
+        root.join("agent/models.json"),
+        json!({"providers":{
+            "fixture-missing":provider("required", &[]),
+            "fixture-stored":provider("required", &[]),
+            "fixture-env":provider("required", &[ENV_KEY]),
+            "fixture-local":provider("none", &[]),
+            "fixture-optional":provider("optional", &[]),
+            "fixture-offline":offline,
+            "fixture-empty":provider("required", &[]),
+            "fixture-wrong-kind":provider("required", &[]),
+            "perplexity":provider("required", &[ENV_KEY]),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    // Wrong kinds and empty credentials must not be treated as connected.
+    store.save_provider_api_key("chatgpt", SECRET).unwrap();
+    store.save_provider_api_key("fixture-empty", " ").unwrap();
+    store
+        .save_provider_credential("fixture-wrong-kind", &oauth())
+        .unwrap();
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+
+    assert_catalog(&runtime, &store, &root, &url, &[]);
+    store
+        .save_provider_api_key("fixture-stored", SECRET)
+        .unwrap();
+    store.save_provider_credential("chatgpt", &oauth()).unwrap();
+    store.save_provider_api_key("perplexity", SECRET).unwrap();
+    assert_catalog(
+        &runtime,
+        &store,
+        &root,
+        &url,
+        &["fixture-stored", "chatgpt", "perplexity"],
+    );
+    // Catalog calls observe updated stored credentials without restarting the host.
+    store.remove_provider_api_key("fixture-stored").unwrap();
+    store.remove_provider_api_key("chatgpt").unwrap();
+    store.remove_provider_api_key("perplexity").unwrap();
+    assert_catalog(&runtime, &store, &root, &url, &[]);
+}
+
+fn assert_catalog(
+    runtime: &RuntimeHost,
+    store: &ConfigStore,
+    root: &std::path::Path,
+    url: &str,
+    extra: &[&str],
+) {
+    let catalog = runtime.catalog();
+    let ids = catalog
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect::<BTreeSet<_>>();
+    for id in [
+        "fixture-missing",
+        "fixture-empty",
+        "fixture-wrong-kind",
+        "fixture-offline",
+    ] {
+        assert!(
+            !ids.contains(id),
+            "SDK catalog advertised unavailable provider {id}"
+        );
+    }
+    let expected = ["fixture-env", "fixture-local", "fixture-optional"]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .collect::<BTreeSet<_>>();
+    let fixture_ids = ids
+        .iter()
+        .copied()
+        .filter(|id| id.starts_with("fixture-") || *id == "chatgpt" || *id == "perplexity")
+        .collect::<BTreeSet<_>>();
+    assert_eq!(fixture_ids, expected);
+    assert!(catalog.iter().all(|provider| !provider.models.is_empty()));
+    assert!(
+        catalog
+            .iter()
+            .flat_map(|p| &p.models)
+            .all(|m| !m.id.trim().is_empty())
+    );
+    let (config, _) = SessionConfig::for_cwd_with_launch_options(
+        store,
+        root.to_path_buf(),
+        None,
+        crate::trust::ProjectTrustInteraction::Headless,
+    );
+    let (credentials, _) = store.load_auth();
+    let expected_rows = connection::selectable_model_rows(&config, &credentials)
+        .into_iter()
+        .filter(|r| !r.model_id.trim().is_empty())
+        .map(|r| (r.provider_id, r.model_id))
+        .collect::<BTreeSet<_>>();
+    let actual_rows = catalog
+        .iter()
+        .flat_map(|p| p.models.iter().map(|m| (p.id.clone(), m.id.clone())))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        actual_rows, expected_rows,
+        "SDK and native picker availability diverged"
+    );
+    let exposed = format!("{catalog:?}");
+    assert!(!exposed.contains(SECRET));
+    assert!(!exposed.contains(url));
+    assert!(!exposed.contains("Authorization"));
+}
+
+fn oauth() -> ProviderCredential {
+    ProviderCredential::oauth(SECRET, SECRET, u64::MAX, Some("fixture-account".into()))
+}

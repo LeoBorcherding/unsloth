@@ -27,6 +27,7 @@ fn no_match_search_heading_uses_runtime_kind_and_input_subject() {
             ToolDisplayKind::FileContentSearch,
         );
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .lines
             .iter()
             .map(line_text)
             .collect::<Vec<_>>();
@@ -49,6 +50,7 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -78,7 +80,7 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
             .collect(),
     }));
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Found \"def main\"");
@@ -113,6 +115,7 @@ fn glob_header_describes_pattern_matching() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -143,7 +146,7 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
             .collect(),
     }));
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Found \"**/*.md\"");
@@ -185,14 +188,17 @@ fn web_tools_get_specific_titles() {
     );
 
     let fetch_rendered = tool_lines(&fetch, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let search_rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let search_full = tool_lines(&search, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -200,8 +206,9 @@ fn web_tools_get_specific_titles() {
     assert_eq!(fetch_rendered[0], "◆︎ Fetched URL: https://example.com");
     assert_eq!(fetch_rendered.len(), 1);
     let fetch_header = tool_lines(&fetch, 80, ToolOutputMode::Preview)
-        .into_iter()
-        .next()
+        .lines
+        .first()
+        .cloned()
         .expect("fetch header should render");
     assert_eq!(
         fetch_header.spans[3].style.fg,
@@ -216,8 +223,9 @@ fn web_tools_get_specific_titles() {
         ]
     );
     let search_header = tool_lines(&search, 80, ToolOutputMode::Preview)
-        .into_iter()
-        .next()
+        .lines
+        .first()
+        .cloned()
         .expect("search header should render");
     assert_eq!(search_header.spans[1].content.as_ref(), "Searched web for");
     assert_eq!(search_header.spans[1].style.fg, theme::tool_name_style().fg);
@@ -244,10 +252,12 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
     );
 
     let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -274,7 +284,7 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
         None,
     );
 
-    let lines = grouped_exploration_lines(&[&search, &fetch], 80, ToolOutputMode::Preview);
+    let lines = grouped_exploration_lines(&[&search, &fetch], 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(
@@ -305,6 +315,7 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
     );
 
     let rendered = tool_lines(&search, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -328,6 +339,7 @@ fn fetch_url_full_output_keeps_body() {
     );
 
     let rendered = tool_lines(&fetch, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -346,6 +358,7 @@ fn truncated_tool_preview_gets_footer_line() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();

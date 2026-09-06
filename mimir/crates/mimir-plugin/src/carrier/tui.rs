@@ -6,7 +6,7 @@ use super::{
 };
 use crate::tui::{
     ContributionGeneration, InputDisposition, InputHandlerId, InputKey, InputModifiers,
-    PointerAction, SceneCallback, TuiInput, TuiInputHandler,
+    PointerAction, SceneCallback, TuiInput, TuiInputHandler, TuiInputTarget,
 };
 pub use bindings::mimir::plugin_runtime::tui_broker as wit;
 
@@ -15,7 +15,7 @@ pub(super) mod callback {
         path: "../mimir-plugin-sdk/wit",
         world: "tui-callback",
         exports: { default: async | store },
-        with: { "mimir:plugin-runtime/tui-broker@2.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@2.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
+        with: { "mimir:plugin-runtime/tui-broker@3.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@3.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
     });
 }
 
@@ -63,10 +63,11 @@ impl GuestStore {
 
     fn validate_tui_callbacks(&self, contributions: &[SurfaceContribution]) -> Result<(), String> {
         for contribution in contributions {
-            for scene in std::iter::once(&contribution.scenes.wide)
-                .chain(contribution.scenes.narrow.iter())
-                .chain(contribution.scenes.tiny.iter())
-            {
+            for scene in contribution.scenes.iter().flat_map(|scenes| {
+                std::iter::once(&scenes.wide)
+                    .chain(scenes.narrow.iter())
+                    .chain(scenes.tiny.iter())
+            }) {
                 if scene.callbacks.iter().any(|SceneCallback { handler, .. }| {
                     !self.tui_resources.callbacks.contains(&handler.0)
                 }) {
@@ -207,9 +208,6 @@ impl wit::Host for GuestStore {
         contributions: Vec<wit::Contribution>,
     ) -> Result<Vec<Resource<wit::SurfaceHandle>>, String> {
         let activation = self.activation().clone();
-        if activation.publication.load(Ordering::Acquire) {
-            return Err("TUI commit is only available during Activation".to_string());
-        }
         let contributions = contributions
             .into_iter()
             .map(host_tui_contribution)
@@ -269,11 +267,17 @@ impl wit::Host for GuestStore {
     fn focus(
         &mut self,
         surface: Resource<wit::SurfaceHandle>,
-        handler: Resource<wit::InputHandler>,
+        target: wit::FocusTarget,
     ) -> Result<(), String> {
         let generation = self.tui_surface(&surface)?;
+        let target = match target {
+            wit::FocusTarget::Handler(handler) => {
+                crate::SurfaceFocus::Handler(InputHandlerId(handler.rep()))
+            }
+            wit::FocusTarget::Control(control) => crate::SurfaceFocus::Control(control),
+        };
         self.tui_service()?
-            .focus(&self.tui_owner(), generation, InputHandlerId(handler.rep()))
+            .focus(&self.tui_owner(), generation, &target)
             .map_err(|error| error.to_string())
     }
 
@@ -297,7 +301,7 @@ impl wit::Host for GuestStore {
 impl TuiInputHandler for GuestInterceptor {
     async fn input(
         &self,
-        generation: ContributionGeneration,
+        target: TuiInputTarget,
         handler: InputHandlerId,
         input: TuiInput,
     ) -> Result<InputDisposition, String> {
@@ -309,32 +313,39 @@ impl TuiInputHandler for GuestInterceptor {
                 },
                 move |bindings, accessor, context| {
                     Box::pin(async move {
-                        let surface_rep = accessor.with(|mut access| -> Result<u32, String> {
-                            let store = access.get();
-                            let activation = store.activation();
-                            let broker = activation
-                                .tui_broker
-                                .as_ref()
-                                .ok_or_else(|| "TUI Broker unavailable".to_string())?;
-                            let owner = TuiOwner::guest(
-                                store.plugin_id.clone(),
-                                activation.activation_id.clone(),
-                            );
-                            broker
-                                .check_current(&owner, generation)
-                                .map_err(|error| error.to_string())?;
-                            if !store.tui_resources.callbacks.contains(&handler.0) {
-                                return Err("TUI handler resource dropped".into());
-                            }
-                            store
-                                .tui_resources
-                                .surfaces
-                                .iter()
-                                .find_map(|(rep, current)| (*current == generation).then_some(*rep))
-                                .ok_or_else(|| "TUI surface resource dropped".to_string())
-                        });
+                        let surface_rep =
+                            accessor.with(|mut access| -> Result<Option<u32>, String> {
+                                let store = access.get();
+                                let activation = store.activation();
+                                let broker = activation
+                                    .tui_broker
+                                    .as_ref()
+                                    .ok_or_else(|| "TUI Broker unavailable".to_string())?;
+                                let owner = TuiOwner::guest(
+                                    store.plugin_id.clone(),
+                                    activation.activation_id.clone(),
+                                );
+                                let Some(generation) =
+                                    broker.resolve_input(&owner, &target, handler, &input)?
+                                else {
+                                    return Ok(None);
+                                };
+                                if !store.tui_resources.callbacks.contains(&handler.0) {
+                                    return Err("TUI handler resource dropped".into());
+                                }
+                                store
+                                    .tui_resources
+                                    .surfaces
+                                    .iter()
+                                    .find_map(|(rep, current)| {
+                                        (*current == generation).then_some(*rep)
+                                    })
+                                    .map(Some)
+                                    .ok_or_else(|| "TUI surface resource dropped".to_string())
+                            });
                         let surface_rep = match surface_rep {
-                            Ok(rep) => rep,
+                            Ok(Some(rep)) => rep,
+                            Ok(None) => return Ok(Ok(InputDisposition::Consumed)),
                             Err(error) => return Ok(Err(error)),
                         };
                         let callback = bindings
@@ -426,6 +437,20 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
             modifiers: modifiers(flags),
         }),
         TuiInput::Paste(text) => wit::InputEvent::Paste(text),
+        TuiInput::Control(event) => wit::InputEvent::Control(match event {
+            crate::ControlEvent::Change { control, value } => {
+                wit::ControlEvent::Change(wit::ControlValue { control, value })
+            }
+            crate::ControlEvent::Selection { control, value } => {
+                wit::ControlEvent::Selection(wit::ControlValue { control, value })
+            }
+            crate::ControlEvent::Submit { control, value } => {
+                wit::ControlEvent::Submit(wit::ControlValue { control, value })
+            }
+            crate::ControlEvent::Activate { control, item } => {
+                wit::ControlEvent::Activate(wit::Activation { control, item })
+            }
+        }),
         TuiInput::Dismiss => wit::InputEvent::Dismiss,
     }
 }
@@ -463,8 +488,70 @@ fn host_tui_line(line: bindings::mimir::plugin_runtime::tui_broker::Line) -> Sce
     }
 }
 
-fn host_tui_scene(scene: bindings::mimir::plugin_runtime::tui_broker::Scene) -> SceneSnapshot {
-    use bindings::mimir::plugin_runtime::tui_broker as wit;
+fn host_tui_control(control: wit::Control) -> crate::SceneControl {
+    crate::SceneControl {
+        id: control.id,
+        handler: InputHandlerId(control.handler.rep()),
+    }
+}
+
+fn host_tui_items(items: Vec<wit::Item>) -> Vec<crate::SceneItem> {
+    items
+        .into_iter()
+        .map(|item| crate::SceneItem {
+            id: item.id,
+            label: host_tui_spans(item.label),
+        })
+        .collect()
+}
+
+fn host_tui_block(block: wit::Block) -> SceneBlock {
+    match block {
+        wit::Block::AlignedRow(row) => SceneBlock::AlignedRow {
+            left: host_tui_spans(row.left),
+            right: host_tui_spans(row.right),
+        },
+        wit::Block::Tabs(tabs) => SceneBlock::Tabs {
+            control: host_tui_control(tabs.control),
+            items: host_tui_items(tabs.items),
+            selected: tabs.selected,
+        },
+        wit::Block::TextField(field) => SceneBlock::TextField {
+            control: host_tui_control(field.control),
+            label: host_tui_spans(field.label),
+            value: field.value,
+            placeholder: field.placeholder,
+        },
+        wit::Block::SelectList(list) => SceneBlock::SelectList {
+            control: host_tui_control(list.control),
+            items: host_tui_items(list.items),
+            selected: list.selected,
+            height: list.height,
+        },
+        wit::Block::Action(action) => SceneBlock::Action {
+            control: host_tui_control(action.control),
+            label: host_tui_spans(action.label),
+        },
+        wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
+        wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
+        wit::Block::ItemList(lines) => {
+            SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
+        }
+        wit::Block::KeyValue(pair) => SceneBlock::KeyValue {
+            key: host_tui_spans(pair.key),
+            value: host_tui_spans(pair.value),
+        },
+        wit::Block::Progress(progress) => SceneBlock::Progress {
+            label: host_tui_spans(progress.label),
+            current: progress.current,
+            total: progress.total,
+        },
+        wit::Block::Divider => SceneBlock::Divider,
+        wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
+    }
+}
+
+fn host_tui_scene(scene: wit::Scene) -> SceneSnapshot {
     SceneSnapshot {
         bounds: SceneBounds {
             min_width: scene.bounds.min_width,
@@ -475,70 +562,88 @@ fn host_tui_scene(scene: bindings::mimir::plugin_runtime::tui_broker::Scene) -> 
         callbacks: scene
             .callbacks
             .into_iter()
-            .map(|callback| crate::tui::SceneCallback {
-                handler: crate::tui::InputHandlerId(callback.handler.rep()),
+            .map(|callback| SceneCallback {
+                handler: InputHandlerId(callback.handler.rep()),
                 enabled: callback.enabled,
                 focusable: callback.focusable,
             })
             .collect(),
-        blocks: scene
-            .blocks
-            .into_iter()
-            .map(|block| match block {
-                wit::Block::Line(line) => SceneBlock::Line(host_tui_line(line)),
-                wit::Block::Paragraph(spans) => SceneBlock::Paragraph(host_tui_spans(spans)),
-                wit::Block::ItemList(lines) => {
-                    SceneBlock::List(lines.into_iter().map(host_tui_line).collect())
-                }
-                wit::Block::KeyValue(pair) => SceneBlock::KeyValue {
-                    key: host_tui_spans(pair.key),
-                    value: host_tui_spans(pair.value),
-                },
-                wit::Block::Progress(progress) => SceneBlock::Progress {
-                    label: host_tui_spans(progress.label),
-                    current: progress.current,
-                    total: progress.total,
-                },
-                wit::Block::Divider => SceneBlock::Divider,
-                wit::Block::Spacer(rows) => SceneBlock::Spacer(rows),
-            })
-            .collect(),
+        header: scene.header.into_iter().map(host_tui_block).collect(),
+        blocks: scene.blocks.into_iter().map(host_tui_block).collect(),
+        footer: scene.footer.into_iter().map(host_tui_block).collect(),
     }
 }
 
-fn host_tui_contribution(
-    contribution: bindings::mimir::plugin_runtime::tui_broker::Contribution,
-) -> SurfaceContribution {
-    use bindings::mimir::plugin_runtime::tui_broker as wit;
-    let kind = match contribution.surface {
-        wit::Surface::View(view) => SurfaceKind::View { title: view.title },
-        wit::Surface::Panel(panel) => SurfaceKind::Panel {
-            fill_height: panel.fill_height,
-            role: match panel.role {
-                wit::PanelRole::Navigation => PanelRole::Navigation,
-                wit::PanelRole::Inspection => PanelRole::Inspection,
-                wit::PanelRole::Activity => PanelRole::Activity,
+fn host_tui_region(region: wit::HostRegion) -> crate::HostRegion {
+    match region {
+        wit::HostRegion::Header => crate::HostRegion::Header,
+        wit::HostRegion::ComposerStatus => crate::HostRegion::ComposerStatus,
+        wit::HostRegion::Footer => crate::HostRegion::Footer,
+        wit::HostRegion::WorkStatus => crate::HostRegion::WorkStatus,
+        wit::HostRegion::Subagents => crate::HostRegion::Subagents,
+    }
+}
+
+fn host_tui_contribution(contribution: wit::Contribution) -> SurfaceContribution {
+    let (kind, scenes) = match contribution.surface {
+        wit::Surface::View(view) => (
+            SurfaceKind::View {
+                title: view.title,
+                extent: match view.extent {
+                    wit::ViewExtent::Content => crate::ViewExtent::Content,
+                    wit::ViewExtent::Terminal => crate::ViewExtent::Terminal,
+                },
             },
-        },
-        wit::Surface::HostSlot(child) => SurfaceKind::HostSlot {
-            slot: match child.slot {
-                wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
-                wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
-                wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
+            Some(view.scenes),
+        ),
+        wit::Surface::Panel(panel) => (
+            SurfaceKind::Panel {
+                fill_height: panel.fill_height,
+                role: match panel.role {
+                    wit::PanelRole::Navigation => PanelRole::Navigation,
+                    wit::PanelRole::Inspection => PanelRole::Inspection,
+                    wit::PanelRole::Activity => PanelRole::Activity,
+                },
             },
-        },
-        wit::Surface::Overlay(overlay) => SurfaceKind::Overlay {
-            modal: overlay.modal,
-        },
+            Some(panel.scenes),
+        ),
+        wit::Surface::HostSlot(child) => (
+            SurfaceKind::HostSlot {
+                slot: match child.slot {
+                    wit::HostSlot::AboveTranscript => HostSlot::AboveTranscript,
+                    wit::HostSlot::BelowTranscript => HostSlot::BelowTranscript,
+                    wit::HostSlot::AboveComposer => HostSlot::AboveComposer,
+                },
+            },
+            Some(child.scenes),
+        ),
+        wit::Surface::Overlay(overlay) => (
+            SurfaceKind::Overlay {
+                modal: overlay.modal,
+            },
+            Some(overlay.scenes),
+        ),
+        wit::Surface::Replacement(replacement) => (
+            SurfaceKind::Replacement {
+                region: host_tui_region(replacement.region),
+            },
+            Some(replacement.scenes),
+        ),
+        wit::Surface::Hidden(region) => (
+            SurfaceKind::Hidden {
+                region: host_tui_region(region),
+            },
+            None,
+        ),
     };
     SurfaceContribution {
         stable_id: contribution.stable_id,
         author_order: contribution.author_order,
         kind,
-        scenes: ResponsiveScenes {
-            wide: host_tui_scene(contribution.scenes.wide),
-            narrow: contribution.scenes.narrow.map(host_tui_scene),
-            tiny: contribution.scenes.tiny.map(host_tui_scene),
-        },
+        scenes: scenes.map(|scenes| ResponsiveScenes {
+            wide: host_tui_scene(scenes.wide),
+            narrow: scenes.narrow.map(host_tui_scene),
+            tiny: scenes.tiny.map(host_tui_scene),
+        }),
     }
 }

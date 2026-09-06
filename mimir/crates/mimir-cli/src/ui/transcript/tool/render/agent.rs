@@ -4,10 +4,9 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
-use std::fmt::Write as _;
 
 use crate::{
-    state::{SubagentAnimationOwner, SubagentTaskNotice, ToolCall},
+    state::{SubagentAnimationOwner, SubagentToolInput, ToolCall, ToolStatus},
     ui::{
         subagents::{compact_count, display_agent_name, presentation_work_metrics, single_line},
         text::{
@@ -15,10 +14,11 @@ use crate::{
             wrap::{self, WrapOptions},
         },
         theme,
+        transcript::RenderedSegment,
     },
 };
 
-use super::super::{INLINE_SUBAGENT_SPINNER_PLACEHOLDER, ToolOutputMode, output::display_text};
+use super::super::{ToolOutputMode, output::display_text};
 
 #[derive(Clone, Copy)]
 struct AgentRun<'a> {
@@ -30,7 +30,7 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     tools: &[&ToolCall],
     width: u16,
     output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
+) -> RenderedSegment {
     let runs = tools
         .iter()
         .filter_map(|tool| {
@@ -40,495 +40,214 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
                 .map(|run| AgentRun { tool, run })
         })
         .collect::<Vec<_>>();
-    if runs.is_empty() {
-        return Vec::new();
-    }
-
-    let (widget_owned, inline): (Vec<_>, Vec<_>) = runs
-        .into_iter()
-        .partition(|entry| widget_owns_active_run(*entry));
-    if widget_owned.is_empty() {
-        return render_inline_group(&inline, width, output_mode);
-    }
-    if inline.is_empty() {
-        return render_widget_group(&widget_owned, width, output_mode);
-    }
-
-    let mut lines = render_inline_group(&inline, width, output_mode);
-    lines.extend(render_widget_group(&widget_owned, width, output_mode));
-    lines
-}
-
-fn render_inline_group(
-    runs: &[AgentRun<'_>],
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let has_foreground = runs
-        .iter()
-        .any(|entry| !entry.run.background && !entry.run.status.is_terminal());
-    let has_background = runs
-        .iter()
-        .any(|entry| entry.run.background && !entry.run.status.is_terminal());
-    if has_foreground && has_background {
-        let (background, foreground): (Vec<_>, Vec<_>) = runs
-            .iter()
-            .copied()
-            .partition(|entry| entry.run.background && !entry.run.status.is_terminal());
-        let mut lines = render_inline_group(&foreground, width, output_mode);
-        lines.extend(render_inline_group(&background, width, output_mode));
-        return lines;
-    }
-
-    if runs.len() == 1 {
-        render_single(runs[0], width, output_mode)
+    let Some(first) = runs.first().copied() else {
+        return RenderedSegment::default();
+    };
+    let pending = runs.iter().any(|entry| inline_running(*entry));
+    let (marker, title, style) = if runs.len() == 1 {
+        single_header(first)
     } else {
-        let header = parallel_header(runs);
-        render_parallel(runs, &header, width, output_mode)
-    }
-}
-
-fn render_widget_group(
-    runs: &[AgentRun<'_>],
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let noun = if runs.len() == 1 { "agent" } else { "agents" };
-    let title = format!("{} {noun} running in background", runs.len());
-    let mut lines = vec![root_line('↓', &title, width, theme::muted_style())];
-    if output_mode == ToolOutputMode::Full {
-        lines.extend(parallel_member_lines(runs, width, output_mode));
-    } else {
-        let failures = runs
-            .iter()
-            .filter_map(|entry| {
-                control_failure(*entry).map(|failure| {
-                    if runs.len() == 1 {
-                        failure
-                    } else {
-                        format!("{} · {failure}", description(entry.run))
-                    }
-                })
-            })
-            .map(DetailSection::Text)
-            .collect::<Vec<_>>();
-        append_sections(&mut lines, &failures, "  ", "    ", width);
-    }
-    lines
-}
-
-fn render_single(
-    entry: AgentRun<'_>,
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let (marker, title, style) = single_header(entry);
+        group_header(&runs)
+    };
     let mut lines = vec![root_line(marker, &title, width, style)];
-    let sections = single_sections(entry, output_mode);
-    append_sections(&mut lines, &sections, "  ", "    ", width);
-    lines
+    for (index, entry) in runs.iter().copied().enumerate() {
+        let last = index + 1 == runs.len();
+        if runs.len() > 1 {
+            let branch = if last { '└' } else { '├' };
+            let (marker, mut title, style) = single_header(entry);
+            if historical_delegation(entry)
+                || entry.run.status == SubagentRunStatus::Running
+                || pending_wait(entry)
+            {
+                title = description(entry.run);
+            }
+            lines.push(one_line(
+                &format!("  {branch} {marker} "),
+                &title,
+                width,
+                style,
+            ));
+        }
+        let sections = detail_sections(entry, output_mode);
+        let (prefix, continuation) = if runs.len() == 1 {
+            ("  ", "    ")
+        } else if last {
+            ("     ", "       ")
+        } else {
+            ("  │  ", "  │    ")
+        };
+        append_sections(&mut lines, &sections, prefix, continuation, width);
+    }
+    RenderedSegment::from(lines).with_pending_header(pending)
+}
+
+fn pending_wait(entry: AgentRun<'_>) -> bool {
+    matches!(
+        entry.tool.input.subagent,
+        Some(SubagentToolInput::Result { wait: true, .. })
+    ) && matches!(
+        entry.tool.status,
+        ToolStatus::Preparing | ToolStatus::Running
+    )
+}
+
+fn inline_running(entry: AgentRun<'_>) -> bool {
+    pending_wait(entry)
+        || entry.run.status == SubagentRunStatus::Running
+            && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
+}
+
+fn historical_delegation(entry: AgentRun<'_>) -> bool {
+    entry.run.background
+        && matches!(
+            entry.tool.input.subagent,
+            Some(SubagentToolInput::Launch { .. })
+        )
+        && (entry.run.status.is_terminal()
+            || entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Widget
+            || entry.tool.status.is_finished()
+                && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::None)
 }
 
 fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
-    let run = entry.run;
-    let agent = display_agent_name(&run.agent);
-    let description = description(run);
-    let continued = if run.continued { " · continued" } else { "" };
-    let title = match run.status {
-        SubagentRunStatus::Queued if run.background => {
-            format!("{agent} queued in background · {description}{continued}")
+    let description = description(entry.run);
+    if pending_wait(entry) {
+        return (
+            '◆',
+            format!("Waiting · {description}"),
+            theme::running_style(),
+        );
+    }
+    if historical_delegation(entry) {
+        return (
+            '↓',
+            format!("Delegated · {description}"),
+            theme::muted_style(),
+        );
+    }
+    let status = entry.run.status;
+    let title = match status {
+        SubagentRunStatus::Queued => format!("Queued · {description}"),
+        SubagentRunStatus::Running
+            if entry.run.background
+                && matches!(
+                    entry.tool.input.subagent,
+                    Some(SubagentToolInput::Launch { .. })
+                ) =>
+        {
+            format!("Running · {description}")
         }
-        SubagentRunStatus::Running if run.background => {
-            format!("{agent} running in background · {description}{continued}")
-        }
-        SubagentRunStatus::Queued | SubagentRunStatus::Running => {
-            format!("Waiting for {agent} · {description}{continued}")
-        }
-        status => format!(
-            "{agent} {} · {description}{continued}",
-            lifecycle_word(status)
-        ),
+        SubagentRunStatus::Running => format!("Waiting · {description}"),
+        SubagentRunStatus::Completed => description,
+        _ => format!("{description} · {}", lifecycle_word(status)),
     };
-    (status_marker(entry), title, status_style(run.status))
+    (status_marker(status), title, status_style(status))
 }
 
-fn single_sections(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<DetailSection> {
-    let run = entry.run;
-    match run.status {
-        SubagentRunStatus::Queued => {
-            let state = if output_mode == ToolOutputMode::Full
-                && let Some(identity) = agent_model_identity(run)
-            {
-                format!("{identity} · queued")
-            } else {
-                "queued".to_string()
-            };
-            let state = if matches!(
-                entry.tool.subagent_task_notice,
-                Some(SubagentTaskNotice::Steered)
-            ) {
-                format!("{state} · guidance queued before start")
-            } else {
-                state
-            };
-            let mut sections = vec![DetailSection::Text(state)];
-            let telemetry = telemetry_variants(run);
-            if output_mode == ToolOutputMode::Full && !telemetry.is_empty() {
-                sections.push(DetailSection::Candidates(telemetry));
-            }
-            sections
-        }
-        SubagentRunStatus::Running => {
-            let activity = control_failure(entry).unwrap_or_else(|| activity(entry.tool));
-            let activity = if output_mode == ToolOutputMode::Full
-                && let Some(identity) = agent_model_identity(run)
-            {
-                format!("{identity} · {activity}")
-            } else {
-                activity
-            };
-            let mut sections = vec![
-                DetailSection::Text(activity),
-                DetailSection::Candidates(metric_variants(run).to_vec()),
-            ];
-            let telemetry = telemetry_variants(run);
-            if output_mode == ToolOutputMode::Full && !telemetry.is_empty() {
-                sections.push(DetailSection::Candidates(telemetry));
-            }
-            sections
-        }
-        SubagentRunStatus::Completed
-        | SubagentRunStatus::Failed
-        | SubagentRunStatus::Deadline
-        | SubagentRunStatus::Stopped
-        | SubagentRunStatus::Interrupted => terminal_single_sections(entry, output_mode),
+fn group_header(runs: &[AgentRun<'_>]) -> (char, String, Style) {
+    let count = runs.len();
+    if runs.iter().all(|entry| historical_delegation(*entry)) {
+        return (
+            '↓',
+            format!("Delegated · {count} assignments"),
+            theme::muted_style(),
+        );
     }
+    if runs.iter().any(|entry| !entry.run.status.is_terminal()) {
+        let active = runs
+            .iter()
+            .filter(|entry| !entry.run.status.is_terminal())
+            .count();
+        let marker = if runs
+            .iter()
+            .any(|entry| entry.run.status == SubagentRunStatus::Running || pending_wait(*entry))
+        {
+            '◆'
+        } else {
+            '○'
+        };
+        let label = if runs
+            .iter()
+            .any(|entry| !entry.run.background || pending_wait(*entry))
+        {
+            "Waiting"
+        } else {
+            "Running"
+        };
+        return (
+            marker,
+            format!("{label} · {active} assignments"),
+            theme::running_style(),
+        );
+    }
+    let status = runs
+        .iter()
+        .map(|entry| entry.run.status)
+        .find(|status| *status != SubagentRunStatus::Completed)
+        .unwrap_or(SubagentRunStatus::Completed);
+    (
+        status_marker(status),
+        format!("{count} assignments"),
+        status_style(status),
+    )
 }
 
-fn terminal_single_sections(
-    entry: AgentRun<'_>,
-    output_mode: ToolOutputMode,
-) -> Vec<DetailSection> {
+fn detail_sections(entry: AgentRun<'_>, mode: ToolOutputMode) -> Vec<DetailSection> {
     let run = entry.run;
-    if run.background {
-        return Vec::new();
-    }
     let mut sections = Vec::new();
-    match output_mode {
-        ToolOutputMode::Preview => {
-            if let Some(preview) = result_preview(entry.tool) {
-                sections.push(DetailSection::Text(preview));
-            }
-            if has_work_metrics(run) {
-                sections.push(DetailSection::Candidates(metric_variants(run).to_vec()));
-            }
+    if mode == ToolOutputMode::Full {
+        sections.push(DetailSection::Text(agent_identity(run)));
+        sections.push(DetailSection::Candidates(metric_variants(run).to_vec()));
+        let telemetry = telemetry_variants(run);
+        if !telemetry.is_empty() {
+            sections.push(DetailSection::Candidates(telemetry));
         }
-        ToolOutputMode::Full => {
-            if let Some(identity) = agent_model_identity(run) {
-                sections.push(DetailSection::Text(identity));
-            }
-            if has_work_metrics(run) {
-                sections.push(DetailSection::Candidates(metric_variants(run).to_vec()));
-            }
-            let telemetry = telemetry_variants(run);
-            if !telemetry.is_empty() {
-                sections.push(DetailSection::Candidates(telemetry));
-            }
+        if run.status.is_terminal() && !historical_delegation(entry) {
             if let Some(output) = retained_output(entry.tool) {
                 sections.push(DetailSection::Output(output));
             }
+        } else if entry.tool.subagent_steered {
+            sections.push(DetailSection::Text(
+                if run.status == SubagentRunStatus::Queued {
+                    "Guidance queued before start".into()
+                } else {
+                    "Guidance delivered".into()
+                },
+            ));
         }
+    }
+    if !historical_delegation(entry) && run.status == SubagentRunStatus::Running {
+        sections.push(DetailSection::Text(activity(entry.tool)));
+    } else if mode == ToolOutputMode::Preview
+        && run.status.is_terminal()
+        && run.status != SubagentRunStatus::Completed
+        && !historical_delegation(entry)
+        && let Some(preview) = result_preview(entry.tool)
+    {
+        sections.push(DetailSection::Text(preview));
     }
     sections
 }
 
-fn render_parallel(
-    runs: &[AgentRun<'_>],
-    header: &ParallelHeader,
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let mut lines = vec![root_line(header.marker, &header.title, width, header.style)];
-    lines.extend(parallel_member_lines(runs, width, output_mode));
-    lines
-}
-
-fn parallel_member_lines(
-    runs: &[AgentRun<'_>],
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for (index, entry) in runs.iter().copied().enumerate() {
-        let last = index + 1 == runs.len();
-        let branch = if last { '└' } else { '├' };
-        let prefix = format!("  {branch} ");
-        let candidates = parallel_member_candidates(entry, output_mode);
-        lines.push(candidate_line(
-            &prefix,
-            &candidates,
-            width,
-            status_style(entry.run.status),
-        ));
-
-        if output_mode == ToolOutputMode::Full {
-            let sections = parallel_expanded_sections(entry);
-            let ancestor = if last { "     " } else { "  │  " };
-            let continuation = if last { "       " } else { "  │    " };
-            append_sections(&mut lines, &sections, ancestor, continuation, width);
-        }
-    }
-    lines
-}
-
-fn parallel_member_candidates(entry: AgentRun<'_>, output_mode: ToolOutputMode) -> Vec<String> {
-    let run = entry.run;
-    let marker = terminal_marker(run.status)
-        .map(|marker| format!("{marker} "))
-        .unwrap_or_default();
-    let description = description(run);
-    let continued = if run.continued { " · continued" } else { "" };
-    let identity = format!("{marker}{description}{continued}");
-    let state = match run.status {
-        SubagentRunStatus::Queued => Some("queued"),
-        status if status.is_terminal() => Some(lifecycle_word(status)),
-        _ => None,
-    };
-    let base = state.map_or_else(|| identity.clone(), |state| format!("{identity} · {state}"));
-    let base = if output_mode == ToolOutputMode::Preview {
-        control_failure(entry)
-            .map(|failure| format!("{base} · {failure}"))
-            .unwrap_or(base)
-    } else {
-        base
-    };
-
-    if run.status == SubagentRunStatus::Queued || !has_work_metrics(run) {
-        return vec![base];
-    }
-
-    let metrics = metric_variants(run);
-    let mut candidates = Vec::new();
-    if output_mode == ToolOutputMode::Preview
-        && !run.background
-        && run.status.is_terminal()
-        && let Some(preview) = result_preview(entry.tool)
-    {
-        candidates.push(format!("{base} · {} — {preview}", metrics[0]));
-    }
-    candidates.extend(
-        metrics
-            .into_iter()
-            .map(|metrics| format!("{base} · {metrics}")),
-    );
-    candidates.push(base);
-    candidates
-}
-
-fn parallel_expanded_sections(entry: AgentRun<'_>) -> Vec<DetailSection> {
-    let run = entry.run;
-    let identity = agent_identity(run);
-    match run.status {
-        SubagentRunStatus::Queued => {
-            let guidance = if matches!(
-                entry.tool.subagent_task_notice,
-                Some(SubagentTaskNotice::Steered)
-            ) {
-                " · guidance queued before start"
-            } else {
-                ""
-            };
-            let prefix = format!("{identity} · queued{guidance}");
-            let telemetry = telemetry_variants(run);
-            if telemetry.is_empty() {
-                vec![DetailSection::Text(prefix)]
-            } else {
-                vec![DetailSection::Candidates(
-                    telemetry
-                        .into_iter()
-                        .map(|telemetry| format!("{prefix} · {telemetry}"))
-                        .chain(std::iter::once(prefix.clone()))
-                        .collect(),
-                )]
-            }
-        }
-        SubagentRunStatus::Running => {
-            let activity = control_failure(entry).unwrap_or_else(|| activity(entry.tool));
-            let steered = if matches!(
-                entry.tool.subagent_task_notice,
-                Some(SubagentTaskNotice::Steered)
-            ) {
-                " · steered"
-            } else {
-                ""
-            };
-            let mut sections = vec![DetailSection::Text(format!(
-                "{identity} · {activity}{steered}"
-            ))];
-            let telemetry = telemetry_variants(run);
-            if !telemetry.is_empty() {
-                sections.push(DetailSection::Candidates(telemetry));
-            }
-            sections
-        }
-        SubagentRunStatus::Completed
-        | SubagentRunStatus::Failed
-        | SubagentRunStatus::Deadline
-        | SubagentRunStatus::Stopped
-        | SubagentRunStatus::Interrupted => {
-            let telemetry = telemetry_variants(run);
-            let mut sections = if telemetry.is_empty() {
-                vec![DetailSection::Text(identity.clone())]
-            } else {
-                vec![DetailSection::Candidates(
-                    telemetry
-                        .into_iter()
-                        .map(|telemetry| format!("{identity} · {telemetry}"))
-                        .chain(std::iter::once(identity.clone()))
-                        .collect(),
-                )]
-            };
-            if !run.background
-                && let Some(output) = retained_output(entry.tool)
-            {
-                sections.push(DetailSection::Output(output));
-            }
-            sections
-        }
-    }
-}
-fn agent_model_identity(run: &SubagentRunPresentation) -> Option<String> {
-    let agent = display_agent_name(&run.agent);
-    run.model
-        .as_deref()
-        .filter(|model| !model.trim().is_empty())
-        .map(|model| format!("{agent} · {model}"))
-}
-
 fn agent_identity(run: &SubagentRunPresentation) -> String {
-    let agent = display_agent_name(&run.agent);
-    run.model
-        .as_deref()
-        .filter(|model| !model.trim().is_empty())
-        .map_or(agent.clone(), |model| format!("{agent} · {model}"))
+    let mut parts = vec![display_agent_name(&run.agent), run.agent_id.clone()];
+    if let Some(attempt) = run.attempt {
+        parts.push(format!("attempt {attempt}"));
+    }
+    if let Some(model) = run.model.as_ref().filter(|model| !model.trim().is_empty()) {
+        parts.push(model.clone());
+    }
+    parts.join(" · ")
 }
 
-struct ParallelHeader {
-    marker: char,
-    title: String,
-    style: Style,
-}
-
-fn parallel_header(runs: &[AgentRun<'_>]) -> ParallelHeader {
-    let active = runs
-        .iter()
-        .filter(|entry| !entry.run.status.is_terminal())
-        .count();
-    if active > 0 {
-        let all_queued = runs
-            .iter()
-            .filter(|entry| !entry.run.status.is_terminal())
-            .all(|entry| entry.run.status == SubagentRunStatus::Queued);
-        let background = runs
-            .iter()
-            .filter(|entry| !entry.run.status.is_terminal())
-            .all(|entry| entry.run.background);
-        let marker = if all_queued {
-            '◌'
-        } else if runs.iter().any(|entry| {
-            entry.run.status == SubagentRunStatus::Running
-                && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline
-        }) {
-            INLINE_SUBAGENT_SPINNER_PLACEHOLDER
-        } else {
-            '∗'
-        };
-        let noun = if runs.len() == 1 { "agent" } else { "agents" };
-        let title = if background && active == runs.len() {
-            format!("{active} {noun} running in background")
-        } else if background {
-            format!("{active} of {} agents running in background", runs.len())
-        } else if active == runs.len() {
-            format!("Waiting for {} {noun}", runs.len())
-        } else {
-            format!("Waiting for {active} of {} agents", runs.len())
-        };
-        return ParallelHeader {
-            marker,
-            title,
-            style: theme::running_style(),
-        };
-    }
-
-    let completed = count_status(runs, SubagentRunStatus::Completed);
-    if completed == runs.len() {
-        return ParallelHeader {
-            marker: '✓',
-            title: format!("{} agents completed", runs.len()),
-            style: theme::tool_name_style(),
-        };
-    }
-
-    let failed = count_status(runs, SubagentRunStatus::Failed);
-    let timed_out = count_status(runs, SubagentRunStatus::Deadline);
-    let stopped = count_status(runs, SubagentRunStatus::Stopped);
-    let interrupted = count_status(runs, SubagentRunStatus::Interrupted);
-    let (marker, style) = if failed > 0 {
-        ('✗', theme::error_style())
-    } else if timed_out > 0 {
-        ('◷', theme::error_style())
-    } else if stopped > 0 || interrupted > 0 {
-        ('■', theme::error_style())
-    } else {
-        ('✓', theme::tool_name_style())
-    };
-    let mut title = format!("{} agents finished", runs.len());
-    for (count, label) in [
-        (failed, "failed"),
-        (timed_out, "timed out"),
-        (stopped, "stopped"),
-        (interrupted, "interrupted"),
-    ] {
-        if count > 0 {
-            let _ = write!(title, " · {count} {label}");
-        }
-    }
-    ParallelHeader {
-        marker,
-        title,
-        style,
-    }
-}
-
-fn count_status(runs: &[AgentRun<'_>], status: SubagentRunStatus) -> usize {
-    runs.iter()
-        .filter(|entry| entry.run.status == status)
-        .count()
-}
-
-fn status_marker(entry: AgentRun<'_>) -> char {
-    match entry.run.status {
-        SubagentRunStatus::Queued => '◌',
-        SubagentRunStatus::Running
-            if entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Inline =>
-        {
-            INLINE_SUBAGENT_SPINNER_PLACEHOLDER
-        }
-        SubagentRunStatus::Running => '∗',
+fn status_marker(status: SubagentRunStatus) -> char {
+    match status {
+        SubagentRunStatus::Queued => '○',
+        SubagentRunStatus::Running => '◆',
         SubagentRunStatus::Completed => '✓',
         SubagentRunStatus::Failed => '✗',
         SubagentRunStatus::Deadline => '◷',
         SubagentRunStatus::Stopped | SubagentRunStatus::Interrupted => '■',
-    }
-}
-
-fn terminal_marker(status: SubagentRunStatus) -> Option<char> {
-    match status {
-        SubagentRunStatus::Completed => Some('✓'),
-        SubagentRunStatus::Failed => Some('✗'),
-        SubagentRunStatus::Deadline => Some('◷'),
-        SubagentRunStatus::Stopped | SubagentRunStatus::Interrupted => Some('■'),
-        SubagentRunStatus::Queued | SubagentRunStatus::Running => None,
     }
 }
 
@@ -543,22 +262,14 @@ fn status_style(status: SubagentRunStatus) -> Style {
     match status {
         SubagentRunStatus::Queued | SubagentRunStatus::Running => theme::running_style(),
         SubagentRunStatus::Completed => theme::tool_name_style(),
-        SubagentRunStatus::Failed
-        | SubagentRunStatus::Deadline
-        | SubagentRunStatus::Stopped
-        | SubagentRunStatus::Interrupted => theme::error_style(),
+        _ => theme::error_style(),
     }
-}
-
-fn widget_owns_active_run(entry: AgentRun<'_>) -> bool {
-    !entry.run.status.is_terminal()
-        && entry.tool.subagent_animation_owner() == SubagentAnimationOwner::Widget
 }
 
 fn description(run: &SubagentRunPresentation) -> String {
     let description = single_line(&run.description);
     if description.is_empty() {
-        display_agent_name(&run.agent)
+        "Assignment".into()
     } else {
         description
     }
@@ -568,55 +279,10 @@ fn activity(tool: &ToolCall) -> String {
     let activity = tool
         .output()
         .as_deref()
-        .and_then(|output| output.lines().rev().find(|line| !line.trim().is_empty()))
-        .map(normalize_activity)
+        .map(single_line)
         .filter(|activity| !activity.is_empty())
-        .filter(|activity| !looks_like_encoded_metrics(activity))
-        .filter(|activity| !looks_like_protocol_acknowledgement(activity))
-        .unwrap_or_else(|| "working".to_string());
+        .unwrap_or_else(|| "working".into());
     format!("{}…", activity.trim_end_matches(['.', '…']))
-}
-
-fn normalize_activity(value: &str) -> String {
-    let mut value = value.trim();
-    loop {
-        let trimmed = value
-            .strip_prefix('⎿')
-            .or_else(|| value.strip_prefix("└─"))
-            .or_else(|| value.strip_prefix("├─"))
-            .or_else(|| value.strip_prefix('└'))
-            .or_else(|| value.strip_prefix('├'))
-            .or_else(|| value.strip_prefix('│'));
-        let Some(trimmed) = trimmed else {
-            break;
-        };
-        value = trimmed.trim_start();
-    }
-    single_line(value)
-}
-
-fn looks_like_encoded_metrics(value: &str) -> bool {
-    value.contains(" turn") && value.contains(" tool") && value.contains(" token")
-}
-
-fn looks_like_protocol_acknowledgement(value: &str) -> bool {
-    value.starts_with("Background subagent")
-        || value.starts_with("Subagent started")
-        || value.starts_with("Subagent agent-")
-}
-
-fn control_failure(entry: AgentRun<'_>) -> Option<String> {
-    let SubagentTaskNotice::Error(error) = entry.tool.subagent_task_notice.as_ref()? else {
-        return None;
-    };
-    let first = error.lines().find(|line| !line.trim().is_empty())?;
-    let message =
-        single_line(&single_line(first).replace(&format!("'{}'", entry.run.agent_id), ""));
-    Some(format!("control failed · {message}"))
-}
-
-fn has_work_metrics(run: &SubagentRunPresentation) -> bool {
-    !run.status.is_terminal() || run.turns > 0 || run.tool_uses > 0 || run.tokens > 0
 }
 
 fn metric_variants(run: &SubagentRunPresentation) -> [String; 4] {

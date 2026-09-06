@@ -61,77 +61,77 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
 const IMPORT_REGISTRY: [ImportEntry; 15] = [
     entry(
-        "mimir:plugin-runtime/process@2.0.0",
+        "mimir:plugin-runtime/process@3.0.0",
         HostImport::Process,
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-runtime@2.0.0",
+        "mimir:plugin-runtime/plugin-runtime@3.0.0",
         HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-state@2.0.0",
+        "mimir:plugin-runtime/plugin-state@3.0.0",
         HostImport::PluginState,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/prompt-context@2.0.0",
+        "mimir:plugin-runtime/prompt-context@3.0.0",
         HostImport::PromptContext,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/human-commands@2.0.0",
+        "mimir:plugin-runtime/human-commands@3.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/session-control@2.0.0",
+        "mimir:plugin-runtime/session-control@3.0.0",
         HostImport::SessionControl,
         "src/session_control_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/session-observation@2.0.0",
+        interface: "mimir:plugin-runtime/session-observation@3.0.0",
         service: None,
         fixture: "testdata/issue-31-policy/plugin.wasm",
     },
     entry(
-        "mimir:plugin-runtime/agent-runtime@2.0.0",
+        "mimir:plugin-runtime/agent-runtime@3.0.0",
         HostImport::AgentRuntime,
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/agent-interception@2.0.0",
+        "mimir:plugin-runtime/agent-interception@3.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-catalog@2.0.0",
+        "mimir:plugin-runtime/tool-catalog@3.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/model-runtime@2.0.0",
+        "mimir:plugin-runtime/model-runtime@3.0.0",
         HostImport::ModelRuntime,
         "src/model_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/mcp-runtime@2.0.0",
+        "mimir:plugin-runtime/mcp-runtime@3.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tui-broker@2.0.0",
+        "mimir:plugin-runtime/tui-broker@3.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:plugin-runtime/callback-handlers@2.0.0",
+        "mimir:plugin-runtime/callback-handlers@3.0.0",
         HostImport::CallbackHandlers,
         "src/human_command_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/agent-types@2.0.0",
+        interface: "mimir:plugin-runtime/agent-types@3.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },
@@ -329,7 +329,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
         assert_eq!(services.len(), 13);
-        assert!(interfaces.iter().all(|name| { name.ends_with("@2.0.0") }));
+        assert!(interfaces.iter().all(|name| { name.ends_with("@3.0.0") }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| {

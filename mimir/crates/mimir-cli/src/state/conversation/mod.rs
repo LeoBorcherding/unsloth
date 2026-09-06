@@ -126,7 +126,6 @@ pub enum TurnPart {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubagentNotice {
     Waiting(usize),
-    Resuming(String),
     Completion {
         completion: Box<mimir_types::PromptCommandSubagentCompletion>,
         delivered: bool,
@@ -349,12 +348,6 @@ pub(crate) enum SubagentAnimationOwner {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SubagentTaskNotice {
-    Steered,
-    Error(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -365,8 +358,8 @@ pub struct ToolCall {
 
     subagent_animation_owner: SubagentAnimationOwner,
 
-    pub(crate) subagent_task_notice: Option<SubagentTaskNotice>,
-    pub(crate) subagent_control_folded: bool,
+    pub(crate) subagent_steered: bool,
+    pub(crate) subagent_folded: bool,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
 
@@ -582,8 +575,8 @@ impl ToolCall {
             provisional_completion: false,
             output: OutputState::default(),
             subagent_animation_owner: SubagentAnimationOwner::None,
-            subagent_task_notice: None,
-            subagent_control_folded: false,
+            subagent_steered: false,
+            subagent_folded: false,
 
             shell_execution: None,
 
@@ -624,8 +617,8 @@ impl ToolCall {
             provisional_completion: false,
             output: OutputState::default(),
             subagent_animation_owner: SubagentAnimationOwner::None,
-            subagent_task_notice: None,
-            subagent_control_folded: false,
+            subagent_steered: false,
+            subagent_folded: false,
 
             shell_execution: None,
 
@@ -650,8 +643,8 @@ impl ToolCall {
         self.status = ToolStatus::Running;
         self.provisional_completion = false;
         self.subagent_animation_owner = SubagentAnimationOwner::None;
-        self.subagent_task_notice = None;
-        self.subagent_control_folded = false;
+        self.subagent_steered = false;
+        self.subagent_folded = false;
 
         self.shell_execution = None;
         self.presentation = update.presentation;
@@ -1034,15 +1027,36 @@ fn turns_from_transcript_items(
                 ));
                 messages.clear();
                 for completion in completions {
-                    update_restored_subagent(&mut turns, completion);
-                    turns.push(Turn {
-                        role: TurnRole::Assistant,
-                        parts: vec![TurnPart::SubagentNotice(SubagentNotice::Completion {
-                            completion: Box::new(completion.clone()),
-                            delivered: true,
-                            tool_call_id: None,
-                        })],
+                    let tool_call_id = update_restored_subagent(&mut turns, &completion.run);
+                    if turns.iter_mut().any(|turn| merge_subagent_completion(&mut turn.parts, completion, true, tool_call_id.as_deref()))
+                        || turns.iter().flat_map(|turn| &turn.parts).any(|part| matches!(part,
+                            TurnPart::Tool(tool) if subagent_attempt_matches(tool, &completion.run)
+                                && (subagent_result_is_completion(tool)
+                                    || matches!(tool.input.subagent, Some(SubagentToolInput::Launch { background: false, .. })))
+                        ))
+                    {
+                        continue;
+                    }
+                    let notice = TurnPart::SubagentNotice(SubagentNotice::Completion {
+                        completion: Box::new(completion.clone()),
+                        delivered: true,
+                        tool_call_id,
                     });
+                    if let Some(turn) = turns.last_mut()
+                        && turn.parts.iter().all(|part| {
+                            matches!(
+                                part,
+                                TurnPart::SubagentNotice(SubagentNotice::Completion { .. })
+                            )
+                        })
+                    {
+                        turn.parts.push(notice);
+                    } else {
+                        turns.push(Turn {
+                            role: TurnRole::Assistant,
+                            parts: vec![notice],
+                        });
+                    }
                 }
             }
             TranscriptItem::PlanReady(preview) => {
@@ -1094,7 +1108,53 @@ fn turns_from_transcript_items(
         &messages,
         artifact_root,
     ));
+    restore_subagent_results(&mut turns);
     turns
+}
+
+fn restore_subagent_results(turns: &mut [Turn]) {
+    let results = turns
+        .iter()
+        .flat_map(|turn| &turn.parts)
+        .filter_map(|part| {
+            let TurnPart::Tool(tool) = part else {
+                return None;
+            };
+            let projection = tool.output_projection.as_ref()?;
+            subagent_result_is_completion(tool).then(|| {
+                (
+                    tool.id.clone(),
+                    tool.presentation
+                        .subagent
+                        .as_ref()
+                        .expect("completion presentation")
+                        .clone(),
+                    projection.model_text.clone(),
+                    !projection.reductions.is_empty(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut shown_results = std::collections::HashSet::new();
+    for (id, run, model_result, truncated) in results {
+        update_restored_subagent(turns, &run);
+        let delivered = turns
+            .iter_mut()
+            .any(|turn| deliver_subagent_result(&mut turn.parts, &run, &model_result, truncated));
+        let folded = !shown_results.insert((run.agent_id.clone(), run.attempt)) || delivered
+            || turns.iter().flat_map(|turn| &turn.parts).any(|part| matches!(part,
+                TurnPart::Tool(tool) if subagent_attempt_matches(tool, &run)
+                    && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { background: false, .. }))
+            ));
+        if folded {
+            for turn in turns.iter_mut() {
+                if let Some(tool) = find_tool_by_id_mut(&mut turn.parts, &id) {
+                    tool.subagent_folded = true;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn push_text_part(parts: &mut Vec<TurnPart>, text: &str) {
@@ -1168,82 +1228,103 @@ pub(crate) fn find_tool_by_id_mut<'a>(
 }
 pub(crate) fn find_subagent_launch_mut<'a>(
     parts: &'a mut [TurnPart],
-    agent_id: &str,
-) -> Option<&'a mut ToolCall> {
-    find_tool_matching_mut(parts, |tool| {
-        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-            && tool
-                .presentation
-                .subagent
-                .as_ref()
-                .is_some_and(|run| run.agent_id == agent_id)
-    })
-}
-
-pub(crate) fn find_subagent_task_mut<'a>(
-    parts: &'a mut [TurnPart],
-    agent_id: &str,
+    run: &mimir_types::SubagentRunPresentation,
 ) -> Option<&'a mut ToolCall> {
     find_tool_matching_mut(parts, |tool| {
         tool.name == crate::subagents::definition::AGENT_TOOL_NAME
             && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
-            && tool
-                .presentation
-                .subagent
-                .as_ref()
-                .is_some_and(|run| run.agent_id == agent_id)
+            && subagent_attempt_matches(tool, run)
     })
+}
+
+pub(crate) fn subagent_attempt_matches(
+    tool: &ToolCall,
+    run: &mimir_types::SubagentRunPresentation,
+) -> bool {
+    tool.presentation
+        .subagent
+        .as_ref()
+        .is_some_and(|current| current.agent_id == run.agent_id && current.attempt == run.attempt)
+}
+
+pub(crate) fn subagent_result_is_completion(tool: &ToolCall) -> bool {
+    matches!(tool.input.subagent, Some(SubagentToolInput::Result { .. }))
+        && tool.status.is_finished()
+        && tool.presentation.subagent.as_ref().is_some_and(|run| {
+            run.status.is_terminal()
+                && !(tool.status.is_error()
+                    && run.status == mimir_types::SubagentRunStatus::Completed)
+        })
+}
+
+pub(crate) fn deliver_subagent_result(
+    parts: &mut [TurnPart],
+    run: &mimir_types::SubagentRunPresentation,
+    model_result: &str,
+    truncated: bool,
+) -> bool {
+    for part in parts {
+        if let TurnPart::SubagentNotice(SubagentNotice::Completion {
+            completion,
+            delivered,
+            ..
+        }) = part
+            && completion.run.agent_id == run.agent_id
+            && completion.run.attempt == run.attempt
+        {
+            *delivered = true;
+            completion.result_preview = model_result.to_string();
+            completion.result_truncated = truncated;
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn merge_subagent_completion(
+    parts: &mut [TurnPart],
+    completion: &mimir_types::PromptCommandSubagentCompletion,
+    delivered: bool,
+    tool_call_id: Option<&str>,
+) -> bool {
+    for part in parts {
+        let TurnPart::SubagentNotice(SubagentNotice::Completion {
+            completion: prior,
+            delivered: prior_delivered,
+            tool_call_id: prior_id,
+        }) = part
+        else {
+            continue;
+        };
+        if prior.run.agent_id == completion.run.agent_id
+            && prior.run.attempt == completion.run.attempt
+            && (completion.run.attempt.is_some() || prior_id.as_deref() == tool_call_id)
+        {
+            if delivered || !*prior_delivered {
+                **prior = completion.clone();
+            }
+            *prior_delivered |= delivered;
+            if prior_id.is_none() {
+                *prior_id = tool_call_id.map(ToString::to_string);
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn update_restored_subagent(
     turns: &mut [Turn],
-    completion: &mimir_types::PromptCommandSubagentCompletion,
-) {
-    fn apply(tool: &mut ToolCall, completion: &mimir_types::PromptCommandSubagentCompletion) {
-        tool.presentation.subagent = Some(completion.run.clone());
-        tool.subagent_animation_owner = SubagentAnimationOwner::None;
-    }
-
-    let matches_exact_attempt = |tool: &ToolCall| {
-        tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-            && matches!(tool.input.subagent, Some(SubagentToolInput::Launch { .. }))
-            && (tool
-                .presentation
-                .subagent
-                .as_ref()
-                .is_some_and(|run| run.agent_id == completion.agent_id())
-                || completion.run.continued
-                    && matches!(
-                        tool.input.subagent.as_ref(),
-                        Some(SubagentToolInput::Launch {
-                            handle: Some(handle),
-                            ..
-                        }) if handle == completion.agent_id()
-                    ))
-    };
+    run: &mimir_types::SubagentRunPresentation,
+) -> Option<String> {
     for turn in turns.iter_mut().rev() {
-        if let Some(tool) = find_tool_matching_mut(&mut turn.parts, matches_exact_attempt) {
-            apply(tool, completion);
-            return;
+        if let Some(tool) = find_subagent_launch_mut(&mut turn.parts, run) {
+            tool.presentation.subagent = Some(run.clone());
+            tool.subagent_animation_owner = SubagentAnimationOwner::None;
+            return Some(tool.id.clone());
         }
     }
-
-    for turn in turns.iter_mut().rev() {
-        if let Some(tool) = find_tool_matching_mut(&mut turn.parts, |tool| {
-            tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-                && matches!(
-                    tool.input.subagent.as_ref(),
-                    Some(SubagentToolInput::Launch {
-                        agent: Some(agent),
-                        handle: None,
-                        ..
-                    }) if agent == completion.agent()
-                )
-        }) {
-            apply(tool, completion);
-            return;
-        }
-    }
+    None
 }
 
 fn find_tool_matching_mut(

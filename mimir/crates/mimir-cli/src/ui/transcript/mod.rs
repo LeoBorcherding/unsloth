@@ -9,9 +9,45 @@ mod turn;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
+use ratatui::text::Line;
+
 use crate::app::App;
 
 pub(crate) use self::cache::{PreparedTranscriptViewport, TranscriptRenderCache};
+
+/// Cached text and the semantic header rows whose first span shows pending work.
+/// Marker metadata stays out of text selection and model-provided content.
+#[derive(Debug, Default, Clone)]
+pub(super) struct RenderedSegment {
+    pub(super) lines: Arc<[Line<'static>]>,
+    pub(super) pending_headers: Vec<usize>,
+}
+
+impl From<Vec<Line<'static>>> for RenderedSegment {
+    fn from(lines: Vec<Line<'static>>) -> Self {
+        Self::from(Arc::from(lines.into_boxed_slice()))
+    }
+}
+
+impl From<Arc<[Line<'static>]>> for RenderedSegment {
+    fn from(lines: Arc<[Line<'static>]>) -> Self {
+        Self {
+            lines,
+            pending_headers: Vec::new(),
+        }
+    }
+}
+
+impl RenderedSegment {
+    pub(super) fn with_pending_header(mut self, pending: bool) -> Self {
+        if pending && !self.lines.is_empty() {
+            self.pending_headers = vec![0];
+        }
+        self
+    }
+}
 
 // A small forward overscan keeps wrapped lines stable when the user scrolls one row.
 const VISIBLE_OVERSCAN_ROWS: usize = 2;
@@ -33,31 +69,29 @@ pub(crate) fn prepare_transcript_viewport(
     viewport_height: u16,
 ) -> PreparedTranscriptViewport {
     let mut viewport = cache.viewport(app, width, scroll_offset, viewport_height);
-    viewport.inline_subagent_animation_visible = viewport.visible_lines.iter().any(|line| {
-        line.spans.iter().any(|span| {
-            span.content
-                .contains(tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER)
-        })
-    });
-    animate_inline_subagent_placeholders(&mut viewport.visible_lines);
-    viewport
-}
-
-fn animate_inline_subagent_placeholders(lines: &mut [ratatui::text::Line<'static>]) {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    replace_inline_subagent_placeholders(lines, crate::ui::subagents::spinner_frame(elapsed));
+    pulse_pending_headers(
+        &mut viewport.visible_lines,
+        &viewport.pending_headers,
+        elapsed,
+    );
+    viewport
 }
 
-fn replace_inline_subagent_placeholders(lines: &mut [ratatui::text::Line<'static>], frame: char) {
-    let placeholder = tool::INLINE_SUBAGENT_SPINNER_PLACEHOLDER;
-    if frame == placeholder {
-        return;
-    }
-    for span in lines.iter_mut().flat_map(|line| line.spans.iter_mut()) {
-        if span.content.contains(placeholder) {
-            span.content = span.content.replace(placeholder, &frame.to_string()).into();
+fn pulse_pending_headers(
+    lines: &mut [Line<'static>],
+    headers: &[usize],
+    elapsed: std::time::Duration,
+) {
+    for &row in headers {
+        if let Some(marker) = lines.get_mut(row).and_then(|line| line.spans.first_mut()) {
+            let bright = marker
+                .style
+                .fg
+                .unwrap_or_else(crate::ui::theme::warning_color);
+            marker.style.fg = Some(crate::ui::theme::pending_tool_marker_color(bright, elapsed));
         }
     }
 }

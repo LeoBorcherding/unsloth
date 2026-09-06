@@ -1,17 +1,41 @@
 use super::{
-    ContributionGeneration, HostFrame, HostSlot, HostSlotHeights, LayoutClass, PanelRole,
-    PreparedScene, PreparedSurface, ResponsiveScenes, SceneBlock, SceneRect, SceneSnapshot,
-    SceneSpan, SurfaceContribution, SurfaceKind, TuiBrokerService, TuiOwner, UnicodeWidthStr,
+    ContributionGeneration, HostFrame, HostRegion, HostSlot, HostSlotHeights, LayoutClass,
+    PanelRole, PreparedHostFrame, PreparedScene, PreparedSurface, ResponsiveScenes, SceneBlock,
+    SceneRect, SceneSnapshot, SurfaceKind, TuiBrokerService, TuiOwner, ViewExtent,
 };
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy)]
+enum Placement {
+    View,
+    Side,
+    AboveTranscript,
+    BelowTranscript,
+    AboveComposer,
+    Region(HostRegion),
+    Overlay,
+}
+
+struct Selected {
+    owner: TuiOwner,
+    generation: ContributionGeneration,
+    stable_id: String,
+    kind: SurfaceKind,
+    scene: SceneSnapshot,
+    desired: u16,
+    allocated: u16,
+    placement: Placement,
+}
 
 impl TuiBrokerService {
-    #[expect(
-        clippy::must_use_candidate,
-        reason = "preparation also updates the layout cache used by input routing"
-    )]
+    /// Prepare one authoritative frame for rendering and input routing.
     #[expect(
         clippy::too_many_lines,
-        reason = "layout allocation processes shared remaining rectangles in host, view, panel, and overlay order"
+        reason = "allocation resolves the frame and contributions together"
+    )]
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "preparation updates input geometry"
     )]
     pub fn prepare(
         &self,
@@ -20,85 +44,112 @@ impl TuiBrokerService {
         theme_revision: u64,
         host: HostFrame,
     ) -> PreparedScene {
-        #[derive(Clone, Copy)]
-        enum Placement {
-            View,
-            Side,
-            AboveTranscript,
-            BelowTranscript,
-            AboveComposer,
-            Overlay,
-        }
-
-        struct Selected {
-            owner: TuiOwner,
-            generation: ContributionGeneration,
-            contribution: SurfaceContribution,
-            scene: SceneSnapshot,
-            measured: (u16, u16),
-            desired_height: u16,
-            allocated_height: u16,
-            placement: Placement,
-        }
-
         let class = LayoutClass::for_width(width);
-        let (source_revision, selected_view, snapshot) = match self.inner.state.lock() {
-            Ok(state) => {
-                let mut visible = state
-                    .contributions
-                    .values()
-                    .filter(|stored| state.live(stored))
-                    .cloned()
-                    .map(|mut stored| {
-                        if let Some(question) = state.questions.get(&stored.generation) {
-                            let content = stored.contribution.kind.content_area(SceneRect {
-                                width: width.min(80),
-                                height: height
-                                    .saturating_sub(host.header_height)
-                                    .saturating_sub(host.bottom_reserved),
-                                ..SceneRect::default()
-                            });
-                            stored.contribution.scenes.wide =
-                                question.scene(content.width, content.height);
-                        }
-                        stored
+        let (source_revision, selected_view, snapshot) = {
+            let Ok(state) = self.inner.state.lock() else {
+                return PreparedScene {
+                    class,
+                    host_view: SceneRect::default(),
+                    host_slots: HostSlotHeights::default(),
+                    frame: PreparedHostFrame::default(),
+                    replaced_regions: BTreeSet::new(),
+                    selected_view: None,
+                    surfaces: Vec::new(),
+                    source_revision: 0,
+                    theme_revision,
+                };
+            };
+            let mut visible = state
+                .contributions
+                .values()
+                .filter(|stored| state.live(stored))
+                .cloned()
+                .collect::<Vec<_>>();
+            visible.sort_by(|a, b| {
+                a.owner
+                    .order_key()
+                    .cmp(&b.owner.order_key())
+                    .then_with(|| {
+                        a.contribution
+                            .author_order
+                            .cmp(&b.contribution.author_order)
                     })
-                    .collect::<Vec<_>>();
-                visible.sort_by(|left, right| {
-                    left.owner
-                        .order_key()
-                        .cmp(&right.owner.order_key())
-                        .then_with(|| {
-                            left.contribution
-                                .author_order
-                                .cmp(&right.contribution.author_order)
+                    .then_with(|| a.contribution.stable_id.cmp(&b.contribution.stable_id))
+            });
+            let selected_view =
+                state
+                    .selected_view
+                    .filter(|_| !host.host_input)
+                    .filter(|generation| {
+                        visible.iter().any(|stored| {
+                            stored.generation == *generation
+                                && matches!(stored.contribution.kind, SurfaceKind::View { .. })
                         })
-                        .then_with(|| {
-                            left.contribution
-                                .stable_id
-                                .cmp(&right.contribution.stable_id)
-                        })
-                        .then_with(|| left.generation.cmp(&right.generation))
-                });
-                let selected_view = state.selected_view.filter(|generation| {
-                    visible.iter().any(|stored| {
-                        stored.generation == *generation
-                            && matches!(stored.contribution.kind, SurfaceKind::View { .. })
-                    })
-                });
-                (state.revision, selected_view, visible)
+                    });
+            for stored in &mut visible {
+                if let Some(question) = state.questions.get(&stored.generation) {
+                    let content = stored.contribution.kind.content_area(SceneRect {
+                        width: width.min(80),
+                        height: height.saturating_sub(
+                            host.header_height
+                                + host.input_height
+                                + host.composer_status_height
+                                + host.footer_height
+                                + host.inline_menu_height,
+                        ),
+                        ..SceneRect::default()
+                    });
+                    if let Some(scenes) = &mut stored.contribution.scenes {
+                        scenes.wide = question.scene(content.width, content.height);
+                    }
+                }
             }
-            Err(_) => (0, None, Vec::new()),
+            (state.revision, selected_view, visible)
         };
-
-        let compact_panel = if class == LayoutClass::Wide {
+        let extent = snapshot
+            .iter()
+            .find(|stored| Some(stored.generation) == selected_view)
+            .and_then(|stored| match stored.contribution.kind {
+                SurfaceKind::View { extent, .. } => Some(extent),
+                _ => None,
+            });
+        let terminal = extent == Some(ViewExtent::Terminal);
+        // Guest replacements take precedence over native fallbacks, using the same
+        // deterministic contribution order within each class of owner.
+        let mut replacements = BTreeMap::new();
+        for stored in snapshot
+            .iter()
+            .filter(|s| matches!(s.owner, TuiOwner::Guest { .. }))
+            .chain(
+                snapshot
+                    .iter()
+                    .filter(|s| matches!(s.owner, TuiOwner::Native(_))),
+            )
+        {
+            if let SurfaceKind::Replacement { region } | SurfaceKind::Hidden { region } =
+                stored.contribution.kind
+            {
+                replacements.entry(region).or_insert(stored.generation);
+            }
+        }
+        let replaced_regions = replacements
+            .iter()
+            .filter_map(|(region, generation)| {
+                snapshot
+                    .iter()
+                    .find(|s| s.generation == *generation)
+                    .filter(|s| matches!(s.owner, TuiOwner::Guest { .. }))
+                    .map(|_| *region)
+            })
+            .collect();
+        let compact_panel = if class == LayoutClass::Wide || terminal {
             None
         } else {
             snapshot
                 .iter()
-                .find(|stored| {
+                .find(|s| {
                     matches!(
-                        stored.contribution.kind,
+                        s.contribution.kind,
                         SurfaceKind::Panel {
                             role: PanelRole::Activity,
                             ..
@@ -108,30 +159,34 @@ impl TuiBrokerService {
                 .or_else(|| {
                     (class == LayoutClass::Narrow)
                         .then(|| {
-                            snapshot.iter().find(|stored| {
-                                matches!(stored.contribution.kind, SurfaceKind::Panel { .. })
-                            })
+                            snapshot
+                                .iter()
+                                .find(|s| matches!(s.contribution.kind, SurfaceKind::Panel { .. }))
                         })
                         .flatten()
                 })
-                .map(|stored| stored.generation)
+                .map(|s| s.generation)
         };
         let mut selected = Vec::new();
         for stored in snapshot {
-            let placement = match stored.contribution.kind {
+            let kind = stored.contribution.kind;
+            if terminal && !matches!(kind, SurfaceKind::View { .. } | SurfaceKind::Overlay { .. }) {
+                continue;
+            }
+            let placement = match kind {
                 SurfaceKind::View { .. } if Some(stored.generation) == selected_view => {
                     Placement::View
                 }
-                SurfaceKind::View { .. } => continue,
+                SurfaceKind::View { .. } | SurfaceKind::Hidden { .. } => continue,
                 SurfaceKind::Panel { .. } if class == LayoutClass::Wide => Placement::Side,
                 SurfaceKind::Panel { .. } if Some(stored.generation) != compact_panel => continue,
-                SurfaceKind::Panel { .. } if class == LayoutClass::Narrow => {
-                    Placement::BelowTranscript
+                SurfaceKind::Panel { .. } => {
+                    if class == LayoutClass::Narrow {
+                        Placement::BelowTranscript
+                    } else {
+                        Placement::AboveComposer
+                    }
                 }
-                SurfaceKind::Panel { .. }
-                | SurfaceKind::HostSlot {
-                    slot: HostSlot::AboveComposer,
-                } => Placement::AboveComposer,
                 SurfaceKind::HostSlot {
                     slot: HostSlot::AboveTranscript,
                 } => Placement::AboveTranscript,
@@ -139,232 +194,254 @@ impl TuiBrokerService {
                     slot: HostSlot::BelowTranscript,
                 } => Placement::BelowTranscript,
                 SurfaceKind::Overlay { .. } => Placement::Overlay,
+                SurfaceKind::Replacement { region }
+                    if replacements.get(&region) != Some(&stored.generation) =>
+                {
+                    continue;
+                }
+                SurfaceKind::HostSlot {
+                    slot: HostSlot::AboveComposer,
+                }
+                | SurfaceKind::Replacement {
+                    region: HostRegion::WorkStatus | HostRegion::Subagents,
+                } => Placement::AboveComposer,
+                SurfaceKind::Replacement { region } => Placement::Region(region),
             };
-            let scene = select_scene(&stored.contribution.scenes, class).clone();
-            let measured = measure_scene(&scene);
-            let desired_height = scene
-                .bounds
-                .max_height
-                .min(measured.1.max(scene.bounds.min_height))
-                .max(1)
-                .saturating_add(stored.contribution.kind.chrome_size().1);
+            let Some(scenes) = stored.contribution.scenes else {
+                continue;
+            };
+            let scene = select_scene(&scenes, class).clone();
+            let desired = scene_height(&scene)
+                .max(scene.bounds.min_height)
+                .min(scene.bounds.max_height)
+                .saturating_add(kind.chrome_size().1);
             selected.push(Selected {
                 owner: stored.owner,
                 generation: stored.generation,
-                contribution: stored.contribution,
+                stable_id: stored.contribution.stable_id,
+                kind,
                 scene,
-                measured,
-                desired_height,
-                allocated_height: desired_height,
+                desired,
+                allocated: desired,
                 placement,
             });
         }
-
-        let side_width = if class == LayoutClass::Wide {
-            selected
-                .iter()
-                .filter(|surface| matches!(surface.placement, Placement::Side))
-                .map(|surface| surface.scene.bounds.preferred_width.saturating_add(4))
-                .max()
-                .map_or(0, |preferred| {
-                    preferred
-                        .min((width / 3).clamp(20, 48))
-                        .min(width.saturating_sub(1))
-                })
-        } else {
-            0
-        };
+        let side_width = selected
+            .iter()
+            .filter(|s| matches!(s.placement, Placement::Side))
+            .map(|s| s.scene.bounds.preferred_width.saturating_add(4))
+            .max()
+            .map_or(0, |preferred| {
+                preferred
+                    .min((width / 3).clamp(20, 48))
+                    .min(width.saturating_sub(1))
+            });
         let host_view = SceneRect {
-            x: 0,
-            y: 0,
             width: width.saturating_sub(side_width),
             height,
+            ..SceneRect::default()
         };
-
-        // Content-sized panels retain their space; fill panels share what is left.
-        // Compact placements never stretch into the composer.
-        let fills_height = |surface: &Selected| {
-            matches!(surface.placement, Placement::Side)
+        let region_height = |region, native| {
+            if terminal {
+                0
+            } else if replacements.contains_key(&region) {
+                selected
+                    .iter()
+                    .find(|s| matches!(s.placement, Placement::Region(r) if r == region))
+                    .map_or(0, |s| s.desired)
+            } else {
+                native
+            }
+        };
+        // Keep the input available on tiny terminals; bars use only its remaining space.
+        let input_height = if terminal {
+            0
+        } else {
+            host.input_height.min(height)
+        };
+        let header_height = region_height(HostRegion::Header, host.header_height)
+            .min(height.saturating_sub(input_height));
+        let mut remaining = height.saturating_sub(header_height + input_height);
+        let footer_height = region_height(HostRegion::Footer, host.footer_height).min(remaining);
+        remaining -= footer_height;
+        let status_height =
+            region_height(HostRegion::ComposerStatus, host.composer_status_height).min(remaining);
+        remaining -= status_height;
+        let menu_height = if terminal {
+            0
+        } else {
+            host.inline_menu_height.min(remaining)
+        };
+        remaining -= menu_height;
+        let gap = if terminal {
+            0
+        } else {
+            host.transcript_gap_height
+                .min(remaining.saturating_sub(host.min_transcript_height))
+        };
+        remaining -= gap;
+        let mut budget = remaining.saturating_sub(host.min_transcript_height);
+        let mut host_slots = HostSlotHeights::default();
+        for surface in &mut selected {
+            let slot = match surface.placement {
+                Placement::AboveTranscript => Some(&mut host_slots.above_transcript),
+                Placement::BelowTranscript => Some(&mut host_slots.below_transcript),
+                Placement::AboveComposer => Some(&mut host_slots.above_composer),
+                _ => None,
+            };
+            if let Some(total) = slot {
+                surface.allocated = surface.desired.min(budget);
+                budget -= surface.allocated;
+                *total += surface.allocated;
+            }
+        }
+        let rect = |y, h| SceneRect {
+            x: 0,
+            y,
+            width: host_view.width,
+            height: h,
+        };
+        let mut frame = PreparedHostFrame::default();
+        let mut y = header_height;
+        frame.header = rect(0, header_height);
+        y += host_slots.above_transcript;
+        let messages_height = remaining.saturating_sub(
+            host_slots.above_transcript + host_slots.below_transcript + host_slots.above_composer,
+        );
+        frame.messages = rect(y, messages_height);
+        y += messages_height + gap;
+        let mut below_y = y;
+        y += host_slots.below_transcript;
+        frame.above_composer = rect(y, host_slots.above_composer);
+        y += host_slots.above_composer;
+        frame.inline_menu = rect(y, menu_height);
+        y += menu_height;
+        frame.composer_status = rect(y, status_height);
+        y += status_height;
+        frame.input = rect(y, input_height);
+        y += input_height;
+        frame.footer = rect(y, footer_height);
+        let fill = |s: &Selected| {
+            matches!(s.placement, Placement::Side)
                 && matches!(
-                    surface.contribution.kind,
+                    s.kind,
                     SurfaceKind::Panel {
                         fill_height: true,
                         ..
                     }
                 )
         };
-        let mut fill_count = selected
+        let mut fills = selected.iter().filter(|s| fill(s)).count();
+        let fixed = selected
             .iter()
-            .filter(|surface| fills_height(surface))
-            .count();
-        let fixed_height = selected
-            .iter()
-            .filter(|surface| {
-                matches!(surface.placement, Placement::Side) && !fills_height(surface)
-            })
-            .fold(0u16, |total, surface| {
-                total.saturating_add(surface.desired_height)
-            });
-        let mut remaining = height.saturating_sub(fixed_height);
+            .filter(|s| matches!(s.placement, Placement::Side) && !fill(s))
+            .fold(0u16, |sum, s| sum.saturating_add(s.desired));
+        let mut free = height.saturating_sub(fixed);
         for surface in &mut selected {
-            if fills_height(surface) {
-                surface.allocated_height =
-                    u16::try_from(usize::from(remaining) / fill_count).unwrap_or(remaining);
-                remaining -= surface.allocated_height;
-                fill_count -= 1;
+            if fill(surface) {
+                surface.allocated = u16::try_from(usize::from(free) / fills).unwrap_or(free);
+                free -= surface.allocated;
+                fills -= 1;
             }
         }
-
-        let header_height = host.header_height.min(height);
-        let bottom_reserved = host
-            .bottom_reserved
-            .min(height.saturating_sub(header_height));
-        let safe_bottom = height.saturating_sub(bottom_reserved);
-        let transcript_gap = host
-            .transcript_gap_height
-            .min(safe_bottom.saturating_sub(header_height));
-        let mut extension_budget = safe_bottom
-            .saturating_sub(header_height)
-            .saturating_sub(transcript_gap)
-            .saturating_sub(host.min_transcript_height);
-        let mut host_slots = HostSlotHeights::default();
-        for surface in &mut selected {
-            let target = match surface.placement {
-                Placement::AboveTranscript => Some(&mut host_slots.above_transcript),
-                Placement::BelowTranscript => Some(&mut host_slots.below_transcript),
-                Placement::AboveComposer => Some(&mut host_slots.above_composer),
-                Placement::View | Placement::Side | Placement::Overlay => None,
-            };
-            if let Some(total) = target {
-                surface.allocated_height = surface.desired_height.min(extension_budget);
-                extension_budget = extension_budget.saturating_sub(surface.allocated_height);
-                *total = total.saturating_add(surface.allocated_height);
-            }
-        }
-
-        let transcript_top = header_height.saturating_add(host_slots.above_transcript);
-        let lower_extensions = host_slots
-            .below_transcript
-            .saturating_add(host_slots.above_composer);
-        let lower_start = safe_bottom.saturating_sub(lower_extensions);
-        let transcript_bottom = lower_start.saturating_sub(transcript_gap);
-        let mut above_transcript_y = header_height;
-        let mut below_transcript_y = lower_start;
-        let mut above_composer_y = lower_start.saturating_add(host_slots.below_transcript);
+        let mut above_y = header_height;
+        let mut composer_y = frame.above_composer.y;
         let mut side_y = 0;
-        let mut overlay_index = 0u16;
-
-        let mut surfaces = Vec::with_capacity(selected.len());
+        let mut surfaces = Vec::new();
         for surface in selected {
             let area = match surface.placement {
-                Placement::View => SceneRect {
-                    x: 0,
-                    y: transcript_top,
-                    width: host_view.width,
-                    height: transcript_bottom.saturating_sub(transcript_top),
-                },
+                Placement::View => {
+                    if terminal {
+                        SceneRect {
+                            width,
+                            height,
+                            ..SceneRect::default()
+                        }
+                    } else {
+                        frame.messages
+                    }
+                }
                 Placement::Side => {
-                    let panel_height = surface.allocated_height.min(height.saturating_sub(side_y));
+                    let h = surface.allocated.min(height.saturating_sub(side_y));
                     let area = SceneRect {
                         x: host_view.width,
                         y: side_y,
                         width: side_width,
-                        height: panel_height,
+                        height: h,
                     };
-                    side_y = side_y.saturating_add(panel_height);
+                    side_y += h;
                     area
                 }
                 Placement::AboveTranscript => {
-                    let area = SceneRect {
-                        x: 0,
-                        y: above_transcript_y,
-                        width: host_view.width,
-                        height: surface.allocated_height,
-                    };
-                    above_transcript_y =
-                        above_transcript_y.saturating_add(surface.allocated_height);
+                    let area = rect(above_y, surface.allocated);
+                    above_y += surface.allocated;
                     area
                 }
                 Placement::BelowTranscript => {
-                    let area = SceneRect {
-                        x: 0,
-                        y: below_transcript_y,
-                        width: host_view.width,
-                        height: surface.allocated_height,
-                    };
-                    below_transcript_y =
-                        below_transcript_y.saturating_add(surface.allocated_height);
+                    let area = rect(below_y, surface.allocated);
+                    below_y += surface.allocated;
                     area
                 }
                 Placement::AboveComposer => {
-                    let area = SceneRect {
-                        x: 0,
-                        y: above_composer_y,
-                        width: host_view.width,
-                        height: surface.allocated_height,
-                    };
-                    above_composer_y = above_composer_y.saturating_add(surface.allocated_height);
+                    let area = rect(composer_y, surface.allocated);
+                    composer_y += surface.allocated;
                     area
                 }
+                Placement::Region(region) => match region {
+                    HostRegion::Header => frame.header,
+                    HostRegion::ComposerStatus => frame.composer_status,
+                    HostRegion::Footer => frame.footer,
+                    HostRegion::WorkStatus | HostRegion::Subagents => unreachable!(),
+                },
                 Placement::Overlay => {
-                    let overlay_height = surface
-                        .desired_height
-                        .min(safe_bottom.saturating_sub(header_height).max(1));
-                    let overlay_width = surface
+                    let top = if terminal { 0 } else { header_height };
+                    let bottom = if terminal {
+                        height
+                    } else {
+                        frame.inline_menu.y
+                    };
+                    let h = surface.desired.min(bottom.saturating_sub(top));
+                    let w = surface
                         .scene
                         .bounds
                         .preferred_width
-                        .saturating_add(surface.contribution.kind.chrome_size().0)
-                        .min(width)
-                        .max(1);
-                    let area = SceneRect {
-                        x: width.saturating_sub(overlay_width) / 2,
-                        y: header_height
-                            .saturating_add(
-                                safe_bottom
-                                    .saturating_sub(header_height)
-                                    .saturating_sub(overlay_height)
-                                    / 2,
-                            )
-                            .saturating_add(overlay_index),
-                        width: overlay_width,
-                        height: overlay_height,
-                    };
-                    overlay_index = overlay_index.saturating_add(1);
-                    area
+                        .saturating_add(surface.kind.chrome_size().0)
+                        .min(width);
+                    SceneRect {
+                        x: width.saturating_sub(w) / 2,
+                        y: top + bottom.saturating_sub(top + h) / 2,
+                        width: w,
+                        height: h,
+                    }
                 }
             };
             if area.width == 0 || area.height == 0 {
                 continue;
             }
-            let content_area = surface.contribution.kind.content_area(area);
-            let clipped = surface.measured.0 > content_area.width
-                || surface.desired_height > area.height
-                || surface.scene.bounds.min_width > content_area.width;
             surfaces.push(PreparedSurface {
                 owner: surface.owner,
                 generation: surface.generation,
-                stable_id: surface.contribution.stable_id,
-                kind: surface.contribution.kind,
+                stable_id: surface.stable_id,
+                kind: surface.kind,
                 scene: surface.scene,
                 area,
-                clipped,
+                content: super::PreparedContent::default(),
             });
         }
         surfaces.sort_by_key(|surface| matches!(surface.kind, SurfaceKind::Overlay { .. }));
-
         if let Ok(mut state) = self.inner.state.lock()
             && state.revision == source_revision
         {
             state.preparation = Some((width, height, theme_revision, host));
-            state.input.prepared.clone_from(&surfaces);
-            state.reconcile_input();
+            state.prepare_controls(&mut surfaces);
         }
-
         PreparedScene {
             class,
             host_view,
             host_slots,
+            frame,
+            replaced_regions,
+            selected_view: extent,
             surfaces,
             source_revision,
             theme_revision,
@@ -372,61 +449,21 @@ impl TuiBrokerService {
     }
 }
 
-pub(super) fn measure_scene(scene: &SceneSnapshot) -> (u16, u16) {
-    let mut width = 0usize;
-    let mut height = 0usize;
-    for block in &scene.blocks {
-        match block {
-            SceneBlock::Line(line) => {
-                width = width.max(spans_width(&line.spans));
-                height = height.saturating_add(1);
-            }
-            SceneBlock::Paragraph(spans) => {
-                width = width.max(spans_width(spans));
-                height = height.saturating_add(1);
-            }
-            SceneBlock::List(lines) => {
-                width = width.max(
-                    lines
-                        .iter()
-                        .map(|line| spans_width(&line.spans).saturating_add(2))
-                        .max()
-                        .unwrap_or(0),
-                );
-                height = height.saturating_add(lines.len());
-            }
-            SceneBlock::KeyValue { key, value } => {
-                width = width.max(
-                    spans_width(key)
-                        .saturating_add(2)
-                        .saturating_add(spans_width(value)),
-                );
-                height = height.saturating_add(1);
-            }
-            SceneBlock::Progress {
-                label,
-                current,
-                total,
-            } => {
-                let suffix = format!(" {current}/{total}");
-                width = width.max(spans_width(label).saturating_add(suffix.width()));
-                height = height.saturating_add(1);
-            }
-            SceneBlock::Divider => height = height.saturating_add(1),
-            SceneBlock::Spacer(rows) => height = height.saturating_add(usize::from(*rows)),
-        }
-    }
-    (
-        u16::try_from(width).unwrap_or(u16::MAX),
-        u16::try_from(height).unwrap_or(u16::MAX),
-    )
-}
-
-pub(super) fn spans_width(spans: &[SceneSpan]) -> usize {
-    spans
+fn scene_height(scene: &SceneSnapshot) -> u16 {
+    let height = scene
+        .header
         .iter()
-        .map(|span| UnicodeWidthStr::width(span.text.as_str()))
-        .sum()
+        .chain(&scene.blocks)
+        .chain(&scene.footer)
+        .map(|block| match block {
+            SceneBlock::List(lines) => lines.len(),
+            SceneBlock::SelectList { height, .. } | SceneBlock::Spacer(height) => {
+                usize::from(*height)
+            }
+            _ => 1,
+        })
+        .fold(0usize, usize::saturating_add);
+    u16::try_from(height).unwrap_or(u16::MAX)
 }
 
 pub(super) fn select_scene(scenes: &ResponsiveScenes, class: LayoutClass) -> &SceneSnapshot {
@@ -438,5 +475,145 @@ pub(super) fn select_scene(scenes: &ResponsiveScenes, class: LayoutClass) -> &Sc
             .as_ref()
             .or(scenes.narrow.as_ref())
             .unwrap_or(&scenes.wide),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SceneBounds, SceneSpan, SurfaceContribution};
+
+    fn contribution(id: &str, kind: SurfaceKind, text: &str) -> SurfaceContribution {
+        SurfaceContribution {
+            stable_id: id.into(),
+            author_order: 0,
+            scenes: (!matches!(kind, SurfaceKind::Hidden { .. })).then(|| ResponsiveScenes {
+                wide: SceneSnapshot {
+                    bounds: SceneBounds {
+                        min_width: 1,
+                        preferred_width: 30,
+                        min_height: 1,
+                        max_height: 20,
+                    },
+                    callbacks: vec![],
+                    header: vec![],
+                    footer: vec![],
+                    blocks: vec![SceneBlock::Paragraph(vec![SceneSpan::plain(text)])],
+                },
+                narrow: None,
+                tiny: None,
+            }),
+            kind,
+        }
+    }
+
+    fn frame() -> HostFrame {
+        HostFrame {
+            header_height: 1,
+            input_height: 3,
+            composer_status_height: 1,
+            footer_height: 1,
+            transcript_gap_height: 1,
+            ..HostFrame::default()
+        }
+    }
+
+    #[test]
+    fn replacement_precedence_withdrawal_and_hidden_geometry_share_one_frame() {
+        let broker = TuiBrokerService::new();
+        let before = broker.prepare(80, 24, 0, frame());
+        let a = TuiOwner::guest("a", "1");
+        let z = TuiOwner::guest("z", "1");
+        broker
+            .sync_owner(
+                z.clone(),
+                vec![contribution(
+                    "header",
+                    SurfaceKind::Replacement {
+                        region: HostRegion::Header,
+                    },
+                    "Replacement",
+                )],
+            )
+            .unwrap();
+        broker
+            .sync_owner(
+                a.clone(),
+                vec![contribution(
+                    "header",
+                    SurfaceKind::Hidden {
+                        region: HostRegion::Header,
+                    },
+                    "",
+                )],
+            )
+            .unwrap();
+        let hidden = broker.prepare(80, 24, 0, frame());
+        assert_eq!(hidden.frame.header.height, 0);
+        assert_eq!(
+            hidden.frame.messages.height,
+            before.frame.messages.height + 1
+        );
+        assert_eq!(hidden.frame.input, before.frame.input);
+        assert!(!hidden.native_region_visible(HostRegion::Header));
+        assert!(hidden.surfaces.is_empty());
+        broker.sync_owner(a, vec![]).unwrap();
+        let replacement = broker.prepare(80, 24, 0, frame());
+        assert_eq!(replacement.surfaces.len(), 1);
+        assert_eq!(
+            replacement.surfaces[0].content.rows[0].spans[0].text,
+            "Replacement"
+        );
+        assert_eq!(replacement.surfaces[0].area, replacement.frame.header);
+        broker.sync_owner(z, vec![]).unwrap();
+        let restored = broker.prepare(80, 24, 0, frame());
+        assert!(restored.native_region_visible(HostRegion::Header));
+        assert_eq!(restored.frame, before.frame);
+    }
+
+    #[test]
+    fn terminal_view_yields_to_host_input_and_restores_without_changing_selection() {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("browser", "1");
+        let view = contribution(
+            "browser",
+            SurfaceKind::View {
+                title: "Browser".into(),
+                extent: ViewExtent::Terminal,
+            },
+            "Catalog",
+        );
+        broker.sync_owner(owner.clone(), vec![view]).unwrap();
+        let generation = broker.snapshot()[0].1;
+        broker.select_view(Some(generation)).unwrap();
+        let full = broker.prepare(80, 24, 0, frame());
+        assert_eq!(
+            full.surfaces[0].area,
+            SceneRect {
+                width: 80,
+                height: 24,
+                ..SceneRect::default()
+            }
+        );
+        assert_eq!(full.frame.input.height, 0);
+        assert!(!broker.native_region_visible(HostRegion::Subagents));
+        let question = broker.prepare(
+            80,
+            24,
+            0,
+            HostFrame {
+                host_input: true,
+                ..frame()
+            },
+        );
+        assert!(question.selected_view.is_none());
+        assert!(question.surfaces.is_empty());
+        assert_eq!(question.frame.input.height, 3);
+        assert_eq!(
+            broker.prepare(80, 24, 0, frame()).selected_view,
+            Some(ViewExtent::Terminal)
+        );
+        broker.withdraw_surface(&owner, generation).unwrap();
+        assert!(broker.prepare(80, 24, 0, frame()).selected_view.is_none());
     }
 }

@@ -10,6 +10,8 @@ wasmtime::component::bindgen!({
         "mimir:plugin-runtime/session-control.[method]session.prompt": store,
         "mimir:plugin-runtime/session-control.[method]session.configure": store,
         "mimir:plugin-runtime/session-control.[method]session.decide-plan": store,
+        "mimir:plugin-runtime/session-control.[method]session.attach-mcp": store,
+        "mimir:plugin-runtime/session-control.[method]mcp-attachment.close": store,
         "mimir:plugin-runtime/human-commands.withdraw": store,
         "mimir:plugin-runtime/plugin-runtime.[method]call-context.cancelled": store,
         "mimir:plugin-runtime/plugin-runtime.[method]service.wait": store,

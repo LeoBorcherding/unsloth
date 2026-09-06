@@ -1,7 +1,7 @@
 use mimir_plugin::{
-    Emphasis, HostSlot, PreparedScene, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
-    SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, Tone, TuiDiagnostic,
-    TuiOwner,
+    Emphasis, HostRegion, HostSlot, PreparedScene, ResponsiveScenes, SceneBlock, SceneBounds,
+    SceneLine, SceneRect, SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceKind, Tone,
+    TuiDiagnostic, TuiOwner,
 };
 use ratatui::{
     buffer::Buffer,
@@ -20,7 +20,11 @@ const NATIVE_SUBAGENTS_OWNER: &str = "mimir.subagents";
 
 const NATIVE_OVERLAY_OWNER: &str = "mimir.overlays";
 
-pub(crate) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> PreparedScene {
+pub(crate) fn prepare(
+    app: &App,
+    area: Rect,
+    host: mimir_plugin::HostFrame,
+) -> (PreparedScene, Vec<(String, SceneRect)>) {
     let broker = app.tui_broker();
     let inline_menu_open = app.state.mentions.is_active()
         || matches!(
@@ -50,7 +54,12 @@ pub(crate) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> P
                 height,
                 agents.is_some(),
             );
-            contribution("work-status", 0, scene_from_lines(lines, width, height))
+            region_contribution(
+                "work-status",
+                0,
+                HostRegion::WorkStatus,
+                scene_from_lines(lines, width, height),
+            )
         })
     };
     sync_native(
@@ -59,12 +68,16 @@ pub(crate) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> P
         status.into_iter().collect(),
     );
 
+    let pending_markers = agents
+        .as_ref()
+        .map_or_else(Vec::new, subagents::PreparedAgentsWidget::pending_markers);
     let agents = agents.map(|agents| {
         let width = area.width.min(mimir_plugin::MAX_SCENE_WIDTH);
         let height = agents.height();
-        contribution(
+        region_contribution(
             "active-subagents",
             1,
+            HostRegion::Subagents,
             scene_from_lines(agents.scene_lines(width), width, height),
         )
     });
@@ -76,7 +89,27 @@ pub(crate) fn prepare(app: &App, area: Rect, host: mimir_plugin::HostFrame) -> P
 
     sync_overlay(app, area);
 
-    broker.prepare(area.width, area.height, theme::theme_revision(), host)
+    let scene = broker.prepare(area.width, area.height, theme::theme_revision(), host);
+    let markers = scene.surfaces.iter()
+        .find(|surface| matches!(&surface.owner, TuiOwner::Native(owner) if owner == NATIVE_SUBAGENTS_OWNER))
+        .map(|surface| {
+            let content = surface.content_area();
+            pending_markers.into_iter().filter(|(_,row,column)| *row < content.height && *column < content.width)
+                .map(|(id,row,column)| (id, SceneRect { x: content.x + column, y: content.y + row, width: 1, height: 1 }))
+                .filter(|(_,marker)| pending_marker_visible(&scene, marker.x, marker.y)).collect()
+        }).unwrap_or_default();
+    (scene, markers)
+}
+
+pub(super) fn pending_marker_visible(scene: &PreparedScene, x: u16, y: u16) -> bool {
+    !scene.surfaces.iter().any(|surface| {
+        matches!(surface.kind, SurfaceKind::Overlay { modal: true })
+            || matches!(surface.kind, SurfaceKind::Overlay { .. })
+                && x >= surface.area.x
+                && x < surface.area.x.saturating_add(surface.area.width)
+                && y >= surface.area.y
+                && y < surface.area.y.saturating_add(surface.area.height)
+    })
 }
 
 pub(crate) fn sync_overlay(app: &App, area: Rect) {
@@ -97,6 +130,17 @@ fn sync_native(app: &App, owner: TuiOwner, contributions: Vec<SurfaceContributio
     }
 }
 
+fn region_contribution(
+    stable_id: &str,
+    author_order: i32,
+    region: HostRegion,
+    scene: SceneSnapshot,
+) -> SurfaceContribution {
+    let mut contribution = contribution(stable_id, author_order, scene);
+    contribution.kind = SurfaceKind::Replacement { region };
+    contribution
+}
+
 fn contribution(stable_id: &str, author_order: i32, scene: SceneSnapshot) -> SurfaceContribution {
     SurfaceContribution {
         stable_id: stable_id.to_string(),
@@ -104,11 +148,11 @@ fn contribution(stable_id: &str, author_order: i32, scene: SceneSnapshot) -> Sur
         kind: SurfaceKind::HostSlot {
             slot: HostSlot::AboveComposer,
         },
-        scenes: ResponsiveScenes {
+        scenes: Some(ResponsiveScenes {
             wide: scene,
             narrow: None,
             tiny: None,
-        },
+        }),
     }
 }
 
@@ -120,6 +164,8 @@ fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
         return None;
     }
     let scene = SceneSnapshot {
+        header: Vec::new(),
+        footer: Vec::new(),
         bounds: SceneBounds {
             min_width: 1,
             preferred_width: area.width.clamp(1, mimir_plugin::MAX_SCENE_WIDTH),
@@ -133,16 +179,18 @@ fn overlay_contribution(app: &App, area: Rect) -> Option<SurfaceContribution> {
         stable_id: "active-overlay".to_string(),
         author_order: 0,
         kind: SurfaceKind::Overlay { modal: true },
-        scenes: ResponsiveScenes {
+        scenes: Some(ResponsiveScenes {
             wide: scene,
             narrow: None,
             tiny: None,
-        },
+        }),
     })
 }
 
 fn scene_from_lines(lines: Vec<Line<'static>>, width: u16, height: u16) -> SceneSnapshot {
     SceneSnapshot {
+        header: Vec::new(),
+        footer: Vec::new(),
         bounds: SceneBounds {
             min_width: 1,
             preferred_width: width.max(1),
@@ -252,50 +300,14 @@ fn render_surface(surface: &mimir_plugin::PreparedSurface, origin: Rect, buffer:
             .border_style(theme::modal_border_style())
             .render(area, buffer);
     }
-    let content = absolute_rect(surface.content_area(), origin);
-    let mut lines = Vec::new();
-    for block in &surface.scene.blocks {
-        match block {
-            SceneBlock::Line(line) => lines.push(scene_line(line)),
-            SceneBlock::Paragraph(spans) => lines.push(Line::from(scene_spans(spans))),
-            SceneBlock::List(items) => {
-                lines.extend(items.iter().map(|item| {
-                    let mut spans = vec![Span::raw("• ")];
-                    spans.extend(scene_spans(&item.spans));
-                    Line::from(spans)
-                }));
-            }
-            SceneBlock::KeyValue { key, value } => {
-                let mut spans = scene_spans(key);
-                spans.push(Span::raw(": "));
-                spans.extend(scene_spans(value));
-                lines.push(Line::from(spans));
-            }
-            SceneBlock::Progress {
-                label,
-                current,
-                total,
-            } => {
-                let mut spans = scene_spans(label);
-                spans.push(Span::styled(
-                    format!(" {current}/{total}"),
-                    Style::default().fg(theme::muted_color()),
-                ));
-                lines.push(Line::from(spans));
-            }
-            SceneBlock::Divider => lines.push(Line::from("─".repeat(usize::from(content.width)))),
-            SceneBlock::Spacer(rows) => {
-                lines.extend((0..*rows).map(|_| Line::default()));
-            }
-        }
+    for row in &surface.content.rows {
+        Paragraph::new(Line::from(scene_spans(&row.spans)))
+            .render(absolute_rect(row.area, origin), buffer);
     }
-    Paragraph::new(lines)
-        .style(Style::default().fg(theme::text_color()).bg(background))
-        .render(content, buffer);
-}
-
-fn scene_line(line: &SceneLine) -> Line<'static> {
-    Line::from(scene_spans(&line.spans))
+    if let Some(cursor) = surface.content.cursor {
+        let cursor = absolute_rect(cursor, origin);
+        buffer.set_style(cursor, Style::default().add_modifier(Modifier::REVERSED));
+    }
 }
 
 fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
@@ -323,7 +335,7 @@ fn scene_spans(spans: &[SceneSpan]) -> Vec<Span<'static>> {
         .collect()
 }
 
-fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
+pub(super) fn absolute_rect(rect: SceneRect, origin: Rect) -> Rect {
     Rect::new(
         origin.x.saturating_add(rect.x),
         origin.y.saturating_add(rect.y),
@@ -365,7 +377,7 @@ mod tests {
                 height,
                 0,
                 HostFrame {
-                    bottom_reserved: 4,
+                    input_height: 4,
                     ..HostFrame::default()
                 },
             );

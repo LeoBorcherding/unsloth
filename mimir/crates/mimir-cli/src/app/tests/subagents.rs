@@ -257,11 +257,11 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
 
 #[tokio::test]
 async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
-    for (widget_mode, terminal_height, overlay_open, detailed) in [
-        (crate::config::AgentWidgetMode::Background, 24, false, true),
-        (crate::config::AgentWidgetMode::Off, 24, false, true),
-        (crate::config::AgentWidgetMode::Background, 11, false, true),
-        (crate::config::AgentWidgetMode::Background, 24, true, true),
+    for (widget_mode, terminal_height, overlay_open) in [
+        (crate::config::AgentWidgetMode::Background, 24, false),
+        (crate::config::AgentWidgetMode::Off, 24, false),
+        (crate::config::AgentWidgetMode::Background, 11, false),
+        (crate::config::AgentWidgetMode::Background, 24, true),
     ] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         app.session.config.subagents.widget_mode = widget_mode;
@@ -276,7 +276,8 @@ async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
                 &serde_json::json!({
                     "agent": "explore",
                     "brief": {"objective": "Inspect auth"},
-                    "description": "Find auth files"
+                    "description": "Find auth files",
+                    "run_in_background": false
                 }),
                 ToolPresentation::new(ToolDisplayKind::Agent),
             ));
@@ -304,10 +305,11 @@ async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
         let output = tool.output().expect("live Agent progress should render");
         assert!(output.contains("searching…"));
         assert!(!output.contains("left"));
+        assert!(!output.contains("3 tools"));
+        assert_eq!(tool.presentation.subagent.as_ref().unwrap().tool_uses, 3);
         assert_eq!(
-            output.contains("3 tools"),
-            detailed,
-            "mode={widget_mode:?} height={terminal_height} overlay={overlay_open} output={output:?}"
+            tool.subagent_animation_owner(),
+            crate::state::SubagentAnimationOwner::Inline
         );
     }
 }
@@ -374,6 +376,7 @@ async fn terminal_background_outcome_updates_the_committed_task_card() {
         "Find auth files",
         mimir_types::SubagentRunStatus::Running,
     );
+    launch.attempt = Some(1);
     launch.background = true;
     app.state.finish_tool(&crate::state::finished_tool_for_test(
         "parent-agent-call",
@@ -918,6 +921,10 @@ async fn active_agents_widget_ticks_while_parent_is_idle() {
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     let mut snapshot = completed_subagent_snapshot("background-agent", "Animate widget");
     snapshot.status = crate::subagents::runs::SubagentStatus::Running;
+    app.state
+        .view
+        .visible_subagent_ids
+        .push(snapshot.id.clone());
     app.subagents.insert_snapshot_for_test(snapshot);
     app.state.mark_clean();
 
@@ -949,7 +956,7 @@ async fn foreground_inline_agent_ticks_while_parent_is_idle() {
     assert!(delay >= Duration::from_millis(900), "{delay:?}");
     assert!(delay <= Duration::from_millis(1_100), "{delay:?}");
 
-    app.state.view.inline_subagent_animation_visible = true;
+    app.state.view.pending_tool_animation_visible = true;
     app.state.mark_clean();
     app.refresh_scheduled_state();
     assert!(app.state.view.dirty);
@@ -1185,7 +1192,13 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
     assert_eq!(
         parts
             .iter()
-            .filter(|part| matches!(part, TurnPart::SubagentNotice(SubagentNotice::Resuming(_))))
+            .filter(|part| matches!(
+                part,
+                TurnPart::SubagentNotice(SubagentNotice::Completion {
+                    delivered: true,
+                    ..
+                })
+            ))
             .count(),
         1
     );

@@ -10,7 +10,7 @@ fn file_change_diff_semantic_style_width_matrix() {
 
 fn assert_edit_profile_semantic_styles() {
     let tool = edit_tool_with_file_change_profile("src/main.rs", "removed\n", "added\n", 1);
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     let removed = lines
         .iter()
@@ -81,7 +81,7 @@ fn assert_context_syntax_role_transition() {
         "fn main() {\n    let value = 1;\n    added();\n}\n",
         1,
     );
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let context = lines
         .iter()
         .find(|line| line_text(line).contains("let value = 1;"))
@@ -99,7 +99,7 @@ fn assert_context_syntax_role_transition() {
 fn assert_wrapped_continuation_background() {
     let long_line = "Mimir is a Cargo workspace of Rust runtime crates that back Mimir sessions, permissions, tools, and transcript rendering.\n";
     let tool = edit_tool_with_file_change_profile("src/main.rs", "", long_line, 1);
-    let lines = tool_lines(&tool, 72, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 72, ToolOutputMode::Preview).lines;
     let continuation = lines
         .iter()
         .find(|line| line_text(line).contains("transcript rendering"))
@@ -123,6 +123,7 @@ fn assert_wide_sign_line_gutters() {
         Some(diff),
     );
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -174,7 +175,7 @@ fn multi_file_change_rows_keep_paths_readable() {
         ],
     }));
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let summary = lines
         .iter()
         .find(|line| line_text(line).contains("src/main.rs · updated"))
@@ -195,6 +196,7 @@ fn narrow_diff_output_keeps_plain_unified_lines() {
     );
 
     let rendered = tool_lines(&tool, 40, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -216,6 +218,7 @@ fn wide_replacement_diff_stays_unified() {
     );
 
     let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -259,6 +262,7 @@ fn wide_insert_only_diff_stays_unified() {
     );
 
     let rendered = tool_lines(&tool, 140, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -294,10 +298,12 @@ fn compact_file_create_preview_renders_created_file_diff() {
     )));
 
     let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -341,10 +347,12 @@ fn compact_file_create_preview_caps_large_created_file_diff() {
     )));
 
     let preview = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let full = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -379,6 +387,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
     tool.status = ToolStatus::Error;
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -422,10 +431,12 @@ fn created_and_deleted_file_change_profiles_keep_status_labels() {
     )));
 
     let created_rendered = tool_lines(&created, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
     let deleted_rendered = tool_lines(&deleted, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -464,6 +475,7 @@ fn edit_file_profile_renders_file_change() {
     )));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -514,6 +526,7 @@ fn edit_file_lead_is_plural_for_multi_file_change() {
     }));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();

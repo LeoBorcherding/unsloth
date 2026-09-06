@@ -276,6 +276,7 @@ mod tests {
         ];
         for id in ids {
             runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+                attempt: 1,
                 id: id.to_string(),
                 agent: "explore".to_string(),
                 model: None,
@@ -304,6 +305,7 @@ mod tests {
                 .expect("completion receiver should remain open");
         }
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+            attempt: 1,
             id: "agent-still-running".to_string(),
             agent: "explore".to_string(),
             model: None,
@@ -373,6 +375,7 @@ mod tests {
         let (completion_tx, mut completion_rx) = mpsc::unbounded_channel();
         let runs = crate::subagents::runs::SubagentRuns::new("late-session", 1, |_| {});
         runs.insert_snapshot_for_test(crate::subagents::runs::SubagentSnapshot {
+            attempt: 1,
             id: "agent-late".to_string(),
             agent: "explore".to_string(),
             model: None,

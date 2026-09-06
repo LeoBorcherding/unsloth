@@ -371,6 +371,7 @@ mod tests {
 
     fn running_agent() -> SubagentSnapshot {
         SubagentSnapshot {
+            attempt: 1,
             id: "agent-123".to_string(),
             agent: "general-purpose".to_string(),
             model: None,

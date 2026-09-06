@@ -859,7 +859,7 @@ impl App {
             .is_some()
             || self.state.active_thinking_animation_tick().is_some()
             || self.subagent_animation_active
-            || self.state.view.inline_subagent_animation_visible
+            || self.state.view.pending_tool_animation_visible
         {
             schedule.request(now + VISUAL_FRAME_INTERVAL);
         } else if self.state.view.is_streaming || self.is_compressing_context() {
@@ -1172,6 +1172,9 @@ impl App {
         self.refresh_agents_overlay();
         self.tick_streaming_status();
         self.tick_selection_autoscroll();
+        if self.state.view.pending_tool_animation_visible {
+            self.state.request_redraw();
+        }
     }
 
     fn refresh_inline_subagents(&mut self) -> bool {
@@ -1186,11 +1189,7 @@ impl App {
             let terminal_output = outcome
                 .as_ref()
                 .and_then(|outcome| outcome.result.as_deref().or(outcome.error.as_deref()));
-            let output = crate::ui::subagents::inline_progress_with_terminal_output(
-                &snapshot,
-                shown_in_widget,
-                terminal_output,
-            );
+            let output = crate::ui::subagents::inline_progress(&snapshot, terminal_output);
             let animation_owner =
                 if snapshot.status == crate::subagents::runs::SubagentStatus::Running {
                     if shown_in_widget {
@@ -1208,7 +1207,7 @@ impl App {
                 animation_owner,
             );
         }
-        if widget_visibility.animation_active || self.state.view.inline_subagent_animation_visible {
+        if widget_visibility.animation_active {
             self.state.request_redraw();
         }
         widget_visibility.animation_active

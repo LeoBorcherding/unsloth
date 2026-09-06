@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@2.0.0;
-            export mimir:plugin-runtime/turn-input-handler@2.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@2.0.0;
+            include mimir:plugin-runtime/component@3.0.0;
+            export mimir:plugin-runtime/turn-input-handler@3.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@3.0.0;
         }
     "#,
     world: "fixture",

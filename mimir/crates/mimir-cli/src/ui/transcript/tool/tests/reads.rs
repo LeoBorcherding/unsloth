@@ -25,7 +25,7 @@ fn update_status_output_uses_active_item_summary() {
         Some("Status updated (2 items):\n1. [x] Map repository\n2. [>] Inspect Python package"),
     );
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Updated status: → Inspect Python package");
@@ -56,6 +56,7 @@ fn update_status_completed_output_is_compact() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -74,7 +75,7 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     );
     tool.output_profile = Some(file_read_profile("src/lib.rs", 7, 7, 7));
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Full);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Read file");
@@ -103,7 +104,7 @@ fn read_preview_shows_compact_event_and_total_range() {
     );
     tool.output_profile = Some(file_read_profile("/abs/big-file.ts", 1, 700, 5_000));
 
-    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert_eq!(rendered[0], "◆︎ Read file");
@@ -126,6 +127,7 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
     ]));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -149,6 +151,7 @@ fn read_file_preview_shows_compact_event_without_body() {
     tool.output_profile = Some(file_read_profile("/repo/Cargo.toml", 1, 310, 340));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -170,6 +173,7 @@ fn file_view_full_output_shows_model_visibility_notes() {
     tool.output_profile = Some(file_read_profile("/abs/big-file.ts", 1, 1_000, 5_000));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -203,6 +207,7 @@ fn hidden_read_context_visibility_suppresses_file_view_notes() {
     });
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -234,6 +239,7 @@ AnchorTwo§";
     tool.output_profile = Some(multi_file_read_profile(vec![entry]));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -272,6 +278,7 @@ fn read_file_full_output_renders_empty_files_as_empty_file() {
     }]));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -295,6 +302,7 @@ fn duplicate_model_compaction_notes_are_deduped() {
     tool.add_model_compaction(compaction);
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -322,6 +330,7 @@ fn full_output_shows_model_compaction_note() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -353,6 +362,7 @@ fn full_output_keeps_artifact_compaction_note_compact() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -403,6 +413,7 @@ fn projection_visibility_reports_excerpt_artifact_and_fallback() {
     tool.restored_display_source = Some(RestoredToolDisplaySource::PersistedDisplay);
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -439,6 +450,7 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
     tool.output_profile = Some(file_read_profile("src/lib.ts", 1, 20, 20));
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -464,6 +476,7 @@ fn read_lead_keeps_path_only_without_range_data() {
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -481,6 +494,7 @@ fn read_output_wraps_under_content_column() {
     );
 
     let rendered = tool_lines(&tool, 24, ToolOutputMode::Full)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();

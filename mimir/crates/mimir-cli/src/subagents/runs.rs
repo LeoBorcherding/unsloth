@@ -220,6 +220,7 @@ impl SubagentStatus {
 /// Immutable state used by tools and the TUI.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SubagentSnapshot {
+    pub attempt: u32,
     pub id: String,
     pub agent: String,
     pub model: Option<String>,
@@ -248,7 +249,7 @@ impl SubagentSnapshot {
     )]
     pub(crate) fn presentation(&self) -> SubagentRunPresentation {
         SubagentRunPresentation {
-            attempt: None,
+            attempt: Some(self.attempt),
             agent_id: self.id.clone(),
             agent: self.agent.clone(),
             model: self.model.clone(),
@@ -324,48 +325,6 @@ impl SubagentRunScope {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SubagentLiveQuery {
-    snapshot_scope: SubagentRunScope,
-    snapshot_terminal_retention: Duration,
-    presence: Option<(SubagentRunScope, Duration, Duration)>,
-}
-
-impl SubagentLiveQuery {
-    pub(crate) const fn snapshots(
-        snapshot_scope: SubagentRunScope,
-        snapshot_terminal_retention: Duration,
-    ) -> Self {
-        Self {
-            snapshot_scope,
-            snapshot_terminal_retention,
-            presence: None,
-        }
-    }
-
-    pub(crate) const fn with_presence(
-        mut self,
-        scope: SubagentRunScope,
-        terminal_retention: Duration,
-        animation_retention: Duration,
-    ) -> Self {
-        self.presence = Some((scope, terminal_retention, animation_retention));
-        self
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct SubagentLivePresence {
-    pub(crate) visible: bool,
-    pub(crate) animating: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SubagentLiveSnapshots {
-    pub(crate) snapshots: Vec<SubagentSnapshot>,
-    pub(crate) presence: SubagentLivePresence,
-}
-
 /// Session-owned collection of queued, active, and completed subagents.
 #[derive(Clone)]
 pub(crate) struct SubagentRuns {
@@ -436,6 +395,7 @@ struct RetainedChild {
 }
 
 struct StoredSnapshot {
+    attempt: u32,
     ordinal: u64,
     id: String,
     agent: String,
@@ -592,6 +552,7 @@ impl SubagentRuns {
                 record.worker_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
+                        attempt: record.attempt,
                         ordinal,
                         id: record.worker_id,
                         agent: record.agent,
@@ -897,6 +858,12 @@ impl SubagentRuns {
                 run_id.clone(),
                 RunRecord {
                     snapshot: StoredSnapshot {
+                        attempt: launch
+                            .attempt
+                            .handoff
+                            .as_ref()
+                            .expect("registered attempt")
+                            .attempt,
                         ordinal,
                         id: run_id.clone(),
                         agent: launch.agent.clone(),
@@ -1084,6 +1051,12 @@ impl SubagentRuns {
             if pending_completion {
                 record.carried_usage.merge(&record.snapshot.usage);
             }
+            record.snapshot.attempt = launch
+                .attempt
+                .handoff
+                .as_ref()
+                .expect("registered attempt")
+                .attempt;
             record.snapshot.continued = true;
             record.snapshot.model = Some(launch.connection.display_label());
             record
@@ -1378,14 +1351,17 @@ impl SubagentRuns {
         stopped
     }
 
-    pub(crate) fn query_live(&self, query: SubagentLiveQuery) -> SubagentLiveSnapshots {
+    pub(crate) fn live_snapshots(
+        &self,
+        scope: SubagentRunScope,
+        terminal_retention: Duration,
+    ) -> Vec<SubagentSnapshot> {
         let state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
         let now = Instant::now();
-        let mut result = SubagentLiveSnapshots::default();
         let mut snapshots = Vec::new();
         for record in state.records.values() {
             let is_terminal = record.snapshot.status.is_terminal();
@@ -1393,26 +1369,17 @@ impl SubagentRuns {
                 .snapshot
                 .finished_at
                 .map(|finished_at| now.saturating_duration_since(finished_at));
-            if query.snapshot_scope.includes(record.snapshot.background)
-                && (!is_terminal || age.is_some_and(|age| age < query.snapshot_terminal_retention))
+            if scope.includes(record.snapshot.background)
+                && (!is_terminal || age.is_some_and(|age| age < terminal_retention))
             {
                 snapshots.push((record.snapshot.ordinal, record.snapshot.snapshot()));
             }
-            if let Some((scope, terminal_retention, animation_retention)) = query.presence
-                && scope.includes(record.snapshot.background)
-            {
-                result.presence.visible |=
-                    !is_terminal || age.is_some_and(|age| age < terminal_retention);
-                result.presence.animating |=
-                    !is_terminal || age.is_some_and(|age| age < animation_retention);
-            }
         }
         snapshots.sort_by_key(|(ordinal, _)| *ordinal);
-        result.snapshots = snapshots
+        snapshots
             .into_iter()
             .map(|(_, snapshot)| snapshot)
-            .collect();
-        result
+            .collect()
     }
 
     pub(crate) fn snapshots(&self) -> Vec<SubagentSnapshot> {
@@ -1455,16 +1422,7 @@ impl SubagentRuns {
         });
         records
             .into_iter()
-            .map(|record| {
-                let mut presentation = record.snapshot.snapshot().presentation();
-                presentation.attempt = Some(
-                    state
-                        .assignments
-                        .current_snapshot(&record.snapshot.id)
-                        .map_or(1, |attempt| attempt.reference.attempt),
-                );
-                presentation
-            })
+            .map(|record| record.snapshot.snapshot().presentation())
             .collect()
     }
 
@@ -1561,6 +1519,7 @@ impl SubagentRuns {
             snapshot.id.clone(),
             RunRecord {
                 snapshot: StoredSnapshot {
+                    attempt: snapshot.attempt,
                     ordinal,
                     id: snapshot.id,
                     agent: snapshot.agent,
@@ -2752,6 +2711,7 @@ impl StoredSnapshot {
                 .unwrap_or_else(|| self.started_at.unwrap_or(self.queued_at).elapsed()),
         );
         SubagentSnapshot {
+            attempt: self.attempt,
             id: self.id.clone(),
             agent: self.agent.clone(),
             model: self.model.clone(),

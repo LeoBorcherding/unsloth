@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 
 use super::{
     super::theme,
+    RenderedSegment,
     cell::{
         StreamingAssistantMessageCache, ThinkingState, TranscriptCell,
         active_thinking_header_lines, user_message_lines,
@@ -12,7 +13,8 @@ use super::{
     compaction::compaction_lines,
     tool::{
         ToolOutputMode, grouped_exploration_lines, grouped_subagent_lines,
-        tool_is_groupable_exploration, tool_is_groupable_subagent,
+        tool_is_active_subagent_wait, tool_is_groupable_exploration, tool_is_groupable_subagent,
+        tool_lines,
     },
 };
 
@@ -26,17 +28,42 @@ pub(super) fn turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
     turn_lines_with_mode(turn, width, ToolOutputMode::Preview)
 }
 
+#[cfg(test)]
 pub(super) fn turn_lines_with_mode(
     turn: &Turn,
     width: u16,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
+    render_turn(turn, width, output_mode).lines.to_vec()
+}
+
+pub(super) fn render_turn(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> RenderedSegment {
     match turn.role {
-        TurnRole::User => user_turn_lines(turn, width),
-        TurnRole::Assistant => {
-            render_parts(&turn.parts, width, output_mode, ThinkingState::Complete)
-        }
+        TurnRole::User => user_turn_lines(turn, width).into(),
+        TurnRole::Assistant => combine_segments(
+            render_part_segments(
+                &turn.parts,
+                width,
+                output_mode,
+                ThinkingState::Complete,
+                None,
+            )
+            .0,
+        ),
         TurnRole::System => system_turn_lines(turn, width, output_mode),
+    }
+}
+
+fn combine_segments(segments: Vec<RenderedSegment>) -> RenderedSegment {
+    let mut lines = Vec::new();
+    let mut pending_headers = Vec::new();
+    for segment in segments {
+        pending_headers.extend(segment.pending_headers.iter().map(|row| lines.len() + row));
+        lines.extend(segment.lines.iter().cloned());
+    }
+    RenderedSegment {
+        lines: lines.into(),
+        pending_headers,
     }
 }
 
@@ -65,62 +92,51 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
-fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for (index, part) in turn.parts.iter().enumerate() {
-        match part {
-            TurnPart::Text(content) => {
-                lines.extend(
-                    TranscriptCell::System {
-                        content: content.content(),
-                    }
-                    .display_lines(width),
-                );
-            }
-            TurnPart::Checkpoint(notice) => {
-                lines.extend(compaction_lines(notice, width, output_mode));
-            }
-            TurnPart::SubagentNotice(notice) => lines.extend(super::subagent_notice::notice_lines(
-                notice,
-                width,
-                output_mode,
-            )),
-            TurnPart::BranchSummary(content) => {
-                lines.extend(TranscriptCell::BranchSummary { content }.display_lines(width));
-            }
-            TurnPart::Thinking(_)
-            | TurnPart::Tool(_)
-            | TurnPart::PlanReady(_)
-            | TurnPart::WorkDuration(_)
-            | TurnPart::Shell(_) => {}
+fn system_turn_lines(turn: &Turn, width: u16, output_mode: ToolOutputMode) -> RenderedSegment {
+    let mut segments = Vec::new();
+    let mut rendered_part = false;
+    let mut index = 0;
+    while let Some(part) = turn.parts.get(index) {
+        if let Some((notices, next)) = completion_group_at(&turn.parts, index) {
+            push_rendered_part(
+                &mut segments,
+                &mut rendered_part,
+                super::subagent_notice::completion_lines(&notices, width, output_mode),
+            );
+            index = next;
+            continue;
         }
-        if index + 1 < turn.parts.len() {
-            push_blank_if_needed(&mut lines);
-        }
+        index += 1;
+        let segment = match part {
+            TurnPart::Text(content) => TranscriptCell::System {
+                content: content.content(),
+            }
+            .display_lines(width)
+            .into(),
+            TurnPart::Checkpoint(notice) => compaction_lines(notice, width, output_mode).into(),
+            TurnPart::SubagentNotice(notice) => {
+                super::subagent_notice::notice_lines(notice, width, output_mode)
+            }
+            TurnPart::BranchSummary(content) => TranscriptCell::BranchSummary { content }
+                .display_lines(width)
+                .into(),
+            _ => continue,
+        };
+        push_rendered_part(&mut segments, &mut rendered_part, segment);
     }
-    lines
+    combine_segments(segments)
 }
 
+#[cfg(test)]
 pub(super) fn render_parts(
     parts: &[TurnPart],
     width: u16,
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
 ) -> Vec<Line<'static>> {
-    render_parts_without_live_cache(parts, width, output_mode, thinking_state)
-}
-
-fn render_parts_without_live_cache(
-    parts: &[TurnPart],
-    width: u16,
-    output_mode: ToolOutputMode,
-    thinking_state: ThinkingState,
-) -> Vec<Line<'static>> {
-    render_part_segments(parts, width, output_mode, thinking_state, None)
-        .0
-        .into_iter()
-        .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
-        .collect()
+    combine_segments(render_part_segments(parts, width, output_mode, thinking_state, None).0)
+        .lines
+        .to_vec()
 }
 
 pub(super) fn render_live_parts_segments_with_cache(
@@ -129,7 +145,7 @@ pub(super) fn render_live_parts_segments_with_cache(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
     live_cache: &mut LivePartsRenderCache,
-) -> (Vec<Arc<[Line<'static>]>>, Option<usize>) {
+) -> (Vec<RenderedSegment>, Option<usize>) {
     render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
 }
 
@@ -141,7 +157,7 @@ pub(super) fn render_active_thinking_segment(
         return None;
     };
     thinking.is_active().then(|| {
-        shared_lines(active_thinking_header_lines(
+        Arc::from(active_thinking_header_lines(
             width,
             thinking.duration_ms() / 1_000,
             thinking.animation_tick(),
@@ -155,29 +171,16 @@ fn render_part_segments(
     output_mode: ToolOutputMode,
     thinking_state: ThinkingState,
     mut live_cache: Option<&mut LivePartsRenderCache>,
-) -> (Vec<Arc<[Line<'static>]>>, Option<usize>) {
+) -> (Vec<RenderedSegment>, Option<usize>) {
     let mut segments = Vec::new();
 
     let mut active_thinking_segment = None;
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
-        if let Some((tools, next_index)) = subagent_group_at(parts, index) {
-            push_rendered_part(
-                &mut segments,
-                &mut rendered_part,
-                grouped_subagent_lines(&tools, width, output_mode),
-            );
-            index = next_index;
-            continue;
-        }
-        if let Some((tools, next_index)) = exploration_group_at(parts, index) {
-            push_rendered_part(
-                &mut segments,
-                &mut rendered_part,
-                grouped_exploration_lines(&tools, width, output_mode),
-            );
-            index = next_index;
+        if let Some((rendered, next)) = render_group_at(parts, index, width, output_mode) {
+            push_rendered_part(&mut segments, &mut rendered_part, rendered);
+            index = next;
             continue;
         }
 
@@ -194,13 +197,15 @@ fn render_part_segments(
                     content: content.content(),
                 };
                 match live_cache.as_deref_mut() {
-                    Some(cache) => {
-                        cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
-                    }
-                    None => vec![shared_lines(cell.display_lines(width))],
+                    Some(cache) => cell
+                        .display_line_segments_streaming(width, &mut cache.assistant_markdown)
+                        .into_iter()
+                        .map(RenderedSegment::from)
+                        .collect(),
+                    None => vec![RenderedSegment::from(cell.display_lines(width))],
                 }
             }
-            TurnPart::Text(content) => vec![shared_lines(
+            TurnPart::Text(content) => vec![RenderedSegment::from(
                 TranscriptCell::Assistant {
                     content: content.content(),
                 }
@@ -214,7 +219,7 @@ fn render_part_segments(
                 width,
             ),
             TurnPart::Thinking(thinking) => {
-                vec![shared_lines(thinking_lines(
+                vec![RenderedSegment::from(thinking_lines(
                     &thinking.content,
                     thinking.is_active(),
                     thinking.is_expanded(),
@@ -223,17 +228,17 @@ fn render_part_segments(
                     width,
                 ))]
             }
-            TurnPart::SubagentNotice(notice) => vec![shared_lines(
-                super::subagent_notice::notice_lines(notice, width, output_mode),
+            TurnPart::SubagentNotice(notice) => vec![super::subagent_notice::notice_lines(
+                notice,
+                width,
+                output_mode,
             )],
-            TurnPart::Tool(tool) => vec![shared_lines(
-                TranscriptCell::Tool { tool, output_mode }.display_lines(width),
-            )],
-            TurnPart::PlanReady(preview) => vec![shared_lines(
+            TurnPart::Tool(tool) => vec![tool_lines(tool, width, output_mode)],
+            TurnPart::PlanReady(preview) => vec![RenderedSegment::from(
                 TranscriptCell::PlanReady { preview }.display_lines(width),
             )],
             TurnPart::WorkDuration(duration) => {
-                vec![shared_lines(work_duration_lines(*duration, width))]
+                vec![RenderedSegment::from(work_duration_lines(*duration, width))]
             }
             TurnPart::Shell(_) | TurnPart::Checkpoint(_) | TurnPart::BranchSummary(_) => Vec::new(),
         };
@@ -258,13 +263,13 @@ fn active_thinking_segments(
     duration_ms: u64,
     animation_tick: u64,
     width: u16,
-) -> Vec<Arc<[Line<'static>]>> {
+) -> Vec<RenderedSegment> {
     let header = active_thinking_header_lines(width, duration_ms / 1_000, animation_tick);
     let mut lines = thinking_lines(content, true, expanded, duration_ms, animation_tick, width);
     let body = lines.split_off(header.len().min(lines.len()));
-    let mut segments = vec![shared_lines(header)];
+    let mut segments = vec![RenderedSegment::from(header)];
     if !body.is_empty() {
-        segments.push(shared_lines(body));
+        segments.push(RenderedSegment::from(body));
     }
     segments
 }
@@ -292,19 +297,19 @@ fn thinking_lines(
 }
 
 fn push_rendered_part(
-    segments: &mut Vec<Arc<[Line<'static>]>>,
+    segments: &mut Vec<RenderedSegment>,
     rendered_part: &mut bool,
-    lines: Vec<Line<'static>>,
+    segment: RenderedSegment,
 ) {
-    if !lines.is_empty() {
-        push_part_segments(segments, rendered_part, vec![shared_lines(lines)]);
+    if !segment.lines.is_empty() {
+        push_part_segments(segments, rendered_part, vec![segment]);
     }
 }
 
 fn push_part_segments(
-    segments: &mut Vec<Arc<[Line<'static>]>>,
+    segments: &mut Vec<RenderedSegment>,
     rendered_part: &mut bool,
-    part_segments: Vec<Arc<[Line<'static>]>>,
+    part_segments: Vec<RenderedSegment>,
 ) -> Option<usize> {
     if *rendered_part {
         push_segment_gap_if_needed(segments);
@@ -313,7 +318,7 @@ fn push_part_segments(
     segments.extend(
         part_segments
             .into_iter()
-            .filter(|segment| !segment.is_empty()),
+            .filter(|segment| !segment.lines.is_empty()),
     );
     if segments.len() == start {
         return None;
@@ -322,28 +327,54 @@ fn push_part_segments(
     Some(start)
 }
 
-fn push_segment_gap_if_needed(segments: &mut Vec<Arc<[Line<'static>]>>) {
+fn push_segment_gap_if_needed(segments: &mut Vec<RenderedSegment>) {
     if segments
         .last()
-        .and_then(|segment| segment.last())
+        .and_then(|segment| segment.lines.last())
         .is_some_and(|line| !line.spans.is_empty())
     {
-        segments.push(shared_lines(vec![Line::default()]));
+        segments.push(RenderedSegment::from(vec![Line::default()]));
     }
 }
 
-fn part_segments_have_lines(segments: &[Arc<[Line<'static>]>]) -> bool {
-    segments.iter().any(|segment| !segment.is_empty())
+fn part_segments_have_lines(segments: &[RenderedSegment]) -> bool {
+    segments.iter().any(|segment| !segment.lines.is_empty())
 }
 
-fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
-    Arc::from(lines.into_boxed_slice())
-}
-
-fn push_blank_if_needed(lines: &mut Vec<Line<'static>>) {
-    if lines.last().is_some_and(|line| !line.spans.is_empty()) {
-        lines.push(Line::default());
+fn render_group_at(
+    parts: &[TurnPart],
+    index: usize,
+    width: u16,
+    output_mode: ToolOutputMode,
+) -> Option<(RenderedSegment, usize)> {
+    if let Some((notices, next)) = completion_group_at(parts, index) {
+        return Some((
+            super::subagent_notice::completion_lines(&notices, width, output_mode),
+            next,
+        ));
     }
+    if let Some((tools, next)) = subagent_group_at(parts, index) {
+        return Some((grouped_subagent_lines(&tools, width, output_mode), next));
+    }
+    exploration_group_at(parts, index)
+        .map(|(tools, next)| (grouped_exploration_lines(&tools, width, output_mode), next))
+}
+
+fn completion_group_at(
+    parts: &[TurnPart],
+    start: usize,
+) -> Option<(Vec<&crate::state::SubagentNotice>, usize)> {
+    let notices = parts[start..]
+        .iter()
+        .map_while(|part| match part {
+            TurnPart::SubagentNotice(notice @ crate::state::SubagentNotice::Completion { .. }) => {
+                Some(notice)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let next = start + notices.len();
+    (!notices.is_empty()).then_some((notices, next))
 }
 
 fn exploration_group_at(
@@ -358,7 +389,15 @@ fn subagent_group_at(
     parts: &[TurnPart],
     start: usize,
 ) -> Option<(Vec<&crate::state::ToolCall>, usize)> {
-    let (tools, index) = contiguous_tool_group(parts, start, tool_is_groupable_subagent, false);
+    let Some(TurnPart::Tool(first)) = parts.get(start) else {
+        return None;
+    };
+    let predicate = if tool_is_active_subagent_wait(first) {
+        tool_is_active_subagent_wait
+    } else {
+        tool_is_groupable_subagent
+    };
+    let (tools, index) = contiguous_tool_group(parts, start, predicate, false);
     (!tools.is_empty()).then_some((tools, index))
 }
 

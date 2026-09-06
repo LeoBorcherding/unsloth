@@ -195,6 +195,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "wasip3",
  "wit-bindgen",
  "wit-bindgen-core",
  "wit-bindgen-rust",

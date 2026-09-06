@@ -1,7 +1,7 @@
 use super::*;
 use crate::tui::{
-    HostFrame, PanelRole, PreparedScene, ResponsiveScenes, SceneBounds, SceneLine, SceneSpan,
-    SurfaceContribution, SurfaceRefresh,
+    HostFrame, PanelRole, PreparedScene, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
+    SceneSnapshot, SceneSpan, SurfaceContribution, SurfaceRefresh,
 };
 use mimir_runtime::{ActivationScope, Component, ComponentResult, ComponentSpec, Context, UseGate};
 use std::sync::Mutex;
@@ -25,19 +25,46 @@ struct Handler {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
     block: std::sync::atomic::AtomicBool,
+    refresh: Mutex<Option<(TuiBrokerService, TuiOwner, SurfaceContribution)>>,
 }
 #[async_trait]
 impl TuiInputHandler for Handler {
     async fn input(
         &self,
-        generation: ContributionGeneration,
+        target: TuiInputTarget,
         handler: InputHandlerId,
         input: TuiInput,
     ) -> Result<InputDisposition, String> {
+        let generation = target.generation();
         self.events
             .lock()
             .unwrap()
             .push((generation, handler, input));
+        if let Some((broker, owner, contribution)) = self.refresh.lock().unwrap().as_mut()
+            && let Some((_, _, TuiInput::Control(ControlEvent::Change { control, value }))) =
+                self.events.lock().unwrap().last()
+        {
+            for block in &mut contribution.scenes.as_mut().unwrap().wide.blocks {
+                if let SceneBlock::TextField {
+                    control: field,
+                    value: current,
+                    ..
+                } = block
+                    && &field.id == control
+                {
+                    current.clone_from(value);
+                }
+            }
+            broker
+                .refresh(
+                    owner.clone(),
+                    vec![SurfaceRefresh {
+                        expected: generation,
+                        contribution: contribution.clone(),
+                    }],
+                )
+                .unwrap();
+        }
         self.entered.notify_one();
         if self.block.load(Ordering::Acquire) {
             self.release.notified().await;
@@ -76,8 +103,10 @@ fn contribution(id: &str, kind: SurfaceKind) -> SurfaceContribution {
         stable_id: id.into(),
         author_order: 0,
         kind,
-        scenes: ResponsiveScenes {
+        scenes: Some(ResponsiveScenes {
             wide: SceneSnapshot {
+                header: Vec::new(),
+                footer: Vec::new(),
                 bounds: SceneBounds {
                     min_width: 1,
                     preferred_width: 16,
@@ -102,7 +131,7 @@ fn contribution(id: &str, kind: SurfaceKind) -> SurfaceContribution {
             },
             narrow: None,
             tiny: None,
-        },
+        }),
     }
 }
 
@@ -135,6 +164,7 @@ fn target(owner: &TuiOwner, generation: ContributionGeneration, handler: u32) ->
         owner: owner.clone(),
         generation,
         handler: Some(InputHandlerId(handler)),
+        control: None,
     }
 }
 
@@ -146,18 +176,36 @@ async fn remembered_view_focus_and_eligibility_use_current_prepared_scene() {
     let a = add(
         &broker,
         &owner,
-        contribution("a", SurfaceKind::View { title: "A".into() }),
+        contribution(
+            "a",
+            SurfaceKind::View {
+                title: "A".into(),
+                extent: super::super::ViewExtent::Content,
+            },
+        ),
     );
-    let mut scene = contribution("b", SurfaceKind::View { title: "B".into() });
-    scene.scenes.wide.callbacks[0].enabled = false;
-    scene.scenes.wide.callbacks[1].focusable = false;
+    let mut scene = contribution(
+        "b",
+        SurfaceKind::View {
+            title: "B".into(),
+            extent: super::super::ViewExtent::Content,
+        },
+    );
+    scene.scenes.as_mut().unwrap().wide.callbacks[0].enabled = false;
+    scene.scenes.as_mut().unwrap().wide.callbacks[1].focusable = false;
     let b = add(&broker, &owner, scene);
     broker.select_view(Some(a)).unwrap();
     prepare(&broker);
-    broker.focus(&owner, a, InputHandlerId(2)).unwrap();
+    broker
+        .focus(&owner, a, &SurfaceFocus::Handler(InputHandlerId(2)))
+        .unwrap();
     broker.select_view(Some(b)).unwrap();
     assert_eq!(broker.focus_target(), Some(target(&owner, b, 3)));
-    assert!(broker.focus(&owner, b, InputHandlerId(1)).is_err());
+    assert!(
+        broker
+            .focus(&owner, b, &SurfaceFocus::Handler(InputHandlerId(1)))
+            .is_err()
+    );
     broker.select_view(Some(a)).unwrap();
     assert_eq!(broker.focus_target(), Some(target(&owner, a, 2)));
     broker.withdraw_surface(&owner, a).unwrap();
@@ -165,7 +213,11 @@ async fn remembered_view_focus_and_eligibility_use_current_prepared_scene() {
         broker.focus_target(),
         Some(FocusTarget::Host(HostFocus::Composer))
     );
-    assert!(broker.focus(&owner, a, InputHandlerId(2)).is_err());
+    assert!(
+        broker
+            .focus(&owner, a, &SurfaceFocus::Handler(InputHandlerId(2)))
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -187,7 +239,11 @@ async fn modal_scope_pointer_addressing_reserved_keys_and_exactly_once_dismissal
     );
     let scene = prepare(&broker);
     assert_eq!(broker.focus_target(), Some(target(&b, upper, 1)));
-    assert!(broker.focus(&a, lower, InputHandlerId(1)).is_err());
+    assert!(
+        broker
+            .focus(&a, lower, &SurfaceFocus::Handler(InputHandlerId(1)))
+            .is_err()
+    );
     let area = scene
         .surfaces
         .iter()
@@ -257,7 +313,13 @@ async fn pass_is_the_only_callback_fallback_and_tab_never_captures_another_sourc
         ),
     );
     prepare(&broker);
-    broker.focus(&owner, generation, InputHandlerId(1)).unwrap();
+    broker
+        .focus(
+            &owner,
+            generation,
+            &SurfaceFocus::Handler(InputHandlerId(1)),
+        )
+        .unwrap();
     assert_eq!(
         broker.route_input(key(InputKey::Enter)).await.unwrap(),
         InputOutcome::Consumed
@@ -272,10 +334,10 @@ async fn pass_is_the_only_callback_fallback_and_tab_never_captures_another_sourc
         InputOutcome::Consumed
     );
     assert_eq!(broker.focus_target(), Some(target(&owner, generation, 2)));
-    assert_eq!(handler.events.lock().unwrap().len(), 3);
+    assert_eq!(handler.events.lock().unwrap().len(), 2);
     *handler.outcome.lock().unwrap() = Some(Err("callback failed".into()));
     assert!(broker.route_input(key(InputKey::Enter)).await.is_err());
-    assert_eq!(handler.events.lock().unwrap().len(), 4);
+    assert_eq!(handler.events.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -283,7 +345,13 @@ async fn stale_pass_completion_cannot_reach_composer_or_replacement() {
     let broker = TuiBrokerService::new();
     let owner = TuiOwner::guest("a", "1");
     let (_context, _mount, handler) = source(&broker, &owner).await;
-    let original = contribution("view", SurfaceKind::View { title: "A".into() });
+    let original = contribution(
+        "view",
+        SurfaceKind::View {
+            title: "A".into(),
+            extent: super::super::ViewExtent::Content,
+        },
+    );
     let generation = add(&broker, &owner, original.clone());
     broker.select_view(Some(generation)).unwrap();
     prepare(&broker);
@@ -418,8 +486,8 @@ async fn blank_and_disabled_guest_rows_never_click_through_without_pass() {
             fill_height: false,
         },
     );
-    panel.scenes.wide.callbacks[0].enabled = false;
-    panel.scenes.wide.blocks[1] = SceneBlock::Spacer(1);
+    panel.scenes.as_mut().unwrap().wide.callbacks[0].enabled = false;
+    panel.scenes.as_mut().unwrap().wide.blocks[1] = SceneBlock::Spacer(1);
     let generation = add(&broker, &owner, panel);
     let scene = prepare(&broker);
     let area = scene
@@ -453,11 +521,11 @@ async fn dismissal_uses_current_responsive_handler_exactly_once_even_on_error() 
         let owner = TuiOwner::guest("guest", "1");
         let (_context, _mount, handler) = source(&broker, &owner).await;
         let mut overlay = contribution("modal", SurfaceKind::Overlay { modal: true });
-        let mut small = overlay.scenes.wide.clone();
+        let mut small = overlay.scenes.as_ref().unwrap().wide.clone();
         small.callbacks[0].enabled = false;
-        overlay.scenes.narrow = Some(small.clone());
-        overlay.scenes.tiny = Some(small);
-        let generation = add(&broker, &owner, overlay);
+        overlay.scenes.as_mut().unwrap().narrow = Some(small.clone());
+        overlay.scenes.as_mut().unwrap().tiny = Some(small);
+        let generation = add(&broker, &owner, overlay.clone());
         broker.prepare(width, 24, 0, HostFrame::default());
         *handler.outcome.lock().unwrap() = Some(Err("dismiss failed".into()));
         assert!(broker.route_input(key(InputKey::Escape)).await.is_err());
@@ -467,5 +535,571 @@ async fn dismissal_uses_current_responsive_handler_exactly_once_even_on_error() 
             vec![(generation, InputHandlerId(2), TuiInput::Dismiss)]
         );
         assert!(broker.snapshot().is_empty());
+        let refreshed = broker
+            .refresh(
+                owner.clone(),
+                vec![SurfaceRefresh {
+                    expected: generation,
+                    contribution: overlay,
+                }],
+            )
+            .unwrap()
+            .remove(0)
+            .generation();
+        assert!(
+            broker
+                .prepare(width, 24, 0, HostFrame::default())
+                .surfaces
+                .is_empty()
+        );
+        broker.present(&owner, refreshed).unwrap();
+        assert_eq!(
+            broker
+                .prepare(width, 24, 0, HostFrame::default())
+                .surfaces
+                .len(),
+            1
+        );
+        broker.retire_owner(&owner).unwrap();
+        prepare(&broker);
+        assert!(
+            broker
+                .inner
+                .state
+                .lock()
+                .unwrap()
+                .input
+                .dismissed
+                .is_empty()
+        );
     }
+}
+
+fn controls_view() -> SurfaceContribution {
+    use crate::tui::{SceneControl, SceneItem, ViewExtent};
+    let control = |id: &str| SceneControl {
+        id: id.into(),
+        handler: InputHandlerId(1),
+    };
+    let items = |count| {
+        (0..count)
+            .map(|index| SceneItem {
+                id: format!("item-{index}"),
+                label: vec![SceneSpan::plain(format!("Item {index}"))],
+            })
+            .collect()
+    };
+    let mut view = contribution(
+        "catalog",
+        SurfaceKind::View {
+            title: "Catalog".into(),
+            extent: ViewExtent::Content,
+        },
+    );
+    let scene = &mut view.scenes.as_mut().unwrap().wide;
+    scene.bounds.preferred_width = 60;
+    scene.bounds.max_height = 30;
+    scene.header = vec![SceneBlock::Tabs {
+        control: control("tabs"),
+        items: items(2),
+        selected: "item-0".into(),
+    }];
+    scene.blocks = vec![
+        SceneBlock::TextField {
+            control: control("query"),
+            label: vec![SceneSpan::plain("Search")],
+            value: "猫ab".into(),
+            placeholder: "Search models".into(),
+        },
+        SceneBlock::Spacer(8),
+        SceneBlock::SelectList {
+            control: control("models"),
+            items: items(8),
+            selected: Some("item-6".into()),
+            height: 3,
+        },
+    ];
+    scene.footer = vec![SceneBlock::Action {
+        control: control("download"),
+        label: vec![SceneSpan::plain("Download")],
+    }];
+    view
+}
+
+fn focused_control(broker: &TuiBrokerService) -> Option<String> {
+    match broker.focus_target() {
+        Some(FocusTarget::Surface { control, .. }) => control,
+        _ => None,
+    }
+}
+
+struct QueuedHandler {
+    broker: TuiBrokerService,
+    owner: TuiOwner,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    delivered: Mutex<Vec<(ContributionGeneration, TuiInput)>>,
+}
+
+#[async_trait]
+impl TuiInputHandler for QueuedHandler {
+    async fn input(
+        &self,
+        target: TuiInputTarget,
+        handler: InputHandlerId,
+        input: TuiInput,
+    ) -> Result<InputDisposition, String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        if let Some(generation) =
+            self.broker
+                .resolve_input(&self.owner, &target, handler, &input)?
+        {
+            self.delivered.lock().unwrap().push((generation, input));
+        }
+        Ok(InputDisposition::Consumed)
+    }
+}
+
+#[tokio::test]
+async fn queued_controls_and_dismissal_follow_refresh_but_not_retirement() {
+    for case in ["cancel", "dismiss", "withdraw", "remove-control"] {
+        let broker = TuiBrokerService::new();
+        let owner = TuiOwner::guest("catalog", "1");
+        let (context, _mount, _handler) = source(&broker, &owner).await;
+        let queued = Arc::new(QueuedHandler {
+            broker: broker.clone(),
+            owner: owner.clone(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            delivered: Mutex::new(Vec::new()),
+        });
+        broker
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .input
+            .sources
+            .get_mut(&owner)
+            .unwrap()
+            .handler = queued.clone();
+        let mut contribution = controls_view();
+        let SceneBlock::Action { control, label } =
+            &mut contribution.scenes.as_mut().unwrap().wide.footer[0]
+        else {
+            panic!("action")
+        };
+        control.id = "cancel".into();
+        *label = vec![SceneSpan::plain("Cancel")];
+        let original = add(&broker, &owner, contribution.clone());
+        broker.select_view(Some(original)).unwrap();
+        prepare(&broker);
+        broker
+            .focus(&owner, original, &SurfaceFocus::Control("cancel".into()))
+            .unwrap();
+        let route = {
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                broker
+                    .route_input(key(if case == "dismiss" {
+                        InputKey::Escape
+                    } else {
+                        InputKey::Enter
+                    }))
+                    .await
+            })
+        };
+        queued.entered.notified().await;
+        let mut current = original;
+        if case == "withdraw" {
+            broker.withdraw_surface(&owner, original).unwrap();
+            current = add(&broker, &owner, contribution);
+        } else {
+            if case == "remove-control" {
+                contribution.scenes.as_mut().unwrap().wide.footer.clear();
+            }
+            for _ in 0..3 {
+                current = broker
+                    .refresh(
+                        owner.clone(),
+                        vec![SurfaceRefresh {
+                            expected: current,
+                            contribution: contribution.clone(),
+                        }],
+                    )
+                    .unwrap()
+                    .remove(0)
+                    .generation();
+            }
+        }
+        assert!(
+            broker.check_current(&owner, original).is_err(),
+            "external stale resources remain invalid"
+        );
+        queued.release.notify_one();
+        assert_eq!(route.await.unwrap().unwrap(), InputOutcome::Consumed);
+        if matches!(case, "withdraw" | "remove-control") {
+            assert!(queued.delivered.lock().unwrap().is_empty());
+        } else {
+            let event = if case == "dismiss" {
+                TuiInput::Dismiss
+            } else {
+                TuiInput::Control(ControlEvent::Activate {
+                    control: "cancel".into(),
+                    item: None,
+                })
+            };
+            assert_eq!(*queued.delivered.lock().unwrap(), vec![(current, event)]);
+        }
+        broker.retire_owner(&owner).unwrap();
+        context.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn controls_share_handlers_and_keep_unicode_cursor_through_refresh() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    let mut contribution = controls_view();
+    let generation = add(&broker, &owner, contribution.clone());
+    broker.select_view(Some(generation)).unwrap();
+    prepare(&broker);
+    assert_eq!(focused_control(&broker).as_deref(), Some("tabs"));
+    broker.route_input(key(InputKey::Tab)).await.unwrap();
+    assert_eq!(focused_control(&broker).as_deref(), Some("query"));
+    broker.route_input(key(InputKey::Home)).await.unwrap();
+    broker.route_input(key(InputKey::Right)).await.unwrap();
+    broker
+        .route_input(TuiInput::Paste("é\n".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Change {
+            control: "query".into(),
+            value: "猫éab".into()
+        })
+    );
+    let SceneBlock::TextField { value, .. } =
+        &mut contribution.scenes.as_mut().unwrap().wide.blocks[0]
+    else {
+        panic!("field")
+    };
+    *value = "猫éab".into();
+    let next = broker
+        .refresh(
+            owner.clone(),
+            vec![SurfaceRefresh {
+                expected: generation,
+                contribution,
+            }],
+        )
+        .unwrap()
+        .remove(0)
+        .generation();
+    assert_eq!(focused_control(&broker).as_deref(), Some("query"));
+    broker.route_input(key(InputKey::Right)).await.unwrap();
+    broker.route_input(key(InputKey::Backspace)).await.unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap(),
+        &(
+            next,
+            InputHandlerId(1),
+            TuiInput::Control(ControlEvent::Change {
+                control: "query".into(),
+                value: "猫éb".into()
+            })
+        )
+    );
+    broker.route_input(key(InputKey::Enter)).await.unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Submit {
+            control: "query".into(),
+            value: "猫éb".into()
+        })
+    );
+    assert_eq!(handler.events.lock().unwrap().len(), 3);
+    broker.set_host_input(HostInputState {
+        user_request: true,
+        ..HostInputState::default()
+    });
+    broker.prepare(
+        60,
+        20,
+        0,
+        HostFrame {
+            host_input: true,
+            ..HostFrame::default()
+        },
+    );
+    assert_eq!(
+        broker.focus_target(),
+        Some(FocusTarget::Host(HostFocus::UserRequest))
+    );
+    broker.set_host_input(HostInputState::default());
+    prepare(&broker);
+    assert_eq!(focused_control(&broker).as_deref(), Some("query"));
+}
+
+#[tokio::test]
+async fn callback_and_inactive_view_refresh_keep_the_exact_control_focus() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    prepare(&broker);
+    let contribution = controls_view();
+    *handler.refresh.lock().unwrap() = Some((broker.clone(), owner.clone(), contribution.clone()));
+    let first = add(&broker, &owner, contribution.clone());
+    broker.activate_view(&owner, first).unwrap();
+    broker
+        .focus(&owner, first, &SurfaceFocus::Control("query".into()))
+        .unwrap();
+    for ch in ['x', 'y'] {
+        broker
+            .route_input(key(InputKey::Character(ch)))
+            .await
+            .unwrap();
+        assert_eq!(focused_control(&broker).as_deref(), Some("query"));
+    }
+    let (current, scene) = broker
+        .snapshot()
+        .into_iter()
+        .find_map(|(_, generation, scene)| {
+            (scene.stable_id == "catalog").then_some((generation, scene))
+        })
+        .unwrap();
+    let mut other = contribution;
+    other.stable_id = "other".into();
+    let second = add(&broker, &owner, other);
+    broker.select_view(Some(second)).unwrap();
+    prepare(&broker);
+    let refreshed = broker
+        .refresh(
+            owner.clone(),
+            vec![SurfaceRefresh {
+                expected: current,
+                contribution: scene,
+            }],
+        )
+        .unwrap()
+        .remove(0)
+        .generation();
+    prepare(&broker);
+    broker.select_view(Some(refreshed)).unwrap();
+    assert_eq!(focused_control(&broker).as_deref(), Some("query"));
+    broker
+        .route_input(key(InputKey::Character('z')))
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Change {
+            control: "query".into(),
+            value: "猫abxyz".into()
+        })
+    );
+    let current = broker
+        .snapshot()
+        .into_iter()
+        .find_map(|(_, generation, scene)| (scene.stable_id == "catalog").then_some(generation))
+        .unwrap();
+    broker.withdraw_surface(&owner, current).unwrap();
+    *handler.refresh.lock().unwrap() = None;
+    assert!(
+        !broker
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .input
+            .controls
+            .contains_key(&(owner, "catalog".into()))
+    );
+}
+
+#[tokio::test]
+async fn pinned_controls_share_hit_geometry_and_focus_scrolls_the_body() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    let generation = add(&broker, &owner, controls_view());
+    broker.select_view(Some(generation)).unwrap();
+    broker.prepare(48, 8, 0, HostFrame::default());
+    broker
+        .focus(&owner, generation, &SurfaceFocus::Control("models".into()))
+        .unwrap();
+    assert_eq!(focused_control(&broker).as_deref(), Some("models"));
+    let prepared = broker.prepare(48, 8, 0, HostFrame::default());
+    let surface = &prepared.surfaces[0];
+    assert_eq!(
+        surface.content.rows.first().unwrap().area.y,
+        surface.content_area().y
+    );
+    assert_eq!(
+        surface.content.rows.last().unwrap().area.y,
+        surface.content_area().y + surface.content_area().height - 1
+    );
+    let hit = surface
+        .content
+        .hits
+        .iter()
+        .find(|hit| hit.item.as_deref() == Some("item-6"))
+        .unwrap();
+    broker
+        .route_input(TuiInput::Pointer {
+            x: hit.area.x,
+            y: hit.area.y,
+            action: PointerAction::Down,
+            button: 1,
+            modifiers: InputModifiers::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Selection {
+            control: "models".into(),
+            value: "item-6".into()
+        })
+    );
+    broker.route_input(key(InputKey::Enter)).await.unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Activate {
+            control: "models".into(),
+            item: Some("item-6".into())
+        })
+    );
+    broker.route_input(key(InputKey::Tab)).await.unwrap();
+    broker.route_input(key(InputKey::Enter)).await.unwrap();
+    assert_eq!(
+        handler.events.lock().unwrap().last().unwrap().2,
+        TuiInput::Control(ControlEvent::Activate {
+            control: "download".into(),
+            item: None
+        })
+    );
+    broker.route_input(key(InputKey::PageUp)).await.unwrap();
+    let narrow = broker.prepare(16, 6, 0, HostFrame::default());
+    assert!(
+        narrow.surfaces[0]
+            .content
+            .rows
+            .iter()
+            .all(|row| row.area.width <= 16)
+    );
+    let frame = broker.prepare(
+        48,
+        12,
+        0,
+        HostFrame {
+            input_height: 3,
+            ..HostFrame::default()
+        },
+    );
+    assert_eq!(
+        broker
+            .route_input(TuiInput::Pointer {
+                x: frame.frame.input.x,
+                y: frame.frame.input.y,
+                action: PointerAction::Down,
+                button: 1,
+                modifiers: InputModifiers::default(),
+            })
+            .await
+            .unwrap(),
+        InputOutcome::Native(HostFocus::Composer)
+    );
+    assert_eq!(
+        broker
+            .route_input(key(InputKey::Character('q')))
+            .await
+            .unwrap(),
+        InputOutcome::Native(HostFocus::Composer)
+    );
+}
+
+#[tokio::test]
+async fn escape_closes_overlay_then_view_and_preserves_native_focus() {
+    let broker = TuiBrokerService::new();
+    let owner = TuiOwner::guest("catalog", "1");
+    let (_context, _mount, handler) = source(&broker, &owner).await;
+    broker.set_host_input(HostInputState {
+        plan_view: true,
+        ..HostInputState::default()
+    });
+    let mut catalog = controls_view();
+    catalog.kind = SurfaceKind::View {
+        title: "Catalog".into(),
+        extent: crate::tui::ViewExtent::Terminal,
+    };
+    let view = add(&broker, &owner, catalog);
+    broker.select_view(Some(view)).unwrap();
+    prepare(&broker);
+    for _ in 0..4 {
+        broker.route_input(key(InputKey::Tab)).await.unwrap();
+    }
+    assert_eq!(focused_control(&broker).as_deref(), Some("tabs"));
+    let overlay = add(
+        &broker,
+        &owner,
+        contribution("dialog", SurfaceKind::Overlay { modal: true }),
+    );
+    prepare(&broker);
+    broker
+        .focus(&owner, overlay, &SurfaceFocus::Handler(InputHandlerId(2)))
+        .unwrap();
+    for expected in [HostFocus::PlanReview, HostFocus::UserRequest] {
+        broker.set_host_input(HostInputState {
+            plan_review: expected == HostFocus::PlanReview,
+            user_request: expected == HostFocus::UserRequest,
+            ..Default::default()
+        });
+        broker.prepare(
+            100,
+            30,
+            0,
+            HostFrame {
+                host_input: true,
+                ..Default::default()
+            },
+        );
+        for input in [InputKey::Enter, InputKey::Down, InputKey::Escape] {
+            assert_eq!(
+                broker.route_input(key(input)).await.unwrap(),
+                InputOutcome::Native(expected)
+            );
+        }
+        assert!(handler.events.lock().unwrap().is_empty());
+        broker.set_host_input(HostInputState {
+            plan_view: true,
+            ..Default::default()
+        });
+        prepare(&broker);
+        assert_eq!(broker.focus_target(), Some(target(&owner, overlay, 2)));
+    }
+    broker.route_input(key(InputKey::Escape)).await.unwrap();
+    assert!(
+        matches!(broker.focus_target(), Some(FocusTarget::Surface { generation, .. }) if generation == view)
+    );
+    broker.route_input(key(InputKey::Escape)).await.unwrap();
+    assert_eq!(
+        broker.focus_target(),
+        Some(FocusTarget::Host(HostFocus::PlanView))
+    );
+    assert_eq!(
+        handler
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(generation, _, event)| (*generation, event.clone()))
+            .collect::<Vec<_>>(),
+        vec![(overlay, TuiInput::Dismiss), (view, TuiInput::Dismiss)]
+    );
+    broker.select_view(Some(view)).unwrap();
+    assert_eq!(focused_control(&broker).as_deref(), Some("tabs"));
 }

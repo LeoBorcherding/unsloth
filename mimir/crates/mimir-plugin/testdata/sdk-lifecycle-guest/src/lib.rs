@@ -16,6 +16,9 @@ struct Probe {
 }
 impl Plugin for Probe {
     async fn activate(context: &Context) -> Result<Self, String> {
+        let directory = std::env::current_dir().map_err(|error| error.to_string())?;
+        std::fs::write("sdk-activation.txt", directory.to_string_lossy().as_bytes())
+            .map_err(|error| error.to_string())?;
         let mut start_generation = 0;
         for name in ["start", "wait", "stop", "status", "drop", "identity"] {
             let generation = human_commands::add(&human_commands::Descriptor {
@@ -58,6 +61,10 @@ impl Services for Probe {
         _: mimir_plugin_sdk::raw::agent_types::JsonValue,
     ) -> Result<(), String> {
         assert!(!context.is_cancelled());
+        assert_eq!(
+            std::fs::read_to_string("sdk-activation.txt").unwrap(),
+            std::env::current_dir().unwrap().to_string_lossy()
+        );
         if name == "pending" {
             std::future::pending::<()>().await;
         }

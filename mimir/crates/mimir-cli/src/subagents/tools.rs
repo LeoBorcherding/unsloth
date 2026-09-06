@@ -1543,6 +1543,7 @@ mod tests {
     ) -> super::super::runs::SubagentOutcome {
         super::super::runs::SubagentOutcome {
             snapshot: super::super::runs::SubagentSnapshot {
+                attempt: 1,
                 id: "agent-opaque".to_string(),
                 agent: "explore".to_string(),
                 model: None,

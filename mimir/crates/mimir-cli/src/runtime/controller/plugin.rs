@@ -1,5 +1,10 @@
 //! Plugin access to the same owned sessions and prompt driver used by frontends.
 
+#[cfg(test)]
+mod catalog_tests;
+mod mcp;
+use api::PluginMcpAttachment as _;
+
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
@@ -20,6 +25,62 @@ use crate::{
 
 #[async_trait]
 impl PluginSession for SessionAttachment {
+    async fn attach_mcp(
+        self: Arc<Self>,
+        servers: Vec<api::McpServer>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<Option<Arc<dyn api::PluginMcpAttachment>>, String> {
+        self.controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        let servers = crate::mcp::SessionMcpServer::validate(servers.into_iter().map(|server| {
+            use crate::mcp::SessionMcpTransport as Transport;
+            let transport = match server.transport {
+                api::McpTransport::Stdio(value) => Transport::Stdio {
+                    command: value.command.into(),
+                    args: value.args,
+                    env: value.env,
+                },
+                api::McpTransport::Http(value) => Transport::Http {
+                    url: value.url,
+                    headers: value.headers,
+                },
+                api::McpTransport::Sse(value) => Transport::Sse {
+                    url: value.url,
+                    headers: value.headers,
+                },
+            };
+            (server.name, transport)
+        }))
+        .map_err(|_| "invalid session MCP declarations".to_string())?;
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        // Keep the admission transaction owned through rollback, even when a
+        // guest callback is cancelled. Cancellation stops connection attempts;
+        // the task then drains staged connections before releasing the session.
+        tokio::spawn(async move {
+            let controller = self.controller.clone();
+            let grant = mcp::McpGrant::new(self);
+            match controller
+                .mcp
+                .attach_servers(&grant.owner, servers, &cancel)
+                .await
+            {
+                Ok(true) => {
+                    controller.refresh_capabilities();
+                    Ok(Some(grant as Arc<dyn api::PluginMcpAttachment>))
+                }
+                result => {
+                    grant.close().await?;
+                    result.map(|_| None)
+                }
+            }
+        })
+        .await
+        .map_err(|_| "MCP attachment task failed".to_string())?
+    }
+
     async fn decide_plan(
         &self,
         plan_id: String,
@@ -265,8 +326,22 @@ impl SessionControl for RuntimeHost {
             None,
             crate::trust::ProjectTrustInteraction::Headless,
         );
+        // Session-control clients need the same usable choices as the native
+        // picker, not the registry's complete login/configuration inventory.
+        let (credentials, _) = self.config_store().load_auth();
+        let selectable = crate::llm::connection::selectable_model_rows(&config, &credentials)
+            .into_iter()
+            .filter(|row| !row.model_id.trim().is_empty())
+            .map(|row| (row.provider_id, row.model_id))
+            .collect::<std::collections::HashSet<_>>();
         config::provider_choices(&config)
             .into_iter()
+            .filter_map(|mut provider| {
+                provider
+                    .models
+                    .retain(|model| selectable.contains(&(provider.id.clone(), model.id.clone())));
+                (!provider.models.is_empty()).then_some(provider)
+            })
             .map(|provider| api::ProviderChoice {
                 id: provider.id,
                 name: provider.name,

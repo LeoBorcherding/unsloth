@@ -595,6 +595,7 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
         "Inspect auth",
         mimir_types::SubagentRunStatus::Completed,
     );
+    initial.attempt = Some(1);
     initial.tool_uses = 2;
     let launch_input = serde_json::json!({
         "operation": {"kind": "launch", "agent": "explore"},
@@ -619,6 +620,7 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
 
     let mut stale = initial.clone();
     stale.description = "Verify auth".to_string();
+    stale.attempt = Some(1);
     stale.continued = true;
     let continuation_input = serde_json::json!({
         "operation": {"kind": "continue", "handle": "agent-1"},
@@ -639,6 +641,7 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
         "Verify auth",
         mimir_types::SubagentRunStatus::Running,
     );
+    running.attempt = Some(2);
     running.continued = true;
     running.tool_uses = 3;
     assert!(update_live_subagent(
@@ -714,12 +717,13 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
     )));
 
     let historical = tool_part(&transcript.turns[0].parts[0]);
-    assert!(historical.subagent_task_notice.is_none());
+    assert!(!historical.subagent_steered);
     let continuation = tool_part(&transcript.turns[1].parts[0]);
-    assert!(matches!(
-        continuation.subagent_task_notice,
-        Some(SubagentTaskNotice::Error(ref error)) if error.contains("not running")
-    ));
+    assert!(!continuation.subagent_steered);
+    let control = tool_part(&transcript.progressing_parts()[0]);
+    assert!(!control.subagent_folded);
+    assert_eq!(control.status, ToolStatus::Error);
+    assert!(control.output().unwrap().contains("not running"));
 }
 
 #[test]
@@ -1622,10 +1626,10 @@ fn subagent_notices_preserve_delivery_identity_wait_tail_and_scroll() {
         transcript.progressing_parts().last(),
         Some(TurnPart::SubagentNotice(SubagentNotice::Waiting(1)))
     ));
-    assert!(transcript.set_subagent_waiting(0));
+    transcript.set_subagent_waiting(0);
     transcript.push_subagent_completion(completion.clone());
     transcript.push_subagent_completion(completion);
-    // Delivery is distinct from finishing, but neither is repeated.
+    // Delivery enriches the existing completion without adding another row.
     assert_eq!(
         transcript
             .progressing_parts()
@@ -1635,10 +1639,10 @@ fn subagent_notices_preserve_delivery_identity_wait_tail_and_scroll() {
                 TurnPart::SubagentNotice(SubagentNotice::Completion { .. })
             ))
             .count(),
-        2
+        1
     );
     transcript.reset_model_attempt();
-    assert_eq!(transcript.progressing_parts().len(), 2);
+    assert_eq!(transcript.progressing_parts().len(), 1);
     assert_eq!(transcript.transcript_scroll.offset(), offset);
     assert!(!transcript.transcript_scroll.is_sticky_bottom());
     transcript.replace_history(&[]);
@@ -1670,4 +1674,167 @@ fn subagent_explicit_retrieval_keeps_model_result_separate_from_raw_output() {
             .map(|projection| projection.model_text.as_str()),
         Some(result.model_result.as_str())
     );
+}
+
+#[test]
+fn late_delivery_enriches_its_attempt_without_changing_the_running_continuation() {
+    use crate::state::SubagentNotice;
+    let mut transcript = TranscriptState::default();
+    let mut first = mimir_types::SubagentRunPresentation::new(
+        "worker",
+        "general-purpose",
+        "Verify contracts",
+        mimir_types::SubagentRunStatus::Running,
+    );
+    first.attempt = Some(1);
+    first.background = true;
+    let input = serde_json::json!({"operation":{"kind":"launch","agent":"general-purpose"},"description":"Verify contracts","run_in_background":true});
+    transcript.start_tool(started(
+        "launch",
+        "agent",
+        &input,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(first.clone()),
+    ));
+    transcript.finish_tool(&finished(
+        "launch",
+        "agent",
+        "Started",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(first.clone()),
+    ));
+    assert!(transcript.commit_assistant());
+    first.status = mimir_types::SubagentRunStatus::Completed;
+    let mut first_completion =
+        mimir_types::PromptCommandSubagentCompletion::from_run(first.clone(), "Initial preview");
+    transcript.record_subagent_completion(first_completion.clone(), false);
+
+    let mut second = first.clone();
+    second.attempt = Some(2);
+    second.continued = true;
+    second.status = mimir_types::SubagentRunStatus::Running;
+    transcript.start_tool(started(
+        "continue",
+        "agent",
+        &input,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(second.clone()),
+    ));
+    transcript.finish_tool(&finished(
+        "continue",
+        "agent",
+        "Started",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(second.clone()),
+    ));
+    first_completion.result_preview = "Exact delivered preview".into();
+    transcript.push_subagent_completion(first_completion.clone());
+    transcript.record_subagent_completion(first_completion, false);
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .presentation
+            .subagent
+            .as_ref(),
+        Some(&second)
+    );
+    assert!(
+        matches!(&transcript.turns[1].parts[0], TurnPart::SubagentNotice(SubagentNotice::Completion { completion, delivered: true, .. })
+        if completion.result_preview == "Exact delivered preview" && completion.run.attempt == Some(1))
+    );
+}
+
+#[test]
+fn explicit_retrieval_enriches_and_reuses_pending_completion() {
+    use crate::state::SubagentNotice;
+    let mut transcript = TranscriptState::default();
+    let mut run = mimir_types::SubagentRunPresentation::new(
+        "worker",
+        "general-purpose",
+        "Verify contracts",
+        mimir_types::SubagentRunStatus::Completed,
+    );
+    run.attempt = Some(2);
+    run.background = true;
+    let mut pending = mimir_types::PromptCommandSubagentCompletion::from_run(
+        run.clone(),
+        "Earlier bounded preview",
+    );
+    pending.result_truncated = true;
+    transcript.record_subagent_completion(pending, false);
+    transcript.start_tool(started(
+        "get",
+        "get_subagent_result",
+        &serde_json::json!({"agent_id":"worker","wait":true}),
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+    ));
+    transcript.finish_tool(&finished(
+        "get",
+        "get_subagent_result",
+        "Second result",
+        false,
+        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+    ));
+    assert!(
+        transcript
+            .progressing_parts()
+            .iter()
+            .any(|part| matches!(part,
+                TurnPart::Tool(tool) if tool.id == "get" && tool.subagent_folded
+            ))
+    );
+    assert!(transcript.turns.iter().flat_map(|turn| &turn.parts).any(|part| matches!(part,
+        TurnPart::SubagentNotice(SubagentNotice::Completion { completion, delivered: true, .. })
+        if completion.run.attempt == Some(2) && completion.result_preview == "Second result" && !completion.result_truncated
+    )));
+    transcript.push_subagent_completion(mimir_types::PromptCommandSubagentCompletion::from_run(
+        run,
+        "Second result",
+    ));
+    assert_eq!(
+        transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .chain(transcript.progressing_parts())
+            .filter(|part| matches!(
+                part,
+                TurnPart::SubagentNotice(SubagentNotice::Completion { .. })
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn repeated_terminal_retrievals_keep_one_completion_without_an_automatic_notice() {
+    let mut transcript = TranscriptState::default();
+    let mut run = mimir_types::SubagentRunPresentation::new(
+        "worker",
+        "explore",
+        "Inspect",
+        mimir_types::SubagentRunStatus::Completed,
+    );
+    run.attempt = Some(1);
+    run.background = true;
+    for (index, id) in ["first", "second", "third"].into_iter().enumerate() {
+        transcript.start_tool(started(
+            id,
+            "get_subagent_result",
+            &serde_json::json!({"agent_id":"worker","wait":true}),
+            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+        ));
+        transcript.finish_tool(&finished(
+            id,
+            "get_subagent_result",
+            "Result",
+            false,
+            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+        ));
+        assert_eq!(
+            tool_part(transcript.progressing_parts().last().unwrap()).subagent_folded,
+            index > 0
+        );
+    }
+    transcript.push_subagent_completion(mimir_types::PromptCommandSubagentCompletion::from_run(
+        run, "Result",
+    ));
+    assert_eq!(transcript.progressing_parts().len(), 3);
 }

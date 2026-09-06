@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Alignment,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Widget},
@@ -78,10 +78,14 @@ pub(crate) fn tab_at(plan: &PlanState, area: Rect, column: u16, row: u16) -> Opt
 
     let document = plan.document()?;
     let relative_x = column.saturating_sub(area.x);
-    tab_spans(document.sections.as_slice(), area.width)
-        .into_iter()
-        .find(|span| relative_x >= span.start && relative_x < span.end)
-        .map(|span| span.index)
+    tab_spans(
+        document.sections.as_slice(),
+        area.width,
+        plan.selected_tab(),
+    )
+    .into_iter()
+    .find(|span| relative_x >= span.start && relative_x < span.end)
+    .map(|span| span.index)
 }
 
 fn render_plan_view_parts(
@@ -125,12 +129,14 @@ struct PlanLayout {
 }
 
 fn plan_layout(area: Rect) -> PlanLayout {
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(HEADER_HEIGHT.min(area.height)),
-        Constraint::Min(1),
-        Constraint::Length(FOOTER_HEIGHT.min(area.height)),
-    ])
-    .areas(area);
+    let rect = mimir_plugin::SceneRect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: area.height,
+    };
+    let [header, body, footer] = mimir_plugin::split_viewport(rect, HEADER_HEIGHT, FOOTER_HEIGHT)
+        .map(|rect| Rect::new(rect.x, rect.y, rect.width, rect.height));
 
     PlanLayout {
         header,
@@ -195,7 +201,7 @@ fn tab_line(app: &App, width: u16) -> Line<'static> {
         return Line::from(spans);
     }
 
-    for span in tab_spans(sections, width) {
+    for span in tab_spans(sections, width, app.state.plan.selected_tab()) {
         let style = if span.index == app.state.plan.selected_tab() {
             Style::default()
                 .fg(text_color())
@@ -218,25 +224,27 @@ struct TabSpan {
     label: String,
 }
 
-fn tab_spans(sections: &[PlanSection], width: u16) -> Vec<TabSpan> {
-    let mut spans = Vec::new();
-    let mut cursor = 0u16;
-    for (index, section) in sections.iter().enumerate() {
-        let label = format!(" {} ", section.title);
-        let label_width = label.as_str().cell_width();
-        let end = cursor.saturating_add(label_width);
-        if end > width {
-            break;
-        }
-        spans.push(TabSpan {
-            index,
-            start: cursor,
-            end,
-            label,
-        });
-        cursor = end.saturating_add(1);
-    }
-    spans
+fn tab_spans(sections: &[PlanSection], width: u16, selected: usize) -> Vec<TabSpan> {
+    let labels = sections
+        .iter()
+        .map(|section| format!(" {} ", section.title))
+        .collect::<Vec<_>>();
+    let widths = labels
+        .iter()
+        .map(|label| label.as_str().cell_width())
+        .collect::<Vec<_>>();
+    mimir_plugin::tab_positions(&widths, width, selected)
+        .into_iter()
+        .map(|position| TabSpan {
+            index: position.index,
+            start: position.start,
+            end: position.start.saturating_add(position.width),
+            label: super::text::width::truncate_to_width(
+                &labels[position.index],
+                usize::from(position.width),
+            ),
+        })
+        .collect()
 }
 
 fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {

@@ -533,6 +533,7 @@ pub(super) fn completed_subagent_snapshot(
     description: &str,
 ) -> crate::subagents::runs::SubagentSnapshot {
     crate::subagents::runs::SubagentSnapshot {
+        attempt: 1,
         id: id.to_string(),
         agent: "explore".to_string(),
         model: None,

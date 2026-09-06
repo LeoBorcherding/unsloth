@@ -1037,12 +1037,18 @@ fn typed_completion_updates_the_existing_background_launch() {
 fn restored_continuation_completion_updates_the_latest_attempt() {
     fn details(run: mimir_types::SubagentRunPresentation) -> serde_json::Value {
         let mut details = serde_json::Value::Null;
+        let output = if run.status == mimir_types::SubagentRunStatus::Completed {
+            "completed"
+        } else {
+            "running"
+        };
         ToolPresentation::new(ToolDisplayKind::Agent)
             .with_subagent(run)
             .write_to_details(&mut details);
         ToolOutputProfile::Generic.write_to_details(&mut details);
-        persisted_projection("running", "running", None).write_to_details(&mut details);
+        persisted_projection(output, output, None).write_to_details(&mut details);
         details["duration_ms"] = serde_json::json!(0);
+        details["transcript_group_id"] = serde_json::json!("round");
         details
     }
 
@@ -1052,6 +1058,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         "Trace auth callers",
         mimir_types::SubagentRunStatus::Completed,
     );
+    initial.attempt = Some(1);
     initial.background = true;
 
     let initial_completion =
@@ -1062,6 +1069,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         "Verify restore path",
         mimir_types::SubagentRunStatus::Running,
     );
+    continued.attempt = Some(2);
     continued.background = true;
     continued.continued = true;
     let mut completed = continued.clone();
@@ -1093,7 +1101,7 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 false,
                 details(initial.clone()),
             )),
-            SessionDisplayItem::SubagentCompletions(vec![initial_completion]),
+            SessionDisplayItem::SubagentCompletions(vec![initial_completion.clone()]),
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
@@ -1113,7 +1121,22 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 false,
                 details(continued.clone()),
             )),
+            SessionDisplayItem::SubagentCompletions(vec![initial_completion]),
             SessionDisplayItem::SubagentCompletions(vec![completion]),
+            SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                id: "get-result".to_string(),
+                name: "get_subagent_result".to_string(),
+                arguments: serde_json::json!({"agent_id": "agent-42", "wait": true}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: mimir_types::ProviderMetadata::default(),
+            }])),
+            SessionDisplayItem::Message(Message::tool_result_with_details(
+                "get-result",
+                "get_subagent_result",
+                ToolResultContent::Text("completed".into()),
+                false,
+                details(completed.clone()),
+            )),
         ],
     );
 
@@ -1157,10 +1180,33 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         "completion should remain on the latest continuation row"
     );
     assert_eq!(continuation.output(), Some("running".into()));
+    assert!(turns.iter().flat_map(|turn| &turn.parts).any(|part| matches!(part,
+        TurnPart::SubagentNotice(SubagentNotice::Completion { completion, delivered: true, .. })
+        if completion.run.attempt == Some(2) && completion.result_preview == "completed" && completion.result_truncated
+    )));
+    assert!(
+        turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .any(|part| matches!(part,
+                TurnPart::Tool(tool) if tool.id == "get-result" && tool.subagent_folded
+            ))
+    );
+    assert_eq!(
+        turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter(|part| matches!(
+                part,
+                TurnPart::SubagentNotice(SubagentNotice::Completion { .. })
+            ))
+            .count(),
+        2
+    );
 }
 
 #[test]
-fn restored_completion_prefers_typed_identity_before_legacy_agent_fallback() {
+fn restored_completion_does_not_attach_to_unidentified_launches() {
     let mut continued = mimir_types::SubagentRunPresentation::new(
         "agent-42",
         "explore",
@@ -1207,7 +1253,7 @@ fn restored_completion_prefers_typed_identity_before_legacy_agent_fallback() {
         "Restore path verified",
     );
 
-    update_restored_subagent(&mut turns, &completion);
+    update_restored_subagent(&mut turns, &completion.run);
 
     let exact = tool_part(&turns[0].parts[0]);
     assert_eq!(exact.presentation.subagent.as_ref(), Some(&completed));

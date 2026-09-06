@@ -93,7 +93,34 @@ interface session-control {
     }
     enum delivery { start, follow-up }
 
+    record mcp-stdio {
+        /// Existing absolute executable path; no shell expansion.
+        command: string,
+        args: list<string>,
+        env: list<tuple<string, string>>,
+    }
+    record mcp-remote {
+        /// HTTP(S), without userinfo. Credentials belong in headers.
+        url: string,
+        headers: list<tuple<string, string>>,
+    }
+    variant mcp-transport { stdio(mcp-stdio), http(mcp-remote), sse(mcp-remote) }
+    record mcp-server { name: string, transport: mcp-transport }
+
+    /// Owns transient servers and retains the session independently of Session.
+    /// Nothing is persisted or included in snapshots. Drop starts cleanup;
+    /// close awaits it and is idempotent. Other owners' servers are untouched.
+    resource mcp-attachment {
+        close: async func() -> result<_, string>;
+    }
+
+
     resource session {
+        /// Connect all declarations before publishing any. Names must be unique
+        /// across configured servers and all live attachments, even if identical.
+        /// Failure leaves existing capabilities unchanged. Changes refresh tools
+        /// at the next prompt boundary; an in-flight request may be cancelled on release.
+        attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, string>;
         snapshot: async func(context: borrow<call-context>) -> result<snapshot, string>;
         subscribe: func() -> result<stream<event>, string>;
         /// Returns after acceptance. Completion arrives in the event stream.

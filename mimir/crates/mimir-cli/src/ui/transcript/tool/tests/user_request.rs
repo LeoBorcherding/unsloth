@@ -59,7 +59,7 @@ fn answered_user_request_is_compact_styled_and_lossless() {
         ],
     });
 
-    let lines = tool_lines(&tool, 120, ToolOutputMode::Preview);
+    let lines = tool_lines(&tool, 120, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
     assert_eq!(
         rendered,
@@ -98,6 +98,7 @@ fn answered_user_request_is_compact_styled_and_lossless() {
     );
 
     let narrow = tool_lines(&tool, 34, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -125,6 +126,7 @@ fn image_view_uses_semantic_exploration_summary() {
     );
 
     let rendered = grouped_exploration_lines(&[&tool], 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -146,6 +148,7 @@ fn image_view_presentation_drives_active_and_success_labels() {
         presentation.clone(),
     );
     let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -158,6 +161,7 @@ fn image_view_presentation_drives_active_and_success_labels() {
         Some("Attached image for model viewing."),
     );
     let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
@@ -181,7 +185,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
         crate::mcp::McpTool::new(crate::mcp::McpRuntime::empty()).presentation(&input);
     let completed =
         tool_with_input_presentation("mcp", presentation.clone(), input.clone(), Some("compiled"));
-    let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview);
+    let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview).lines;
 
     assert_eq!(
         line_text(&completed_lines[0]),
@@ -205,7 +209,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
     );
 
     let running = ToolCall::running("mcp-2", "mcp", &input, presentation);
-    let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview);
+    let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview).lines;
     assert!(line_text(&running_lines[0]).starts_with("◆︎ Calling ue-mcp.blueprint("));
 }
 
@@ -220,6 +224,7 @@ fn interrupted_tool_never_renders_as_success() {
     interrupted.status = ToolStatus::Interrupted;
     interrupted.set_complete_output("Tool interrupted before completion.");
     let interrupted_lines = tool_lines(&interrupted, 80, ToolOutputMode::Preview)
+        .lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();

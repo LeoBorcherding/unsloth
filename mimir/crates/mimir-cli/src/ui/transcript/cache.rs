@@ -21,12 +21,12 @@ use crate::{
 };
 
 use super::{
-    STARTUP_SPLASH_MESSAGE_GAP_ROWS, VISIBLE_OVERSCAN_ROWS,
+    RenderedSegment, STARTUP_SPLASH_MESSAGE_GAP_ROWS, VISIBLE_OVERSCAN_ROWS,
     cell::ThinkingState,
     tool::ToolOutputMode,
     turn::{
         LivePartsRenderCache, render_active_thinking_segment,
-        render_live_parts_segments_with_cache, turn_lines_with_mode,
+        render_live_parts_segments_with_cache, render_turn,
     },
 };
 
@@ -41,7 +41,7 @@ pub(crate) struct TranscriptRenderCache {
 
     normal_committed: Option<CachedTranscriptPart>,
     full_session_committed: Option<CachedTranscriptPart>,
-    segments: HashMap<TranscriptSegmentKey, Arc<[Line<'static>]>>,
+    segments: HashMap<TranscriptSegmentKey, RenderedSegment>,
     live_preview: LivePartsRenderCache,
     live_full: LivePartsRenderCache,
     #[cfg(test)]
@@ -74,7 +74,7 @@ pub(crate) struct PreparedTranscriptViewport {
     pub(crate) total_height: usize,
     pub(crate) first_line: usize,
     pub(crate) visible_lines: Vec<Line<'static>>,
-    pub(super) inline_subagent_animation_visible: bool,
+    pub(crate) pending_headers: Vec<usize>,
     layout: Arc<ChainedTranscriptLayout>,
 }
 
@@ -95,16 +95,12 @@ impl PreparedTranscriptViewport {
             .map(|section| section.layout.selection_segments.as_ptr() as usize)
             .collect()
     }
-
-    pub(crate) const fn inline_subagent_animation_visible(&self) -> bool {
-        self.inline_subagent_animation_visible
-    }
 }
 
 #[derive(Debug, Clone)]
 struct CachedTranscriptSegments {
     key: TranscriptRenderKey,
-    segments: Vec<Arc<[Line<'static>]>>,
+    segments: Vec<RenderedSegment>,
 
     active_thinking_segment: Option<usize>,
 }
@@ -213,6 +209,7 @@ struct TranscriptLayout {
     total_height: usize,
 
     active_thinking_range: Option<Range<usize>>,
+    pending_headers: Arc<[usize]>,
 }
 
 #[derive(Debug, Clone)]
@@ -240,7 +237,7 @@ impl TranscriptRenderCache {
                 viewport_height,
                 active_thinking.as_deref(),
             ),
-            inline_subagent_animation_visible: false,
+            pending_headers: layout.pending_headers(scroll_offset, viewport_height),
             layout,
         }
     }
@@ -513,13 +510,13 @@ impl TranscriptRenderCache {
         layout
     }
 
-    fn latest_response_segment(&mut self, app: &App, width: u16) -> Option<Arc<[Line<'static>]>> {
+    fn latest_response_segment(&mut self, app: &App, width: u16) -> Option<RenderedSegment> {
         for (index, turn) in app.state.transcript.turns.iter().enumerate().rev() {
             if turn.role == TurnRole::User {
                 continue;
             }
             let lines = self.turn_segment(app, index, turn, width, ToolOutputMode::Full);
-            if !lines.is_empty() {
+            if !lines.lines.is_empty() {
                 return Some(lines);
             }
         }
@@ -532,7 +529,7 @@ impl TranscriptRenderCache {
         title: &'static str,
         subtitle: &'static str,
         width: u16,
-    ) -> Vec<Arc<[Line<'static>]>> {
+    ) -> Vec<RenderedSegment> {
         vec![self.cached_segment(
             TranscriptSegmentKey::Header {
                 view,
@@ -543,7 +540,7 @@ impl TranscriptRenderCache {
         )]
     }
 
-    fn no_response_segment(&mut self, width: u16) -> Arc<[Line<'static>]> {
+    fn no_response_segment(&mut self, width: u16) -> RenderedSegment {
         self.cached_segment(
             TranscriptSegmentKey::NoResponse {
                 width,
@@ -563,7 +560,7 @@ impl TranscriptRenderCache {
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Vec<Arc<[Line<'static>]>> {
+    ) -> Vec<RenderedSegment> {
         let turns = &app.state.transcript.turns;
         let mut segments = Vec::new();
         for (index, turn) in turns.iter().enumerate() {
@@ -572,7 +569,7 @@ impl TranscriptRenderCache {
                 self.committed_segment_visits = self.committed_segment_visits.saturating_add(1);
             }
             let lines = self.turn_segment(app, index, turn, width, output_mode);
-            if lines.is_empty() {
+            if lines.lines.is_empty() {
                 continue;
             }
             segments.push(lines);
@@ -585,7 +582,7 @@ impl TranscriptRenderCache {
 
     fn append_live_tail_segments(
         &mut self,
-        segments: &mut Vec<Arc<[Line<'static>]>>,
+        segments: &mut Vec<RenderedSegment>,
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
@@ -597,7 +594,7 @@ impl TranscriptRenderCache {
         let has_progressing = progressing
             .segments
             .iter()
-            .any(|segment| !segment.is_empty());
+            .any(|segment| !segment.lines.is_empty());
         if !has_progressing && optimistic.is_empty() {
             return None;
         }
@@ -624,7 +621,7 @@ impl TranscriptRenderCache {
         app: &App,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Vec<Arc<[Line<'static>]>> {
+    ) -> Vec<RenderedSegment> {
         let turns = app.state.transcript.optimistic_user_turns();
         let mut segments = Vec::new();
         for (index, optimistic) in turns.iter().enumerate() {
@@ -636,10 +633,9 @@ impl TranscriptRenderCache {
 
                 theme_revision: theme::theme_revision(),
             };
-            let lines = self.cached_segment(key, || {
-                turn_lines_with_mode(optimistic.turn(), width, output_mode)
-            });
-            if !lines.is_empty() {
+            let lines =
+                self.cached_segment(key, || render_turn(optimistic.turn(), width, output_mode));
+            if !lines.lines.is_empty() {
                 segments.push(lines);
             }
             if index + 1 < turns.len() {
@@ -649,7 +645,7 @@ impl TranscriptRenderCache {
         segments
     }
 
-    fn startup_splash_segment(&mut self, app: &App, width: u16) -> Arc<[Line<'static>]> {
+    fn startup_splash_segment(&mut self, app: &App, width: u16) -> RenderedSegment {
         let signature = startup_splash_signature(app);
         self.cached_segment(
             TranscriptSegmentKey::StartupSplash {
@@ -667,9 +663,9 @@ impl TranscriptRenderCache {
         )
     }
 
-    fn blank_segment(&mut self, rows: usize) -> Arc<[Line<'static>]> {
+    fn blank_segment(&mut self, rows: usize) -> RenderedSegment {
         self.cached_segment(TranscriptSegmentKey::Blank { rows }, || {
-            (0..rows).map(|_| Line::default()).collect()
+            (0..rows).map(|_| Line::default()).collect::<Vec<_>>()
         })
     }
 
@@ -680,7 +676,7 @@ impl TranscriptRenderCache {
         turn: &Turn,
         width: u16,
         output_mode: ToolOutputMode,
-    ) -> Arc<[Line<'static>]> {
+    ) -> RenderedSegment {
         let version = app.state.transcript.turn_render_version(index);
         self.cached_segment(
             TranscriptSegmentKey::Turn {
@@ -692,20 +688,20 @@ impl TranscriptRenderCache {
 
                 theme_revision: theme::theme_revision(),
             },
-            || turn_lines_with_mode(turn, width, output_mode),
+            || render_turn(turn, width, output_mode),
         )
     }
 
-    fn cached_segment(
+    fn cached_segment<T: Into<RenderedSegment>>(
         &mut self,
         key: TranscriptSegmentKey,
-        render: impl FnOnce() -> Vec<Line<'static>>,
-    ) -> Arc<[Line<'static>]> {
+        render: impl FnOnce() -> T,
+    ) -> RenderedSegment {
         if let Some(lines) = self.segments.get(&key) {
             return lines.clone();
         }
 
-        let lines = shared_lines(render());
+        let lines = render().into();
         self.segments.insert(key, lines.clone());
         lines
     }
@@ -818,7 +814,7 @@ impl TranscriptRenderCache {
                 cached
                     .segments
                     .iter()
-                    .map(|segment| Arc::as_ptr(segment).cast::<Line<'static>>() as usize)
+                    .map(|segment| Arc::as_ptr(&segment.lines).cast::<Line<'static>>() as usize)
                     .collect()
             })
             .unwrap_or_default()
@@ -899,6 +895,27 @@ impl ChainedTranscriptLayout {
         lines
     }
 
+    fn pending_headers(&self, scroll_offset: usize, viewport_height: u16) -> Vec<usize> {
+        let start = scroll_offset.min(self.total_height);
+        // Overscan improves scrolling but must not animate work below the viewport.
+        let end = start
+            .saturating_add(usize::from(viewport_height))
+            .min(self.total_height);
+        self.sections
+            .iter()
+            .flat_map(|section| {
+                let headers = &section.layout.pending_headers;
+                let first = headers.partition_point(|row| section.start + row < start);
+                headers[first..]
+                    .iter()
+                    .copied()
+                    .map(move |row| section.start + row)
+                    .take_while(move |row| *row < end)
+                    .map(move |row| row - start)
+            })
+            .collect()
+    }
+
     fn active_thinking_range(&self) -> Option<Range<usize>> {
         self.sections.iter().find_map(|section| {
             section.layout.active_thinking_range.as_ref().map(|range| {
@@ -913,31 +930,38 @@ impl ChainedTranscriptLayout {
 }
 
 impl TranscriptLayout {
-    fn from_line_segments(segments: Vec<Arc<[Line<'static>]>>) -> Self {
+    fn from_line_segments(segments: Vec<RenderedSegment>) -> Self {
         Self::build(segments, None)
     }
 
     fn from_live_line_segments(
-        segments: Vec<Arc<[Line<'static>]>>,
+        segments: Vec<RenderedSegment>,
         active_thinking_segment: Option<usize>,
     ) -> Self {
         Self::build(segments, active_thinking_segment)
     }
 
     fn build(
-        source_segments: Vec<Arc<[Line<'static>]>>,
+        source_segments: Vec<RenderedSegment>,
         active_thinking_segment: Option<usize>,
     ) -> Self {
         let mut total_height = 0usize;
         let mut active_thinking_range = None;
+        let mut pending_headers = Vec::new();
         let mut segments = Vec::new();
-        for (source_index, lines) in source_segments.into_iter().enumerate() {
-            if lines.is_empty() {
+        for (source_index, rendered) in source_segments.into_iter().enumerate() {
+            if rendered.lines.is_empty() {
                 continue;
             }
+            pending_headers.extend(
+                rendered
+                    .pending_headers
+                    .iter()
+                    .map(|row| total_height + row),
+            );
             let segment = TranscriptLayoutSegment {
                 start: total_height,
-                lines,
+                lines: rendered.lines,
             };
             total_height = total_height.saturating_add(segment.lines.len());
             if active_thinking_segment == Some(source_index) {
@@ -954,6 +978,7 @@ impl TranscriptLayout {
             selection_segments: Arc::from(selection_segments.into_boxed_slice()),
             total_height,
             active_thinking_range,
+            pending_headers: pending_headers.into(),
         }
     }
 
@@ -1002,10 +1027,6 @@ fn transcript_mode_header_lines(title: &str, subtitle: &str, width: u16) -> Vec<
             theme::block_border_style(),
         )),
     ]
-}
-
-pub(super) fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
-    Arc::from(lines.into_boxed_slice())
 }
 
 fn transcript_render_key(

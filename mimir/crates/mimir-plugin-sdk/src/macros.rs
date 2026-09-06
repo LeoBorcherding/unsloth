@@ -16,6 +16,8 @@ macro_rules! export {
             }
             impl $crate::exports::lifecycle::Guest for Adapter {
                 async fn activate(context: &$crate::Context) {
+                    #[cfg(target_os = "wasi")]
+                    $crate::__initialize_wasi();
                     let Some(plugin) = $crate::__cancellable(context, <$plugin as $crate::Plugin>::activate(context)).await else { return };
                     let plugin = plugin.unwrap_or_else(|error| panic!("plugin activation failed: {error}"));
                     STATE.with(|state| assert!(state.set(::std::rc::Rc::new(plugin)).is_ok(), "plugin activates once"));

@@ -59,10 +59,6 @@ impl AgentWidgetMode {
             _ => None,
         }
     }
-
-    pub(crate) const fn shows(self, background: bool) -> bool {
-        matches!(self, Self::Background) && background
-    }
 }
 
 /// User-scoped subagent execution and display settings.

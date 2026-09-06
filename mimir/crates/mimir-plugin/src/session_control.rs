@@ -7,18 +7,33 @@ use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::plugin_runtime::session_control::{
-    Answer, Completion, Configuration, ConfigurationChange, Delivery, Event, Image, Input, Mode,
-    ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question, QuestionOption,
-    RequestInfo, RequestStatus, SessionInfo, SessionPage, Snapshot, UserRequest,
+    Answer, Completion, Configuration, ConfigurationChange, Delivery, Event, Image, Input,
+    McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, PlanArtifact, PlanDecision,
+    PlanStatus, ProviderChoice, Question, QuestionOption, RequestInfo, RequestStatus, SessionInfo,
+    SessionPage, Snapshot, UserRequest,
 };
 
 pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
     ServiceKey::new("mimir.session-control");
 
+/// An independent transient MCP grant. Drop starts cleanup; close awaits it.
+#[async_trait]
+pub trait PluginMcpAttachment: Send + Sync {
+    async fn close(&self) -> Result<(), String>;
+}
+
 /// One owned attachment to a live session. Dropping the last attachment retires
 /// its runtime resources while retaining its persisted conversation.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// Atomically connect and own transient MCP servers, retaining this session.
+    /// Cancellation returns None only after rollback succeeds. The caller must
+    /// retain and join this operation through cancellation to observe cleanup errors.
+    async fn attach_mcp(
+        self: Arc<Self>,
+        servers: Vec<McpServer>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<Option<Arc<dyn PluginMcpAttachment>>, String>;
     /// Release this attachment and await any retirement it starts.
     async fn release(self: Arc<Self>) -> Result<(), String>;
     /// Read current state and persisted conversation.

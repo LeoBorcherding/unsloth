@@ -160,6 +160,69 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn attach_mcp(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        servers: Vec<wit::McpServer>,
+    ) -> Result<Resource<wit::McpAttachment>, String> {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let (reply, claimed) = accessor.with(|mut access| {
+            let store = access.get();
+            let session = session(store, &handle)?;
+            let operation = operation(store, &context)?;
+            let (sender, reply) = tokio::sync::oneshot::channel();
+            let (claimed, claim) = tokio::sync::oneshot::channel();
+            // Register ownership before admission can spawn work. Driver retirement
+            // drains this same JoinSet after dropping guest callbacks/their replies.
+            store.dropped_sessions.spawn(async move {
+                let admission = session.attach_mcp(servers, cancel.clone());
+                tokio::pin!(admission);
+                let result = tokio::select! {
+                    result = &mut admission => result,
+                    () = operation.cancelled() => {
+                        cancel.cancel();
+                        admission.await
+                    }
+                };
+                let _ = sender.send(result.clone());
+                if claim.await.is_ok() {
+                    return Ok(());
+                }
+                match result {
+                    Ok(Some(attachment)) => attachment.close().await,
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            });
+            Ok::<_, String>((reply, claimed))
+        })?;
+        let result = reply
+            .await
+            .map_err(|_| "MCP admission completion was lost".to_string())?;
+        accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            let attachment = match result {
+                Ok(Some(attachment)) => attachment,
+                other => {
+                    let _ = claimed.send(());
+                    return Err(other
+                        .err()
+                        .unwrap_or_else(|| "MCP attachment cancelled".into()));
+                }
+            };
+            let rep = store.next_session_rep;
+            store.next_session_rep = rep.checked_add(1).ok_or("MCP identity exhausted")?;
+            store.mcp_attachments.insert(rep, attachment);
+            // No await separates publication and acknowledgment. If the hostcall
+            // vanished beforehand, its unclaimed result is closed by the owned task.
+            let _ = claimed.send(());
+            Ok(Resource::new_own(rep))
+        })
+    }
+
     async fn decide_plan(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,
@@ -220,5 +283,34 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             session(store, &handle)
         })?;
         session.configure(change).await
+    }
+}
+
+impl wit::HostMcpAttachment for GuestStore {
+    fn drop(&mut self, handle: Resource<wit::McpAttachment>) -> wasmtime::Result<()> {
+        let attachment = self
+            .mcp_attachments
+            .remove(&handle.rep())
+            .ok_or_else(|| wasmtime::Error::msg("MCP attachment has been released"))?;
+        self.dropped_sessions
+            .spawn(async move { attachment.close().await });
+        Ok(())
+    }
+}
+
+impl wit::HostMcpAttachmentWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn close(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::McpAttachment>,
+    ) -> Result<(), String> {
+        let attachment = accessor.with(|mut access| {
+            access
+                .get()
+                .mcp_attachments
+                .get(&handle.rep())
+                .cloned()
+                .ok_or("MCP attachment has been released")
+        })?;
+        attachment.close().await
     }
 }

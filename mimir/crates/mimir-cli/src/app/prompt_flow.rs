@@ -358,6 +358,7 @@ impl App {
         command: AcceptedCommand,
         prompt: Option<SubmittedPrompt>,
     ) {
+        self.sync_tui_input();
         match command.dispatch().await {
             Ok(CommandOutcome::Native(command)) => {
                 let allowed_while_streaming = matches!(

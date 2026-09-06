@@ -39,6 +39,18 @@ pub use plugin::*;
 pub mod json;
 mod macros;
 
+/// Initialize Rust's per-instance working directory before plugin activation.
+/// wasi-libc defaults to `/` instead of reading the WASI initial directory.
+#[cfg(target_os = "wasi")]
+#[doc(hidden)]
+pub fn __initialize_wasi() {
+    if let Some(directory) = wasip3::cli::environment::get_initial_cwd() {
+        std::env::set_current_dir(&directory).unwrap_or_else(|error| {
+            panic!("cannot initialize plugin working directory {directory}: {error}")
+        });
+    }
+}
+
 /// Drives a callback until it completes or its invocation is cancelled.
 #[doc(hidden)]
 pub async fn __cancellable<T>(

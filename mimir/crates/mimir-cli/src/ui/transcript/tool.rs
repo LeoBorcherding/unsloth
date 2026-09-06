@@ -1,5 +1,7 @@
 use ratatui::text::Line;
 
+use super::RenderedSegment;
+
 use crate::state::{ToolCall, ToolStatus};
 
 mod activity;
@@ -35,8 +37,6 @@ pub(super) enum ToolOutputMode {
 
 const FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES: usize = 80;
 
-pub(super) const INLINE_SUBAGENT_SPINNER_PLACEHOLDER: char = '⠋';
-
 const FETCH_PREVIEW_MAX_ROWS: usize = 3;
 
 struct CategorizedActivitySummary {
@@ -48,27 +48,33 @@ pub(super) fn tool_lines(
     tool: &ToolCall,
     width: u16,
     output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
+) -> RenderedSegment {
     let kind = tool_display_kind(tool);
 
     if kind == mimir_tools::ToolDisplayKind::Agent
-        && (tool.status != ToolStatus::Error || tool.subagent_control_folded)
+        && (tool.status != ToolStatus::Error || tool.subagent_folded)
         && matches!(
             tool.input.subagent.as_ref(),
             Some(crate::state::SubagentToolInput::Message { .. })
         )
     {
-        return Vec::new();
+        return RenderedSegment::default();
+    }
+
+    if kind == mimir_tools::ToolDisplayKind::Agent
+        && let Some(result) = subagent_result_lines(tool, width, output_mode)
+    {
+        return result;
     }
 
     if kind == mimir_tools::ToolDisplayKind::Plan && tool.status == ToolStatus::Done {
-        return Vec::new();
+        return RenderedSegment::default();
     }
     if kind == mimir_tools::ToolDisplayKind::UserRequest
         && tool.status == ToolStatus::Done
         && let Some(response) = &tool.ask_user_response
     {
-        return render::answered_user_request_lines(tool, response, width);
+        return render::answered_user_request_lines(tool, response, width).into();
     }
     if tool_is_groupable_subagent(tool) {
         return grouped_subagent_lines(&[tool], width, output_mode);
@@ -139,7 +145,44 @@ pub(super) fn tool_lines(
     if body.visibility_notes {
         append_full_visibility_notes(&mut lines, tool, kind, output_mode);
     }
-    lines
+    RenderedSegment::from(lines).with_pending_header(matches!(
+        header_status,
+        ToolStatus::Preparing | ToolStatus::Running
+    ))
+}
+
+fn subagent_result_lines(
+    tool: &ToolCall,
+    width: u16,
+    output_mode: ToolOutputMode,
+) -> Option<RenderedSegment> {
+    if !matches!(
+        tool.input.subagent,
+        Some(crate::state::SubagentToolInput::Result { .. })
+    ) || !tool.status.is_finished()
+    {
+        return None;
+    }
+    let run = tool.presentation.subagent.as_ref()?;
+    if output_mode == ToolOutputMode::Preview
+        && (tool.subagent_folded || (tool.status == ToolStatus::Done && !run.status.is_terminal()))
+    {
+        return Some(RenderedSegment::default());
+    }
+    (run.status.is_terminal()
+        && !(tool.status == ToolStatus::Error
+            && run.status == mimir_types::SubagentRunStatus::Completed))
+        .then(|| grouped_subagent_lines(&[tool], width, output_mode))
+}
+
+pub(super) fn tool_is_active_subagent_wait(tool: &ToolCall) -> bool {
+    tool.name == crate::subagents::definition::GET_SUBAGENT_RESULT_TOOL_NAME
+        && matches!(
+            tool.input.subagent,
+            Some(crate::state::SubagentToolInput::Result { wait: true, .. })
+        )
+        && !tool.status.is_finished()
+        && tool.presentation.subagent.is_some()
 }
 
 pub(super) fn tool_is_groupable_exploration(tool: &ToolCall) -> bool {
@@ -155,7 +198,7 @@ pub(super) fn grouped_exploration_lines(
     tools: &[&ToolCall],
     width: u16,
     output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
+) -> RenderedSegment {
     let status = exploration_group_status(tools);
     let heading = ToolHeading::plain(exploration_title(status));
     let mut lines = tool_header_lines_for_status(status, &heading, width);
@@ -177,7 +220,10 @@ pub(super) fn grouped_exploration_lines(
         }
     }
 
-    lines
+    RenderedSegment::from(lines).with_pending_header(matches!(
+        status,
+        ToolStatus::Preparing | ToolStatus::Running
+    ))
 }
 
 pub(super) fn tool_is_groupable_subagent(tool: &ToolCall) -> bool {

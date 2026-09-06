@@ -168,6 +168,7 @@ impl GuestStore {
             host_system,
             next_session_rep: 0,
             session_handles: HashMap::new(),
+            mcp_attachments: HashMap::new(),
             dropped_sessions: tokio::task::JoinSet::new(),
             session_cleanup_errors: Vec::new(),
             next_service_rep: 0,
@@ -310,6 +311,7 @@ impl GuestStore {
 pub(crate) struct GuestStore {
     pub(super) next_session_rep: u32,
     pub(super) session_handles: HashMap<u32, Arc<dyn crate::session_control::PluginSession>>,
+    pub(super) mcp_attachments: HashMap<u32, Arc<dyn crate::session_control::PluginMcpAttachment>>,
     pub(super) dropped_sessions: tokio::task::JoinSet<Result<(), String>>,
     pub(super) session_cleanup_errors: Vec<String>,
     pub(super) next_service_rep: u32,

@@ -73,7 +73,44 @@ pub struct SceneLine {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SceneControl {
+    pub id: String,
+    pub handler: InputHandlerId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SceneItem {
+    pub id: String,
+    pub label: Vec<SceneSpan>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SceneBlock {
+    AlignedRow {
+        left: Vec<SceneSpan>,
+        right: Vec<SceneSpan>,
+    },
+    Tabs {
+        control: SceneControl,
+        items: Vec<SceneItem>,
+        selected: String,
+    },
+    TextField {
+        control: SceneControl,
+        label: Vec<SceneSpan>,
+        value: String,
+        placeholder: String,
+    },
+    SelectList {
+        control: SceneControl,
+        items: Vec<SceneItem>,
+        selected: Option<String>,
+        height: u16,
+    },
+    Action {
+        control: SceneControl,
+        label: Vec<SceneSpan>,
+    },
     Line(SceneLine),
     Paragraph(Vec<SceneSpan>),
     List(Vec<SceneLine>),
@@ -102,7 +139,9 @@ pub struct SceneBounds {
 pub struct SceneSnapshot {
     pub bounds: SceneBounds,
     pub callbacks: Vec<SceneCallback>,
+    pub header: Vec<SceneBlock>,
     pub blocks: Vec<SceneBlock>,
+    pub footer: Vec<SceneBlock>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,12 +165,30 @@ pub enum HostSlot {
     AboveComposer,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum HostRegion {
+    Header,
+    ComposerStatus,
+    Footer,
+    WorkStatus,
+    Subagents,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ViewExtent {
+    #[default]
+    Content,
+    Terminal,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceKind {
-    View { title: String },
+    View { title: String, extent: ViewExtent },
     Panel { role: PanelRole, fill_height: bool },
     HostSlot { slot: HostSlot },
     Overlay { modal: bool },
+    Replacement { region: HostRegion },
+    Hidden { region: HostRegion },
 }
 
 impl SurfaceKind {
@@ -170,7 +227,7 @@ pub struct SurfaceContribution {
     pub stable_id: String,
     pub author_order: i32,
     pub kind: SurfaceKind,
-    pub scenes: ResponsiveScenes,
+    pub scenes: Option<ResponsiveScenes>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,8 +281,13 @@ pub struct SceneRect {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostFrame {
+    /// Temporarily yield extension views to a native question or review decision.
+    pub host_input: bool,
     pub header_height: u16,
-    pub bottom_reserved: u16,
+    pub input_height: u16,
+    pub composer_status_height: u16,
+    pub footer_height: u16,
+    pub inline_menu_height: u16,
     pub transcript_gap_height: u16,
     pub min_transcript_height: u16,
 }
@@ -233,12 +295,27 @@ pub struct HostFrame {
 impl Default for HostFrame {
     fn default() -> Self {
         Self {
+            host_input: false,
             header_height: 0,
-            bottom_reserved: 0,
+            input_height: 0,
+            composer_status_height: 0,
+            footer_height: 0,
+            inline_menu_height: 0,
             transcript_gap_height: 0,
             min_transcript_height: 1,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PreparedHostFrame {
+    pub header: SceneRect,
+    pub messages: SceneRect,
+    pub above_composer: SceneRect,
+    pub inline_menu: SceneRect,
+    pub composer_status: SceneRect,
+    pub input: SceneRect,
+    pub footer: SceneRect,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -256,7 +333,7 @@ pub struct PreparedSurface {
     pub kind: SurfaceKind,
     pub scene: SceneSnapshot,
     pub area: SceneRect,
-    pub clipped: bool,
+    pub content: super::PreparedContent,
 }
 
 impl PreparedSurface {
@@ -272,9 +349,19 @@ pub struct PreparedScene {
     /// The host-owned application root after wide semantic panels reserve columns.
     pub host_view: SceneRect,
     pub host_slots: HostSlotHeights,
+    pub frame: PreparedHostFrame,
+    pub replaced_regions: std::collections::BTreeSet<HostRegion>,
+    pub selected_view: Option<ViewExtent>,
     pub surfaces: Vec<PreparedSurface>,
     pub source_revision: u64,
     pub theme_revision: u64,
+}
+
+impl PreparedScene {
+    #[must_use]
+    pub fn native_region_visible(&self, region: HostRegion) -> bool {
+        self.selected_view != Some(ViewExtent::Terminal) && !self.replaced_regions.contains(&region)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

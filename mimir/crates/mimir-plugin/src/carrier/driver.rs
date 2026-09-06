@@ -95,6 +95,9 @@ impl Driver {
             let runs = store.take_agent_runs();
             let processes = store.take_processes();
             let mut sessions = std::mem::take(&mut store.dropped_sessions);
+            for (_, attachment) in store.mcp_attachments.drain() {
+                sessions.spawn(async move { attachment.close().await });
+            }
             for (_, session) in store.session_handles.drain() {
                 sessions.spawn(session.release());
             }

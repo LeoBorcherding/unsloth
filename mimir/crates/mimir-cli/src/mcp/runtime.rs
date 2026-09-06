@@ -1,3 +1,6 @@
+mod attachments;
+mod http;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +96,8 @@ impl std::fmt::Debug for McpRuntime {
 struct RuntimeInner {
     source: Option<ConfigSource>,
     session_servers: RwLock<BTreeMap<String, ServerConfig>>,
+    owned_servers: RwLock<BTreeMap<String, Vec<String>>>,
+    closed: AtomicBool,
     configuration: tokio::sync::Mutex<()>,
     servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
     startup: Mutex<Option<StartupConnections>>,
@@ -116,6 +121,8 @@ impl McpRuntime {
             inner: Arc::new(RuntimeInner {
                 source: None,
                 session_servers: RwLock::new(BTreeMap::new()),
+                owned_servers: RwLock::new(BTreeMap::new()),
+                closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(BTreeMap::new()),
                 startup: Mutex::new(None),
@@ -175,6 +182,8 @@ impl McpRuntime {
             inner: Arc::new(RuntimeInner {
                 source: Some(source),
                 session_servers: RwLock::new(session_servers),
+                owned_servers: RwLock::new(BTreeMap::new()),
+                closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
@@ -266,6 +275,10 @@ impl McpRuntime {
         clients: BTreeMap<String, ServerConfig>,
         required: bool,
     ) -> Result<Vec<String>, String> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err("MCP runtime is closing".into());
+        }
+
         let source = self
             .inner
             .source
@@ -284,6 +297,17 @@ impl McpRuntime {
             }
         }
         let current = read_lock(&self.inner.servers).clone();
+        // Frontend replacement and configuration reload cannot steal SDK grants.
+        for names in read_lock(&self.inner.owned_servers).values() {
+            for name in names {
+                if loaded.servers.contains_key(name) {
+                    return Err("MCP server name conflicts with a live attachment".into());
+                }
+                loaded
+                    .servers
+                    .insert(name.clone(), current[name].config.clone());
+            }
+        }
         let mut created = Vec::new();
         let next = loaded
             .servers
@@ -353,6 +377,8 @@ impl McpRuntime {
     }
 
     pub(crate) async fn shutdown(&self) -> bool {
+        let _configuration = self.inner.configuration.lock().await;
+        self.inner.closed.store(true, Ordering::Release);
         let servers = read_lock(&self.inner.servers)
             .values()
             .cloned()
@@ -662,6 +688,7 @@ struct ServerState {
     failure: Mutex<Option<ConnectionFailure>>,
     tools: Arc<Mutex<Option<Vec<Tool>>>>,
     retired: AtomicBool,
+    cleanup_failed: AtomicBool,
 }
 
 struct ConnectionFailure {
@@ -683,6 +710,7 @@ impl ServerState {
             failure: Mutex::new(None),
             tools: Arc::new(Mutex::new(None)),
             retired: AtomicBool::new(false),
+            cleanup_failed: AtomicBool::new(false),
         }
     }
 
@@ -807,7 +835,12 @@ impl ServerState {
         let lifetime = CancellationToken::new();
         let progress = Arc::new(Mutex::new(HashMap::new()));
         let events = ClientEvents::new(Arc::clone(&self.tools), Arc::clone(&progress));
-        let connect = self.open(events.clone(), lifetime.clone());
+        let http = if matches!(self.config.transport, TransportConfig::Http { .. }) {
+            Some(http::OwnedHttpClient::new(lifetime.clone())?)
+        } else {
+            None
+        };
+        let connect = self.open(events.clone(), lifetime.clone(), http.clone());
         let mut remember_failure = true;
         let result = tokio::select! {
             result = connect => result,
@@ -823,14 +856,22 @@ impl ServerState {
         };
         let running = match result {
             Ok(running) => running,
-            Err(error) => {
+            Err(mut error) => {
+                lifetime.cancel();
+                if let Some(http) = &http
+                    && let Err(cleanup) = http.cleanup().await
+                {
+                    self.cleanup_failed.store(true, Ordering::Release);
+                    error.push_str("; ");
+                    error.push_str(&cleanup);
+                }
                 if remember_failure {
                     self.set_failure(error.clone());
                 }
                 return Err(error);
             }
         };
-        let client = Arc::new(Connected::new(running, progress));
+        let client = Arc::new(Connected::new(running, progress, http));
         if self.retired.load(Ordering::Acquire) {
             let _ = client.close().await;
             return Err(format!(
@@ -876,6 +917,7 @@ impl ServerState {
         &self,
         events: ClientEvents,
         lifetime: CancellationToken,
+        http: Option<http::OwnedHttpClient>,
     ) -> Result<RunningService<RoleClient, ClientEvents>, String> {
         match &self.config.transport {
             TransportConfig::Stdio {
@@ -908,7 +950,10 @@ impl ServerState {
                 let config = StreamableHttpClientTransportConfig::with_uri(url.clone())
                     .custom_headers(headers)
                     .reinit_on_expired_session(false);
-                let transport = StreamableHttpClientTransport::from_config(config);
+                let transport = StreamableHttpClientTransport::with_client(
+                    http.expect("HTTP connection owns its client"),
+                    config,
+                );
                 events
                     .serve_with_ct(transport, lifetime)
                     .await
@@ -956,7 +1001,7 @@ impl ServerState {
         if settled {
             *lock(&self.tools) = None;
         }
-        settled
+        settled && !self.cleanup_failed.load(Ordering::Acquire)
     }
 
     async fn evict_if_closed(&self, client: &Arc<Connected>) {
@@ -1116,28 +1161,40 @@ struct Connected {
     peer: rmcp::Peer<RoleClient>,
     running: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientEvents>>>,
     progress: ProgressTargets,
+    http: Option<http::OwnedHttpClient>,
 }
 
 impl Connected {
-    fn new(running: RunningService<RoleClient, ClientEvents>, progress: ProgressTargets) -> Self {
+    fn new(
+        running: RunningService<RoleClient, ClientEvents>,
+        progress: ProgressTargets,
+        http: Option<http::OwnedHttpClient>,
+    ) -> Self {
         Self {
             peer: running.peer().clone(),
             running: tokio::sync::Mutex::new(Some(running)),
             progress,
+            http,
         }
     }
 
     async fn close(&self) -> bool {
         let mut slot = self.running.lock().await;
-        let Some(mut running) = slot.take() else {
-            return true;
-        };
-        if running.close_with_timeout(SHUTDOWN_TIMEOUT).await.is_ok() {
-            true
+        let settled = if let Some(mut running) = slot.take() {
+            if running.close_with_timeout(SHUTDOWN_TIMEOUT).await.is_ok() {
+                true
+            } else {
+                *slot = Some(running);
+                false
+            }
         } else {
-            *slot = Some(running);
-            false
-        }
+            true
+        };
+        let http_settled = match &self.http {
+            Some(http) => http.cleanup().await.is_ok(),
+            None => true,
+        };
+        settled && http_settled
     }
 }
 
@@ -1768,6 +1825,8 @@ mod tests {
             inner: Arc::new(RuntimeInner {
                 source: None,
                 session_servers: RwLock::new(BTreeMap::new()),
+                owned_servers: RwLock::new(BTreeMap::new()),
+                closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
@@ -1845,6 +1904,8 @@ mod tests {
             inner: Arc::new(RuntimeInner {
                 source: None,
                 session_servers: RwLock::new(BTreeMap::new()),
+                owned_servers: RwLock::new(BTreeMap::new()),
+                closed: AtomicBool::new(false),
                 configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
                 startup: Mutex::new(None),

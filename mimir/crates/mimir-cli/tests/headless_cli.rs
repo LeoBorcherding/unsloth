@@ -137,3 +137,106 @@ fn headless_surfaces_every_attributed_plugin_diagnostic() {
     assert!(stderr.contains("frontend=headless"), "{stderr}");
     assert!(stderr.contains("stage=manifest"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_runtime_services_without_repolling_the_interrupt() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().canonicalize().unwrap();
+    let agent_dir = root.join("agent");
+    let package = agent_dir.join("plugins/dev.mimir.services");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        agent_dir.join("settings.json"),
+        r#"{"defaultProvider":"process-test","defaultModel":"offline","classifier":null}"#,
+    )
+    .unwrap();
+    fs::write(
+        agent_dir.join("models.json"),
+        serde_json::json!({"providers": {"process-test": {
+            "name": "Process Test", "baseUrl": "http://127.0.0.1:1/v1",
+            "api": "openai-chat-completions", "auth": "none",
+            "models": {"offline": {
+                "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
+            }}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.services\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/sdk_lifecycle_guest.wasm"),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mimir"))
+        .args(["run", "--output", "jsonl"])
+        .arg("/dev.mimir.services:start pending")
+        .current_dir(&root)
+        .env_clear()
+        .env("HOME", &root)
+        .env("MIMIR_CODING_AGENT_DIR", &agent_dir)
+        .env("MIMIR_MODELS_PATH", root.join("models.dev.catalog.json"))
+        .env("MIMIR_DISABLE_MODELS_FETCH", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (ready, output) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let line = line.unwrap();
+            if serde_json::from_str::<serde_json::Value>(&line)
+                .is_ok_and(|record| record["outcome"] == "display")
+            {
+                ready.send(()).unwrap();
+            }
+        }
+    });
+    if let Err(error) = output.recv_timeout(Duration::from_secs(30)) {
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        reader.join().unwrap();
+        panic!(
+            "service did not start: {error}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            panic!(
+                "SIGINT did not stop services: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

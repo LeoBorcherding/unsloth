@@ -6,7 +6,7 @@ use ratatui::termina::event::{
 use crate::app::App;
 
 impl App {
-    pub(super) async fn route_tui_input(&mut self, input: TuiInput) -> Option<HostFocus> {
+    pub(in crate::app) fn sync_tui_input(&self) {
         let mut host = self
             .state
             .view
@@ -16,6 +16,10 @@ impl App {
         if let Some(area) = self.state.view.root_area {
             crate::ui::scenes::sync_overlay(self, area);
         }
+    }
+
+    pub(super) async fn route_tui_input(&mut self, input: TuiInput) -> Option<HostFocus> {
+        self.sync_tui_input();
         match self.tui_broker().route_input(input).await {
             Ok(InputOutcome::Consumed) => {
                 self.state.request_redraw();

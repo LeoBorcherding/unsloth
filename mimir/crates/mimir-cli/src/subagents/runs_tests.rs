@@ -421,22 +421,14 @@ async fn queued_child_expiry_is_terminal_and_admission_continues() {
     assert!(completion_rx.try_recv().is_err(), "expiry must notify once");
 
     let retained = runs
-        .query_live(SubagentLiveQuery::snapshots(
-            SubagentRunScope::All,
-            Duration::from_mins(1),
-        ))
-        .snapshots
+        .live_snapshots(SubagentRunScope::All, Duration::from_mins(1))
         .into_iter()
         .find(|snapshot| snapshot.id == expired_id)
         .expect("queued expiry should remain visible during terminal retention");
     let frozen_elapsed = retained.elapsed;
     tokio::time::advance(Duration::from_secs(3)).await;
     let retained_after_advance = runs
-        .query_live(SubagentLiveQuery::snapshots(
-            SubagentRunScope::All,
-            Duration::from_mins(1),
-        ))
-        .snapshots
+        .live_snapshots(SubagentRunScope::All, Duration::from_mins(1))
         .into_iter()
         .find(|snapshot| snapshot.id == expired_id)
         .expect("queued expiry should remain visible after time advances");
@@ -1092,6 +1084,7 @@ fn continuation_request(launch: SubagentLaunch) -> SubagentAttemptRequest {
 
 fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
     SubagentSnapshot {
+        attempt: 1,
         id: id.to_string(),
         agent: "general-purpose".to_string(),
         model: None,
@@ -1276,24 +1269,11 @@ fn live_queries_do_not_materialize_completed_history() {
     let active = running_snapshot("active", false);
     runs.insert_snapshot_for_test(active);
 
-    let tick_result = runs.query_live(
-        SubagentLiveQuery::snapshots(SubagentRunScope::All, Duration::ZERO).with_presence(
-            SubagentRunScope::All,
-            Duration::from_secs(2),
-            Duration::from_millis(2_032),
-        ),
-    );
-    let widget_snapshots = runs
-        .query_live(SubagentLiveQuery::snapshots(
-            SubagentRunScope::All,
-            Duration::from_secs(2),
-        ))
-        .snapshots;
+    let tick_result = runs.live_snapshots(SubagentRunScope::All, Duration::ZERO);
+    let widget_snapshots = runs.live_snapshots(SubagentRunScope::All, Duration::from_secs(2));
 
-    assert_eq!(tick_result.snapshots.len(), 1);
-    assert_eq!(tick_result.snapshots[0].id, "active");
-    assert!(tick_result.presence.visible);
-    assert!(tick_result.presence.animating);
+    assert_eq!(tick_result.len(), 1);
+    assert_eq!(tick_result[0].id, "active");
     assert_eq!(widget_snapshots.len(), 2);
     assert_eq!(widget_snapshots[0].id, "lingering");
     assert_eq!(widget_snapshots[1].id, "active");
@@ -1453,12 +1433,7 @@ async fn real_builder_runs_parallel_children_and_removes_terminal_widget_rows() 
     app.replace_subagents_for_test(runs.clone());
 
     app.set_subagent_widget_mode_for_test(crate::config::AgentWidgetMode::Background);
-    let active_snapshots = runs
-        .query_live(SubagentLiveQuery::snapshots(
-            SubagentRunScope::Background,
-            Duration::ZERO,
-        ))
-        .snapshots;
+    let active_snapshots = runs.live_snapshots(SubagentRunScope::Background, Duration::ZERO);
     assert_eq!(active_snapshots.len(), 2);
     assert!(
         active_snapshots
