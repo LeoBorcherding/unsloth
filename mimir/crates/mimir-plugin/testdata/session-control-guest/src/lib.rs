@@ -1,0 +1,255 @@
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use mimir_plugin_sdk::{
+    Commands, Context, Plugin,
+    exports::human_command_handler::{CommandOutcome, CommandRequest},
+    raw::{human_commands, session_control as api},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+struct Probe {
+    sessions: RefCell<HashMap<String, Rc<api::Session>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Action {
+    Catalog,
+    List {
+        cwd: Option<String>,
+        cursor: Option<String>,
+    },
+    Create {
+        name: String,
+        cwd: String,
+        configuration: api::ConfigurationChange,
+    },
+    Open {
+        name: String,
+        id: String,
+    },
+    Drop {
+        name: String,
+    },
+    Snapshot {
+        name: String,
+    },
+    Configure {
+        name: String,
+        configuration: api::ConfigurationChange,
+    },
+    Prompt {
+        name: String,
+        input: api::Input,
+        delivery: api::Delivery,
+        wait: bool,
+    },
+    Wait {
+        name: String,
+        request_id: String,
+    },
+    Question {
+        name: String,
+    },
+    Steer {
+        name: String,
+        text: String,
+    },
+    Answer {
+        name: String,
+        request_id: String,
+        answers: Vec<api::Answer>,
+    },
+    Cancel {
+        name: String,
+    },
+}
+
+impl Plugin for Probe {
+    async fn activate(_: &Context) -> Result<Self, String> {
+        human_commands::add(&human_commands::Descriptor {
+            name: "session-probe".into(),
+            description: "Exercise owned session controls".into(),
+            aliases: Vec::new(),
+            argument: human_commands::Argument::Optional("JSON action".into()),
+            order: 0,
+        })?;
+        Ok(Self {
+            sessions: RefCell::new(HashMap::new()),
+        })
+    }
+}
+
+impl Probe {
+    fn session(&self, name: &str) -> Result<Rc<api::Session>, String> {
+        self.sessions
+            .borrow()
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("unknown attachment: {name}"))
+    }
+
+    async fn attach(
+        &self,
+        context: &Context,
+        name: String,
+        session: api::Session,
+    ) -> Result<Value, String> {
+        let snapshot = session.snapshot(context).await?;
+        self.sessions.borrow_mut().insert(name, Rc::new(session));
+        serde_json::to_value(snapshot).map_err(|error| error.to_string())
+    }
+}
+
+impl Commands for Probe {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fixture dispatches the session-control operations exercised by the integration test"
+    )]
+    async fn command(
+        &self,
+        context: &Context,
+        request: CommandRequest,
+    ) -> Result<CommandOutcome, String> {
+        let action = serde_json::from_str(&request.tail).map_err(|error| error.to_string())?;
+        let result = match action {
+            Action::Catalog => json!(api::catalog()),
+            Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
+            Action::Create {
+                name,
+                cwd,
+                configuration,
+            } => {
+                self.attach(
+                    context,
+                    name,
+                    api::create(context, cwd, configuration).await?,
+                )
+                .await?
+            }
+            Action::Open { name, id } => {
+                self.attach(context, name, api::open(context, id).await?)
+                    .await?
+            }
+            Action::Drop { name } => {
+                self.sessions
+                    .borrow_mut()
+                    .remove(&name)
+                    .ok_or("unknown attachment")?;
+                json!({"released": name})
+            }
+            Action::Snapshot { name } => json!(self.session(&name)?.snapshot(context).await?),
+            Action::Configure {
+                name,
+                configuration,
+            } => json!(
+                self.session(&name)?
+                    .configure(context, configuration)
+                    .await?
+            ),
+            Action::Prompt {
+                name,
+                input,
+                delivery,
+                wait,
+            } => {
+                let session = self.session(&name)?;
+                let mut events = session.subscribe()?;
+                let id = session.prompt(context, input, delivery).await?;
+                if wait {
+                    loop {
+                        let event = events
+                            .next()
+                            .await
+                            .ok_or("session events ended before completion")?;
+                        if let api::Event::Completed(completion) = event
+                            && completion.request_id == id
+                        {
+                            break json!(completion);
+                        }
+                    }
+                } else {
+                    json!({"accepted": id})
+                }
+            }
+            Action::Question { name } => {
+                let session = self.session(&name)?;
+                let mut events = session.subscribe()?;
+                if let Some(request) = session.snapshot(context).await?.user_request {
+                    json!(request)
+                } else {
+                    loop {
+                        let event = events
+                            .next()
+                            .await
+                            .ok_or("session ended before asking a question")?;
+                        if let api::Event::Observation(observation) = event && let mimir_plugin_sdk::raw::session_observation::Event::UserRequestReady(request) = observation.event {
+                            break json!(request.request);
+                        }
+                    }
+                }
+            }
+            Action::Wait { name, request_id } => {
+                let session = self.session(&name)?;
+                let mut events = session.subscribe()?;
+                let snapshot = session.snapshot(context).await?;
+                if snapshot.requests.iter().any(|request| {
+                    request.id == request_id
+                        && matches!(
+                            request.status,
+                            api::RequestStatus::Completed
+                                | api::RequestStatus::Cancelled
+                                | api::RequestStatus::Failed
+                                | api::RequestStatus::Interrupted
+                        )
+                }) {
+                    json!(snapshot)
+                } else {
+                    loop {
+                        let event = events
+                            .next()
+                            .await
+                            .ok_or("session events ended before completion")?;
+                        if matches!(event, api::Event::Completed(ref completion) if completion.request_id == request_id)
+                            || matches!(event, api::Event::Resync)
+                        {
+                            let snapshot = session.snapshot(context).await?;
+                            if snapshot.requests.iter().any(|request| {
+                                request.id == request_id
+                                    && matches!(
+                                        request.status,
+                                        api::RequestStatus::Completed
+                                            | api::RequestStatus::Cancelled
+                                            | api::RequestStatus::Failed
+                                            | api::RequestStatus::Interrupted
+                                    )
+                            }) {
+                                break json!(snapshot);
+                            }
+                        }
+                    }
+                }
+            }
+            Action::Steer { name, text } => {
+                self.session(&name)?.steer(&text)?;
+                json!({"steered": true})
+            }
+            Action::Answer {
+                name,
+                request_id,
+                answers,
+            } => {
+                self.session(&name)?.answer(&request_id, &answers)?;
+                json!({"answered": true})
+            }
+            Action::Cancel { name } => {
+                self.session(&name)?.cancel();
+                json!({"cancelled": true})
+            }
+        };
+        Ok(CommandOutcome::Display(result.to_string()))
+    }
+}
+
+mimir_plugin_sdk::export!(Probe, commands);

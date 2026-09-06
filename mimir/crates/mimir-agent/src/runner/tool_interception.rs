@@ -103,14 +103,12 @@ fn effective_pre_failure(
 }
 
 struct ToolApprovalGuard {
-    runtime: mimir_tools::ToolRuntimeState,
     events: Option<Arc<crate::SessionEventEmitter>>,
     id: String,
 }
 
 impl Drop for ToolApprovalGuard {
     fn drop(&mut self) {
-        self.runtime.clear_ask_user();
         if let Some(events) = &self.events {
             events.emit(crate::SessionEvent::Tool(
                 crate::ToolEvent::ApprovalSettled {
@@ -184,9 +182,8 @@ async fn request_tool_approval(
         .tool_ctx
         .extensions
         .get::<crate::SessionEventEmitter>();
-    let id = format!("approval:{}", effective.tool_call_id());
+    let id = response.request().id.clone();
     let _guard = ToolApprovalGuard {
-        runtime: request.tool_ctx.tool_runtime.clone(),
         events: events.clone(),
         id: id.clone(),
     };

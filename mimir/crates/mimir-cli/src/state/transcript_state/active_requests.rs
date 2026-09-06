@@ -99,6 +99,34 @@ impl ActiveRequests {
             .is_some_and(ActiveRequest::clear_notes_view)
     }
 
+    pub(super) fn ready(&mut self, tool_call_id: &str, request_id: &str) -> bool {
+        if let Some(restored_index) = self.requests.iter().position(|request| {
+            request.id() != tool_call_id && request.request_id() == Some(request_id)
+        }) && self
+            .requests
+            .iter()
+            .any(|request| request.id() == tool_call_id)
+        {
+            let mut restored = self.requests.remove(restored_index);
+            let index = self
+                .requests
+                .iter()
+                .position(|request| request.id() == tool_call_id)
+                .unwrap();
+            restored.bind_tool(self.requests.remove(index));
+            self.requests.insert(index, restored);
+        }
+        let Some(request) = self
+            .requests
+            .iter_mut()
+            .find(|request| request.id() == tool_call_id)
+        else {
+            return false;
+        };
+        request.request_id = Some(request_id.to_string());
+        true
+    }
+
     pub(super) fn start_tool(&mut self, update: ToolStartedUpdate) -> bool {
         if self.ids.has_seen(&update.id) {
             return false;
@@ -117,6 +145,8 @@ impl ActiveRequests {
             .last_mut()
             .expect("just added approval")
             .transient = true;
+        let request = self.requests.last_mut().expect("just added approval");
+        request.request_id = Some(request.id().to_string());
         true
     }
 
@@ -129,6 +159,13 @@ impl ActiveRequests {
         }
         self.ids.complete(id);
         true
+    }
+
+    pub(super) fn settle_restored_question(&mut self) -> bool {
+        let before = self.requests.len();
+        self.requests
+            .retain(|request| !request.is_restored_question());
+        before != self.requests.len()
     }
 
     pub(super) fn dismiss(&mut self) -> bool {

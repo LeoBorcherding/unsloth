@@ -12,8 +12,8 @@ pub(crate) use registry::{
     CommandOwner, CommandRegistryError, CommandSnapshot, HumanCommandRegistry,
 };
 pub(crate) use tui::{
-    CommandItem, CommandPalette, McpCommand, TuiCommand, register_native_commands,
+    CommandItem, CommandPalette, McpCommand, TuiCommand, register_session_commands, tui_commands,
 };
 
 #[cfg(test)]
-pub(crate) use tui::test_command_snapshot;
+pub(crate) use tui::{register_test_tui_commands, test_command_snapshot};

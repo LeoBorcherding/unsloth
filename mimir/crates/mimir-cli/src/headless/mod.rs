@@ -62,8 +62,7 @@ fn purge_plugin_state_for_project(
         match args.scope {
             mimir_plugin::StateScope::TrustedProject => "project",
             mimir_plugin::StateScope::Global => "global",
-            mimir_plugin::StateScope::Session =>
-                unreachable!("the CLI cannot select session scope"),
+            mimir_plugin::StateScope::Memory => unreachable!("the CLI cannot select memory scope"),
         },
         args.plugin_id
     );
@@ -82,6 +81,9 @@ pub(crate) async fn dump_contract(
         None,
         crate::trust::ProjectTrustInteraction::Headless,
     );
+    for warning in runtime.start_plugins(&session_config.cwd).await? {
+        eprintln!("Plugin warning: {warning}");
+    }
     let selection = contract_dump_selection(args, &session_config)?;
     let (mut host, _) = runtime
         .open_session(crate::runtime::SessionHostOpen {
@@ -91,7 +93,6 @@ pub(crate) async fn dump_contract(
             interactive: args.interactive,
             connection: None,
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -222,7 +223,8 @@ mod tests {
         let mut session = MimirSession::new();
         let error = session
             .start(RunInput::new("task"))
-            .expect_err("session start without an agent should fail");
+            .err()
+            .expect("session start without an agent should fail");
 
         assert_eq!(error.to_string(), "no Mimir session agent is attached");
     }

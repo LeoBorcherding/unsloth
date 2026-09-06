@@ -111,8 +111,8 @@ async fn slash_plan_toggles_plan_mode() {
     assert_eq!(app.state.view.status, "Ready");
 }
 
-#[test]
-fn plan_progress_update_does_not_open_actions_or_save_plan() {
+#[tokio::test]
+async fn plan_progress_update_does_not_open_actions_or_save_plan() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -181,7 +181,7 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     attach_noop_agent(&mut app);
     app.state
         .set_status_items(vec![in_progress_status("Draft plan")]);
@@ -267,8 +267,8 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
     );
 }
 
-#[test]
-fn submitted_plan_store_write_survives_cold_reload() {
+#[tokio::test]
+async fn submitted_plan_store_write_survives_cold_reload() {
     let tmp = tempfile::tempdir().expect("tempdir should be created");
     let store = crate::plan::PlanStore::for_cwd(tmp.path());
     let written = store
@@ -310,7 +310,7 @@ async fn plan_submitted_event_commits_work_duration_footer() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     attach_noop_agent(&mut app);
 
     app.state.apply_stream_event(&StreamEvent::TextDelta {
@@ -446,7 +446,7 @@ async fn plan_submitted_event_registers_runtime_plan_artifact() {
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
 
     handle_observed_agent_event(
         &mut app,
@@ -471,7 +471,7 @@ async fn plan_updated_replaces_content_without_moving_current_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     attach_noop_agent(&mut app);
 
     handle_observed_agent_event(
@@ -549,8 +549,8 @@ async fn plan_updated_replaces_content_without_moving_current_artifact() {
     );
 }
 
-#[test]
-fn plan_submitted_event_is_ignored_outside_plan_mode() {
+#[tokio::test]
+async fn plan_submitted_event_is_ignored_outside_plan_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -567,8 +567,8 @@ fn plan_submitted_event_is_ignored_outside_plan_mode() {
     assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
-#[test]
-fn plan_submitted_event_for_other_session_is_ignored() {
+#[tokio::test]
+async fn plan_submitted_event_for_other_session_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -585,20 +585,18 @@ fn plan_submitted_event_for_other_session_is_ignored() {
     assert!(timestamped_plan_path(tmp.path(), "structured-plan").is_none());
 }
 
-#[test]
-fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
+#[tokio::test]
+async fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
 
     let old = app
-        .host
         .plan_store
         .save_submitted("session-a", &submitted_plan("Old plan"))
         .expect("old plan should save");
-    app.host
-        .plan_store
+    app.plan_store
         .save(
             "session-a",
             "session-a-z-restored-plan",
@@ -625,8 +623,8 @@ fn restore_plan_for_session_uses_lifecycle_plan_artifact() {
     assert!(app.state.plan.review_is_pending());
 }
 
-#[test]
-fn session_reload_surfaces_missing_plan_artifact() {
+#[tokio::test]
+async fn session_reload_surfaces_missing_plan_artifact() {
     let tmp = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -665,7 +663,6 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     attach_noop_agent(&mut app);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -687,7 +684,13 @@ async fn restore_plan_for_session_keeps_accepted_plan_transcript_active() {
     )
     .expect("accepted plan should restore as implementing state");
 
-    assert!(app.host.session.plan_artifact().is_none());
+    assert!(
+        app.controller()
+            .host_for_test()
+            .session
+            .plan_artifact()
+            .is_none()
+    );
     assert!(!app.state.plan.is_view_open());
     assert!(!app.state.plan.review_is_pending());
     assert_eq!(
@@ -718,7 +721,6 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -732,8 +734,7 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.host
-        .plan_store
+    app.plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -754,15 +755,14 @@ async fn ctrl_p_reloads_current_plan_from_disk() {
     assert!(document.markdown.contains("# Requirements\nEdited on disk"));
 }
 
-#[test]
-fn saved_stopped_plan_reload_preserves_refinement_artifact() {
+#[tokio::test]
+async fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -784,8 +784,7 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
         Some(std::time::SystemTime::UNIX_EPOCH),
         document.markdown,
     );
-    app.host
-        .plan_store
+    app.plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -811,14 +810,13 @@ fn saved_stopped_plan_reload_preserves_refinement_artifact() {
     assert!(app.state.view.dirty);
 }
 
-#[test]
-fn plan_artifact_change_clears_missing_current_plan_artifact() {
+#[tokio::test]
+async fn plan_artifact_change_clears_missing_current_plan_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -840,18 +838,23 @@ fn plan_artifact_change_clears_missing_current_plan_artifact() {
 
     assert!(app.state.plan.document().is_none());
     assert!(app.state.plan.tracked_artifact().is_none());
-    assert!(app.host.session.plan_artifact().is_none());
+    assert!(
+        app.controller()
+            .host_for_test()
+            .session
+            .plan_artifact()
+            .is_none()
+    );
     assert_eq!(app.state.view.status, "Plan unavailable · file missing");
 }
 
-#[test]
-fn stale_plan_artifact_change_is_ignored() {
+#[tokio::test]
+async fn stale_plan_artifact_change_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -865,8 +868,7 @@ fn stale_plan_artifact_change_is_ignored() {
         mimir_memory::PlanLifecycleStatus::ReviewPending,
     )
     .expect("saved plan should restore");
-    app.host
-        .plan_store
+    app.plan_store
         .save(
             "session-a",
             "session-a-restored-plan",
@@ -1127,7 +1129,7 @@ fn assert_plan_refinement_run_input(input: &mimir_agent::RunInput, document: &Pl
         mimir_agent::TaskIntent::PlanRefine { artifact, .. } => {
             assert_eq!(artifact.plan_id, document.identity().plan_id);
             assert_eq!(artifact.slug, document.identity().slug);
-            assert_eq!(artifact.display_name, "ship-feature");
+            assert_eq!(artifact.display_name, "Ship feature");
         }
         other => panic!("expected direct plan-refinement RunInput, got {other:?}"),
     }
@@ -1145,7 +1147,7 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     let recorded = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&recorded));
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     handle_observed_agent_event(
         &mut app,
         SessionEvent::Plan(PlanEvent::Submitted {
@@ -1184,7 +1186,7 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     };
     app.submit_prompt(prompt).await;
     assert!(
-        app.host.session.is_streaming(),
+        app.controller().is_busy(),
         "refinement stream should start; status was {}",
         app.state.view.status
     );
@@ -1239,8 +1241,8 @@ async fn plan_feedback_owner_emits_existing_artifact_request() {
     );
 }
 
-#[test]
-fn no_new_plan_completion_restores_existing_review_chooser() {
+#[tokio::test]
+async fn no_new_plan_completion_restores_existing_review_chooser() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.set_input_mode(crate::state::InputMode::Plan);
     app.state.plan.start_session("session-a");
@@ -1291,7 +1293,7 @@ async fn slash_plan_feedback_preserves_review_refinement_state() {
     app.submit_prompt(prompt_submission("/plan tighten the saved plan"))
         .await;
     assert!(
-        app.host.session.is_streaming(),
+        app.controller().is_busy(),
         "slash refinement stream should start"
     );
     drain_until_idle(&mut app).await;
@@ -1315,7 +1317,7 @@ async fn empty_plan_review_prompt_enter_activates_selected_action() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     attach_noop_agent(&mut app);
     handle_observed_agent_event(
         &mut app,
@@ -1402,10 +1404,10 @@ async fn bare_enter_without_agent_keeps_plan_review_pending() {
 }
 
 #[tokio::test]
-async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
+async fn realtime_follow_up_defers_plan_binding_until_the_shared_run_boundary() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
     assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
@@ -1415,9 +1417,11 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
         "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
     )));
     set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
-    app.set_input_mode(crate::state::InputMode::Chat);
+    app.set_input_mode(crate::state::InputMode::Chat).await;
 
-    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"));
+    let _admission = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"))
+        .await;
     assert_eq!(
         app.state
             .transcript
@@ -1430,22 +1434,19 @@ async fn realtime_follow_up_during_plan_implementation_keeps_plan_intent() {
     assert!(app.state.view.dirty);
 
     let follow_up = app
-        .host
-        .session
-        .pending_follow_up()
+        .controller()
+        .follow_ups
+        .front()
         .expect("follow-up should be queued");
     assert_eq!(follow_up.input().visible_text(), "tighten scope");
     assert_eq!(
         follow_up.input().prompt_intent(),
         mimir_agent::PromptIntent::RealtimeFollowUp
     );
-    match follow_up.input().task_intent() {
-        mimir_agent::TaskIntent::PlanImplement { artifact, context } => {
-            assert_eq!(artifact.slug, "ship-feature");
-            assert_eq!(context, &mimir_agent::AcceptedPlanContext::CurrentSession);
-        }
-        other => panic!("expected plan implementation intent, got {other:?}"),
-    }
+    assert!(matches!(
+        follow_up.input().task_intent(),
+        mimir_agent::TaskIntent::AutoRoute
+    ));
 }
 
 #[tokio::test]
@@ -1457,13 +1458,13 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
         } else {
             "plan-completion-after"
         };
-        let memory = mimir_memory::JsonlSessionStore::temporary();
         let mut app = App::new_with_session_config(
             EventHandler::new_for_test(),
             SessionConfig::with_id(temp.path(), session_id),
         );
+        let memory = app.memory.clone();
         attach_noop_agent_with_memory(&mut app, memory.clone());
-        app.set_input_mode(crate::state::InputMode::Plan);
+        app.set_input_mode(crate::state::InputMode::Plan).await;
         app.state.begin_stream();
         handle_observed_agent_event(
             &mut app,
@@ -1477,13 +1478,12 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
 
         let run_id = format!("agent-{session_id}");
         let record_completion = |app: &mut App| {
-            app.host
-                .subagents
-                .insert_snapshot_for_test(completed_subagent_snapshot(
+            app.subagents
+                .complete_snapshot_for_test(completed_subagent_snapshot(
                     &run_id,
                     "Inspect Plan completion",
                 ));
-            app.handle_subagent_completed(session_id, &run_id);
+            app.handle_subagent_completed(&run_id);
         };
         if completion_before_run_complete {
             record_completion(&mut app);
@@ -1493,13 +1493,15 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
             record_completion(&mut app);
         }
 
-        app.start_next_follow_up_if_idle();
+        app.controller()
+            .host_for_test()
+            .finish_plan_turn()
+            .await
+            .unwrap();
 
-        assert!(!app.host.session.is_streaming());
-        assert!(app.pending_subagent_completions.is_empty());
+        assert!(!app.controller().is_busy());
         assert!(
-            app.host
-                .subagents
+            app.subagents
                 .outcome(&run_id)
                 .expect("subagent should remain addressable")
                 .is_some()
@@ -1543,10 +1545,10 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
 
 #[tokio::test]
 async fn completed_plan_implementation_clears_active_plan_lifecycle() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
     assert!(app.state.plan.set_document(PlanDocument::new(
         session_id.clone(),
@@ -1563,8 +1565,8 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         Some(SessionEvent::Run(RunEvent::Complete(Box::new(
             empty_agent_output(),
         )))),
-    )
-    .await;
+        None,
+    );
 
     let transcript = memory
         .load_transcript(&session_id)
@@ -1578,7 +1580,13 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
     );
     assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_none());
-    assert!(app.host.session.plan_artifact().is_none());
+    assert!(
+        app.controller()
+            .host_for_test()
+            .session
+            .plan_artifact()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -1588,12 +1596,10 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
     let original = app
-        .host
         .plan_store
         .save("session-a", "session-a-saved-plan", "# Requirements\nOld")
         .expect("saved plan should write");
-    app.host
-        .memory
+    app.memory
         .append_entries(
             "session-a",
             mimir_memory::SessionAppendParent::Active,
@@ -1609,7 +1615,7 @@ async fn saved_stopped_plan_refinement_reuses_active_artifact() {
         .expect("saved plan lifecycle should persist");
     app.state.plan.start_session("session-a");
     assert!(app.state.plan.set_document(original.clone()));
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     app.state.plan.begin_planning();
 
     handle_observed_agent_event(
@@ -1638,7 +1644,7 @@ async fn save_and_stop_thin_flow_preserves_cold_reload_artifact() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     attach_noop_agent(&mut app);
     handle_observed_agent_event(
         &mut app,
@@ -1754,9 +1760,9 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     let session_config = SessionConfig::with_id(temp.path(), "session-a");
     let captured = Arc::new(std::sync::Mutex::new(None));
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    let memory = app.host.memory.as_ref().clone();
+    let memory = app.memory.clone();
     attach_recording_agent_with_memory(&mut app, Arc::clone(&captured), memory.clone());
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     app.state.begin_stream();
     handle_observed_agent_event(
         &mut app,
@@ -1777,7 +1783,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .display()
         .to_string();
 
-    app.set_input_mode(crate::state::InputMode::Chat);
+    app.set_input_mode(crate::state::InputMode::Chat).await;
     app.start_agent_input(mimir_agent::RunInput::new("Where is the submitted plan?"));
     drain_until_idle(&mut app).await;
     let submitted = captured
@@ -1793,7 +1799,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
     assert!(submitted.instructions.contains("Name: Ship feature"));
     assert!(submitted.instructions.contains("Status: review_pending"));
 
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await
         .expect("plan view should open");
@@ -1835,7 +1841,7 @@ async fn plan_context_requests_read_submitted_saved_and_restored_lifecycles() {
         .as_ref()
         .expect("durable owner should expose the current lifecycle");
     assert!(durable.artifact.slug.ends_with("-ship-feature"));
-    assert_eq!(durable.artifact.display_name, "ship-feature");
+    assert_eq!(durable.artifact.display_name, "Ship feature");
 
     assert!(projection.model_messages.iter().all(|message| {
         !message.display_text().contains("saved_stopped")
@@ -1917,7 +1923,7 @@ async fn slash_plan_with_prompt_enters_plan_mode_and_submits_seed() {
 #[tokio::test]
 async fn slash_init_exits_plan_mode_without_clearing_plan_document() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.set_input_mode(crate::state::InputMode::Plan).await;
     app.state.plan.start_session("session-a");
     app.state.plan.review_submitted_plan(PlanDocument::new(
         "session-a".to_string(),
@@ -2009,7 +2015,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
         .await
         .expect("fork should preserve the active plan");
 
-    let target_session_id = app.host.session_config.id.clone();
+    let target_session_id = app.session.config.id.clone();
     let projection = memory
         .project_session(&target_session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -2051,7 +2057,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
             .document()
             .expect("forked plan should be restored")
             .session_id,
-        app.host.session_config.id
+        app.session.config.id
     );
     let source_snapshot = store.artifact_snapshot("source-session", &source_lifecycle.artifact);
     assert!(
@@ -2061,15 +2067,14 @@ async fn fork_flow_reowns_saved_plan_artifact() {
     );
 }
 
-#[test]
-fn restore_accepted_lifecycle_returns_to_actionable_review() {
+#[tokio::test]
+async fn restore_accepted_lifecycle_returns_to_actionable_review() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
 
     let document = app
-        .host
         .plan_store
         .save(
             "session-a",
@@ -2093,8 +2098,8 @@ fn restore_accepted_lifecycle_returns_to_actionable_review() {
     );
 }
 
-#[test]
-fn restore_without_lifecycle_ignores_untagged_markdown() {
+#[tokio::test]
+async fn restore_without_lifecycle_ignores_untagged_markdown() {
     let tmp = tempfile::tempdir().unwrap();
     let session_config = SessionConfig::with_id(tmp.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
@@ -2115,8 +2120,8 @@ fn restore_without_lifecycle_ignores_untagged_markdown() {
     );
 }
 
-#[test]
-fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode() {
+#[tokio::test]
+async fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode() {
     use mimir_memory::PlanLifecycleStatus;
     for (status, default_new) in [
         (PlanLifecycleStatus::Drafting, false),
@@ -2128,8 +2133,8 @@ fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode() {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         open_plan_review(&mut app);
         set_plan_lifecycle(&mut app, status);
-        app.set_input_mode(crate::state::InputMode::Chat);
-        app.toggle_plan_mode();
+        app.set_input_mode(crate::state::InputMode::Chat).await;
+        app.toggle_plan_mode().await;
         let input = app.agent_input_for_current_mode(prompt_submission("Plan the next task"));
         assert!(
             matches!(input.task_intent(), mimir_types::TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new),
@@ -2156,8 +2161,8 @@ async fn planning_side_answer_does_not_complete_an_interrupted_implementation() 
         Some(SessionEvent::Run(RunEvent::Complete(Box::new(
             empty_agent_output(),
         )))),
-    )
-    .await;
+        None,
+    );
     assert!(app.state.plan.is_implementing());
     assert!(app.state.plan.has_document());
 }

@@ -1,5 +1,7 @@
 //! Frontend-neutral Mimir runtime and session hosts.
 
+pub(crate) mod config;
+pub(crate) mod controller;
 mod events;
 mod host;
 mod plugins;
@@ -10,3 +12,5 @@ pub(crate) use mimir_plugin::Frontend as SessionFrontend;
 pub(crate) use plugins::{PluginSelectionPlan, select_plugins};
 
 pub(crate) use host::{RuntimeHost, SessionHost, SessionHostFollowUp, SessionHostOpen};
+
+pub(crate) mod session_registry;

@@ -4,9 +4,9 @@ use super::AtomicUsize;
 use super::{
     Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
     Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
-    GuestStore, HashMap, HostImport, InstanceFactory, MountFailure, MountRevision, Mutex,
-    OptionalExports, Ordering, Package, Path, PluginRuntime, RuntimeCounters, Sha256, Store,
-    component, fmt, fs, inspect_imports, tui, validate_exports,
+    GuestStore, HashMap, InstanceFactory, MountFailure, MountRevision, Mutex, OptionalExports,
+    Ordering, Package, Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs,
+    inspect_imports, tui, validate_exports,
 };
 
 impl fmt::Debug for InstanceFactory {
@@ -64,8 +64,10 @@ impl InstanceFactory {
         #[cfg(test)]
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
-            .imports
-            .contains(&HostImport::SessionObservation)
+            .component
+            .component_type()
+            .exports(&self.engine)
+            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@2.0.0")
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
                 mount_failure: mount_failure.clone(),
@@ -106,7 +108,7 @@ impl InstanceFactory {
                 format!("component imports do not match the exact Mimir world: {error}"),
             )
         })?;
-        validate_exports(&pre, &self.imports).map_err(|error| {
+        validate_exports(&pre).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,

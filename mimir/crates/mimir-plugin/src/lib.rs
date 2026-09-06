@@ -14,6 +14,7 @@ mod mcp_runtime;
 
 mod model_runtime;
 mod service_registry;
+pub mod session_control;
 
 mod state;
 
@@ -76,5 +77,5 @@ pub use tui::{
 mod package;
 pub use package::{
     CatalogScan, Diagnostic, DiagnosticStage, Frontend, MANIFEST_FILE_NAME, Package,
-    SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
+    PluginLifetime, SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
 };

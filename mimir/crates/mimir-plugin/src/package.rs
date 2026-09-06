@@ -35,6 +35,15 @@ impl Frontend {
     }
 }
 
+/// The owner of one plugin activation and its resources.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginLifetime {
+    #[default]
+    Session,
+    Runtime,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiagnosticStage {
     Catalog,
@@ -95,6 +104,7 @@ pub struct Package {
     pub version: Version,
     pub artifact: PathBuf,
     pub frontends: Vec<Frontend>,
+    pub lifetime: PluginLifetime,
 
     pub configuration: Option<serde_json::Value>,
     pub package_path: PathBuf,
@@ -119,6 +129,8 @@ struct Manifest {
     version: String,
     artifact: String,
     frontends: Option<Vec<Frontend>>,
+    #[serde(default)]
+    lifetime: PluginLifetime,
 
     configuration: Option<serde_json::Value>,
 }
@@ -608,6 +620,7 @@ fn validate_package(path: &Path) -> PackageValidation {
     }
 
     PackageValidation::Valid(Package {
+        lifetime: manifest.lifetime,
         id: manifest.id,
         version,
         artifact,

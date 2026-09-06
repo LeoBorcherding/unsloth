@@ -1,0 +1,211 @@
+use crate::runtime::controller::{PromptError, PromptOutcome, SessionUpdate};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+
+use super::App;
+
+impl App {
+    pub(super) fn reconcile_live_session(&mut self) {
+        self.session = self.controller().presentation().as_ref().clone();
+        self.sync_input_mode_to_session_mode(self.session.mode);
+        self.refresh_status_from_session();
+        if self.controller().is_busy() {
+            self.state.view.begin_stream();
+            if let Some(request) = self
+                .session
+                .runtime_state
+                .as_ref()
+                .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
+            {
+                self.state.transcript.restore_user_request(&request);
+            }
+        }
+    }
+
+    pub(super) async fn handle_session_update(
+        &mut self,
+        update: Result<(Option<String>, SessionUpdate), RecvError>,
+    ) {
+        self.apply_session_update(update).await;
+        let started = std::time::Instant::now();
+        for _ in 1..64 {
+            if started.elapsed() >= std::time::Duration::from_millis(2) {
+                break;
+            }
+            match self.updates.try_recv() {
+                Ok(update) => self.apply_session_update(Ok(update)).await,
+                Err(TryRecvError::Lagged(count)) => {
+                    self.apply_session_update(Err(RecvError::Lagged(count)))
+                        .await;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the session update match keeps frontend event ordering explicit"
+    )]
+    async fn apply_session_update(
+        &mut self,
+        update: Result<(Option<String>, SessionUpdate), RecvError>,
+    ) {
+        let (request_id, update) = match update {
+            Ok(update) => update,
+            Err(RecvError::Lagged(_)) => {
+                match self.controller().projection().await {
+                    Ok(projection) => {
+                        self.session = self.controller().presentation().as_ref().clone();
+                        self.apply_session_projection(&projection);
+                    }
+                    Err(error) => self.state.push_system(error),
+                }
+                return;
+            }
+            Err(RecvError::Closed) => {
+                self.state.fail_stream("Session controller stopped");
+                return;
+            }
+        };
+        match update {
+            SessionUpdate::State => {
+                self.session = self.controller().presentation().as_ref().clone();
+                self.sync_input_mode_to_session_mode(self.session.mode);
+                self.refresh_status_from_session();
+                self.state.request_redraw();
+            }
+            SessionUpdate::Started(input) => {
+                let promoted = input
+                    .prompt_command_id()
+                    .is_some_and(|id| self.state.promote_optimistic_user(id));
+                let automatic = !input.subagent_completions().is_empty();
+                let waiting = self.state.transcript.set_subagent_waiting(0);
+                if automatic && waiting {
+                    let names = input
+                        .subagent_completions()
+                        .iter()
+                        .map(|completion| completion.run.description.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.state
+                        .transcript
+                        .push_subagent_notice(crate::state::SubagentNotice::Resuming(names));
+                }
+                for completion in input.subagent_completions() {
+                    self.state.push_subagent_completion(completion.clone());
+                }
+                if !automatic && self.pending_turn_input_echo.is_none() {
+                    let text = crate::state::TextPart::new(
+                        input.visible_text(),
+                        input.selected_mention_ranges().cloned(),
+                    );
+                    if !promoted {
+                        self.state.push_user(text.clone());
+                    }
+                    self.pending_turn_input_echo = Some(text);
+                }
+                let cancelling = self.state.view.is_cancelling_stream();
+                self.state.begin_parent_agent_execution();
+                if automatic {
+                    self.state.view.begin_stream();
+                } else {
+                    self.state.begin_stream();
+                }
+                if cancelling {
+                    self.state.cancel_stream();
+                }
+            }
+            SessionUpdate::Event { event, kind, plan } => {
+                if self.pending_shell_command.is_some()
+                    && let mimir_agent::events::SessionEvent::Tool(
+                        mimir_agent::events::ToolEvent::OutputDelta(delta),
+                    ) = event.as_ref()
+                    && delta.tool_call_id.starts_with("user-")
+                {
+                    self.state.transcript.append_live_shell_output(&delta.bytes);
+                    self.state.request_redraw();
+                    return;
+                }
+                if matches!(event.as_ref(), mimir_agent::events::SessionEvent::Tool(
+                    mimir_agent::events::ToolEvent::Finished(tool)) if tool.name == mimir_tools::tool_names::ASK_USER)
+                    && self
+                        .session
+                        .runtime_state
+                        .as_ref()
+                        .and_then(mimir_tools::ToolRuntimeState::pending_user_request)
+                        .is_none()
+                {
+                    self.state.transcript.settle_restored_question();
+                }
+                self.handle_agent_event_for_stream(Some(kind), Some(event.as_ref().clone()), plan);
+            }
+            SessionUpdate::ShellFinished(result) => {
+                if let Some(id) = request_id.as_deref() {
+                    self.handle_shell_command_finished(id, result.as_ref().clone());
+                }
+            }
+            SessionUpdate::CompressionFinished(result) => {
+                if let Some(id) = request_id.as_deref() {
+                    self.handle_compression_finished(id, &self.session.config.id.clone(), result);
+                }
+            }
+            SessionUpdate::Finished(result) => {
+                self.finish_session_request(request_id.as_deref(), result);
+            }
+            SessionUpdate::PlanChanged(lifecycle) => {
+                self.apply_plan_decision_state(lifecycle);
+            }
+            SessionUpdate::SubagentCompletion(completion) => {
+                self.state
+                    .push_subagent_completion(completion.as_ref().clone());
+            }
+            SessionUpdate::Display(message) => self.state.push_system(message),
+            SessionUpdate::Goal(record) => {
+                if let Some(record) = record {
+                    self.open_goal_view(record);
+                } else {
+                    self.state.push_system("No goal exists in this session.");
+                }
+            }
+            SessionUpdate::ContextWindow(window) => self.state.stats.context_window = window,
+            SessionUpdate::WorkerCompleted(run_id) => {
+                self.handle_subagent_completed(&run_id);
+                self.refresh_agents_overlay();
+                self.refresh_subagent_waiting();
+            }
+            SessionUpdate::WorkersChanged => {
+                self.refresh_agents_overlay();
+                self.refresh_subagent_waiting();
+            }
+        }
+    }
+
+    fn finish_session_request(
+        &mut self,
+        _request_id: Option<&str>,
+        result: Result<PromptOutcome, PromptError>,
+    ) {
+        if self.pending_compression.is_some() || self.pending_shell_command.is_some() {
+            return;
+        }
+        if self.continue_stream_rewind_after_cancel() {
+            return;
+        }
+        self.pending_turn_input_echo = None;
+        match result {
+            Err(error) => self.state.fail_stream(error.to_string()),
+            Ok(outcome)
+                if outcome.stop_reason == mimir_types::StopReason::Cancelled
+                    && self.state.view.is_streaming =>
+            {
+                self.state.abort_stream();
+                self.mark_agent_turn_cancelled();
+            }
+            Ok(_) if self.session.stream_kind.is_none() && self.state.view.is_streaming => {
+                self.state.view.finish_stream("Ready");
+            }
+            Ok(_) => {}
+        }
+        self.state.request_redraw();
+    }
+}

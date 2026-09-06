@@ -883,8 +883,8 @@ fn continued_agent_renders_below_immutable_history_with_one_spinner() {
     );
 }
 
-#[test]
-fn agent_control_outcomes_render_on_the_existing_task_row() {
+#[tokio::test]
+async fn agent_control_outcomes_render_on_the_existing_task_row() {
     let mut app = App::new();
     let mut run = SubagentRunPresentation::new(
         "agent-private",
@@ -1055,8 +1055,8 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
     assert!(rendered_text(&lines).contains("ab"));
 }
 
-#[test]
-fn shimmer_frames_reuse_preceding_live_segments() {
+#[tokio::test]
+async fn shimmer_frames_reuse_preceding_live_segments() {
     let mut app = App::new();
     stream_text(&mut app, 0, "before");
     app.state.start_tool(started(
@@ -1106,8 +1106,8 @@ fn shimmer_frames_reuse_preceding_live_segments() {
     assert!(rendered_text(&second).contains("printf"));
 }
 
-#[test]
-fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
+#[tokio::test]
+async fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
     let mut app = App::new();
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "agent-call",
@@ -1165,8 +1165,8 @@ fn inline_subagent_spinner_substitution_reuses_cached_live_segments() {
     assert!(!hidden.inline_subagent_animation_visible());
 }
 
-#[test]
-fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
+#[tokio::test]
+async fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
     let mut app = App::new();
     app.state.transcript.turns = (0..10_000)
         .map(|index| Turn {
@@ -1190,8 +1190,8 @@ fn live_delta_visits_no_committed_segments_at_ten_thousand_turns() {
     assert!(viewport.visible_lines.len() <= 26);
 }
 
-#[test]
-fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
+#[tokio::test]
+async fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
     let mut app = App::new();
     app.state.transcript.turns = (0..10_000)
         .map(|index| Turn {
@@ -1251,8 +1251,8 @@ fn long_shell_progress_batches_have_constant_render_work_at_large_history() {
     assert_eq!(latest_output, Some("batch 63 event 63".into()));
 }
 
-#[test]
-fn live_delta_reuses_committed_selection_descriptors() {
+#[tokio::test]
+async fn live_delta_reuses_committed_selection_descriptors() {
     let mut app = App::new();
     for index in 0..100 {
         app.state.push_user(format!("turn {index}"));
@@ -2412,8 +2412,8 @@ async fn final_work_duration_footer_is_added_only_after_one_minute() {
     assert!(long_rendered[footer].starts_with("└─ Worked for "));
 }
 
-#[test]
-fn work_duration_footer_separates_next_assistant_turn() {
+#[tokio::test]
+async fn work_duration_footer_separates_next_assistant_turn() {
     let mut app = App::new();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,
@@ -2439,8 +2439,8 @@ fn work_duration_footer_separates_next_assistant_turn() {
     assert_eq!(rendered[next_turn - 1], "");
 }
 
-#[test]
-fn committed_assistant_turns_keep_spacing_until_user_turn() {
+#[tokio::test]
+async fn committed_assistant_turns_keep_spacing_until_user_turn() {
     let mut app = App::new();
     app.state.transcript.turns.push(Turn {
         role: TurnRole::Assistant,

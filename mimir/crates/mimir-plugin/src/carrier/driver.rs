@@ -5,7 +5,7 @@ use super::{
     GuestToolExecutionNext, MountFailure, Ordering,
 };
 use std::{future::Future, pin::Pin};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use wasmtime::component::{Accessor, AccessorTask};
 
@@ -21,7 +21,9 @@ type Action = Box<
 
 #[derive(Clone)]
 pub(super) struct Endpoint {
-    sender: mpsc::Sender<Call>,
+    sender: mpsc::UnboundedSender<Call>,
+    admission: Arc<Semaphore>,
+    terminal: watch::Receiver<Option<Result<(), String>>>,
 }
 
 pub(super) struct Driver {
@@ -32,6 +34,8 @@ pub(super) struct Driver {
 
 #[derive(Default)]
 pub(super) struct Invocation {
+    pub(super) command_generation: Option<u64>,
+    pub(super) session_id: Option<Arc<str>>,
     pub(super) point: &'static str,
     pub(super) model_next: Option<GuestModelStreamNext>,
     pub(super) tool_next: Option<GuestToolExecutionNext>,
@@ -41,6 +45,7 @@ pub(super) struct Invocation {
 }
 
 struct Call {
+    _admission: OwnedSemaphorePermit,
     invocation: Invocation,
     action: Action,
 }
@@ -54,7 +59,9 @@ struct Task {
 
 impl Driver {
     pub(super) fn start(mut instance: GuestInstance, failure: MountFailure) -> Self {
-        let (sender, mut receiver) = mpsc::channel::<Call>(super::GUEST_ACTOR_QUEUE_CAPACITY);
+        let (sender, mut receiver) = mpsc::unbounded_channel::<Call>();
+        let admission = Arc::new(Semaphore::new(super::GUEST_ACTOR_QUEUE_CAPACITY));
+        let (completed, terminal) = watch::channel(None);
         let stop = CancellationToken::new();
         let stopped = stop.clone();
         let bindings = instance.bindings.clone();
@@ -73,9 +80,13 @@ impl Driver {
                     Ok(())
                 }) => result,
             };
-            if let Err(error) = execution.and_then(|result| result) {
-                failure.report(format!("guest execution failed: {error:#}"));
+            let outcome = execution
+                .and_then(|result| result)
+                .map_err(|error| format!("guest execution failed: {error:#}"));
+            if let Err(error) = &outcome {
+                failure.report(error.clone());
             }
+            completed.send_replace(Some(outcome));
             let store = instance.store.data_mut();
             let mut services = std::mem::take(&mut store.dropped_services);
             services.extend(store.services.drain().map(|(_, service)| service));
@@ -83,7 +94,11 @@ impl Driver {
             let operations = store.take_mcp_operations();
             let runs = store.take_agent_runs();
             let processes = store.take_processes();
-            let mut errors = Vec::new();
+            let mut sessions = std::mem::take(&mut store.dropped_sessions);
+            for (_, session) in store.session_handles.drain() {
+                sessions.spawn(session.release());
+            }
+            let mut errors = std::mem::take(&mut store.session_cleanup_errors);
             for process in &processes {
                 if let Err(error) = process.cancel() {
                     errors.push(format!("process cancellation failed: {error:?}"));
@@ -111,10 +126,21 @@ impl Driver {
                     errors.push(format!("process cleanup failed: {error:?}"));
                 }
             }
+            while let Some(result) = sessions.join_next().await {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => errors.push(error),
+                    Err(error) => errors.push(format!("session cleanup failed: {error}")),
+                }
+            }
             errors
         });
         Self {
-            endpoint: Endpoint { sender },
+            endpoint: Endpoint {
+                sender,
+                admission,
+                terminal,
+            },
             stop,
             task,
         }
@@ -131,7 +157,7 @@ impl Driver {
 impl Endpoint {
     #[cfg(test)]
     pub(super) fn capacity(&self) -> usize {
-        self.sender.capacity()
+        self.admission.available_permits()
     }
 
     pub(super) async fn call<T, F>(
@@ -161,32 +187,52 @@ impl Endpoint {
         let (reply, result) = oneshot::channel();
         let cancel = invocation.cancel.clone();
         let cancel_on_drop = cancel.clone().drop_guard();
-        let call = Call {
-            invocation,
-            action: Box::new(move |bindings, accessor, context| {
-                Box::pin(async move {
-                    match action(bindings, accessor, context).await {
-                        Ok(value) => {
-                            let _ = reply.send(value);
-                            Ok(())
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(format!("guest {point} trapped: {error:#}")));
-                            Err(error)
-                        }
-                    }
-                })
-            }),
-        };
         let receive = async {
-            tokio::select! {
+            let admission = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(format!("guest {point} cancelled")),
-                result = self.sender.send(call) => result.map_err(|_| "guest activation has retired".to_string())?,
+                permit = self.admission.clone().acquire_owned() => permit.map_err(|_| "guest activation has retired".to_string())?,
+            };
+            let call = Call {
+                _admission: admission,
+                invocation,
+                action: Box::new(move |bindings, accessor, context| {
+                    Box::pin(async move {
+                        match action(bindings, accessor, context).await {
+                            Ok(value) => {
+                                let _ = reply.send(value);
+                                Ok(())
+                            }
+                            Err(error) => {
+                                let _ =
+                                    reply.send(Err(format!("guest {point} trapped: {error:#}")));
+                                Err(error)
+                            }
+                        }
+                    })
+                }),
+            };
+            self.sender
+                .send(call)
+                .map_err(|_| "guest activation has retired".to_string())?;
+            if let Ok(result) = result.await {
+                result
+            } else {
+                let mut terminal = self.terminal.clone();
+                let ended = tokio::select! {
+                    () = cancel.cancelled() => return Err(format!("guest {point} cancelled")),
+                    ended = terminal.wait_for(Option::is_some) => ended,
+                };
+                Err(ended
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .as_ref()
+                            .and_then(|result| result.as_ref().err())
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| format!("guest {point} cancelled or retired")))
             }
-            result
-                .await
-                .map_err(|_| format!("guest {point} cancelled or retired"))?
         };
         let response = match deadline {
             Some(deadline) => tokio::time::timeout_at(deadline, receive)
@@ -208,6 +254,7 @@ impl AccessorTask<GuestStore> for Task {
             stop,
         } = self;
         let Call {
+            _admission,
             invocation: call,
             action,
         } = call;
@@ -229,12 +276,18 @@ impl AccessorTask<GuestStore> for Task {
             cancelled.clone(),
             deadline,
         );
+        let operation = if call.command_generation.is_some() {
+            operation.with_session(call.session_id)
+        } else {
+            operation
+        };
         let context = accessor.with(|mut access| {
             access.get().begin_call(
                 operation,
                 call.tool_context.clone(),
                 call.model_next,
                 call.tool_next,
+                call.command_generation,
             )
         });
         let rep = context.rep();
@@ -242,7 +295,6 @@ impl AccessorTask<GuestStore> for Task {
         activation
             .admitted_interceptions
             .fetch_add(1, Ordering::SeqCst);
-        let _active = super::GuestCallbackGuard::new(activation.active_callbacks.clone());
         let completed = CancellationToken::new();
         let completion_guard = completed.clone().drop_guard();
         let watchdog_failure = failure.clone();

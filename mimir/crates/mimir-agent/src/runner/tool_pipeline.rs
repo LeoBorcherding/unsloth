@@ -34,6 +34,18 @@ pub(super) async fn execute_tool_calls(
 ) -> Result<()> {
     let event_emitter = event_tx.clone();
     state.tool_ctx.extensions.insert(event_emitter.clone());
+    let question_events = event_emitter.clone();
+    state
+        .tool_ctx
+        .extensions
+        .insert(mimir_tools::ask_user::RequestPublisher(
+            std::sync::Arc::new(move |tool_call_id, request| {
+                question_events.emit(SessionEvent::Tool(crate::ToolEvent::UserRequestReady {
+                    tool_call_id,
+                    request,
+                }));
+            }),
+        ));
     state
         .tool_ctx
         .extensions
@@ -98,6 +110,18 @@ pub(super) async fn execute_tool_once(
     let state = ToolExecutionState::new(agent, cancel_token);
     let event_emitter = agent.event_emitter().new_activity();
     state.tool_ctx.extensions.insert(event_emitter.clone());
+    let question_events = event_emitter.clone();
+    state
+        .tool_ctx
+        .extensions
+        .insert(mimir_tools::ask_user::RequestPublisher(
+            std::sync::Arc::new(move |tool_call_id, request| {
+                question_events.emit(SessionEvent::Tool(crate::ToolEvent::UserRequestReady {
+                    tool_call_id,
+                    request,
+                }));
+            }),
+        ));
     let output_events = event_emitter.clone();
     state
         .tool_ctx

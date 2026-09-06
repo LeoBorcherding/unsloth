@@ -92,6 +92,8 @@ impl std::fmt::Debug for McpRuntime {
 
 struct RuntimeInner {
     source: Option<ConfigSource>,
+    session_servers: RwLock<BTreeMap<String, ServerConfig>>,
+    configuration: tokio::sync::Mutex<()>,
     servers: RwLock<BTreeMap<String, Arc<ServerState>>>,
     startup: Mutex<Option<StartupConnections>>,
 }
@@ -113,6 +115,8 @@ impl McpRuntime {
         Self {
             inner: Arc::new(RuntimeInner {
                 source: None,
+                session_servers: RwLock::new(BTreeMap::new()),
+                configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(BTreeMap::new()),
                 startup: Mutex::new(None),
             }),
@@ -138,6 +142,7 @@ impl McpRuntime {
         let loaded = config::load(&source);
         let mut servers = loaded.servers;
         let mut session_names = Vec::with_capacity(session_servers.len());
+        let mut client_configs = BTreeMap::new();
         for descriptor in session_servers {
             let name = descriptor.name().to_string();
             if servers.contains_key(&name) {
@@ -147,16 +152,21 @@ impl McpRuntime {
             }
             let (name, config) = descriptor.into_config();
             session_names.push(name.clone());
+            client_configs.insert(name.clone(), config.clone());
             servers.insert(name, config);
         }
         Ok((
-            Self::from_servers(source, servers),
+            Self::from_servers(source, servers, client_configs),
             loaded.warnings,
             session_names,
         ))
     }
 
-    fn from_servers(source: ConfigSource, servers: BTreeMap<String, ServerConfig>) -> Self {
+    fn from_servers(
+        source: ConfigSource,
+        servers: BTreeMap<String, ServerConfig>,
+        session_servers: BTreeMap<String, ServerConfig>,
+    ) -> Self {
         let servers = servers
             .into_iter()
             .map(|(name, config)| (name.clone(), Arc::new(ServerState::new(name, config))))
@@ -164,6 +174,8 @@ impl McpRuntime {
         Self {
             inner: Arc::new(RuntimeInner {
                 source: Some(source),
+                session_servers: RwLock::new(session_servers),
+                configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
             }),
@@ -225,37 +237,104 @@ impl McpRuntime {
     }
 
     pub(crate) async fn reload(&self) -> Vec<String> {
-        let Some(source) = &self.inner.source else {
-            return vec!["This MCP runtime has no configuration source".to_string()];
-        };
-        self.stop_connecting().await;
-        let loaded = config::load(source);
-        let mut removed = Vec::new();
-        {
-            let mut current = write_lock(&self.inner.servers);
-            let mut next = BTreeMap::new();
-            for (name, config) in loaded.servers {
-                if let Some(existing) = current.remove(&name) {
-                    if existing.config == config {
-                        next.insert(name, existing);
-                    } else {
-                        removed.push(existing);
-                        next.insert(name.clone(), Arc::new(ServerState::new(name, config)));
+        let _configuration = self.inner.configuration.lock().await;
+        let clients = read_lock(&self.inner.session_servers).clone();
+        self.reconfigure(clients, false)
+            .await
+            .unwrap_or_else(|error| vec![error])
+    }
+
+    /// Replace the MCP servers supplied by the attached frontend. Existing
+    /// configured servers and unchanged connections retain their identity.
+    pub(crate) async fn set_session_servers(
+        &self,
+        servers: Vec<SessionMcpServer>,
+    ) -> Result<Vec<String>, String> {
+        let _configuration = self.inner.configuration.lock().await;
+        let clients = servers
+            .into_iter()
+            .map(SessionMcpServer::into_config)
+            .collect();
+        if *read_lock(&self.inner.session_servers) == clients {
+            return Ok(Vec::new());
+        }
+        self.reconfigure(clients, true).await
+    }
+
+    async fn reconfigure(
+        &self,
+        clients: BTreeMap<String, ServerConfig>,
+        required: bool,
+    ) -> Result<Vec<String>, String> {
+        let source = self
+            .inner
+            .source
+            .as_ref()
+            .ok_or("This MCP runtime has no configuration source")?;
+        let mut loaded = config::load(source);
+        for (name, config) in &clients {
+            if loaded
+                .servers
+                .insert(name.clone(), config.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "Client MCP server `{name}` collides with configured Mimir MCP"
+                ));
+            }
+        }
+        let current = read_lock(&self.inner.servers).clone();
+        let mut created = Vec::new();
+        let next = loaded
+            .servers
+            .into_iter()
+            .map(|(name, config)| {
+                let server = current
+                    .get(&name)
+                    .filter(|server| server.config == config)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let server = Arc::new(ServerState::new(name.clone(), config));
+                        created.push(server.clone());
+                        server
+                    });
+                (name, server)
+            })
+            .collect::<BTreeMap<_, _>>();
+        // Validate required client connections before replacing a live session's
+        // capabilities. A failed attachment cannot displace the previous set.
+        if required {
+            for name in clients.keys() {
+                if let Err(error) = next[name]
+                    .connect_with_deadline(&CancellationToken::new(), None, true)
+                    .await
+                {
+                    if !retire_all(created).await {
+                        return Err(format!("{error}; staged MCP cleanup did not settle"));
                     }
-                } else {
-                    next.insert(name.clone(), Arc::new(ServerState::new(name, config)));
+                    return Err(error);
                 }
             }
-            removed.extend(current.values().cloned());
-            *current = next;
         }
-        let retired = retire_all(removed).await;
+        self.stop_connecting().await;
+        let removed = current
+            .into_iter()
+            .filter_map(|(name, server)| {
+                (!next
+                    .get(&name)
+                    .is_some_and(|retained| Arc::ptr_eq(retained, &server)))
+                .then_some(server)
+            })
+            .collect();
+        *write_lock(&self.inner.servers) = next;
+        *write_lock(&self.inner.session_servers) = clients;
+        if !retire_all(removed).await {
+            loaded
+                .warnings
+                .push("MCP reload cleanup did not settle before its deadline".to_string());
+        }
         self.start_connecting();
-        let mut warnings = loaded.warnings;
-        if !retired {
-            warnings.push("MCP reload cleanup did not settle before its deadline".to_string());
-        }
-        warnings
+        Ok(loaded.warnings)
     }
 
     pub(crate) async fn reconnect(
@@ -1688,6 +1767,8 @@ mod tests {
         let runtime = McpRuntime {
             inner: Arc::new(RuntimeInner {
                 source: None,
+                session_servers: RwLock::new(BTreeMap::new()),
+                configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(servers),
                 startup: Mutex::new(None),
             }),
@@ -1763,6 +1844,8 @@ mod tests {
         let runtime = McpRuntime {
             inner: Arc::new(RuntimeInner {
                 source: None,
+                session_servers: RwLock::new(BTreeMap::new()),
+                configuration: tokio::sync::Mutex::new(()),
                 servers: RwLock::new(BTreeMap::from([("hung".to_string(), Arc::clone(&server))])),
                 startup: Mutex::new(None),
             }),
@@ -1819,7 +1902,7 @@ mod tests {
         progress.total = Some(5.0);
         progress.message = Some("Building assets".to_string());
 
-        events.publish_progress(&progress);
+        events.publish_progress(&progress).await;
 
         agent.observation_broker().drain().await;
 

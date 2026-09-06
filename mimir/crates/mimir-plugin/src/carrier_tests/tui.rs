@@ -35,6 +35,16 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
     let broker = TuiBrokerService::new();
     let context = Context::new();
     context
+        .mount(Arc::new(crate::FoundationHost::new(
+            temp.path().join("storage"),
+            Frontend::Tui,
+            "fixture",
+            temp.path(),
+            mimir_tools::prompt_context::PromptContextRegistry::new(),
+        )))
+        .await
+        .unwrap();
+    context
         .mount(Arc::new(TuiAttachment(broker.clone())))
         .await
         .unwrap();
@@ -87,6 +97,16 @@ async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
         let guest = runtime.compile(&package).unwrap().instantiate().unwrap();
         let broker = TuiBrokerService::new();
         let context = Context::new();
+        context
+            .mount(Arc::new(crate::FoundationHost::new(
+                temp.path().join("storage"),
+                Frontend::Tui,
+                "fixture",
+                temp.path(),
+                mimir_tools::prompt_context::PromptContextRegistry::new(),
+            )))
+            .await
+            .unwrap();
         context
             .mount(Arc::new(TuiAttachment(broker.clone())))
             .await

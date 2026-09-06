@@ -1,4 +1,4 @@
-pub(super) fn guest_observation(
+pub(crate) fn guest_observation(
     observation: &mimir_agent::SessionObservation,
 ) -> mimir_plugin::GuestObservation {
     mimir_plugin::GuestObservation {
@@ -78,6 +78,13 @@ pub(super) fn guest_observation_event(
             }
         },
         SessionEvent::Tool(event) => match event {
+            ToolEvent::UserRequestReady {
+                tool_call_id,
+                request,
+            } => guest::Event::UserRequestReady(guest::UserRequestReady {
+                tool_call_id: tool_call_id.clone(),
+                request: guest_user_request(request),
+            }),
             ToolEvent::ApprovalRequested {
                 id,
                 name,
@@ -593,7 +600,7 @@ pub(super) fn guest_tool_result_content(
     }
 }
 
-pub(super) fn guest_message(
+pub(crate) fn guest_message(
     message: &mimir_types::Message,
 ) -> mimir_plugin::session_observation::Message {
     use mimir_plugin::session_observation as guest;
@@ -637,7 +644,7 @@ pub(super) fn guest_message(
     }
 }
 
-pub(super) fn guest_stop_reason(reason: &mimir_types::StopReason) -> &'static str {
+pub(crate) fn guest_stop_reason(reason: &mimir_types::StopReason) -> &'static str {
     match reason {
         mimir_types::StopReason::EndTurn => "end_turn",
         mimir_types::StopReason::MaxTokens => "max_tokens",
@@ -948,6 +955,32 @@ pub(super) fn duration_ms(duration: std::time::Duration) -> u64 {
 
 pub(super) fn usize_to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn guest_user_request(
+    request: &mimir_tools::ask_user::UserRequest,
+) -> mimir_plugin::session_observation::UserRequest {
+    use mimir_plugin::session_observation as guest;
+    guest::UserRequest {
+        id: request.id.clone(),
+        questions: request
+            .questions
+            .iter()
+            .map(|question| guest::Question {
+                id: question.id.clone(),
+                prompt: question.prompt.clone(),
+                allow_multiple: question.allow_multiple,
+                options: question
+                    .options
+                    .iter()
+                    .map(|option| guest::QuestionOption {
+                        label: option.label.clone(),
+                        description: option.description.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

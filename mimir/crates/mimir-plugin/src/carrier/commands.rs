@@ -1,8 +1,8 @@
 //! Commands host interface.
 
 use super::{
-    Arc, AtomicBool, Future, GuestHumanCommandCallback, GuestInterceptor, GuestStore, Ordering,
-    Pin, ServiceKey, bindings, human_commands,
+    Arc, AtomicBool, Future, GuestHumanCommandCallback, GuestInterceptor, GuestStore, Pin,
+    ServiceKey, bindings, human_commands,
 };
 
 impl bindings::mimir::plugin_runtime::human_commands::Host for GuestStore {
@@ -31,34 +31,32 @@ impl bindings::mimir::plugin_runtime::human_commands::Host for GuestStore {
             .ok_or_else(|| "guest did not export a Human Command handler".to_string())?;
         self.register_command(callback, descriptor, Some(expected_generation))
     }
+}
 
-    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
-        let activation = self.activation().clone();
-        if activation.active_callbacks.load(Ordering::Acquire) != 0 {
-            return Err(
-                "guest command withdrawal is unavailable during a guest callback".to_string(),
-            );
-        }
-        let recovery = {
-            let mut registrations = activation
-                .command_registrations
-                .lock()
+impl human_commands::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
+    async fn withdraw(
+        accessor: &wasmtime::component::Accessor<GuestStore>,
+        context: super::CallContext,
+        generation: u64,
+    ) -> Result<(), String> {
+        let recovery = accessor.with(|mut access| {
+            let store = access.get();
+            if store.call_context(&context)?.command_generation == Some(generation) {
+                return Err("a command cannot wait for its own withdrawal; withdraw it from another callback or service".to_string());
+            }
+            let activation = store.activation();
+            let mut registrations = activation.command_registrations.lock()
                 .map_err(|_| "guest command registrations are unavailable".to_string())?;
-            let index = registrations
-                .iter()
-                .position(|entry| entry.generation == generation)
+            let index = registrations.iter().position(|entry| entry.generation == generation)
                 .ok_or_else(|| format!("unknown guest command generation {generation}"))?;
-            let recovery_id = registrations[index].recovery_id;
-            let recovery = activation
-                .recovery_ledger
-                .lock()
+            let recovery = activation.recovery_ledger.lock()
                 .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-                .remove(recovery_id)
+                .remove(registrations[index].recovery_id)
                 .ok_or_else(|| format!("guest command generation {generation} has no recovery"))?;
             registrations.remove(index);
-            recovery
-        };
-        activation.runtime.block_on(recovery.recover())
+            Ok(recovery)
+        })?;
+        recovery.recover().await
     }
 }
 

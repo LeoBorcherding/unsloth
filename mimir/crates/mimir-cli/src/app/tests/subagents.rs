@@ -3,157 +3,78 @@ use super::super::*;
 use super::support::*;
 
 #[tokio::test]
-async fn new_session_ignores_late_follow_up_persistence_from_old_session() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
+async fn new_session_ignores_old_controller_updates() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    let old_id = app.host.session_config.id.clone();
-
-    app.enqueue_realtime_follow_up(prompt_submission("steer this"));
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
-    assert_eq!(
-        app.state
-            .transcript
-            .optimistic_user_turns()
-            .last()
-            .map(crate::state::OptimisticUserTurn::text_content),
-        Some("steer this".to_string())
-    );
-
-    app.handle_event(Event::App(AppEvent::NewSession))
-        .await
-        .unwrap();
-    let new_id = app.host.session_config.id.clone();
-
-    assert_ne!(new_id, old_id);
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    let old_id = app.session.config.id.clone();
+    let old_controller = app.controller().clone();
+    app.submit_prompt(prompt_submission("old work")).await;
+    app.enqueue_realtime_follow_up(prompt_submission("steer this"))
+        .await;
+    app.start_new_session().await.unwrap();
+    assert_ne!(app.session.config.id, old_id);
+    assert!(!old_controller.is_busy());
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
     assert!(app.state.prompt.is_empty());
     assert_eq!(app.state.view.status, "New session · connect a model");
-
-    let mut saw_persisted = false;
-    while !saw_persisted {
-        let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-            .await
-            .expect("old follow-up persistence event should arrive")
-            .expect("event channel should stay open");
-        match &event {
-            Event::App(AppEvent::FollowUpPromptPersisted {
-                session_id,
-                result: Ok(_),
-                ..
-            }) if session_id == &old_id => saw_persisted = true,
-            other => panic!("unexpected follow-up persistence event: {other:?}"),
-        }
-        app.handle_event(event).await.unwrap();
-    }
-
-    let mut saw_cancelled = false;
-    while !saw_cancelled {
-        let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-            .await
-            .expect("old follow-up cancellation event should arrive")
-            .expect("event channel should stay open");
-        match &event {
-            Event::App(AppEvent::FollowUpPromptStatusPersisted {
-                session_id,
-                result: Ok(()),
-                ..
-            }) if session_id == &old_id => saw_cancelled = true,
-            other => panic!("unexpected follow-up cancellation event: {other:?}"),
-        }
-        app.handle_event(event).await.unwrap();
-    }
-
-    assert_eq!(app.host.session_config.id, new_id);
-    assert!(app.state.transcript.turns.is_empty());
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
-    assert!(app.state.prompt.is_empty());
-    assert_eq!(app.state.view.status, "New session · connect a model");
-
-    let active_leaf = memory
-        .active_leaf_target(&old_id)
-        .await
-        .expect("old active leaf should load");
-    let transcript = memory
-        .load_transcript(&old_id)
-        .await
-        .expect("old transcript should load");
-    assert!(
-        transcript
-            .pending_prompt_commands(&active_leaf)
-            .expect("pending command reducer should run")
-            .is_empty()
-    );
 }
 
 #[tokio::test]
-async fn realtime_follow_up_waits_for_persistence_before_starting() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
+async fn realtime_follow_up_is_durable_before_the_current_request_releases() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory);
-
-    app.enqueue_realtime_follow_up(prompt_submission("continue"));
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
-
-    app.start_next_follow_up_if_idle();
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
-    assert!(!app.host.session.is_streaming());
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
+    attach_noop_agent(&mut app);
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("continue"))
+        .await;
+    let queued = app.controller().follow_ups.front().unwrap();
+    assert!(queued.persisted());
+    assert_eq!(queued.input().visible_text(), "continue");
+    let projection = app.controller().projection().await.unwrap();
+    assert!(
+        projection
+            .prompt_commands
+            .iter()
+            .any(|command| command.command_id == queued.command_id()
+                && command.status == mimir_memory::PromptCommandStatus::Queued)
+    );
+    drop(occupied);
+    drain_until_idle(&mut app).await;
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
-    assert_eq!(
+    assert!(
         app.state
             .transcript
             .turns
-            .last()
-            .map(crate::state::Turn::text_content),
-        Some("continue".to_string())
+            .iter()
+            .any(|turn| turn.text_content() == "continue")
     );
-    assert!(app.host.session.is_streaming());
-    assert!(app.state.view.is_streaming);
 }
 
 #[tokio::test]
 async fn explicit_follow_up_runs_before_pending_subagent_completions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
-    let command_id = "prompt-user-first".to_string();
-    let input = mimir_agent::RunInput::continue_task("use the corrected scope")
-        .with_prompt_command_id(command_id.clone());
-    let session_id = app.host.session_config.id.clone();
-    app.host
-        .session
-        .push_follow_up(QueuedFollowUp::new(session_id, command_id.clone(), input));
-    assert!(
-        app.host
-            .session
-            .mark_follow_up_persisted(&command_id)
-            .is_some()
-    );
-    app.host
-        .subagents
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, captured.clone());
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("use the corrected scope"))
+        .await;
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
             "agent-later",
             "Background findings",
         ));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-later");
-
-    app.start_next_follow_up_if_idle();
-
-    assert_eq!(
-        app.host.session.last_prompt(),
-        Some("use the corrected scope")
+    app.handle_subagent_completed("agent-later");
+    drop(occupied);
+    drain_until_idle(&mut app).await;
+    let request = captured.lock().unwrap().take().unwrap();
+    assert!(
+        request
+            .messages
+            .iter()
+            .any(|message| message.display_text() == "use the corrected scope")
     );
-    assert_eq!(app.pending_subagent_completions.len(), 1);
-    assert!(app.host.session.is_streaming());
+    assert!(app.subagents.completion_is_pending("agent-later"));
 }
 
 #[tokio::test]
@@ -162,7 +83,8 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
     let captured = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&captured));
     let action = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -176,17 +98,17 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
     let crate::goal::GoalAction::Start(goal) = action else {
         panic!("expected goal start");
     };
-    app.host.session.commit_goal(goal);
-    app.host
-        .subagents
+    app.controller().host_for_test().session.commit_goal(goal);
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-ready", "Inspect auth"));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-ready");
+    app.handle_subagent_completed("agent-ready");
 
-    app.start_next_follow_up_if_idle();
-
-    assert!(app.host.session.is_streaming());
-    assert_eq!(app.state.view.status, "Integrating agent result…");
-    while app.host.session.next_event().await.is_some() {}
+    let outcome = app.subagents.outcome("agent-ready").unwrap().unwrap();
+    let completion = crate::subagents::runs::completion_context(&outcome, 256).unwrap();
+    app.start_agent_input(mimir_agent::RunInput::subagent_completion_follow_up(vec![
+        completion,
+    ]));
+    drain_until_idle(&mut app).await;
     let request = captured
         .lock()
         .expect("recorded request mutex should not be poisoned")
@@ -200,13 +122,14 @@ async fn automatic_completion_follow_up_keeps_goal_context_and_status() {
     }
 }
 
-#[test]
-fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
+#[tokio::test]
+async fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let captured = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, Arc::clone(&captured));
     let crate::goal::GoalAction::Start(goal) = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -220,20 +143,18 @@ fn paused_goal_never_auto_starts_a_subagent_completion_follow_up() {
     else {
         panic!("goal should start");
     };
-    app.host.session.commit_goal(goal);
-    app.host
+    app.controller().host_for_test().session.commit_goal(goal);
+    app.controller()
+        .host_for_test()
         .session
         .lower_goal(crate::commands::GoalCommand::Pause, None, None)
         .unwrap();
-    app.host
-        .subagents
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-paused", "Inspect auth"));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-paused");
+    app.handle_subagent_completed("agent-paused");
 
-    app.start_next_follow_up_if_idle();
-
-    assert!(!app.host.session.is_streaming());
-    assert_eq!(app.pending_subagent_completions.len(), 1);
+    assert!(!app.controller().is_busy());
+    assert!(app.subagents.completion_is_pending("agent-paused"));
     assert!(captured.lock().unwrap().is_none());
 }
 
@@ -245,7 +166,7 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     let mut active_sibling =
         completed_subagent_snapshot("agent-still-running", "Inspect sibling work");
     active_sibling.status = crate::subagents::runs::SubagentStatus::Running;
-    app.host.subagents.insert_snapshot_for_test(active_sibling);
+    app.subagents.insert_snapshot_for_test(active_sibling);
     for (id, description) in [
         ("agent-one", "Find auth files"),
         ("agent-two", "Trace auth callers"),
@@ -254,16 +175,30 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
         ("agent-five", "Check auth config"),
         ("agent-six", "Review auth docs"),
     ] {
-        app.host
-            .subagents
+        app.subagents
             .insert_snapshot_for_test(completed_subagent_snapshot(id, description));
-        app.handle_subagent_completed(&app.host.session_config.id.clone(), id);
+        app.handle_subagent_completed(id);
     }
 
-    assert_eq!(app.pending_subagent_completions.len(), 6);
-    app.start_next_follow_up_if_idle();
-    assert_eq!(app.pending_subagent_completions.len(), 2);
-    while app.host.session.next_event().await.is_some() {}
+    let completions: Vec<_> = ["agent-one", "agent-two", "agent-three", "agent-four"]
+        .into_iter()
+        .map(|id| {
+            assert!(app.subagents.claim_completion(id));
+            crate::subagents::runs::completion_context(
+                &app.subagents.outcome(id).unwrap().unwrap(),
+                256,
+            )
+            .unwrap()
+        })
+        .collect();
+    app.controller().acquire_prompt().unwrap().spawn(
+        mimir_agent::RunInput::subagent_completion_follow_up(completions),
+        None,
+        None,
+    );
+    drain_until_idle(&mut app).await;
+    assert!(app.subagents.completion_is_pending("agent-five"));
+    assert!(app.subagents.completion_is_pending("agent-six"));
 
     let request = captured
         .lock()
@@ -320,8 +255,8 @@ async fn simultaneous_subagent_completions_leave_overflow_for_the_next_follow_up
     );
 }
 
-#[test]
-fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
+#[tokio::test]
+async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
     for (widget_mode, terminal_height, overlay_open, detailed) in [
         (crate::config::AgentWidgetMode::Background, 24, false, true),
         (crate::config::AgentWidgetMode::Off, 24, false, true),
@@ -329,7 +264,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
         (crate::config::AgentWidgetMode::Background, 24, true, true),
     ] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
-        app.host.session_config.subagents.widget_mode = widget_mode;
+        app.session.config.subagents.widget_mode = widget_mode;
         app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, terminal_height));
         if overlay_open {
             app.open_command_menu();
@@ -352,7 +287,7 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
         snapshot.tool_uses = 3;
         snapshot.activity = "searching".to_string();
         snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
-        app.host.subagents.insert_snapshot_for_test(snapshot);
+        app.subagents.insert_snapshot_for_test(snapshot);
 
         app.refresh_scheduled_state();
 
@@ -377,10 +312,10 @@ fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
     }
 }
 
-#[test]
-fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activity() {
+#[tokio::test]
+async fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activity() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
+    app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -399,10 +334,9 @@ fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activit
     snapshot.background = false;
     snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
     snapshot.activity = "completed".to_string();
-    app.host.subagents.insert_snapshot_for_test(snapshot);
+    app.subagents.insert_snapshot_for_test(snapshot);
     let result = "First finding\nSecond finding\nThird finding\nFourth finding";
-    app.host
-        .subagents
+    app.subagents
         .set_outcome_for_test("foreground-agent", Some(result.to_string()), None);
 
     app.refresh_scheduled_state();
@@ -419,8 +353,8 @@ fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_activit
     assert_eq!(output, Some(result.into()));
 }
 
-#[test]
-fn terminal_background_outcome_updates_the_committed_task_card() {
+#[tokio::test]
+async fn terminal_background_outcome_updates_the_committed_task_card() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
@@ -456,8 +390,8 @@ fn terminal_background_outcome_updates_the_committed_task_card() {
     snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
     snapshot.turns = 8;
     snapshot.tool_uses = 5;
-    app.host.subagents.insert_snapshot_for_test(snapshot);
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-terminal");
+    app.subagents.insert_snapshot_for_test(snapshot);
+    app.handle_subagent_completed("agent-terminal");
 
     let tool = app.state.transcript.turns[0]
         .parts
@@ -481,47 +415,41 @@ fn terminal_background_outcome_updates_the_committed_task_card() {
 #[tokio::test]
 async fn background_completion_never_interrupts_the_active_parent_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
     app.start_agent_input(mimir_agent::RunInput::new("keep working"));
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
 
-    app.host
-        .subagents
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-later", "Read module"));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-later");
-    app.start_next_follow_up_if_idle();
+    app.handle_subagent_completed("agent-later");
 
-    assert!(app.host.session.is_streaming());
-    assert_eq!(app.pending_subagent_completions.len(), 1);
-    app.host.session.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-        while app.host.session.next_event().await.is_some() {}
-    })
-    .await;
+    assert!(app.controller().is_busy());
+    assert!(app.subagents.completion_is_pending("agent-later"));
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
 }
 
 #[tokio::test]
 async fn terminal_result_claim_suppresses_the_redundant_automatic_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.host
-        .subagents
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
             "agent-consumed",
             "Consumed result",
         ));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-consumed");
+    app.handle_subagent_completed("agent-consumed");
 
-    assert_eq!(app.pending_subagent_completions.len(), 1);
-    assert!(app.host.subagents.claim_completion("agent-consumed"));
-    app.start_next_follow_up_if_idle();
+    assert!(app.subagents.completion_is_pending("agent-consumed"));
+    assert!(app.subagents.claim_completion("agent-consumed"));
 
-    assert!(app.pending_subagent_completions.is_empty());
-    assert!(!app.host.session.is_streaming());
+    assert!(!app.subagents.completion_is_pending("agent-consumed"));
+    assert!(!app.controller().is_busy());
 }
 
 #[tokio::test]
-async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
+async fn failed_session_resume_preserves_the_current_worker_result() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let request_id = 41;
@@ -530,22 +458,20 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
         request_id,
         target_session_id: target_session_id.clone(),
     });
-    app.host
-        .subagents
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
             "agent-during-resume",
             "Inspect resume",
         ));
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "agent-during-resume");
-    app.start_next_follow_up_if_idle();
-    assert!(!app.host.session.is_streaming());
+    app.handle_subagent_completed("agent-during-resume");
+    assert!(!app.controller().is_busy());
 
     app.handle_session_resumed(
         request_id,
         &mimir_types::SessionInfo {
             id: target_session_id,
             path: None,
-            cwd: Some(app.host.session_config.cwd.clone()),
+            cwd: Some(app.session.config.cwd.clone()),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
             title: "Unavailable".to_string(),
@@ -557,8 +483,8 @@ async fn failed_session_resume_retries_a_deferred_subagent_follow_up() {
     .await
     .unwrap();
 
-    assert!(app.pending_subagent_completions.is_empty());
-    assert!(app.host.session.is_streaming());
+    assert!(app.subagents.completion_is_pending("agent-during-resume"));
+    assert!(!app.controller().is_busy());
 }
 
 fn assert_realtime_follow_up_schedule_owner() {
@@ -570,35 +496,27 @@ fn assert_realtime_follow_up_schedule_owner() {
     let second = mimir_agent::RunInput::new("second steering")
         .realtime_follow_up()
         .with_prompt_command_id(second_id.clone());
-    let mut session = crate::session::MimirSession::new();
-    session.push_follow_up(QueuedFollowUp::new(
-        "session-a".to_string(),
-        first_id.clone(),
-        first,
-    ));
-    session.push_follow_up(QueuedFollowUp::new(
-        "session-a".to_string(),
-        second_id.clone(),
-        second,
-    ));
+    let queue = crate::session::FollowUpQueue::default();
+    queue.push(QueuedFollowUp::new(first_id.clone(), first));
+    queue.push(QueuedFollowUp::new(second_id.clone(), second));
 
     assert!(
-        session.pop_next_ready_follow_up().is_none(),
+        queue.pop_ready().is_none(),
         "the scheduler must not run an unpersisted prompt"
     );
-    assert!(session.mark_follow_up_persisted(&second_id).is_some());
+    assert!(queue.mark_persisted(&second_id).is_some());
     assert!(
-        session.pop_next_ready_follow_up().is_none(),
+        queue.pop_ready().is_none(),
         "a persisted later prompt must not overtake the queue head"
     );
-    assert!(session.mark_follow_up_persisted(&first_id).is_some());
-    let first = session
-        .pop_next_ready_follow_up()
+    assert!(queue.mark_persisted(&first_id).is_some());
+    let first = queue
+        .pop_ready()
         .expect("persisted head should schedule first");
     assert_eq!(first.command_id(), first_id);
     assert_eq!(first.input().visible_text(), "first steering");
-    let second = session
-        .pop_next_ready_follow_up()
+    let second = queue
+        .pop_ready()
         .expect("persisted successor should schedule second");
     assert_eq!(second.command_id(), second_id);
     assert_eq!(second.input().visible_text(), "second steering");
@@ -612,21 +530,23 @@ fn assert_realtime_follow_up_schedule_owner() {
 async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert_realtime_follow_up_schedule_owner();
 
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
 
     app.submit_prompt(prompt_submission("long task")).await;
-    assert!(app.host.session.is_streaming());
+    wait_for_active_session_entry(&mut app).await;
+    assert!(app.controller().is_busy());
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
         text: "partial answer".to_string(),
     });
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
 
-    app.enqueue_realtime_follow_up(prompt_submission("steer this"));
+    let mut observed = app.controller().subscribe();
+    app.enqueue_realtime_follow_up(prompt_submission("steer this"))
+        .await;
 
-    assert!(app.host.session.is_cancelling_stream());
     assert!(app.state.view.is_cancelling_stream());
     assert_eq!(
         app.state
@@ -637,29 +557,15 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
         Some("steer this".to_string())
     );
 
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "live steering should gracefully cancel the active turn"
-        );
-        let event = tokio::time::timeout(Duration::from_millis(100), app.host.session.next_event())
-            .await
-            .expect("cancelled active turn should keep emitting")
-            .expect("cancelled active turn should emit completion");
-        match &event {
-            SessionEvent::Run(RunEvent::Complete(output)) => {
-                assert_eq!(output.stop_reason, StopReason::Cancelled);
-                app.handle_agent_event(Some(event));
-                break;
-            }
-            SessionEvent::Run(RunEvent::Error(message)) => {
-                panic!("live steering must not surface a cancelled run as an error: {message}");
-            }
-            _ => app.handle_agent_event(Some(event)),
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let (_, update) = observed.recv().await.unwrap();
+            if matches!(update, crate::runtime::controller::SessionUpdate::Finished(Ok(outcome)) if outcome.stop_reason == StopReason::Cancelled) { break; }
         }
+    }).await.expect("old request should finish as cancelled");
+    while !app.state.transcript.optimistic_user_turns().is_empty() {
+        handle_next_session_event(&mut app, "follow-up should start").await;
     }
-
     assert!(
         app.state
             .transcript
@@ -680,21 +586,6 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
             .iter()
             .any(|part| matches!(part, crate::state::TurnPart::WorkDuration(_)))
     );
-    assert_eq!(
-        app.state
-            .transcript
-            .optimistic_user_turns()
-            .last()
-            .map(crate::state::OptimisticUserTurn::text_content),
-        Some("steer this".to_string())
-    );
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("follow-up persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
     assert_eq!(
         app.state
@@ -704,10 +595,10 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
             .map(crate::state::Turn::text_content),
         Some("steer this".to_string())
     );
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(app.state.view.is_streaming);
 
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     let deadline = Instant::now() + Duration::from_secs(1);
     let transcript = loop {
         assert!(
@@ -801,7 +692,7 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     assert!(follow_up_index <= selected_index);
 
     let mut restored = App::new_with_events(EventHandler::new_for_test());
-    restored.host.session_config.id.clone_from(&session_id);
+    restored.session.config.id.clone_from(&session_id);
     restored.state.replace_history_projection(&projection);
     let visible_turns = restored
         .state
@@ -843,7 +734,7 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
     let mut active = completed_subagent_snapshot("agent-live", "Inspect the router");
     active.status = crate::subagents::runs::SubagentStatus::Running;
     active.remaining = None;
-    app.host.subagents.insert_snapshot_for_test(active);
+    app.subagents.insert_snapshot_for_test(active);
 
     app.start_agent_input(mimir_agent::RunInput::new("also inspect mode continuity"));
     drain_until_idle(&mut app).await;
@@ -866,61 +757,31 @@ async fn fresh_interactive_input_includes_fresh_active_background_subagents() {
 }
 
 #[tokio::test]
-async fn late_follow_up_persistence_waits_during_session_resume() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
+async fn session_picker_does_not_own_accepted_follow_up_execution() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory);
-
-    app.enqueue_realtime_follow_up(prompt_submission("continue"));
+    attach_noop_agent(&mut app);
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("continue"))
+        .await;
     app.pending_session_resume = Some(PendingSessionResume {
         request_id: 1,
-        target_session_id: "next-session".to_string(),
+        target_session_id: "next-session".into(),
     });
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
+    drop(occupied);
+    drain_until_idle(&mut app).await;
     assert!(
-        app.host
-            .session
-            .pending_follow_up()
-            .is_some_and(QueuedFollowUp::persisted)
-    );
-    assert_eq!(
-        app.state
-            .transcript
-            .optimistic_user_turns()
-            .last()
-            .map(crate::state::OptimisticUserTurn::text_content),
-        Some("continue".to_string())
-    );
-    assert!(!app.host.session.is_streaming());
-    assert!(!app.state.view.is_streaming);
-
-    app.pending_session_resume = None;
-    app.start_next_follow_up_if_idle();
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
-    assert_eq!(
         app.state
             .transcript
             .turns
-            .last()
-            .map(crate::state::Turn::text_content),
-        Some("continue".to_string())
+            .iter()
+            .any(|turn| turn.text_content() == "continue")
     );
-    assert!(app.host.session.is_streaming());
 }
 
-#[test]
-fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
+#[tokio::test]
+async fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     app.state.plan.start_session(&session_id);
     assert!(app.state.plan.set_document(PlanDocument::new(
         session_id,
@@ -960,18 +821,6 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
     .realtime_follow_up()
     .with_prompt_command_id("prompt-1");
 
-    let expected_owner_input = input.clone();
-    let mut owner_session = crate::session::MimirSession::new();
-    owner_session.set_pending_follow_ups([QueuedFollowUp::restored(
-        "session-a".to_string(),
-        input.clone(),
-    )]);
-    let owner_restored = owner_session
-        .pop_next_ready_follow_up()
-        .expect("restored durable command is immediately schedulable");
-    assert!(owner_restored.persisted());
-    assert!(!owner_restored.displayed());
-    assert_eq!(owner_restored.into_input(), expected_owner_input);
     let transcript = mimir_memory::SessionTranscript {
         header: None,
         entries: vec![
@@ -996,15 +845,7 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
             "prompt-entry".to_string(),
         ))
         .expect("queued follow-up should restore");
-    app.restore_pending_follow_ups(&commands);
-
-    let restored = app
-        .host
-        .session
-        .pending_follow_up()
-        .expect("follow-up should be queued")
-        .input()
-        .clone();
+    let restored = mimir_agent::RunInput::from_prompt_command(commands[0].clone());
     assert_eq!(restored.visible_text(), "tighten scope");
     assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
     assert_eq!(
@@ -1025,126 +866,71 @@ fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
 
 #[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
-
-    app.state.begin_stream();
-
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-    assert!(
-        app.host
-            .session
-            .pending_follow_up()
-            .is_some_and(QueuedFollowUp::persisted)
-    );
-
+    attach_noop_agent(&mut app);
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
+        .await;
+    let id = app
+        .controller()
+        .follow_ups
+        .front()
+        .unwrap()
+        .command_id()
+        .to_string();
     app.cancel_pending_follow_ups().await;
+    let projection = app.controller().projection().await.unwrap();
+    assert!(
+        projection
+            .prompt_commands
+            .iter()
+            .any(|command| command.command_id == id
+                && command.status == mimir_memory::PromptCommandStatus::Cancelled)
+    );
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
-
-    let transcript = memory
-        .load_transcript(&session_id)
-        .await
-        .expect("transcript should load");
-    let pending = transcript
-        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
-        .expect("pending command reducer should run");
-    assert!(pending.is_empty());
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
+    drop(occupied);
+    assert!(!app.controller().is_busy());
 }
 
 #[tokio::test]
 async fn cancelling_unpersisted_follow_up_cancels_after_late_persistence() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
-
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
+    let queue = app.controller().follow_ups.clone();
+    let input = mimir_agent::RunInput::new("ignore this").with_prompt_command_id("late");
+    queue.push(QueuedFollowUp::new("late".into(), input));
     app.cancel_pending_follow_ups().await;
-    assert!(app.state.transcript.optimistic_user_turns().is_empty());
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert_eq!(app.host.session.late_cancelled_follow_up_count(), 1);
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("cancellation event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    let transcript = memory
-        .load_transcript(&session_id)
-        .await
-        .expect("transcript should load");
-    let pending = transcript
-        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
-        .expect("pending command reducer should run");
-    assert!(pending.is_empty());
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert_eq!(app.host.session.late_cancelled_follow_up_count(), 0);
+    assert_eq!(queue.pending_count(), 0);
+    assert_eq!(queue.late_cancelled_count(), 1);
+    let Some(crate::session::QueuedFollowUpPersistence::CancelAfterPersist) =
+        queue.mark_persisted("late")
+    else {
+        panic!("late persistence must retain cancellation");
+    };
+    assert_eq!(queue.late_cancelled_count(), 1);
+    app.controller().flush_cancelled_requests().await.unwrap();
+    assert_eq!(queue.late_cancelled_count(), 0);
+    let projection = app.controller().projection().await.unwrap();
+    assert!(
+        projection
+            .prompt_commands
+            .iter()
+            .any(|command| command.command_id == "late"
+                && command.status == mimir_memory::PromptCommandStatus::Cancelled)
+    );
 }
 
 #[tokio::test]
-async fn late_follow_up_cancel_survives_pending_queue_restore() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
+async fn projection_refresh_does_not_replace_the_live_input_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
-
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"));
+    attach_noop_agent(&mut app);
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("continue"))
+        .await;
+    let projection = app.controller().projection().await.unwrap();
+    app.apply_session_projection(&projection);
+    assert_eq!(app.controller().follow_ups.pending_count(), 1);
     app.cancel_pending_follow_ups().await;
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert_eq!(app.host.session.late_cancelled_follow_up_count(), 1);
-
-    let replacement_transcript = memory
-        .load_transcript("replacement")
-        .await
-        .expect("empty replacement transcript should load");
-    let commands = replacement_transcript
-        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
-        .expect("queue restore should replace active pending follow-ups");
-    app.restore_pending_follow_ups(&commands);
-
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert_eq!(app.host.session.late_cancelled_follow_up_count(), 1);
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("cancellation event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-
-    let transcript = memory
-        .load_transcript(&session_id)
-        .await
-        .expect("transcript should load");
-    let pending = transcript
-        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
-        .expect("pending command reducer should run");
-    assert!(pending.is_empty());
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert_eq!(app.host.session.late_cancelled_follow_up_count(), 0);
+    drop(occupied);
 }
 
 fn assert_cancelled_transcript_owner(
@@ -1175,103 +961,51 @@ fn assert_cancelled_transcript_owner(
 }
 
 #[tokio::test]
-async fn cancelled_session_cold_restore_preserves_history_and_schedule_order() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
+async fn cold_projection_preserves_history_without_restarting_queued_work() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
-
-    app.host
-        .session
-        .append_message(Message::user("active root"))
+    let id = app.session.config.id.clone();
+    app.memory
+        .append_entries(
+            &id,
+            mimir_memory::SessionAppendParent::Active,
+            &[
+                mimir_memory::SessionAppendItem::Message(Message::user("active root")),
+                mimir_memory::SessionAppendItem::Message(Message::assistant(
+                    "partial answer before cancel",
+                )),
+                mimir_memory::SessionAppendItem::PromptCommand(
+                    mimir_agent::RunInput::new("resume follow-up")
+                        .realtime_follow_up()
+                        .prompt_command("follow-up", mimir_memory::PromptCommandStatus::Queued),
+                ),
+            ],
+        )
         .await
-        .expect("active user message should persist");
-    app.host
-        .session
-        .append_message(Message::assistant("partial answer before cancel"))
-        .await
-        .expect("active assistant message should persist");
-    app.state.replace_history(&[
-        Message::user("active root"),
-        Message::assistant("partial answer before cancel"),
-    ]);
-    app.state.begin_stream();
-    app.handle_app_event(AppEvent::Cancel).await.unwrap();
-    app.handle_agent_event(Some(SessionEvent::Run(RunEvent::Complete(
-        cancelled_output(),
-    ))));
-    app.enqueue_realtime_follow_up(prompt_submission("resume follow-up"));
-
-    app.pending_session_resume = Some(PendingSessionResume {
-        request_id: 1,
-        target_session_id: "resumed-session".to_string(),
-    });
-
-    let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
-        .await
-        .expect("persistence event should arrive")
-        .expect("event channel should stay open");
-    app.handle_event(event).await.unwrap();
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
-
-    let transcript = memory
-        .load_transcript(&session_id)
-        .await
-        .expect("transcript should load");
-
+        .unwrap();
+    let transcript = app.memory.load_transcript(&id).await.unwrap();
     let commands = assert_cancelled_transcript_owner(&transcript);
-
-    let mut resumed = App::new_with_events(EventHandler::new_for_test());
-    resumed.host.session_config.id.clone_from(&session_id);
-    resumed.state.plan.start_session(&session_id);
-    resumed
-        .state
-        .replace_history_transcript(&transcript)
-        .expect("transcript should project");
-    resumed.restore_pending_follow_ups(&commands);
-    attach_noop_agent_with_memory(&mut resumed, memory);
-
-    assert_eq!(resumed.host.session.pending_follow_up_count(), 1);
+    let projection = app
+        .memory
+        .project_session(&id, mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    app.apply_session_projection(&projection);
+    assert!(!app.controller().is_busy());
+    assert!(!app.controller().has_queued_inputs());
+    assert_eq!(commands[0].text, "resume follow-up");
     assert_eq!(
-        resumed
-            .state
-            .transcript
-            .turns
-            .first()
-            .map(crate::state::Turn::text_content),
-        Some("active root".to_string())
-    );
-    assert_eq!(
-        resumed
-            .host
-            .session
-            .pending_follow_up()
-            .map(|follow_up| follow_up.input().visible_text()),
-        Some("resume follow-up")
-    );
-
-    resumed.start_next_follow_up_if_idle();
-
-    assert_eq!(resumed.host.session.pending_follow_up_count(), 0);
-    assert!(resumed.host.session.is_streaming());
-    assert_eq!(
-        resumed
-            .state
-            .transcript
-            .turns
-            .last()
-            .map(crate::state::Turn::text_content),
-        Some("resume follow-up".to_string())
+        app.state.transcript.turns.first().unwrap().text_content(),
+        "active root"
     );
 }
 
-#[test]
-fn active_agents_widget_ticks_while_parent_is_idle() {
+#[tokio::test]
+async fn active_agents_widget_ticks_while_parent_is_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
     let mut snapshot = completed_subagent_snapshot("background-agent", "Animate widget");
     snapshot.status = crate::subagents::runs::SubagentStatus::Running;
-    app.host.subagents.insert_snapshot_for_test(snapshot);
+    app.subagents.insert_snapshot_for_test(snapshot);
     app.state.mark_clean();
 
     app.refresh_scheduled_state();
@@ -1279,8 +1013,8 @@ fn active_agents_widget_ticks_while_parent_is_idle() {
     assert!(app.state.view.dirty);
 }
 
-#[test]
-fn foreground_inline_agent_ticks_while_parent_is_idle() {
+#[tokio::test]
+async fn foreground_inline_agent_ticks_while_parent_is_idle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.git_branch_refresh_in_flight = true;
@@ -1288,7 +1022,7 @@ fn foreground_inline_agent_ticks_while_parent_is_idle() {
     let mut snapshot = completed_subagent_snapshot("foreground-agent", "Animate inline row");
     snapshot.status = crate::subagents::runs::SubagentStatus::Running;
     snapshot.background = false;
-    app.host.subagents.insert_snapshot_for_test(snapshot);
+    app.subagents.insert_snapshot_for_test(snapshot);
 
     app.refresh_scheduled_state();
     assert!(!app.subagent_animation_active);
@@ -1316,10 +1050,10 @@ fn foreground_inline_agent_ticks_while_parent_is_idle() {
     assert!(delay <= Duration::from_millis(25), "{delay:?}");
 }
 
-#[test]
-fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
+#[tokio::test]
+async fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
+    app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
             "parent-agent-call",
@@ -1335,7 +1069,7 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
     let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
     snapshot.background = false;
     snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
-    app.host.subagents.insert_snapshot_for_test(snapshot);
+    app.subagents.insert_snapshot_for_test(snapshot);
 
     app.refresh_scheduled_state();
 
@@ -1357,14 +1091,13 @@ fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
     assert_eq!(run.status, mimir_types::SubagentRunStatus::Completed);
 }
 
-#[test]
-fn terminal_background_widget_does_not_animate_or_retain_results() {
+#[tokio::test]
+async fn terminal_background_widget_does_not_animate_or_retain_results() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
-    app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
+    app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.git_branch_refresh_in_flight = true;
-    app.host
-        .subagents
+    app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
             "background-agent",
             "Show completion",
@@ -1431,10 +1164,8 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         title: "Missing".to_string(),
         message_count: 0,
         model: None,
-    })
-    .await
-    .unwrap();
-    assert_eq!(app.host.session_config.id, "current-session");
+    });
+    assert_eq!(app.session.config.id, "current-session");
     assert_eq!(app.state.plan.session_id(), Some("current-session"));
 
     app.state.insert_str("keep this draft");
@@ -1450,7 +1181,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         .expect("event channel should stay open");
     app.handle_event(event).await.unwrap();
 
-    assert_eq!(app.host.session_config.id, "current-session");
+    assert_eq!(app.session.config.id, "current-session");
     assert_eq!(app.state.plan.session_id(), Some("current-session"));
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
@@ -1463,6 +1194,7 @@ async fn subagent_wait_counts_only_active_background_workers() {
     use crate::subagents::runs::SubagentStatus;
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
+    let _admission = app.controller().acquire_prompt().unwrap();
     app.subagent_wait_eligible = true;
     for (id, status, background) in [
         ("finished", SubagentStatus::Completed, true),
@@ -1474,7 +1206,7 @@ async fn subagent_wait_counts_only_active_background_workers() {
         let mut snapshot = completed_subagent_snapshot(id, "Inspect");
         snapshot.status = status;
         snapshot.background = background;
-        app.host.subagents.insert_snapshot_for_test(snapshot);
+        app.subagents.insert_snapshot_for_test(snapshot);
     }
     app.refresh_subagent_waiting();
     assert!(matches!(
@@ -1482,8 +1214,7 @@ async fn subagent_wait_counts_only_active_background_workers() {
         [TurnPart::SubagentNotice(SubagentNotice::Waiting(2))]
     ));
     for id in ["queued", "running"] {
-        app.host
-            .subagents
+        app.subagents
             .insert_snapshot_for_test(completed_subagent_snapshot(id, "Inspect"));
     }
     app.refresh_subagent_waiting();
@@ -1495,12 +1226,11 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
     use crate::state::{SubagentNotice, TurnPart};
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
-    app.host.session_config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
+    let _admission = app.controller().acquire_prompt().unwrap();
+    app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
     let mut snapshot = completed_subagent_snapshot("waiting-child", "Inspect");
     snapshot.status = crate::subagents::runs::SubagentStatus::Running;
-    app.host
-        .subagents
-        .insert_snapshot_for_test(snapshot.clone());
+    app.subagents.insert_snapshot_for_test(snapshot.clone());
     app.refresh_subagent_waiting();
     assert!(!app.state.transcript.has_progressing_parts());
     app.subagent_wait_eligible = true;
@@ -1517,10 +1247,20 @@ async fn subagent_idle_wait_requires_eligible_parent_and_resumes_without_scrolli
     app.state.transcript.transcript_scroll.scroll_up(60);
     let offset = app.state.transcript.transcript_scroll.offset();
     snapshot.status = crate::subagents::runs::SubagentStatus::Completed;
-    app.host.subagents.insert_snapshot_for_test(snapshot);
-    app.handle_subagent_completed(&app.host.session_config.id.clone(), "waiting-child");
-    app.start_next_follow_up_if_idle();
-    assert!(app.host.session.is_streaming());
+    app.subagents.insert_snapshot_for_test(snapshot);
+    app.handle_subagent_completed("waiting-child");
+    let completion = crate::subagents::runs::completion_context(
+        &app.subagents.outcome("waiting-child").unwrap().unwrap(),
+        256,
+    )
+    .unwrap();
+    app.handle_session_update(Ok((
+        Some("integration".into()),
+        crate::runtime::controller::SessionUpdate::Started(Arc::new(
+            mimir_agent::RunInput::subagent_completion_follow_up(vec![completion]),
+        )),
+    )))
+    .await;
     let parts = app
         .state
         .transcript
@@ -1549,16 +1289,18 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
     for plan_review in [true, false] {
         let mut app = App::new_with_events(EventHandler::new_for_test());
         attach_noop_agent(&mut app);
+        let admission = app.controller().acquire_prompt().unwrap();
         let mut child = completed_subagent_snapshot("child", "Inspect");
         child.status = crate::subagents::runs::SubagentStatus::Running;
-        app.host.subagents.insert_snapshot_for_test(child);
+        app.subagents.insert_snapshot_for_test(child);
         app.subagent_wait_eligible = true;
         app.refresh_subagent_waiting();
         assert!(app.state.transcript.has_progressing_parts());
         if plan_review {
             open_plan_review(&mut app);
         } else {
-            app.host
+            app.controller()
+                .host_for_test()
                 .session
                 .restore_goal_projection(Some(mimir_types::GoalRecord {
                     id: mimir_types::GoalId::new("paused-goal"),
@@ -1574,8 +1316,27 @@ async fn subagent_wait_clears_for_plan_review_and_paused_goal() {
                     requested_duration: None,
                 }));
         }
+        let goal = app.controller().host_for_test().session.goal_context();
+        app.session.goal = goal;
         app.refresh_subagent_waiting();
         assert!(!app.state.transcript.has_progressing_parts());
-        assert!(!app.host.session.is_streaming());
+        drop(admission);
+        assert!(!app.controller().is_busy());
     }
+}
+
+#[tokio::test]
+async fn a_new_attachment_receives_pending_child_completion_from_the_session() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    app.updates = app.controller().subscribe();
+    app.subagents
+        .complete_snapshot_for_test(completed_subagent_snapshot(
+            "late-child",
+            "Attached child findings",
+        ));
+    handle_next_session_event(&mut app, "session must publish child completion").await;
+    assert!(app.subagents.completion_is_pending("late-child"));
+    assert!(app.state.transcript.turns.iter().flat_map(|turn| &turn.parts).chain(app.state.transcript.progressing_parts()).any(|part| matches!(part,
+        crate::state::TurnPart::SubagentNotice(crate::state::SubagentNotice::Completion { completion, delivered: false, .. })
+            if completion.run.agent_id == "late-child")));
 }

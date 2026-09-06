@@ -279,12 +279,16 @@ mod tests {
     }
 
     fn context(cancelled: bool) -> AgentRunCallContext {
+        let token = tokio_util::sync::CancellationToken::new();
+        if cancelled {
+            token.cancel();
+        }
         AgentRunCallContext {
             plugin_id: "plugin".to_string(),
             activation_id: "activation".to_string(),
             operation_id: "operation".to_string(),
             deadline: None,
-            parent_cancelled: Some(Arc::new(AtomicBool::new(cancelled))),
+            parent_cancelled: Some(token),
             gate: None,
         }
     }

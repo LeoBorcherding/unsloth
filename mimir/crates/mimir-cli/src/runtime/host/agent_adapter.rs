@@ -112,7 +112,7 @@ pub(super) fn guest_agent_attempt(
 
 pub(super) fn guest_agent_run_service(
     runs: SubagentRuns,
-    mode: SessionMode,
+    session: std::sync::Arc<std::sync::RwLock<super::SessionPersistenceContext>>,
 ) -> impl Fn(
     mimir_plugin::AgentRunRequest,
     mimir_plugin::AgentRunCallContext,
@@ -121,6 +121,10 @@ pub(super) fn guest_agent_run_service(
 + Sync
 + 'static {
     move |request, context| {
+        let mode = session
+            .read()
+            .expect("session persistence context lock poisoned")
+            .mode;
         let brief = guest_agent_brief(request.brief)?;
         let reasoning_level = request
             .reasoning_level
@@ -150,6 +154,7 @@ pub(super) fn guest_agent_run_service(
         let owner = (context.plugin_id, context.activation_id);
         let observe_runs = runs.clone();
         let observe_id = run_id.clone();
+        let continue_session = session.clone();
         let continue_runs = runs.clone();
         let continue_id = run_id.clone();
         let continue_owner = owner.clone();
@@ -175,6 +180,10 @@ pub(super) fn guest_agent_run_service(
                 {
                     return Err("Agent Runtime run belongs to another Activation".to_string());
                 }
+                let mode = continue_session
+                    .read()
+                    .expect("session persistence context lock poisoned")
+                    .mode;
                 let brief = guest_agent_brief(request.brief)?;
                 continue_runs.continue_handle(
                     &continue_id,

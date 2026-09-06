@@ -65,6 +65,7 @@ mod commands;
 mod compilation;
 mod mcp;
 mod model;
+mod sessions;
 pub use commands::{
     HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration,
     HumanCommandsService,
@@ -378,15 +379,13 @@ where
         .map_err(|error| format!("invalid export `{name}`: {error:#}"))
 }
 
-fn validate_exports(pre: &GuestPre, imports: &[HostImport]) -> Result<(), String> {
+fn validate_exports(pre: &GuestPre) -> Result<(), String> {
     check_export::<(CallContext,), ()>(
         pre,
         Some("mimir:plugin-runtime/lifecycle@2.0.0"),
         "activate",
     )?;
-    if has_export(pre, "mimir:plugin-runtime/session-observer@2.0.0")
-        || imports.contains(&HostImport::SessionObservation)
-    {
+    if has_export(pre, "mimir:plugin-runtime/session-observer@2.0.0") {
         check_export::<(CallContext, GuestObservation), ()>(
             pre,
             Some("mimir:plugin-runtime/session-observer@2.0.0"),
@@ -432,7 +431,7 @@ pub type GuestToolExecutionNext = Box<
 #[derive(Clone, Default)]
 struct MountFailure {
     mount: Arc<Mutex<Weak<MountHandle>>>,
-    failed: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl MountFailure {
@@ -441,7 +440,12 @@ impl MountFailure {
     }
 
     fn report(&self, message: String) {
-        self.failed.store(true, Ordering::SeqCst);
+        let mut failure = self.failure.lock().expect("mount failure is available");
+        if failure.is_some() {
+            return;
+        }
+        *failure = Some(message.clone());
+        drop(failure);
         let mount = self.mount.lock().ok().and_then(|mount| mount.upgrade());
         if let Some(mount) = mount {
             tokio::spawn(async move {
@@ -452,10 +456,14 @@ impl MountFailure {
     }
 
     fn ensure_healthy(&self) -> Result<(), String> {
-        if self.failed.load(Ordering::SeqCst) {
-            Err("guest Activation carrier has failed".to_string())
-        } else {
-            Ok(())
+        match self
+            .failure
+            .lock()
+            .expect("mount failure is available")
+            .as_ref()
+        {
+            Some(message) => Err(format!("guest Activation carrier has failed: {message}")),
+            None => Ok(()),
         }
     }
 }
@@ -602,25 +610,8 @@ pub struct GuestInterceptor {
     mount_failure: MountFailure,
     instance: Arc<Mutex<Option<driver::Driver>>>,
 
-    runtime: tokio::runtime::Handle,
-
     #[cfg(test)]
     admitted_calls: Arc<AtomicUsize>,
-}
-
-struct GuestCallbackGuard(Arc<AtomicUsize>);
-
-impl GuestCallbackGuard {
-    fn new(active: Arc<AtomicUsize>) -> Self {
-        active.fetch_add(1, Ordering::AcqRel);
-        Self(active)
-    }
-}
-
-impl Drop for GuestCallbackGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 /// Durable identity of a guest-owned Human Command handler resource.
@@ -698,14 +689,12 @@ fn guest_skill_loader(
     guest: GuestInterceptor,
 ) -> mimir_tools::prompt_context::SkillBodyLoader {
     Arc::new(move |relative_path, context| {
-        guest.load_lazy_skill(
-            callback,
-            prompt_context_handler::Request {
-                name: name.clone(),
-                path: relative_path.map(str::to_string),
-            },
-            context,
-        )
+        let guest = guest.clone();
+        let request = prompt_context_handler::Request {
+            name: name.clone(),
+            path: relative_path,
+        };
+        Box::pin(async move { guest.load_lazy_skill(callback, request, context).await })
     })
 }
 
@@ -1022,6 +1011,9 @@ impl MountedPlugin {
         self.mount().carrier_failed(message).await;
     }
 }
+
+#[cfg(test)]
+pub(crate) mod contract_tests;
 
 #[cfg(test)]
 mod mount_revision_tests;

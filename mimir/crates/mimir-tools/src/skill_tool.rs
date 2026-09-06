@@ -119,7 +119,7 @@ impl Tool for SkillTool {
             if let Err(error) = validate_relative_skill_path(path) {
                 return ToolResult::error(error);
             }
-            return match skill.load_document(path, load_context) {
+            return match skill.load_document(path, load_context).await {
                 Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
                     "skill_name": skill.name(),
                     "path": path,
@@ -128,7 +128,7 @@ impl Tool for SkillTool {
             };
         }
 
-        match skill.load_body(load_context) {
+        match skill.load_body(load_context).await {
             Ok(content) => ToolResult::success(content).with_metadata(serde_json::json!({
                 "skill_name": skill.name(),
                 "bundled": skill.bundled(),
@@ -187,32 +187,38 @@ mod tests {
                     layer: crate::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(move |relative_path, _context| match relative_path {
-                    None => Ok(body.clone()),
-                    Some(relative_path) => {
-                        let root = loader_path
+                std::sync::Arc::new(move |relative_path, _context| {
+                    let body = body.clone();
+                    let loader_path = loader_path.clone();
+                    Box::pin(async move {
+                        match relative_path {
+                            None => Ok(body.clone()),
+                            Some(relative_path) => {
+                                let root = loader_path
                             .as_deref()
                             .and_then(|path| Path::new(path).parent())
                             .ok_or_else(|| {
                                 "read_skill path is only available for directory-backed skills."
                                     .to_string()
                             })?;
-                        let canonical_root = root
-                            .canonicalize()
-                            .map_err(|error| format!("Failed to read skill doc: {error}"))?;
-                        let target = root
-                            .join(relative_path)
-                            .canonicalize()
-                            .map_err(|error| format!("Failed to read skill doc: {error}"))?;
-                        if !target.starts_with(canonical_root) {
-                            return Err(
+                                let canonical_root = root.canonicalize().map_err(|error| {
+                                    format!("Failed to read skill doc: {error}")
+                                })?;
+                                let target =
+                                    root.join(relative_path).canonicalize().map_err(|error| {
+                                        format!("Failed to read skill doc: {error}")
+                                    })?;
+                                if !target.starts_with(canonical_root) {
+                                    return Err(
                                 "read_skill path must stay inside the named skill directory."
                                     .to_string(),
                             );
+                                }
+                                std::fs::read_to_string(target)
+                                    .map_err(|error| format!("Failed to read skill doc: {error}"))
+                            }
                         }
-                        std::fs::read_to_string(target)
-                            .map_err(|error| format!("Failed to read skill doc: {error}"))
-                    }
+                    })
                 }),
             )
             .expect("project skill contribution should succeed");

@@ -19,6 +19,12 @@ pub(in crate::headless) fn event_record(
     state: &RunState,
 ) -> Value {
     match EventOutcome::from_event(event) {
+        EventOutcome::UserRequestReady {
+            tool_call_id,
+            request,
+        } => {
+            json!({"event": "user_request_ready", "tool_call_id": tool_call_id, "request": request})
+        }
         EventOutcome::ToolApprovalRequested {
             id,
             name,

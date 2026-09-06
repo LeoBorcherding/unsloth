@@ -1,5 +1,16 @@
 //! `ask_user` prompts the user during agent execution.
 
+/// One live host-assigned request, independent of provider tool call identities.
+#[derive(Clone, Debug, Serialize)]
+pub struct UserRequest {
+    pub id: String,
+    pub questions: Vec<AskUserQuestion>,
+}
+
+/// Publishes a request only after its response waiter is ready.
+#[derive(Clone)]
+pub struct RequestPublisher(pub std::sync::Arc<dyn Fn(String, UserRequest) + Send + Sync>);
+
 use std::collections::HashSet;
 
 use async_trait::async_trait;
@@ -170,9 +181,12 @@ impl Tool for AskUserQuestionTool {
                 return ToolResult::error(error).with_presentation(self.presentation(&Value::Null));
             }
         };
-        let _guard = AskUserRequestGuard {
-            runtime: ctx.tool_runtime.clone(),
-        };
+        if let Some(publisher) = ctx.extensions.get::<RequestPublisher>() {
+            (publisher.0)(
+                ctx.tool_call_id.clone().unwrap_or_default(),
+                response_rx.request().clone(),
+            );
+        }
 
         match response_rx.await {
             Ok(response) => {
@@ -186,16 +200,6 @@ impl Tool for AskUserQuestionTool {
             Err(_) => ToolResult::error("ask_user was cancelled before the user replied")
                 .with_presentation(self.presentation(&Value::Null)),
         }
-    }
-}
-
-struct AskUserRequestGuard {
-    runtime: crate::ToolRuntimeState,
-}
-
-impl Drop for AskUserRequestGuard {
-    fn drop(&mut self) {
-        self.runtime.clear_ask_user();
     }
 }
 
@@ -323,6 +327,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn old_answer_and_waiter_cannot_consume_a_new_request() {
+        let runtime = crate::ToolRuntimeState::new();
+        let first = runtime.begin_ask_user(Vec::new()).unwrap();
+        let first_id = first.request().id.clone();
+        assert!(runtime.answer_ask_user(
+            &first_id,
+            AskUserResponse {
+                answers: Vec::new()
+            }
+        ));
+        let second = runtime.begin_ask_user(Vec::new()).unwrap();
+        let second_id = second.request().id.clone();
+        assert_ne!(first_id, second_id);
+        drop(first);
+        assert!(!runtime.answer_ask_user(
+            &first_id,
+            AskUserResponse {
+                answers: Vec::new()
+            }
+        ));
+        assert_eq!(runtime.pending_user_request().unwrap().id, second_id);
+        assert!(runtime.answer_ask_user(
+            &second_id,
+            AskUserResponse {
+                answers: Vec::new()
+            }
+        ));
+        assert!(second.await.is_ok());
+        let cancelled = runtime.begin_ask_user(Vec::new()).unwrap();
+        drop(cancelled);
+        assert!(runtime.pending_user_request().is_none());
+    }
+
+    #[tokio::test]
     async fn ask_user_waits_for_runtime_response() {
         let tool = AskUserQuestionTool;
         let ctx = crate::test_support::tool_context(std::env::temp_dir());
@@ -352,7 +390,10 @@ mod tests {
                 none_of_above: true,
             }],
         };
-        assert!(runtime.answer_ask_user(response.clone()));
+        assert!(runtime.answer_ask_user(
+            &runtime.pending_user_request().unwrap().id,
+            response.clone()
+        ));
         let result = task.await.expect("ask_user task should finish");
 
         assert!(!result.is_error);

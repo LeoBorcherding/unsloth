@@ -61,7 +61,7 @@ async fn stream_cancel_during_retry_wait_persists_empty_cancelled_assistant() {
         )
     })
     .await;
-    stream.cancel();
+    stream.control().cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
@@ -280,7 +280,7 @@ async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
     }
     assert_eq!(router_provider.calls(), 1);
     tokio::task::yield_now().await;
-    stream.cancel();
+    stream.control().cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
@@ -336,7 +336,7 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    stream.cancel();
+    stream.control().cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
@@ -372,7 +372,7 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(provider.calls(), 1);
-    stream.cancel();
+    stream.control().cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
     let stored = memory
@@ -407,7 +407,7 @@ async fn stream_cancel_mid_text_persists_partial_cancelled_assistant() {
         )
     })
     .await;
-    stream.cancel();
+    stream.control().cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
 
@@ -492,7 +492,7 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
         matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
     })
     .await;
-    stream.cancel();
+    stream.control().cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
     let stored = memory
@@ -528,12 +528,13 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
             .expect("agent should build"),
     );
     let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+    let control = stream.control().clone();
 
     wait_for_stream_event(&mut stream, "tool start", |event| {
         matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
     })
     .await;
-    assert!(stream.steer("focus the final answer on boundary safety"));
+    assert!(control.steer("focus the final answer on boundary safety"));
     tool.release.notify_one();
 
     let output = wait_for_stream_completion(&mut stream, "steered completion").await;
@@ -575,6 +576,12 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
                 if assistant.stop_reason == Some(StopReason::Cancelled)
         )
     }));
+
+    assert!(!control.steer("late guidance must not enter another run"));
+    let next = agent.run_stream(RunInput::new("continue in a separate run"));
+    control.cancel();
+    let output = next.collect().await.expect("stale control cannot cancel the new run");
+    assert_eq!(output.stop_reason, StopReason::EndTurn);
 }
 
 #[tokio::test]
@@ -673,7 +680,7 @@ async fn stream_cancel_after_tool_result_preserves_tool_history() {
         matches!(event, SessionEvent::Tool(ToolEvent::Finished(_)))
     })
     .await;
-    stream.cancel();
+    stream.control().cancel();
 
     wait_for_stream_completion(&mut stream, "cancelled completion").await;
     let stored = memory

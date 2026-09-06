@@ -10,6 +10,33 @@ struct HostBlock {
     started: Arc<tokio::sync::Notify>,
 }
 
+struct RetirementGate {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Component for RetirementGate {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new()
+    }
+
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        let started = self.started.clone();
+        let release = self.release.clone();
+        scope
+            .install(mimir_runtime::Effect::new(move |_| async move {
+                Ok(mimir_runtime::AppliedEffect::new((), move || async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(())
+                }))
+            }))
+            .await?;
+        Ok(())
+    }
+}
+
 struct CatalogProbe {
     name: &'static str,
     pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -313,7 +340,7 @@ async fn session_trace_observes_parent_and_child_with_broker_lineage() {
 }
 
 #[tokio::test]
-async fn run_finished_follows_observations_emitted_while_producers_quiesce() {
+async fn session_shutdown_drains_producers_before_the_final_trace_barrier() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = SessionConfig::with_id(temp.path(), "session-a");
     session.dir = temp.path().join("sessions");
@@ -321,7 +348,7 @@ async fn run_finished_follows_observations_emitted_while_producers_quiesce() {
     let trace = AgentTraceRecorder::start(&session)
         .expect("trace should start")
         .expect("trace should be enabled");
-    let mut host = SessionHost::for_test(session.clone(), |_| {});
+    let mut host = SessionHost::for_test(session.clone());
     host.trace_recorder = Some(trace.clone());
     host.observation_registrations
         .push(register_trace_observer(&host.observation_broker, trace));
@@ -333,20 +360,20 @@ async fn run_finished_follows_observations_emitted_while_producers_quiesce() {
         .build()
         .unwrap();
     host.session.attach_agent(Arc::new(agent));
-    host.start(RunInput::new("wait for cancellation"), None)
+    let _stream = host
+        .start(RunInput::new("wait for cancellation"), None)
         .unwrap();
     tokio::task::yield_now().await;
 
+    assert!(host.shutdown().await.completed());
     host.record_run_finished(&serde_json::json!({"outcome": "cancelled"}))
         .await
         .expect("terminal trace record should be written");
 
     assert!(
         !host.session.is_streaming(),
-        "terminal trace recording must quiesce the active producer"
+        "session shutdown must quiesce the active producer"
     );
-    assert!(host.shutdown().await.completed());
-
     let records = std::fs::read_to_string(session.trace_path())
         .unwrap()
         .lines()
@@ -360,7 +387,17 @@ fn test_connection() -> Connection {
 }
 
 fn test_connection_for_model(model: &str) -> Connection {
-    let provider = mimir_provider::registry::ProviderSpec {
+    let provider = test_provider(model);
+    crate::llm::connection::ConnectionDraft::new(
+        provider,
+        mimir_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model(model)
+    .expect("test connection should resolve")
+}
+
+fn test_provider(model: &str) -> mimir_provider::registry::ProviderSpec {
+    mimir_provider::registry::ProviderSpec {
         id: "host-replacement-provider".to_string(),
         name: "Host replacement provider".to_string(),
         base_url: "http://localhost/v1".to_string(),
@@ -373,13 +410,42 @@ fn test_connection_for_model(model: &str) -> Connection {
         cache_hints_configured: false,
         default_model: model.to_string(),
         models: vec![mimir_provider::registry::ModelSpec::new(model)],
-    };
-    crate::llm::connection::ConnectionDraft::new(
-        provider,
-        mimir_provider::registry::AuthStore::no_credentials(),
-    )
-    .with_model(model)
-    .expect("test connection should resolve")
+    }
+}
+
+fn attach_test_host(
+    runtime: &RuntimeHost,
+    host: SessionHost,
+) -> Arc<crate::runtime::session_registry::SessionAttachment> {
+    let opening = runtime.sessions.reserve(&host.config().id).unwrap();
+    let controller = Arc::new(crate::runtime::controller::SessionController::new(
+        runtime.clone(),
+        host,
+        Arc::new(std::sync::Mutex::new(
+            tokio_util::sync::CancellationToken::new(),
+        )),
+    ));
+    opening.attach(controller)
+}
+
+async fn configure_test_host(
+    runtime: &RuntimeHost,
+    host: &mut SessionHost,
+    model: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut settings = host.config().clone();
+    let mut effective =
+        crate::runtime::config::SessionConfiguration::from_host(host, host.mode).effective();
+    if let Some(model) = model {
+        let provider = test_provider(model);
+        settings
+            .custom_providers
+            .insert(provider.id.clone(), provider.clone());
+        effective.provider = Some(provider.id);
+        effective.model = Some(model.to_string());
+    }
+    host.apply_configuration(runtime, &effective, &settings, false, None)
+        .await
 }
 
 struct TuiConsumer(Arc<std::sync::atomic::AtomicBool>);
@@ -501,7 +567,6 @@ async fn open_test_host(
             interactive: frontend == SessionFrontend::Tui,
             connection: None,
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -525,7 +590,6 @@ async fn open_connected_test_host(
             interactive: false,
             connection: Some(test_connection()),
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -617,20 +681,11 @@ fn plugin_component(source: &str) -> Vec<u8> {
 #[tokio::test]
 async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     let tempdir = tempfile::tempdir().unwrap();
-    let valid = plugin_component(
-        r#"(component
-            (core module $m
-                (func (export "activate"))
-                (func (export "observe")))
-            (core instance $i (instantiate $m))
-            (func $activate (canon lift (core func $i "activate")))
-            (func $observe (canon lift (core func $i "observe")))
-            (export "activate" (func $activate))
-            (export "observe" (func $observe)))"#,
-    );
+    let valid = plugin_component(include_str!(
+        "../../../../mimir-plugin/src/carrier_tests/testdata/valid_component.wat"
+    ));
     install_guest(tempdir.path(), "com.example.valid", &valid);
     install_guest(tempdir.path(), "com.example.broken", b"not a component");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
     for (index, frontend) in [
         SessionFrontend::Tui,
@@ -640,6 +695,7 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     .into_iter()
     .enumerate()
     {
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
             .open_session(SessionHostOpen {
                 session_config: SessionConfig::with_id(tempdir.path(), format!("guest-{index}")),
@@ -648,7 +704,6 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
                 interactive: frontend == SessionFrontend::Tui,
                 connection: None,
                 resolve_default: false,
-                completion_callback: None,
                 mcp_servers: Vec::new(),
                 require_trace: false,
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -677,11 +732,67 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
                 .live_instance_count(),
             0
         );
+        assert_eq!(
+            runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
+            1
+        );
     }
-    assert_eq!(
-        runtime.plugin_runtime.as_ref().unwrap().compilation_count(),
-        1
+}
+
+#[tokio::test]
+async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachment() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = "com.example.tui-input";
+    install_guest(
+        temp.path(),
+        id,
+        include_bytes!("../../../../mimir-plugin/src/tui_input_guest.wasm"),
     );
+    let manifest = temp
+        .path()
+        .join("plugins")
+        .join(id)
+        .join(mimir_plugin::MANIFEST_FILE_NAME);
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str("frontends = [\"tui\"]\n");
+    std::fs::write(manifest, text).unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Tui,
+    );
+    let (mut host, warnings) = runtime
+        .open_session(SessionHostOpen {
+            session_config: SessionConfig::with_id(temp.path(), "plugin-owned"),
+            mode: SessionMode::Build,
+            frontend: SessionFrontend::Headless,
+            interactive: true,
+            connection: None,
+            resolve_default: false,
+            mcp_servers: Vec::new(),
+            require_trace: false,
+            tool_extensions: mimir_tools::Extensions::default(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
+    assert!(host.tui_broker().is_none());
+    assert!(host.command_snapshot().accept("/quit").is_none());
+    let broker = host.attach_tui().await.unwrap();
+    broker.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
+    assert_eq!(broker.snapshot().len(), 1);
+    let before_detach = host.command_snapshot();
+    host.detach_tui().await;
+    assert!(broker.snapshot().is_empty());
+    assert!(host.command_snapshot().accept("/quit").is_none());
+    assert!(before_detach.accept("/quit").unwrap().is_err());
+    assert!(host.command_snapshot().accept("/goal").is_some());
+    let reattached = host.attach_tui().await.unwrap();
+    reattached.prepare(80, 24, 0, mimir_plugin::HostFrame::default());
+    assert_eq!(reattached.snapshot().len(), 1);
+    assert!(host.command_snapshot().accept("/quit").is_some());
+    host.detach_tui().await;
+    assert!(reattached.snapshot().is_empty());
+    assert!(runtime.close_session(&mut host).await.completed());
 }
 
 #[tokio::test]
@@ -690,6 +801,7 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
 )]
 async fn focused_post_install_plugins_compose_through_every_frontend() {
+    use mimir_tools::prompt_context::PromptStability;
     let tempdir = tempfile::tempdir().unwrap();
     std::fs::write(
         tempdir.path().join("Cargo.toml"),
@@ -709,10 +821,9 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
         include_str!("../../../../mimir-plugin/testdata/issue-31-policy/mimir-plugin.toml"),
         ISSUE_31_POLICY,
     );
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
     for (index, frontend) in SessionFrontend::ALL.into_iter().enumerate() {
-        use mimir_tools::prompt_context::PromptStability;
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
             .open_session(SessionHostOpen {
                 session_config: SessionConfig::with_id(tempdir.path(), format!("issue-31-{index}")),
@@ -721,7 +832,6 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
                 interactive: frontend == SessionFrontend::Tui,
                 connection: Some(test_connection()),
                 resolve_default: false,
-                completion_callback: None,
                 mcp_servers: Vec::new(),
                 require_trace: false,
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -849,7 +959,10 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         r#"{"plugins":{"dev.mimir.policy-telemetry":{"config":{"trapToolPostOnce":true}}}}"#,
     )
     .unwrap();
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let (mut host, warnings) = runtime
         .open_session(SessionHostOpen {
             session_config: SessionConfig::with_id(tempdir.path(), "poisoned-policy"),
@@ -858,7 +971,6 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
             interactive: false,
             connection: Some(test_connection()),
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -886,7 +998,8 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         "the requested guest panic must fail its operation"
     );
     assert!(
-        first.result.contains("guest tool-post-execution trapped"),
+        first.result.contains("tool-post-execution listener")
+            && first.result.contains("wasm trap:"),
         "{}",
         first.result
     );
@@ -903,7 +1016,8 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
     assert!(
         failure.iter().any(|diagnostic| {
             diagnostic.stage() == mimir_runtime::DiagnosticStage::Carrier
-                && diagnostic.message().contains("guest tool-post-execution")
+                && diagnostic.message().contains("tool-post-execution-handler")
+                && diagnostic.message().contains("wasm trap:")
         }),
         "{failure:?}"
     );
@@ -943,7 +1057,6 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
 async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend() {
     let tempdir = tempfile::tempdir().unwrap();
     install_command_guest(tempdir.path(), "com.example.commands", HUMAN_COMMAND_GUEST);
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
     for (index, frontend) in [
         SessionFrontend::Tui,
@@ -953,6 +1066,7 @@ async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend()
     .into_iter()
     .enumerate()
     {
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
             .open_session(SessionHostOpen {
                 session_config: SessionConfig::with_id(
@@ -964,7 +1078,6 @@ async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend()
                 interactive: frontend == SessionFrontend::Tui,
                 connection: None,
                 resolve_default: false,
-                completion_callback: None,
                 mcp_servers: Vec::new(),
                 require_trace: false,
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -1086,7 +1199,6 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
         "com.example.tool-catalog",
         TOOL_CATALOG_GUEST,
     );
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
     for (index, frontend) in [
         SessionFrontend::Tui,
@@ -1096,6 +1208,7 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
     .into_iter()
     .enumerate()
     {
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
             .open_session(SessionHostOpen {
                 session_config: SessionConfig::with_id(
@@ -1107,7 +1220,6 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
                 interactive: frontend == SessionFrontend::Tui,
                 connection: Some(test_connection()),
                 resolve_default: false,
-                completion_callback: None,
                 mcp_servers: Vec::new(),
                 require_trace: false,
                 tool_extensions: mimir_tools::Extensions::default(),
@@ -1182,7 +1294,10 @@ async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losi
         .to_string(),
     )
     .unwrap();
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let (mut host, warnings) = runtime
         .open_session(SessionHostOpen {
             session_config: SessionConfig::with_id(tempdir.path(), "two-guest-catalog"),
@@ -1191,7 +1306,6 @@ async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losi
             interactive: false,
             connection: Some(test_connection()),
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -1413,7 +1527,10 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
         "com.example.tool-catalog",
         TOOL_CATALOG_GUEST,
     );
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let connection = test_connection();
     let (mut host, warnings) = runtime
         .open_session(SessionHostOpen {
@@ -1423,7 +1540,6 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
             interactive: false,
             connection: Some(connection.clone()),
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -1543,7 +1659,10 @@ async fn installed_packages_keep_ponytail_exactly_once_and_preserve_memory() {
         .map(std::path::PathBuf::from)
         .expect("set MIMIR_LIVE_PLUGIN_AGENT_DIR to the isolated installed-package agent home");
     let temp = tempfile::tempdir().unwrap();
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(&agent_dir));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(&agent_dir),
+        SessionFrontend::Tui,
+    );
     let plugin_runtime = runtime.plugin_runtime.as_ref().unwrap();
     let session = format!(
         "installed-contract-{}",
@@ -1636,7 +1755,10 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
         "com.example.tool-catalog",
         TOOL_CATALOG_GUEST,
     );
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let (mut host, warnings) = runtime
         .open_session(SessionHostOpen {
             session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-fatal"),
@@ -1645,7 +1767,6 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
             interactive: false,
             connection: Some(test_connection()),
             resolve_default: false,
-            completion_callback: None,
             mcp_servers: Vec::new(),
             require_trace: false,
             tool_extensions: mimir_tools::Extensions::default(),
@@ -1717,9 +1838,9 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
 #[tokio::test]
 async fn every_frontend_delivers_parent_and_child_observations_to_installed_guest() {
     let tempdir = tempfile::tempdir().unwrap();
-    let observer = plugin_component(include_str!("../testdata/session_observation_guest.wat"));
+    let observer =
+        include_bytes!("../../../../mimir-plugin/src/session_observer_guest.wasm").to_vec();
     install_observation_guest(tempdir.path(), "com.example.observer", &observer);
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
 
     for (index, frontend) in [
         SessionFrontend::Tui,
@@ -1729,6 +1850,7 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
     .into_iter()
     .enumerate()
     {
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let mut host = open_test_host(
             &runtime,
             tempdir.path(),
@@ -1806,9 +1928,13 @@ async fn every_frontend_delivers_parent_and_child_observations_to_installed_gues
 #[tokio::test]
 async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
     let tempdir = tempfile::tempdir().unwrap();
-    let observer = plugin_component(include_str!("../testdata/session_observation_guest.wat"));
+    let observer =
+        include_bytes!("../../../../mimir-plugin/src/session_observer_guest.wasm").to_vec();
     install_observation_guest(tempdir.path(), "com.example.observer", &observer);
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut host = open_test_host(
         &runtime,
         tempdir.path(),
@@ -1865,7 +1991,8 @@ async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("guest observation trapped"))
+            .any(|diagnostic| diagnostic.message.contains("wasm trap:")),
+        "{diagnostics:?}"
     );
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic
@@ -1893,17 +2020,30 @@ async fn guest_failure_is_attributed_diagnostic_and_native_survivor_advances() {
 )]
 async fn production_frontends_share_composition_and_settle_shutdown() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
-    let mut tui = open_test_host(&runtime, tempdir.path(), "tui", SessionFrontend::Tui).await;
+    let headless_runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    let tui_runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        SessionFrontend::Tui,
+    );
+    let acp_runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        SessionFrontend::Acp,
+    );
+    let mut tui = open_test_host(&tui_runtime, tempdir.path(), "tui", SessionFrontend::Tui).await;
     let mut headless = open_test_host(
-        &runtime,
+        &headless_runtime,
         tempdir.path(),
         "headless",
         SessionFrontend::Headless,
     )
     .await;
-    let mut acp_a = open_test_host(&runtime, tempdir.path(), "acp-a", SessionFrontend::Acp).await;
-    let mut acp_b = open_test_host(&runtime, tempdir.path(), "acp-b", SessionFrontend::Acp).await;
+    let mut acp_a =
+        open_test_host(&acp_runtime, tempdir.path(), "acp-a", SessionFrontend::Acp).await;
+    let mut acp_b =
+        open_test_host(&acp_runtime, tempdir.path(), "acp-b", SessionFrontend::Acp).await;
 
     let tui_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let headless_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1946,30 +2086,32 @@ async fn production_frontends_share_composition_and_settle_shutdown() {
     assert!(acp_a_active.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!acp_b_active.load(std::sync::atomic::Ordering::SeqCst));
 
-    for host in [&mut tui, &mut headless, &mut acp_a, &mut acp_b] {
+    for (runtime, host) in [
+        (&tui_runtime, &mut tui),
+        (&headless_runtime, &mut headless),
+        (&acp_runtime, &mut acp_a),
+        (&acp_runtime, &mut acp_b),
+    ] {
         assert!(runtime.close_session(host).await.completed());
     }
 }
 
 #[tokio::test]
-async fn logical_session_replacement_installs_a_fresh_context() {
+async fn distinct_logical_sessions_have_distinct_contexts() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current = open_test_host(&runtime, tempdir.path(), "first", SessionFrontend::Tui).await;
     current
         .context()
         .mount(Arc::new(SiblingProvider))
         .await
         .expect("first logical session should accept marker service");
-    let next = open_test_host(&runtime, tempdir.path(), "second", SessionFrontend::Tui).await;
-
-    assert!(
-        runtime
-            .replace_session(&mut current, next, false)
-            .await
-            .expect("logical session replacement should succeed")
-            .completed()
-    );
+    assert!(runtime.close_session(&mut current).await.completed());
+    let mut current =
+        open_test_host(&runtime, tempdir.path(), "second", SessionFrontend::Tui).await;
     let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     current
         .context()
@@ -1981,35 +2123,118 @@ async fn logical_session_replacement_installs_a_fresh_context() {
 }
 
 #[tokio::test]
-async fn unsettled_replacement_is_retained_and_retried_on_close() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
-    let mut current =
-        open_test_host(&runtime, tempdir.path(), "retired", SessionFrontend::Acp).await;
+async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_invoking_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let package = temp.path().join("plugins/example.runtime");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.runtime\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
+    std::fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../../../mimir-plugin/src/sdk_lifecycle_guest.wasm"),
+    )
+    .unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
+    assert!(runtime.start_plugins(temp.path()).await.unwrap().is_empty());
+    let mut first = open_test_host(&runtime, temp.path(), "first", SessionFrontend::Headless).await;
+    let dispatch = |snapshot: crate::commands::CommandSnapshot, text: &str| {
+        snapshot.accept(text).unwrap().unwrap()
+    };
+    dispatch(first.command_snapshot(), "/example.runtime:wait")
+        .dispatch()
+        .await
+        .unwrap();
+    assert_eq!(
+        dispatch(first.command_snapshot(), "/identity")
+            .dispatch()
+            .await
+            .unwrap(),
+        crate::commands::CommandOutcome::Display(
+            "activation=None invoking=Some(\"first\") done=1".into()
+        )
+    );
+    dispatch(first.command_snapshot(), "/example.runtime:start task")
+        .dispatch()
+        .await
+        .unwrap();
+    dispatch(first.command_snapshot(), "/example.runtime:wait")
+        .dispatch()
+        .await
+        .unwrap();
+    assert!(runtime.close_session(&mut first).await.completed());
+    drop(first);
+    let mut second =
+        open_test_host(&runtime, temp.path(), "second", SessionFrontend::Headless).await;
+    assert_eq!(
+        dispatch(second.command_snapshot(), "/identity")
+            .dispatch()
+            .await
+            .unwrap(),
+        crate::commands::CommandOutcome::Display(
+            "activation=None invoking=Some(\"second\") done=2".into()
+        )
+    );
+    assert!(runtime.close_session(&mut second).await.completed());
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unsettled_controller_cleanup_is_retained_for_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Acp,
+    );
+    let mut host = open_test_host(&runtime, temp.path(), "retired", SessionFrontend::Acp).await;
     let incomplete = SessionHostShutdownOutcome {
         parent: mimir_agent::HostCleanupStatus::TimedOut,
         subagents_settled: true,
         mcp_settled: true,
         retired_settled: true,
     };
-    current.force_shutdown_outcomes([incomplete.clone(), incomplete]);
-    let next = open_test_host(&runtime, tempdir.path(), "active", SessionFrontend::Acp).await;
+    host.force_shutdown_outcomes([incomplete.clone(), incomplete]);
+    let attachment = attach_test_host(&runtime, host);
+    assert!(attachment.release().await.is_err());
+    assert!(runtime.sessions.reserve("retired").is_err());
+    runtime.shutdown().await.unwrap();
+}
 
-    let replacement = runtime
-        .replace_session(&mut current, next, false)
+#[tokio::test]
+async fn cancelling_release_keeps_controller_cleanup_owned() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Acp,
+    );
+    let host = open_test_host(&runtime, temp.path(), "previous", SessionFrontend::Acp).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    host.context()
+        .mount(Arc::new(RetirementGate {
+            started: started.clone(),
+            release: release.clone(),
+        }))
         .await
-        .expect("logical session replacement should succeed");
-    assert!(!replacement.completed());
-    assert_eq!(runtime.retired_session_count().await, 1);
-
-    assert!(runtime.close_session(&mut current).await.completed());
-    assert_eq!(runtime.retired_session_count().await, 0);
+        .unwrap();
+    let attachment = attach_test_host(&runtime, host);
+    tokio::select! {
+        () = started.notified() => {}
+        result = attachment.release() => panic!("release finished before cleanup: {result:?}"),
+    }
+    assert!(runtime.sessions.reserve("previous").is_err());
+    release.notify_one();
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn runtime_retains_host_until_its_retired_agent_generation_settles() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current = open_test_host(
         &runtime,
         tempdir.path(),
@@ -2032,24 +2257,11 @@ async fn runtime_retains_host_until_its_retired_agent_generation_settles() {
         mimir_agent::HostCleanupStatus::Completed,
     ]);
     assert!(!current.retire_agent_generation(old_agent).await);
-    let next = open_test_host(
-        &runtime,
-        tempdir.path(),
-        "active-agent",
-        SessionFrontend::Acp,
-    )
-    .await;
-
-    let replacement = runtime
-        .replace_session(&mut current, next, false)
-        .await
-        .expect("logical session replacement should succeed");
-
-    assert!(!replacement.completed());
-    assert_eq!(runtime.retired_session_count().await, 1);
+    let attachment = attach_test_host(&runtime, current);
+    assert!(attachment.release().await.is_err());
+    assert!(runtime.sessions.reserve("retiring-agent").is_err());
     assert!(old_agent_weak.upgrade().is_some());
-    assert!(runtime.close_session(&mut current).await.completed());
-    assert_eq!(runtime.retired_session_count().await, 0);
+    runtime.shutdown().await.unwrap();
     assert!(old_agent_weak.upgrade().is_none());
 }
 
@@ -2096,7 +2308,6 @@ fn staged_subagent_bindings_share_the_live_profile_catalog_until_cutover() {
 #[tokio::test]
 async fn every_frontend_host_replacement_preserves_context() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
     for (index, frontend) in [
         SessionFrontend::Tui,
         SessionFrontend::Headless,
@@ -2105,6 +2316,7 @@ async fn every_frontend_host_replacement_preserves_context() {
     .into_iter()
     .enumerate()
     {
+        let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let id = format!("replace-{index}");
         let mut current = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
         current
@@ -2115,16 +2327,11 @@ async fn every_frontend_host_replacement_preserves_context() {
 
         let preserved_subagents = current.subagents.clone();
         let preserved_mcp = current.mcp.clone();
-        let mut next = open_test_host(&runtime, tempdir.path(), &id, frontend).await;
-        next.session_config.subagents.max_concurrent = 2;
+        current.session_config.subagents.max_concurrent = 2;
 
-        assert!(
-            runtime
-                .replace_session(&mut current, next, true)
-                .await
-                .expect("context-preserving replacement should succeed")
-                .completed()
-        );
+        configure_test_host(&runtime, &mut current, None)
+            .await
+            .unwrap();
         assert!(
             current.subagents.shares_runtime_with(&preserved_subagents),
             "{frontend:?} replacement host must own the runtime bound into preserved native tools"
@@ -2149,9 +2356,12 @@ async fn every_frontend_host_replacement_preserves_context() {
 }
 
 #[tokio::test]
-async fn context_preserving_replacement_reactivates_model_runtime_consumers() {
+async fn configuration_updates_model_runtime_without_reactivating_consumers() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2161,32 +2371,30 @@ async fn context_preserving_replacement_reactivates_model_runtime_consumers() {
         .await
         .expect("Model Runtime consumer should mount");
 
-    let mut next =
-        open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
-    next.connected_provider = Some(test_connection_for_model("replacement-model"));
-    assert!(
-        runtime
-            .replace_session(&mut current, next, true)
-            .await
-            .expect("context-preserving replacement should succeed")
-            .completed()
-    );
+    let retained_service = current.model_runtime_service.clone();
+    configure_test_host(&runtime, &mut current, Some("replacement-model"))
+        .await
+        .unwrap();
+    assert_eq!(retained_service.catalog()[0].id, "replacement-model");
     assert_eq!(
         *observed
             .lock()
             .expect("model runtime observations are available"),
-        ["host-replacement-model", "replacement-model"]
+        ["host-replacement-model"]
     );
     assert!(runtime.close_session(&mut current).await.completed());
 }
 
 #[tokio::test(start_paused = true)]
-async fn failed_model_runtime_retirement_restores_live_host_ownership() {
+async fn configuration_does_not_wait_for_model_consumer_retirement() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "model-runtime-stuck").await;
-    current
+    let consumer = current
         .context()
         .mount(Arc::new(StuckModelRuntimeConsumer))
         .await
@@ -2194,30 +2402,31 @@ async fn failed_model_runtime_retirement_restores_live_host_ownership() {
     let preserved_subagents = current.subagents.clone();
     let preserved_mcp = current.mcp.clone();
 
-    let mut next = open_connected_test_host(&runtime, tempdir.path(), "model-runtime-stuck").await;
-    next.connected_provider = Some(test_connection_for_model("replacement-model"));
-    let error = runtime
-        .replace_session(&mut current, next, true)
-        .await
-        .expect_err("stuck provider retirement should reject replacement");
-
-    assert!(error.to_string().contains("retirement did not settle"));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        configure_test_host(&runtime, &mut current, Some("replacement-model")),
+    )
+    .await
+    .expect("configuration must not retire the provider")
+    .unwrap();
     assert!(current.subagents.shares_runtime_with(&preserved_subagents));
     assert!(current.mcp.shares_runtime_with(&preserved_mcp));
     assert_eq!(
-        current
-            .connected_provider
-            .as_ref()
-            .expect("original provider should remain attached")
-            .model(),
-        "host-replacement-model"
+        current.connected_provider.as_ref().unwrap().model(),
+        "replacement-model"
     );
+    // The intentionally stuck consumer is only relevant when the context closes.
+    runtime.close_session(&mut current).await;
+    assert!(consumer.stuck_retiring().await.is_some());
 }
 
 #[tokio::test]
 async fn context_preserving_replacement_rebuilds_agent_on_preserved_interception_service() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "interception-preserved").await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2236,15 +2445,10 @@ async fn context_preserving_replacement_rebuilds_agent_on_preserved_interception
             }
         },
     );
-    let next = open_connected_test_host(&runtime, tempdir.path(), "interception-preserved").await;
 
-    assert!(
-        runtime
-            .replace_session(&mut current, next, true)
-            .await
-            .expect("context-preserving replacement should succeed")
-            .completed()
-    );
+    configure_test_host(&runtime, &mut current, Some("host-replacement-model"))
+        .await
+        .unwrap();
     let result = current
         .session
         .agent()
@@ -2273,7 +2477,10 @@ async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
         "---\ndescription: Uses a live skill\nskills: [live-refresh-skill]\n---\nUse the selected skill.\n",
     )
     .expect("agent definition should be written");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current = open_connected_test_host(&runtime, tempdir.path(), "generation-commit").await;
     assert!(
         current
@@ -2288,13 +2495,16 @@ async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
         .clone()
         .expect("connected test host should retain its connection");
     let (credentials, _) = runtime.config_store().load_auth();
+    let settings = current.config().clone();
+    let bindings = current.subagents.clone();
     let (agent, _) = current
-        .build_agent_generation(
+        .build_agent_generation_for_config(
             &runtime,
+            &settings,
             &connection,
             &credentials,
             SessionMode::Build,
-            false,
+            &bindings,
         )
         .expect("generation should build before the native refresh commits");
     let skill_dir = tempdir.path().join(".mimir/skills/live-refresh-skill");
@@ -2340,12 +2550,13 @@ async fn committed_generation_refreshes_native_skills_and_subagent_admission() {
     );
 
     let (_replacement, _) = current
-        .build_agent_generation(
+        .build_agent_generation_for_config(
             &runtime,
+            &settings,
             &connection,
             &credentials,
             SessionMode::Build,
-            false,
+            &bindings,
         )
         .expect("replacement should build while the skill is installed");
     std::fs::remove_dir_all(&skill_dir).expect("skill should be removed");
@@ -2386,7 +2597,10 @@ async fn failed_context_preserving_replacement_leaves_native_generations_retryab
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     std::fs::write(tempdir.path().join("AGENTS.md"), "guideline generation one")
         .expect("initial guideline should be written");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current = open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
     let before = current.prompt_context_snapshot();
     let before_identity = before.cache_identity();
@@ -2401,19 +2615,21 @@ async fn failed_context_preserving_replacement_leaves_native_generations_retryab
             .contains("guideline generation one")
     );
 
-    let mut rejected = open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
-    std::fs::write(tempdir.path().join("AGENTS.md"), "guideline generation two")
-        .expect("replacement guideline should be written");
-    rejected.session.detach_agent();
-    let error = runtime
-        .replace_session(&mut current, rejected, true)
+    std::fs::write(tempdir.path().join("AGENTS.md"), "guideline generation two").unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let mut settings = current.config().clone();
+    let provider = test_provider("host-replacement-model");
+    settings
+        .custom_providers
+        .insert(provider.id.clone(), provider);
+    let effective =
+        crate::runtime::config::SessionConfiguration::from_host(&current, current.mode).effective();
+    let error = current
+        .apply_configuration(&runtime, &effective, &settings, true, Some(&cancel))
         .await
-        .expect_err("inconsistent staged ownership should reject replacement");
-    assert!(
-        error
-            .to_string()
-            .contains("requires agent and connection ownership to agree")
-    );
+        .unwrap_err();
+    assert!(error.to_string().contains("cancelled before applying"));
 
     let after_rejection = current.prompt_context_snapshot();
     assert_eq!(after_rejection.cache_identity(), before_identity);
@@ -2428,14 +2644,9 @@ async fn failed_context_preserving_replacement_leaves_native_generations_retryab
             .contains("guideline generation one")
     );
 
-    let retry = open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
-    assert!(
-        runtime
-            .replace_session(&mut current, retry, true)
-            .await
-            .expect("retry should succeed")
-            .completed()
-    );
+    configure_test_host(&runtime, &mut current, Some("host-replacement-model"))
+        .await
+        .unwrap();
     let refreshed = current.prompt_context_snapshot();
     let refreshed_guideline = refreshed
         .sections(PromptStability::Stable)
@@ -2457,7 +2668,10 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
     };
 
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "registry-preserved").await;
     let contribution = current
@@ -2474,20 +2688,9 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
         )
         .expect("test prompt contribution should register");
     let expected_identity = current.prompt_context_snapshot().cache_identity().clone();
-    let next = open_connected_test_host(&runtime, tempdir.path(), "registry-preserved").await;
-    assert!(
-        next.prompt_context_snapshot()
-            .sections(PromptStability::Stable)
-            .all(|section| section.content() != "preserved registry marker")
-    );
-
-    assert!(
-        runtime
-            .replace_session(&mut current, next, true)
-            .await
-            .expect("context-preserving replacement should succeed")
-            .completed()
-    );
+    configure_test_host(&runtime, &mut current, Some("host-replacement-model"))
+        .await
+        .unwrap();
     let host_snapshot = current.prompt_context_snapshot();
     let preserved = host_snapshot
         .sections(PromptStability::Stable)
@@ -2531,7 +2734,10 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
 #[tokio::test]
 async fn replacement_agent_restores_persisted_projection_before_cutover() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut host = open_test_host(
         &runtime,
         tempdir.path(),
@@ -2574,7 +2780,10 @@ async fn replacement_agent_restores_persisted_projection_before_cutover() {
 #[tokio::test]
 async fn unsettled_agent_generation_remains_owned_until_retry_settles() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()));
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(tempdir.path()),
+        crate::runtime::SessionFrontend::Headless,
+    );
     let mut host = open_test_host(
         &runtime,
         tempdir.path(),
@@ -2707,4 +2916,224 @@ async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
     assert_eq!(connection.context_window(), 131_072);
     assert_eq!(connection.max_output_tokens(), Some(8192));
     server.await.expect("test server should finish");
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise configuration restoration across cold open, navigation, and a concurrent selection"
+)]
+async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_intent() {
+    use crate::runtime::{config::SessionConfigChange, controller::SessionUpdate};
+    use mimir_memory::{SessionAppendItem, SessionAppendParent};
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = SessionConfig::with_id(temp.path(), "branch-configuration");
+    config.dir = temp.path().join("sessions");
+    config.agent_dir = temp.path().join("agent");
+    let mut provider = test_provider("model-a");
+    provider.models[0].context_window = Some(32_768);
+    let mut model_b = mimir_provider::registry::ModelSpec::new("model-b");
+    model_b.context_window = Some(65_536);
+    model_b.capabilities.thinking = true;
+    provider.models.push(model_b);
+    config
+        .custom_providers
+        .insert(provider.id.clone(), provider.clone());
+    let connection = crate::llm::connection::ConnectionDraft::new(
+        provider,
+        mimir_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("model-a")
+    .unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(&config.agent_dir),
+        SessionFrontend::Headless,
+    );
+    let request = || SessionHostOpen {
+        session_config: config.clone(),
+        mode: SessionMode::Build,
+        frontend: SessionFrontend::Headless,
+        interactive: false,
+        connection: Some(connection.clone()),
+        resolve_default: false,
+        mcp_servers: Vec::new(),
+        require_trace: false,
+        tool_extensions: mimir_tools::Extensions::default(),
+    };
+    let (attachment, _) = runtime.open_controller(request(), false).await.unwrap();
+    let controller = &attachment.controller;
+    let target_a = controller
+        .memory()
+        .append_entries(
+            &config.id,
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(mimir_types::Message::assistant(
+                "branch A",
+            ))],
+        )
+        .await
+        .unwrap()
+        .entry_ids
+        .pop()
+        .unwrap();
+    controller
+        .configure(SessionConfigChange {
+            model: Some("model-b".into()),
+            mode: Some(SessionMode::Plan),
+            reasoning: Some(crate::session::ThinkingEffort::Low),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let target_b = controller
+        .memory()
+        .append_entries(
+            &config.id,
+            SessionAppendParent::Active,
+            &[SessionAppendItem::Message(mimir_types::Message::assistant(
+                "branch B",
+            ))],
+        )
+        .await
+        .unwrap()
+        .entry_ids
+        .pop()
+        .unwrap();
+    attachment.release().await.unwrap();
+    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
+    let controller = &attachment.controller;
+    assert_eq!(controller.presentation().mode, SessionMode::Plan);
+    assert_eq!(
+        controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-b"
+    );
+    assert_eq!(controller.context_window(), 65_536);
+    assert_eq!(
+        controller
+            .connected_context()
+            .await
+            .unwrap()
+            .0
+            .thinking_effort,
+        crate::session::ThinkingEffort::Low
+    );
+    assert!(
+        controller
+            .host_for_test()
+            .model_runtime_service
+            .catalog()
+            .iter()
+            .any(|model| model.id == "model-b")
+    );
+    let mut updates = controller.subscribe();
+    controller.refresh_capabilities();
+    controller
+        .navigate_tree(mimir_agent::TreeNavigationRequest {
+            target: mimir_agent::TreeNavigationTarget::Selection(target_a.clone()),
+            from: None,
+            summary: mimir_agent::TreeSummaryMode::None,
+        })
+        .unwrap();
+    loop {
+        if let (_, SessionUpdate::Finished(result)) = updates.recv().await.unwrap() {
+            assert!(result.is_ok());
+            break;
+        }
+    }
+    assert_eq!(controller.presentation().mode, SessionMode::Build);
+    assert_eq!(
+        controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-a"
+    );
+    let completion = controller
+        .acquire_prompt()
+        .unwrap()
+        .run(RunInput::new("/goal"))
+        .await
+        .unwrap();
+    assert!(completion.outcome.is_ok());
+    drop(completion);
+    assert_eq!(
+        controller.configuration().selected.model.as_deref(),
+        Some("model-a"),
+        "capability refresh must use the destination branch selection"
+    );
+    // Admit navigation, then accept explicit next-turn settings on its source branch.
+    let navigation = controller.acquire_prompt().unwrap();
+    controller
+        .configure(SessionConfigChange {
+            model: Some("model-a".into()),
+            reasoning: Some(crate::session::ThinkingEffort::Off),
+            mode: Some(SessionMode::Build),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    updates = controller.subscribe();
+    navigation.spawn_navigation(mimir_agent::TreeNavigationRequest {
+        target: mimir_agent::TreeNavigationTarget::Selection(target_b),
+        from: None,
+        summary: mimir_agent::TreeSummaryMode::None,
+    });
+    loop {
+        if let (_, SessionUpdate::Finished(result)) = updates.recv().await.unwrap() {
+            assert!(result.is_ok());
+            break;
+        }
+    }
+    assert_eq!(
+        controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-b"
+    );
+    let completion = controller
+        .acquire_prompt()
+        .unwrap()
+        .run(RunInput::new("/goal"))
+        .await
+        .unwrap();
+    assert!(completion.outcome.is_ok());
+    drop(completion);
+    assert_eq!(
+        controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-a"
+    );
+    attachment.release().await.unwrap();
+    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
+    assert_eq!(
+        attachment
+            .controller
+            .presentation()
+            .connection
+            .as_ref()
+            .unwrap()
+            .model(),
+        "model-a"
+    );
+    assert_eq!(
+        attachment.controller.presentation().mode,
+        SessionMode::Build
+    );
+    assert_eq!(attachment.controller.context_window(), 32_768);
+    attachment.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
 }

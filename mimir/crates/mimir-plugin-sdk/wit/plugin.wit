@@ -1,6 +1,6 @@
 package mimir:plugin-runtime@2.0.0;
 
-/// Activation-scoped access to immutable effective configuration, opaque
+/// Activation-scoped access to immutable effective configuration, operation
 /// operation identity, coherent cancellation/deadline state, attributed
 /// diagnostics, and explicit lifecycle revision.
 interface plugin-runtime {
@@ -13,7 +13,9 @@ interface plugin-runtime {
 
     record operation {
         frontend: frontend,
-        session-id: string,
+        /// The actual session handle, absent in a runtime activation/service.
+        /// A runtime Human Command receives the session that accepted it.
+        session-id: option<string>,
         workspace-id: string,
         operation-id: string,
         deadline-remaining-ms: option<u64>,
@@ -53,10 +55,132 @@ interface service-handler {
     run: async func(context: borrow<call-context>, name: string, input: json-value) -> result<_, string>;
 }
 
+/// Control of persistent conversations through the same session runtime used
+/// by Mimir's frontends. Session resources own a live attachment, not the saved
+/// transcript. Releasing the last attachment stops its work; it never deletes
+/// saved conversation data.
+interface session-control {
+    use plugin-runtime.{call-context};
+    use session-observation.{observation, message, question-option, question, user-request};
+
+    enum mode { build, plan }
+    record configuration {
+        /// Both are absent while a native session has no connected model.
+        provider: option<string>,
+        model: option<string>,
+        reasoning: string,
+        mode: mode,
+    }
+    record configuration-change {
+        provider: option<string>,
+        model: option<string>,
+        reasoning: option<string>,
+        mode: option<mode>,
+    }
+    record model-choice {
+        id: string,
+        name: string,
+        reasoning-levels: list<string>,
+    }
+    record provider-choice {
+        id: string,
+        name: string,
+        models: list<model-choice>,
+    }
+    record session-info {
+        id: string,
+        cwd: string,
+        title: option<string>,
+        live: bool,
+    }
+    record session-page {
+        sessions: list<session-info>,
+        next-cursor: option<string>,
+    }
+    record image {
+        media-type: string,
+        data: list<u8>,
+    }
+    record input {
+        text: string,
+        images: list<image>,
+    }
+    record answer {
+        question-id: string,
+        selected-options: list<string>,
+        freeform-text: option<string>,
+        none-of-above: bool,
+    }
+    enum request-status { queued, running, completed, cancelled, failed, interrupted }
+    record request-info {
+        id: string,
+        status: request-status,
+    }
+    enum plan-status { drafting, review-pending, saved-stopped, accepted, implementing, completed, abandoned }
+    enum plan-decision { implement, save-and-stop }
+    record plan-artifact {
+        id: string,
+        name: string,
+        path: string,
+        markdown: string,
+        status: plan-status,
+    }
+    record snapshot {
+        info: session-info,
+        configuration: configuration,
+        active-request: option<string>,
+        requests: list<request-info>,
+        /// Visible conversation, including messages preceding compaction.
+        messages: list<message>,
+        plan: option<plan-artifact>,
+        user-request: option<user-request>,
+    }
+    record completion {
+        request-id: string,
+        stop-reason: string,
+        error: option<string>,
+    }
+    variant event {
+        observation(observation),
+        display(string),
+        completed(completion),
+        configured(configuration),
+        /// A slow consumer missed events; retrieve a fresh snapshot.
+        resync,
+    }
+    enum delivery { start, follow-up }
+
+    resource session {
+        snapshot: async func(context: borrow<call-context>) -> result<snapshot, string>;
+        subscribe: func() -> result<stream<event>, string>;
+        /// Returns after acceptance. Completion arrives in the event stream.
+        /// start rejects a busy session; follow-up queues behind its active work.
+        prompt: async func(context: borrow<call-context>, input: input, delivery: delivery) -> result<string, string>;
+        /// Guidance reaches the next model boundary without cancelling work.
+        steer: func(text: string) -> result<_, string>;
+        /// Changes made while running apply to the next prompt.
+        configure: async func(context: borrow<call-context>, change: configuration-change) -> result<configuration, string>;
+        /// Act on the named current plan while idle. Implement returns an
+        /// accepted request id; save-and-stop returns none. Both select Build.
+        decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, string>;
+        /// Only the named pending request can be answered.
+        answer: func(request-id: string, answers: list<answer>) -> result<_, string>;
+        cancel: func();
+    }
+
+    catalog: func() -> list<provider-choice>;
+    %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, string>;
+    create: async func(context: borrow<call-context>, cwd: string, configuration: configuration-change) -> result<session, string>;
+    /// Reuses the live owner when the session is already open.
+    open: async func(context: borrow<call-context>, id: string) -> result<session, string>;
+}
+
 /// Private transactional state isolated by durable plugin identity and explicit scope.
 interface plugin-state {
     enum state-scope {
-        session,
+        /// Retained by the plugin's owner: one session or the process runtime.
+        /// Survives plugin revision, disappears when that owner closes.
+        memory,
         trusted-project,
         global,
     }
@@ -149,6 +273,7 @@ interface callback-handlers {
 
 /// Owner-scoped access to the session's sole live Human Command Registry.
 interface human-commands {
+    use plugin-runtime.{call-context};
     variant argument {
         none,
         optional(string),
@@ -169,7 +294,8 @@ interface human-commands {
 
     add: func(descriptor: descriptor) -> result<u64, string>;
     replace: func(expected-generation: u64, descriptor: descriptor) -> result<u64, string>;
-    withdraw: func(generation: u64) -> result<_, string>;
+    /// Waits for accepted invocations to finish. A command cannot withdraw its own generation.
+    withdraw: async func(context: borrow<call-context>, generation: u64) -> result<_, string>;
 }
 
 /// Optional lazy-skill callback exported by one Activation.
@@ -358,6 +484,25 @@ interface tool-catalog {
 
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
+    record question-option {
+        label: string,
+        description: string,
+    }
+    record question {
+        id: string,
+        prompt: string,
+        allow-multiple: bool,
+        options: list<question-option>,
+    }
+    record user-request {
+        id: string,
+        questions: list<question>,
+    }
+    record user-request-ready {
+        tool-call-id: string,
+        request: user-request,
+    }
+
     record source {
         session-id: string,
         run-id: string,
@@ -703,6 +848,7 @@ interface session-observation {
         input-json-delta(indexed-value),
         content-block-stop(indexed),
         tool-started(tool-started),
+        user-request-ready(user-request-ready),
         tool-approval-requested(tool-approval),
         tool-approval-settled(string),
         tool-finished(tool-finished),
@@ -1308,10 +1454,6 @@ world tui-callback {
     export tui-input-handler;
 }
 
-world tui-input-test {
-    include component;
-    export tui-input-handler;
-}
 
 
 
@@ -1392,6 +1534,8 @@ world component {
     import prompt-context;
     import human-commands;
 
+    import session-control;
+
     import tui-broker;
 
     import session-observation;
@@ -1442,31 +1586,4 @@ world component-full {
     export tool-execution-handler;
     export tool-post-execution-handler;
     export turn-stopping-handler;
-}
-
-
-/// Executable process fixture world used by isolated host/guest contract tests.
-world host-system-process-test {
-    import process;
-    export run: func() -> string;
-}
-
-
-/// Executable Model Runtime fixture world used by isolated host/guest contract tests.
-world model-runtime-test {
-    import model-runtime;
-    export run: func() -> result<string, string>;
-}
-
-/// Executable MCP Runtime fixture world used by isolated host/guest contract tests.
-world mcp-runtime-test {
-    import mcp-runtime;
-    export run: func() -> result<string, string>;
-}
-
-
-/// Executable Agent Runtime fixture world used by isolated host/guest contract tests.
-world agent-runtime-test {
-    import agent-runtime;
-    export run: func() -> result<string, string>;
 }

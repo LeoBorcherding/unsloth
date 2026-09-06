@@ -31,15 +31,25 @@ const MAX_DELEGATED_USER_CONTEXT_CHARS: usize = 96_000;
 const MAX_ROLE_CONTEXT_CHARS: usize = 72_000;
 
 #[cfg(test)]
-pub(super) fn user_message_for_input(agent: &crate::Agent, input: &RunInput) -> Result<Message> {
+pub(super) async fn user_message_for_input(
+    agent: &crate::Agent,
+    input: &RunInput,
+) -> Result<Message> {
     let prompt_context = agent.prompt_context.snapshot();
-    user_message_for_input_with_prompt_context(agent, input, &prompt_context)
+    user_message_for_input_with_prompt_context(
+        agent,
+        input,
+        &prompt_context,
+        mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+    )
+    .await
 }
 
-pub(super) fn user_message_for_input_with_prompt_context(
+pub(super) async fn user_message_for_input_with_prompt_context(
     agent: &crate::Agent,
     input: &RunInput,
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+    load_context: mimir_tools::prompt_context::SkillLoadContext,
 ) -> Result<Message> {
     if !input.images().is_empty() {
         crate::images::require_image_input(agent)?;
@@ -53,7 +63,7 @@ pub(super) fn user_message_for_input_with_prompt_context(
     {
         String::new()
     } else {
-        resolve_model_context(agent, input, prompt_context)?
+        resolve_model_context(agent, input, prompt_context, load_context).await?
     };
     user_message_with_model_context(agent, input, &model_context)
 }
@@ -127,10 +137,11 @@ fn user_message_with_model_context(
     }))
 }
 
-fn resolve_model_context(
+async fn resolve_model_context(
     agent: &crate::Agent,
     input: &RunInput,
     prompt_context: &mimir_tools::prompt_context::PromptContextSnapshot,
+    load_context: mimir_tools::prompt_context::SkillLoadContext,
 ) -> Result<String> {
     let mut blocks = Vec::new();
     if !input.references().is_empty() {
@@ -140,7 +151,7 @@ fn resolve_model_context(
         }
     }
     if !input.skills().is_empty() {
-        let skills = resolve_skills(prompt_context, input.skills());
+        let skills = resolve_skills(prompt_context, input.skills(), load_context).await;
         if !skills.is_empty() {
             blocks.push(skills);
         }
@@ -379,17 +390,10 @@ fn resolve_references_with_observer(
     Ok(rendered)
 }
 
-fn resolve_skills(
+async fn resolve_skills(
     catalog: &mimir_tools::prompt_context::PromptContextSnapshot,
     skills: &[RunSkill],
-) -> String {
-    resolve_skills_from_catalog(Path::new("."), skills, catalog)
-}
-
-fn resolve_skills_from_catalog(
-    _root: &Path,
-    skills: &[RunSkill],
-    catalog: &mimir_tools::prompt_context::PromptContextSnapshot,
+    load_context: mimir_tools::prompt_context::SkillLoadContext,
 ) -> String {
     let mut rendered = String::new();
     let mut seen = HashSet::new();
@@ -414,9 +418,7 @@ fn resolve_skills_from_catalog(
             ));
             continue;
         };
-        let Ok(content) =
-            loaded.load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
-        else {
+        let Ok(content) = loaded.load_body(load_context.clone()).await else {
             if !rendered.is_empty() {
                 rendered.push('\n');
             }
@@ -755,7 +757,7 @@ mod tests {
                     layer: mimir_tools::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(move |_, _| Ok(body.clone())),
+                std::sync::Arc::new(move |_, _| Box::pin(std::future::ready(Ok(body.clone())))),
             )
             .unwrap();
         registry.snapshot()
@@ -843,8 +845,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn selected_mention_ranges_are_persisted_in_user_message_details() {
+    #[tokio::test]
+    async fn selected_mention_ranges_are_persisted_in_user_message_details() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let input = RunInput::new("first @explore then @explore").with_subagent_mention(
@@ -856,7 +858,9 @@ mod tests {
             ),
         );
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
         let Message::User(user) = message else {
             panic!("user message");
         };
@@ -867,15 +871,17 @@ mod tests {
 
         assert_eq!(ranges, vec![PromptCommandTextRange { start: 20, end: 28 }]);
     }
-    #[test]
-    fn delegated_aggregate_budget_preserves_role_evidence_tail() {
+    #[tokio::test]
+    async fn delegated_aggregate_budget_preserves_role_evidence_tail() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let role_tail = "ROLE_EVIDENCE_TAIL";
         let role_context = format!("{}{}", "r".repeat(70_000), role_tail);
         let input = RunInput::new("p".repeat(90_000)).with_subagent_role_context(role_context);
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
         let text = message.model_text();
 
         assert!(text.ends_with(role_tail));
@@ -883,8 +889,8 @@ mod tests {
         assert!(text.chars().count() <= MAX_DELEGATED_USER_CONTEXT_CHARS);
     }
 
-    #[test]
-    fn subagent_mention_guidance_is_hidden_from_display_text() {
+    #[tokio::test]
+    async fn subagent_mention_guidance_is_hidden_from_display_text() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let input = RunInput::new("ask @explore to find the parser").with_subagent_mention(
@@ -896,7 +902,9 @@ mod tests {
             ),
         );
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
 
         assert_eq!(message.display_text(), "ask @explore to find the parser");
         assert!(message.model_text().contains("<name>explore</name>"));
@@ -904,8 +912,8 @@ mod tests {
         assert!(!message.display_text().contains("Use the `agent` tool"));
     }
 
-    #[test]
-    fn subagent_completions_are_model_only_structured_context() {
+    #[tokio::test]
+    async fn subagent_completions_are_model_only_structured_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let completion = PromptCommandSubagentCompletion::new(
@@ -919,7 +927,9 @@ mod tests {
         .with_result_truncated(true);
         let input = RunInput::subagent_completion_follow_up([completion]);
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
 
         assert!(message.display_text().is_empty());
         assert!(message.model_text().starts_with("<subagent_completions>"));
@@ -938,8 +948,8 @@ mod tests {
         assert!(message.model_text().contains("get_subagent_result"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
     }
-    #[test]
-    fn mixed_typed_and_custom_completions_add_synthesis_guidance() {
+    #[tokio::test]
+    async fn mixed_typed_and_custom_completions_add_synthesis_guidance() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let custom = PromptCommandSubagentCompletion::new(
@@ -974,13 +984,15 @@ mod tests {
         });
 
         let input = RunInput::subagent_completion_follow_up([custom, typed]);
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
 
         assert!(message.model_text().contains("<synthesis_instruction>"));
     }
 
-    #[test]
-    fn multiple_typed_reports_keep_attribution_and_add_synthesis_guidance() {
+    #[tokio::test]
+    async fn multiple_typed_reports_keep_attribution_and_add_synthesis_guidance() {
         use mimir_types::{
             FindingConfidence, InvestigationFinding, InvestigationReport, ReviewFinding,
             ReviewReport, ReviewSeverity, ReviewVerdict, SubagentEvidence, SubagentReport,
@@ -1040,7 +1052,9 @@ mod tests {
         review.run.continued = true;
 
         let input = RunInput::subagent_completion_follow_up([explore, review]);
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
         let model_text = message.model_text();
 
         assert!(model_text.contains("<agent_id>agent-explore</agent_id>"));
@@ -1058,8 +1072,8 @@ mod tests {
         assert!(model_text.contains("preserve disagreements, confidence, and uncertainty"));
     }
 
-    #[test]
-    fn session_workers_transfer_exclusive_assignment_ownership_in_model_context() {
+    #[tokio::test]
+    async fn session_workers_transfer_exclusive_assignment_ownership_in_model_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let active = SubagentRunPresentation::new(
@@ -1078,7 +1092,9 @@ mod tests {
             .realtime_follow_up()
             .with_session_workers([active, terminal]);
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
         let model_text = message.model_text();
 
         assert_eq!(message.display_text(), "also inspect the parser");
@@ -1118,8 +1134,8 @@ mod tests {
         assert!(!rendered.contains("<report>"));
     }
 
-    #[test]
-    fn complete_subagent_preview_does_not_recommend_result_retrieval() {
+    #[tokio::test]
+    async fn complete_subagent_preview_does_not_recommend_result_retrieval() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
         let completion = PromptCommandSubagentCompletion::new(
@@ -1131,7 +1147,9 @@ mod tests {
         );
         let input = RunInput::subagent_completion_follow_up([completion]);
 
-        let message = user_message_for_input(&agent, &input).expect("message");
+        let message = user_message_for_input(&agent, &input)
+            .await
+            .expect("message");
         let model_text = message.model_text();
 
         assert!(
@@ -1283,8 +1301,8 @@ mod tests {
         assert!(!context.contains("use Glob/Search"));
     }
 
-    #[test]
-    fn selected_skill_renders_skill_context() {
+    #[tokio::test]
+    async fn selected_skill_renders_skill_context() {
         let temp = tempdir().expect("temp dir");
         let skill_dir = temp.path().join(".mimir/skills/test-skill");
         fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -1298,7 +1316,12 @@ mod tests {
 
         let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill\n\nFollow this.");
 
-        let context = resolve_skills_from_catalog(temp.path(), &[skill], &catalog);
+        let context = resolve_skills(
+            &catalog,
+            &[skill],
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
 
         assert!(context.contains("<skill>"));
         assert!(context.contains("<name>test-skill</name>"));
@@ -1306,8 +1329,8 @@ mod tests {
         assert!(context.contains("Follow this."));
     }
 
-    #[test]
-    fn guest_skill_rendering_preserves_plugin_provenance() {
+    #[tokio::test]
+    async fn guest_skill_rendering_preserves_plugin_provenance() {
         use mimir_tools::prompt_context::{
             PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
         };
@@ -1324,7 +1347,9 @@ mod tests {
                     layer: PromptLayer::Plugin,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok("plugin body".to_string())),
+                std::sync::Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Ok("plugin body".to_string())))
+                }),
             )
             .unwrap();
         let selected = RunSkill::new(
@@ -1334,15 +1359,19 @@ mod tests {
             None,
         );
 
-        let rendered =
-            resolve_skills_from_catalog(Path::new("."), &[selected], &registry.snapshot());
+        let rendered = resolve_skills(
+            &registry.snapshot(),
+            &[selected],
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
 
         assert!(rendered.contains("<path>plugin://com.example.plugin:deploy</path>"));
         assert!(!rendered.contains("bundled://"));
     }
 
-    #[test]
-    fn selected_skill_body_stays_on_the_request_snapshot_during_replacement() {
+    #[tokio::test]
+    async fn selected_skill_body_stays_on_the_request_snapshot_during_replacement() {
         use mimir_tools::prompt_context::{
             PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor,
         };
@@ -1360,7 +1389,9 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
+                std::sync::Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Ok("old body".to_string())))
+                }),
             )
             .unwrap();
         let request_snapshot = registry.snapshot();
@@ -1376,18 +1407,25 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
+                std::sync::Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Ok("new body".to_string())))
+                }),
             )
             .unwrap();
 
         let selected = RunSkill::new("@live-skill", "live-skill", None, None);
-        let pinned = resolve_skills_from_catalog(
-            Path::new("."),
-            std::slice::from_ref(&selected),
+        let pinned = resolve_skills(
             &request_snapshot,
-        );
-        let next_request =
-            resolve_skills_from_catalog(Path::new("."), &[selected], &registry.snapshot());
+            std::slice::from_ref(&selected),
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
+        let next_request = resolve_skills(
+            &registry.snapshot(),
+            &[selected],
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
 
         assert!(pinned.contains("old body"));
         assert!(!pinned.contains("new body"));
@@ -1395,8 +1433,8 @@ mod tests {
         assert!(!next_request.contains("old body"));
     }
 
-    #[test]
-    fn selected_skills_are_deduped() {
+    #[tokio::test]
+    async fn selected_skills_are_deduped() {
         let temp = tempdir().expect("temp dir");
         let skill_dir = temp.path().join(".mimir/skills/test-skill");
         fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -1410,13 +1448,18 @@ mod tests {
 
         let catalog = test_skill_catalog("test-skill", &skill_path, "# Test Skill");
 
-        let context = resolve_skills_from_catalog(temp.path(), &[skill.clone(), skill], &catalog);
+        let context = resolve_skills(
+            &catalog,
+            &[skill.clone(), skill],
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
 
         assert_eq!(context.matches("<skill>").count(), 1);
     }
 
-    #[test]
-    fn selected_skill_not_in_catalog_is_not_loaded() {
+    #[tokio::test]
+    async fn selected_skill_not_in_catalog_is_not_loaded() {
         let temp = tempdir().expect("temp dir");
         let skill_dir = temp.path().join(".mimir/skills/test-skill");
         fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -1428,11 +1471,12 @@ mod tests {
         .expect("write skill");
         let skill = RunSkill::new("@test-skill", "test-skill", Some(skill_path), None);
 
-        let context = resolve_skills_from_catalog(
-            temp.path(),
-            &[skill],
+        let context = resolve_skills(
             &mimir_tools::prompt_context::PromptContextSnapshot::default(),
-        );
+            &[skill],
+            mimir_tools::prompt_context::SkillLoadContext::unbounded(),
+        )
+        .await;
 
         assert!(context.contains("not available in the active catalog"));
         assert!(!context.contains("# Test Skill"));

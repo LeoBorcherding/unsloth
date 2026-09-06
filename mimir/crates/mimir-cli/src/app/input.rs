@@ -33,7 +33,7 @@ impl App {
             return Ok(());
         }
 
-        if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event) {
+        if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event).await {
             return Ok(());
         }
 
@@ -69,7 +69,7 @@ impl App {
         self.handle_ui_action(action).await
     }
 
-    fn handle_goal_view_key(&mut self, key_event: KeyEvent) -> bool {
+    async fn handle_goal_view_key(&mut self, key_event: KeyEvent) -> bool {
         if self.goal_view().is_none()
             || self.state.view.is_streaming
             || self.state.view.overlay.is_open()
@@ -108,24 +108,33 @@ impl App {
         if let Some(action) = activate {
             self.close_goal_view();
             match action {
-                crate::goal::GoalViewAction::Resume => self.execute_session_command(
-                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Resume {
-                        duration: None,
-                    }),
-                    None,
-                ),
+                crate::goal::GoalViewAction::Resume => {
+                    self.execute_session_command(
+                        crate::commands::SessionCommand::Goal(
+                            crate::commands::GoalCommand::Resume { duration: None },
+                        ),
+                        None,
+                    )
+                    .await;
+                }
                 crate::goal::GoalViewAction::Edit => {
                     self.state.restore_prompt_text("/goal edit ");
                     self.state.set_status("Enter the updated goal objective");
                 }
-                crate::goal::GoalViewAction::Pause => self.execute_session_command(
-                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Pause),
-                    None,
-                ),
-                crate::goal::GoalViewAction::Clear => self.execute_session_command(
-                    crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Clear),
-                    None,
-                ),
+                crate::goal::GoalViewAction::Pause => {
+                    self.execute_session_command(
+                        crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Pause),
+                        None,
+                    )
+                    .await;
+                }
+                crate::goal::GoalViewAction::Clear => {
+                    self.execute_session_command(
+                        crate::commands::SessionCommand::Goal(crate::commands::GoalCommand::Clear),
+                        None,
+                    )
+                    .await;
+                }
             }
         } else {
             self.state.request_redraw();
@@ -415,9 +424,9 @@ impl App {
         }
     }
 
-    fn continue_inline_command(&mut self, text: &str, cursor: usize) {
+    async fn continue_inline_command(&mut self, text: &str, cursor: usize) {
         if self.state.is_shell_mode() {
-            self.set_input_mode(InputMode::Chat);
+            self.set_input_mode(InputMode::Chat).await;
         }
         self.close_overlay();
         self.state.restore_prompt_text(text);
@@ -442,7 +451,7 @@ impl App {
                 if let crate::state::Overlay::CommandMenu(commands) = &self.state.view.overlay
                     && let Some((text, cursor)) = commands.prompt_handoff()
                 {
-                    self.continue_inline_command(&text, cursor);
+                    self.continue_inline_command(&text, cursor).await;
                 } else {
                     self.state.view.dirty = true;
                 }

@@ -37,10 +37,6 @@ pub(crate) fn service(interception: AgentInterception) -> AgentInterceptionServi
     clippy::too_many_lines,
     reason = "each interception point has a distinct typed adapter in this exhaustive dispatch"
 )]
-#[expect(
-    clippy::similar_names,
-    reason = "these names distinguish established domain concepts whose spelling is naturally similar"
-)]
 fn register(
     interception: &AgentInterception,
     owner: InterceptionOwner,

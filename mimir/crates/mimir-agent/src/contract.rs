@@ -781,7 +781,7 @@ mod tests {
                     layer: mimir_tools::prompt_context::PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok(String::new())),
+                std::sync::Arc::new(|_, _| Box::pin(std::future::ready(Ok(String::new())))),
             )
             .unwrap();
         registry.snapshot()

@@ -39,17 +39,13 @@ impl GoalRuntime {
         self.active.as_ref().map(|active| active.context.clone())
     }
 
-    pub(crate) fn remaining(&self) -> Option<Duration> {
+    pub(crate) fn window(&self) -> Option<ExecutionWindow> {
         self.active
             .as_ref()
-            .filter(|_| {
-                self.record()
-                    .is_some_and(|record| record.phase.is_running())
-            })
-            .and_then(|active| active.window.as_ref())
-            .map(ExecutionWindow::remaining)
+            .and_then(|active| active.window.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn active_id(&self) -> Option<&GoalId> {
         self.active.as_ref().map(|active| &active.context.id)
     }

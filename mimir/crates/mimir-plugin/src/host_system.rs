@@ -266,8 +266,8 @@ mod tests {
         assert!(!debug.contains("API_KEY"));
     }
 
-    #[test]
-    fn configured_state_exposes_real_filesystem_and_network_resources() {
+    #[tokio::test]
+    async fn configured_state_exposes_real_filesystem_and_network_resources() {
         use wasmtime_wasi::{
             filesystem::WasiFilesystemView,
             p2::bindings::{
@@ -283,7 +283,10 @@ mod tests {
             workspace.path(),
             DiagnosticsService::default(),
         );
-        let mut state = service.store_state().unwrap();
+        let (store, context) = crate::carrier::contract_tests::store().await;
+        let operation = crate::carrier::contract_tests::operation(&store);
+        let mut state = service.store_state(&operation).unwrap();
+        context.shutdown().await;
 
         let mut filesystem = WasiFilesystemView::filesystem(&mut state);
         let preopened = preopens::Host::get_directories(&mut filesystem).unwrap();

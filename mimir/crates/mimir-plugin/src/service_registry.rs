@@ -28,7 +28,7 @@ pub(crate) enum HostImport {
     PluginState,
     PromptContext,
     HumanCommands,
-    SessionObservation,
+    SessionControl,
 
     AgentRuntime,
     AgentInterception,
@@ -59,7 +59,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 14] = [
+const IMPORT_REGISTRY: [ImportEntry; 15] = [
     entry(
         "mimir:plugin-runtime/process@2.0.0",
         HostImport::Process,
@@ -86,10 +86,15 @@ const IMPORT_REGISTRY: [ImportEntry; 14] = [
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/session-observation@2.0.0",
-        HostImport::SessionObservation,
-        "testdata/issue-31-policy/plugin.wasm",
+        "mimir:plugin-runtime/session-control@2.0.0",
+        HostImport::SessionControl,
+        "src/session_control_guest.wasm",
     ),
+    ImportEntry {
+        interface: "mimir:plugin-runtime/session-observation@2.0.0",
+        service: None,
+        fixture: "testdata/issue-31-policy/plugin.wasm",
+    },
     entry(
         "mimir:plugin-runtime/agent-runtime@2.0.0",
         HostImport::AgentRuntime,
@@ -147,9 +152,8 @@ impl HostImport {
             Self::PluginState => "Plugin State",
             Self::PromptContext => "Prompt and Context Registry",
             Self::HumanCommands => "Human Command Registry",
-            Self::SessionObservation | Self::AgentRuntime | Self::AgentInterception => {
-                "Agent Runtime"
-            }
+            Self::SessionControl => "Session Control",
+            Self::AgentRuntime | Self::AgentInterception => "Agent Runtime",
             Self::ToolCatalog => "Tool Catalog",
             Self::ModelRuntime => "Model Runtime",
 
@@ -169,9 +173,8 @@ impl HostImport {
             Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
-            Self::SessionObservation | Self::AgentRuntime | Self::AgentInterception => {
-                spec.require(AGENT_RUNTIME_SERVICE)
-            }
+            Self::SessionControl => spec.require(crate::session_control::SESSION_CONTROL_SERVICE),
+            Self::AgentRuntime | Self::AgentInterception => spec.require(AGENT_RUNTIME_SERVICE),
             Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
             Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
 
@@ -218,8 +221,8 @@ impl HostImport {
                     component::HasSelf<GuestStore>,
                 >(linker, |store| store)
             }
-            Self::SessionObservation => {
-                bindings::mimir::plugin_runtime::session_observation::add_to_linker::<
+            Self::SessionControl => {
+                bindings::mimir::plugin_runtime::session_control::add_to_linker::<
                     _,
                     component::HasSelf<GuestStore>,
                 >(linker, |store| store)
@@ -326,7 +329,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
         assert_eq!(services.len(), 13);
-        assert!(interfaces.iter().all(|name| { name.ends_with("@1.0.0") }));
+        assert!(interfaces.iter().all(|name| { name.ends_with("@2.0.0") }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| {
@@ -339,7 +342,11 @@ mod tests {
             } else {
                 bytes
             };
-            let engine = Engine::default();
+            let mut config = wasmtime::Config::new();
+            config
+                .wasm_component_model_async(true)
+                .concurrency_support(true);
+            let engine = Engine::new(&config).unwrap();
             let component = component::Component::new(&engine, bytes).unwrap_or_else(|error| {
                 panic!(
                     "cannot compile registry fixture {}: {error}",

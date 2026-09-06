@@ -113,6 +113,12 @@ impl StreamEvent {
 )]
 #[derive(Debug, Clone, serde::Serialize)]
 pub enum ToolEvent {
+    /// A question waiter is installed and can accept this exact request identity.
+    UserRequestReady {
+        tool_call_id: String,
+        request: mimir_tools::ask_user::UserRequest,
+    },
+
     ApprovalRequested {
         id: String,
         name: String,
@@ -151,6 +157,7 @@ impl ToolEvent {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::UserRequestReady { .. } => "user_request_ready",
             Self::ApprovalRequested { .. } => "tool_approval_requested",
             Self::ApprovalSettled { .. } => "tool_approval_settled",
             Self::Started { .. } => "tool_started",
@@ -572,40 +579,17 @@ impl SteeringGate {
     }
 }
 
-/// Returned by `agent.run_stream()`. Provides async event iteration and control.
-pub struct AgentStream {
-    rx: mpsc::UnboundedReceiver<SessionEvent>,
+/// Control for one agent run, independent of its event receiver.
+/// Clones refer to that run only; later runs have separate control.
+#[derive(Clone)]
+pub struct AgentStreamControl {
     control_tx: mpsc::Sender<AgentControl>,
     steering_tx: Option<mpsc::UnboundedSender<String>>,
-
     steering_gate: SteeringGate,
     graceful_cancel: CancellationToken,
-    _observation: Option<crate::ObservationRegistration>,
 }
 
-impl AgentStream {
-    pub(crate) fn new(
-        rx: mpsc::UnboundedReceiver<SessionEvent>,
-        control_tx: mpsc::Sender<AgentControl>,
-        steering_tx: Option<mpsc::UnboundedSender<String>>,
-
-        observation: Option<crate::ObservationRegistration>,
-
-        steering_gate: SteeringGate,
-        graceful_cancel: CancellationToken,
-    ) -> Self {
-        Self {
-            rx,
-            control_tx,
-            steering_tx,
-
-            _observation: observation,
-
-            steering_gate,
-            graceful_cancel,
-        }
-    }
-
+impl AgentStreamControl {
     /// Send a cancellation signal.
     pub fn cancel(&self) {
         self.graceful_cancel.cancel();
@@ -626,6 +610,43 @@ impl AgentStream {
         self.steering_tx
             .as_ref()
             .is_some_and(|sender| self.steering_gate.send(sender, message))
+    }
+}
+
+/// Returned by `agent.run_stream()`. Owns event iteration and run control.
+pub struct AgentStream {
+    rx: mpsc::UnboundedReceiver<SessionEvent>,
+    control: AgentStreamControl,
+    _observation: Option<crate::ObservationRegistration>,
+}
+
+impl AgentStream {
+    pub(crate) fn new(
+        rx: mpsc::UnboundedReceiver<SessionEvent>,
+        control_tx: mpsc::Sender<AgentControl>,
+        steering_tx: Option<mpsc::UnboundedSender<String>>,
+
+        observation: Option<crate::ObservationRegistration>,
+
+        steering_gate: SteeringGate,
+        graceful_cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            rx,
+            control: AgentStreamControl {
+                control_tx,
+                steering_tx,
+                steering_gate,
+                graceful_cancel,
+            },
+            _observation: observation,
+        }
+    }
+
+    /// Access control without borrowing the event receiver.
+    #[must_use]
+    pub const fn control(&self) -> &AgentStreamControl {
+        &self.control
     }
 
     /// Receive the next event.

@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 
 use crate::{
     llm::connection::Connection,
-    runtime::{RuntimeHost, SessionFrontend, SessionHost, SessionHostFollowUp, SessionHostOpen},
+    runtime::{
+        RuntimeHost, SessionFrontend, SessionHostOpen,
+        controller::{SessionController, SessionUpdate},
+    },
     session::SessionConfig,
 };
 
@@ -22,6 +25,10 @@ use super::{
     events::{RunState, event_record, summary_record},
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "startup keeps interruption, deadlines, and owned-resource cleanup in one lifecycle"
+)]
 pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     let execution_window = args.run_timeout_seconds.map(|seconds| {
         ExecutionWindow::new(
@@ -56,35 +63,49 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         }
         prompt = read_prompt(&args.prompt) => prompt?,
     };
+    let plugin_warnings = tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            signal.wrap_err("failed to listen for Ctrl+C")?;
+            write_pre_run_stop(args.output, &deadline_session, "plugin startup", "user_cancelled", "cancelled", "run cancelled")?;
+            return Err(eyre!("run cancelled during plugin startup"));
+        }
+        () = wait_for_deadline(execution_window.as_ref()) => {
+            write_pre_run_deadline(args.output, &deadline_session, "plugin startup")?;
+            return Err(eyre!("run deadline expired during plugin startup"));
+        }
+        result = runtime.start_plugins(&session_config.cwd) => result?,
+    };
     let preparation = async {
-        let (host, warnings) = runtime
-            .open_session(SessionHostOpen {
-                session_config,
-                mode: args.mode,
+        let (attachment, warnings) = runtime
+            .open_controller(
+                SessionHostOpen {
+                    session_config,
+                    mode: args.mode,
 
-                frontend: SessionFrontend::Headless,
-                interactive: false,
-                connection: None,
+                    frontend: SessionFrontend::Headless,
+                    interactive: false,
+                    connection: None,
 
-                resolve_default: true,
-                completion_callback: None,
-                mcp_servers: Vec::new(),
-                require_trace: true,
+                    resolve_default: true,
+                    mcp_servers: Vec::new(),
+                    require_trace: true,
 
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
-            .await?;
-        Ok::<_, color_eyre::Report>((host, warnings))
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                false,
+            )
+            .await
+            .map_err(|error| eyre!(error))?;
+        Ok::<_, color_eyre::Report>((attachment, warnings))
     };
     tokio::pin!(preparation);
     let mut setup_interrupted = false;
-    let (mut host, warnings) = tokio::select! {
+    let (attachment, warnings) = tokio::select! {
         biased;
         signal = &mut interrupt => {
             signal.wrap_err("failed to listen for Ctrl+C")?;
             setup_interrupted = true;
-            // Opening owns resources before it returns a SessionHost. Let
-            // that ownership transfer finish, then close it without a run.
             preparation.await?
         }
         () = wait_for_deadline(execution_window.as_ref()) => {
@@ -93,38 +114,46 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         }
         result = &mut preparation => result?,
     };
-    for warning in config_warnings.into_iter().chain(warnings) {
+    for warning in config_warnings
+        .into_iter()
+        .chain(plugin_warnings)
+        .chain(warnings)
+    {
         eprintln!("Config warning: {warning}");
     }
 
-    let result = if setup_interrupted {
-        let session = host.config().clone();
-        let connection = host.connection().clone();
-        let mut state = RunState::new();
-        state.request_cancel();
-        finish_headless_run(
-            &mut host,
-            &state,
-            &mut RunOutput::new(args.output, args.mode, &session, &connection),
-            None,
-        )
-        .await
-    } else {
-        run_prepared_headless(&args, execution_window, prompt, &mut host, &mut interrupt).await
-    };
-    let shutdown = runtime.close_session(&mut host).await;
-    if shutdown.completed() {
-        result
-    } else {
-        let cleanup_error = eyre!(
-            "headless runtime cleanup did not settle: parent={:?}, subagents_settled={}",
-            shutdown.parent,
-            shutdown.subagents_settled
-        );
-        match result {
-            Ok(()) => Err(cleanup_error),
-            Err(error) => Err(error.wrap_err(cleanup_error.to_string())),
+    let mut result = run_prepared_headless(
+        &args,
+        execution_window.clone(),
+        prompt,
+        &attachment.controller,
+        &mut interrupt,
+        setup_interrupted,
+    )
+    .await;
+    if result.is_ok() && !setup_interrupted {
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => { signal.wrap_err("failed to listen for Ctrl+C")?; }
+            () = wait_for_deadline(execution_window.as_ref()) => {
+                result = Err(eyre!("run deadline expired while waiting for plugin services"));
+            }
+            () = runtime.wait_for_services() => {}
         }
+    }
+    close_headless_session(attachment, result).await
+}
+
+async fn close_headless_session(
+    attachment: std::sync::Arc<crate::runtime::session_registry::SessionAttachment>,
+    result: Result<()>,
+) -> Result<()> {
+    match (result, attachment.release().await) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(eyre!("headless runtime cleanup did not settle: {error}")),
+        (Err(error), Err(cleanup)) => Err(error.wrap_err(format!(
+            "headless runtime cleanup did not settle: {cleanup}"
+        ))),
     }
 }
 
@@ -132,273 +161,112 @@ async fn run_prepared_headless(
     args: &RunArgs,
     execution_window: Option<ExecutionWindow>,
     prompt: String,
-    host: &mut SessionHost,
+    controller: &std::sync::Arc<SessionController>,
     interrupt: &mut (impl Future<Output = io::Result<()>> + Unpin),
+    initially_cancelled: bool,
 ) -> Result<()> {
-    let session_config = host.config().clone();
-    let connection = host.connection().clone();
+    let (session, connection) = controller
+        .connected_context()
+        .await
+        .map_err(|error| eyre!(error))?;
+    let lease = controller.acquire_prompt().map_err(|error| eyre!(error))?;
+    let request_id = lease.id().to_string();
+    let mut updates = controller.subscribe();
     let mut state = RunState::new();
-    let mut output = RunOutput::new(args.output, args.mode, &session_config, &connection);
+    let mut output = RunOutput::new(args.output, args.mode, &session, &connection);
+    let mut interrupted = initially_cancelled;
+    if interrupted {
+        state.request_cancel();
+        controller.cancel();
+    }
+    let input = RunInput::new(prompt);
+    let input = match execution_window {
+        Some(window) => input.with_execution_window(window),
+        None => input,
+    };
+    let run = lease.run(input);
+    tokio::pin!(run);
     let mut drain_error = None;
-    let end = tokio::select! {
-        biased;
-        signal = interrupt => {
-            signal.wrap_err("failed to listen for Ctrl+C")?;
-            state.request_cancel();
-            host.session_mut().cancel();
-            // Drain real completion/output events before reporting. The host
-            // still owns anything slow and retries its bounded cleanup on close.
-            drain_error = match tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                drain_session_events(host, &mut state, &mut output, args.mode),
-            ).await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
-            };
-            HeadlessRunEnd::Agent
+    let completed = loop {
+        tokio::select! {
+            biased;
+            signal = &mut *interrupt, if !interrupted => {
+                signal.wrap_err("failed to listen for Ctrl+C")?;
+                interrupted = true;
+                state.request_cancel();
+                controller.cancel();
+            }
+            update = updates.recv() => match update {
+                Ok((id, update)) if id.as_ref().is_none_or(|id| id == &request_id) => output.observe_update(update, &mut state)?,
+                Ok(_) => {},
+                Err(error) => {
+                    drain_error = Some(error.to_string());
+                    controller.cancel();
+                    break run.await;
+                }
+            },
+            result = &mut run => break result,
         }
-        result = drive_prepared_headless(args, execution_window, prompt, host, &mut state, &mut output) => result?,
-    };
-    match end {
-        HeadlessRunEnd::Displayed => Ok(()),
-        HeadlessRunEnd::Agent => finish_headless_run(host, &state, &mut output, drain_error).await,
+    }.map_err(|error| eyre!(error.to_string()))?;
+    while let Ok((id, update)) = updates.try_recv() {
+        if id.is_none_or(|id| id == request_id) {
+            output.observe_update(update, &mut state)?;
+        }
     }
-}
-
-enum HeadlessRunEnd {
-    Displayed,
-    Agent,
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "headless execution keeps follow-ups, observations, and shutdown in one run lifecycle"
-)]
-async fn drive_prepared_headless(
-    args: &RunArgs,
-    execution_window: Option<ExecutionWindow>,
-    prompt: String,
-    host: &mut SessionHost,
-    state: &mut RunState,
-    output: &mut RunOutput<'_>,
-) -> Result<HeadlessRunEnd> {
-    let session_config = host.config().clone();
-    let command_outcome = match host.command_snapshot().accept(&prompt) {
-        Some(accepted) => {
-            let accepted = accepted.map_err(|error| eyre!(error))?;
-            let dispatch = accepted
-                .dispatch_with_deadline(execution_window.as_ref().map(ExecutionWindow::deadline));
-            let outcome = if let Some(window) = execution_window.as_ref() {
-                tokio::select! {
-                    biased;
-                    () = tokio::time::sleep_until(window.deadline()) => {
-                        write_pre_run_deadline(args.output, &session_config, "command dispatch")?;
-                        return Err(eyre!("run deadline expired during headless command dispatch"));
-                    }
-                    outcome = dispatch => outcome.map_err(|error| eyre!(error))?,
-                }
-            } else {
-                dispatch.await.map_err(|error| eyre!(error))?
-            };
-            Some(outcome)
+    if let Err(error) = &completed.outcome {
+        if state.error().is_none() {
+            state.observe_event(
+                &SessionEvent::Run(mimir_agent::RunEvent::Error(error.to_string())),
+                args.mode,
+                None,
+            );
         }
-        None => None,
-    };
-    let (input, use_outer_window) = match command_outcome {
-        Some(crate::commands::CommandOutcome::Display(message)) => {
-            write_headless_command_display(args.output, &session_config.id, &message)?;
-            return Ok(HeadlessRunEnd::Displayed);
-        }
-        Some(crate::commands::CommandOutcome::Prompt(prompt)) => {
-            let input = host.session().route_goal_prompt(RunInput::new(prompt));
-            (input, true)
-        }
-        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
-            crate::commands::SessionCommand::Goal(command),
-        ))) => {
-            let start_input = command.start_objective().map(RunInput::new);
-            let outer_remaining = execution_window.as_ref().map(ExecutionWindow::remaining);
-            match host
-                .session_mut()
-                .lower_goal(command, start_input, outer_remaining)
-                .map_err(|message| eyre!(message))?
-            {
-                crate::goal::GoalAction::Start(goal) | crate::goal::GoalAction::Resume(goal) => {
-                    let input = goal.input();
-                    host.session_mut().commit_goal(goal);
-                    (input, false)
-                }
-                crate::goal::GoalAction::Show(record) => {
-                    write_headless_goal(args.output, record.as_ref())?;
-                    return Ok(HeadlessRunEnd::Displayed);
-                }
-                crate::goal::GoalAction::Changed(record)
-                | crate::goal::GoalAction::Cleared(record) => {
-                    let context = host
-                        .session()
-                        .goal_context()
-                        .ok_or_else(|| eyre!("Goal state is unavailable"))?;
-                    crate::goal::persist_changes(host.memory(), &session_config.id, &context)
-                        .await?;
-                    if crate::goal::phase_stops_children(record.phase) {
-                        host.subagents().settle_goal(&record.id);
-                    }
-                    if record.phase.is_terminal() {
-                        host.session_mut().settle_terminal_goal();
-                    }
-                    write_headless_goal_outcome(args.output, &session_config.id, &record)?;
-                    return Ok(HeadlessRunEnd::Displayed);
-                }
-            }
-        }
-        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
-            crate::commands::SessionCommand::Init { focus },
-        ))) => (crate::commands::init_run_input(focus.as_deref()), true),
-        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
-            crate::commands::SessionCommand::Plan { task: Some(task) },
-        ))) => (RunInput::new(task), true),
-        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
-            crate::commands::SessionCommand::Plan { task: None },
-        ))) => return Err(eyre!("/plan requires a task in headless mode")),
-        Some(crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
-            crate::commands::SessionCommand::Compress,
-        ))) => {
-            let token = tokio_util::sync::CancellationToken::new();
-            let outcome = host.session().compress_context(&token).await?;
-            let message = match outcome {
-                mimir_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
-                mimir_agent::HistoryCompressionOutcome::NoCompletedHistory => {
-                    "There is no completed history to compress."
-                }
-                mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
-                    "Not enough execution time remains to compress context."
-                }
-                mimir_agent::HistoryCompressionOutcome::SessionChanged => {
-                    "Session changed while compressing context."
-                }
-            };
-            write_headless_command_display(args.output, &session_config.id, message)?;
-            return Ok(HeadlessRunEnd::Displayed);
-        }
-        Some(crate::commands::CommandOutcome::Native(_)) => {
-            return Err(eyre!("frontend-specific command reached headless dispatch"));
-        }
-        None => {
-            let input = host.session().route_goal_prompt(RunInput::new(prompt));
-            (input, true)
-        }
-    };
-    let root_goal_id = match input.task_intent() {
-        mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
-        _ => None,
-    };
-
-    output.write_start()?;
-    host.start(
-        input,
-        use_outer_window
-            .then_some(execution_window.as_ref())
-            .flatten(),
-    )?;
-    let mut subagent_follow_up_started = false;
-
-    loop {
-        drain_session_events(host, state, output, args.mode).await?;
-
-        if state
-            .output()
-            .is_some_and(|output| output.goal_completion.is_some())
-        {
-            if let Some(goal_id) = host.session_mut().settle_terminal_goal() {
-                host.subagents().settle_goal(&goal_id);
-            }
-            break;
-        }
-
-        if let Some(goal_id) = &root_goal_id
-            && let Some(record) = host
-                .session()
-                .goal_record()
-                .filter(|record| &record.id == goal_id)
-            && record.phase != mimir_types::GoalPhase::Active
-        {
-            if crate::goal::phase_stops_children(record.phase) {
-                host.subagents().settle_goal(&record.id);
-            }
-            if record.phase.is_terminal() {
-                host.session_mut().settle_terminal_goal();
-            }
-            break;
-        }
-        if subagent_follow_up_started && args.output != OutputFormat::Text {
-            state.refresh_primary_result();
-        } else {
-            state.pin_primary_result();
-        }
-
-        if args.mode == SessionMode::Plan {
-            host.finish_plan_turn().await?;
-            break;
-        }
-        let Some(started) = continue_after_subagent_work(host, execution_window.as_ref()).await?
-        else {
-            break;
-        };
-        subagent_follow_up_started = started;
+    } else if output.displayed && !output.started {
+        return Ok(());
     }
-
-    Ok(HeadlessRunEnd::Agent)
-}
-
-async fn finish_headless_run(
-    host: &mut SessionHost,
-    state: &RunState,
-    output: &mut RunOutput<'_>,
-    drain_error: Option<String>,
-) -> Result<()> {
-    let session_config = output.session;
-    let connection = output.connection;
-    let mut summary = summary_record(session_config, output.mode, connection, state);
-
-    summary["sessionId"] = Value::String(session_config.id.clone());
-    let goal_record = host.session().goal_record();
-    let interaction = (!state.is_cancelled())
-        .then(|| goal_record.as_ref().and_then(crate::goal::interaction))
-        .flatten();
-    let interaction_required = interaction.is_some();
+    if args.output != OutputFormat::Text {
+        // The outer request includes every integration attempt, including an
+        // error before a later RunEvent::Complete can be emitted.
+        state.refresh_primary_result();
+    }
+    let mut summary = summary_record(&session, output.mode, &connection, &state);
+    summary["sessionId"] = Value::String(session.id.clone());
+    summary["request_id"] = Value::String(request_id);
+    let interaction = completed
+        .outcome
+        .as_ref()
+        .ok()
+        .and_then(|outcome| outcome.interaction.as_ref())
+        .and_then(crate::goal::interaction);
     if let Some((kind, question)) = interaction {
         summary["outcome"] = Value::String("interaction-required".to_string());
-        summary["interaction"] = json!({
-            "kind": kind,
-            "question": question,
-            "command": "/goal resume"
-        });
+        summary["interaction"] =
+            json!({ "kind": kind, "question": question, "command": "/goal resume" });
     }
     if let Some(error) = drain_error {
         summary["drain_error"] = Value::String(error);
     }
-    // Finalization is outside the signal race: one terminal trace and one
-    // terminal output record, even if Ctrl+C arrives while producers quiesce.
-    let trace = host.record_run_finished(&summary).await;
+    // The completion retains request admission through this observation barrier
+    // and output write. Queued work begins only after the result is presented.
+    let trace = completed.record_run_finished(&summary).await;
     if let Err(error) = &trace {
         summary["cleanup_error"] = Value::String(error.to_string());
     }
-    output.write_finish(&summary, state)?;
+    output.write_finish(&summary, &state)?;
     trace.wrap_err("failed to write run_finished trace record")?;
-    if interaction_required {
+    if let Some((_, question)) = interaction {
         if output.format == OutputFormat::Text {
-            if let Some((_, Some(question))) = interaction {
-                println!("Interaction required: {question}");
-            } else {
-                println!("Interaction required: continue with /goal resume");
-            }
+            println!(
+                "Interaction required: {}",
+                question.unwrap_or("continue with /goal resume")
+            );
         }
         Ok(())
     } else {
-        validate_terminal_state(state)
+        validate_terminal_state(&state)
     }
 }
+
 fn write_headless_command_display(
     format: OutputFormat,
     session_id: &str,
@@ -519,45 +387,6 @@ pub(super) fn validate_terminal_state(state: &RunState) -> Result<()> {
     Ok(())
 }
 
-async fn drain_session_events(
-    host: &mut SessionHost,
-    state: &mut RunState,
-    output: &mut RunOutput<'_>,
-    mode: SessionMode,
-) -> Result<()> {
-    while let Some(event) = host.next_event().await {
-        let plan_document = match &event {
-            SessionEvent::Plan(
-                mimir_agent::events::PlanEvent::Submitted { id, .. }
-                | mimir_agent::events::PlanEvent::Updated { id, .. },
-            ) => host.observed_plan_document(id).await,
-            _ => None,
-        };
-        state.observe_event(&event, mode, plan_document);
-        output.write_event(&event, state)?;
-    }
-    Ok(())
-}
-
-async fn continue_after_subagent_work(
-    host: &mut SessionHost,
-    execution_window: Option<&ExecutionWindow>,
-) -> Result<Option<bool>> {
-    match host.next_subagent_follow_up(execution_window).await {
-        SessionHostFollowUp::Ready(completions) => {
-            let started = !completions.is_empty();
-            if started {
-                host.start(
-                    RunInput::subagent_completion_follow_up(completions),
-                    execution_window,
-                )?;
-            }
-            Ok(Some(started))
-        }
-        SessionHostFollowUp::Finished => Ok(None),
-    }
-}
-
 async fn read_prompt(source: &PromptSource) -> Result<String> {
     let prompt = match source {
         PromptSource::Text(prompt) => prompt.clone(),
@@ -646,6 +475,8 @@ pub(super) struct RunOutput<'a> {
     connection: &'a Connection,
 
     text_attempt: String,
+    started: bool,
+    displayed: bool,
 }
 
 impl<'a> RunOutput<'a> {
@@ -662,7 +493,55 @@ impl<'a> RunOutput<'a> {
             connection,
 
             text_attempt: String::new(),
+            started: false,
+            displayed: false,
         }
+    }
+
+    fn observe_update(&mut self, update: SessionUpdate, state: &mut RunState) -> Result<()> {
+        match update {
+            SessionUpdate::Event {
+                event,
+                plan,
+                kind: _,
+            } => {
+                if !self.started {
+                    self.write_start()?;
+                    self.started = true;
+                }
+                state.observe_event(&event, self.mode, plan);
+                self.write_event(&event, state)?;
+                if matches!(
+                    event.as_ref(),
+                    SessionEvent::Run(mimir_agent::RunEvent::Complete(_))
+                ) {
+                    state.pin_primary_result();
+                }
+            }
+            SessionUpdate::Display(message) => {
+                write_headless_command_display(self.format, &self.session.id, &message)?;
+                self.displayed = true;
+            }
+            SessionUpdate::Goal(record) => {
+                if let Some(record) = &record {
+                    write_headless_goal_outcome(self.format, &self.session.id, record)?;
+                } else {
+                    write_headless_goal(self.format, None)?;
+                }
+                self.displayed = true;
+            }
+            SessionUpdate::PlanChanged(_)
+            | SessionUpdate::SubagentCompletion(_)
+            | SessionUpdate::ShellFinished(_)
+            | SessionUpdate::CompressionFinished(_)
+            | SessionUpdate::State
+            | SessionUpdate::Started(_)
+            | SessionUpdate::Finished(_)
+            | SessionUpdate::ContextWindow(_)
+            | SessionUpdate::WorkerCompleted(_)
+            | SessionUpdate::WorkersChanged => {}
+        }
+        Ok(())
     }
 
     fn write_start(&mut self) -> Result<()> {
@@ -815,7 +694,7 @@ mod cancellation_tests {
         config.dir = temp.path().join("sessions");
         config.agent_dir = temp.path().join("agent");
         config.trace.enabled = true;
-        let mut host = SessionHost::for_test(config.clone(), |_| {});
+        let mut host = crate::runtime::SessionHost::for_test(config.clone());
         host.trace_recorder = crate::observability::AgentTraceRecorder::start(&config).unwrap();
         host.connected_provider = Some(
             crate::llm::connection::ConnectionDraft::new(
@@ -859,18 +738,35 @@ mod cancellation_tests {
             trace_dir: None,
             run_timeout_seconds: None,
         };
+        let runtime = RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(temp.path().join("agent")),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let opening = runtime.sessions.reserve(&config.id).unwrap();
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            host,
+            Arc::new(std::sync::Mutex::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
+        ));
+        let attachment = opening.attach(controller.clone());
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            run_prepared_headless(&args, None, "wait".into(), &mut host, &mut interrupt),
+            run_prepared_headless(
+                &args,
+                None,
+                "wait".into(),
+                &controller,
+                &mut interrupt,
+                false,
+            ),
         )
         .await
         .unwrap();
         assert_eq!(result.unwrap_err().to_string(), "run cancelled");
-        assert!(!host.session.is_streaming());
-        let runtime = RuntimeHost::new(crate::config::ConfigStore::from_agent_dir(
-            temp.path().join("agent"),
-        ));
-        assert!(runtime.close_session(&mut host).await.completed());
+        assert!(controller.acquire_prompt().is_ok());
+        attachment.release().await.unwrap();
         let records: Vec<Value> = std::fs::read_to_string(config.trace_path())
             .unwrap()
             .lines()

@@ -780,7 +780,10 @@ impl ObservationPublisher {
 fn tool_call_id(event: &SessionEvent, state: &PublisherState) -> Option<String> {
     match event {
         SessionEvent::Tool(
-            ToolEvent::Started { id, .. }
+            ToolEvent::UserRequestReady {
+                tool_call_id: id, ..
+            }
+            | ToolEvent::Started { id, .. }
             | ToolEvent::CompletionStatus { id, .. }
             | ToolEvent::TerminalAttached { id, .. }
             | ToolEvent::Progress { id, .. },

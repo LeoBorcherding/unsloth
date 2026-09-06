@@ -450,7 +450,7 @@ mod tests {
             McpTerminal::Complete(McpResponse::Subscribed)
         ));
         let progress = events.recv().await.unwrap();
-        assert_eq!(progress.progress, 1.0);
+        assert_eq!(progress.progress.to_bits(), 1.0_f64.to_bits());
         assert_eq!(progress.total, Some(2.0));
         assert_eq!(progress.message.as_deref(), Some("halfway"));
         assert!(events.recv().await.is_none());

@@ -1,6 +1,7 @@
+use crate::runtime::session_registry::{RegistryState, TransitionError};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,7 +15,6 @@ use agent_client_protocol::{
 };
 use mimir_agent::SessionMode;
 use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
 
 use crate::{
     headless::AcpArgs,
@@ -25,11 +25,9 @@ use crate::{
 };
 
 use super::{
-    actor::SessionActor,
-    config::ConfigState,
+    actor::SessionClient,
     content::replay_visible,
     error::{internal, invalid_params, invalid_request},
-    lifecycle::{RegistryState, TransitionError},
     mcp::session_mcp_servers,
     terminal::AcpTerminalRuntime,
 };
@@ -40,7 +38,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) struct SessionRegistry {
     runtime: RuntimeHost,
     args: AcpArgs,
-    inner: Mutex<RegistryState<Arc<SessionActor>>>,
+    inner: Mutex<RegistryState<Arc<SessionClient>>>,
 }
 
 impl SessionRegistry {
@@ -129,14 +127,13 @@ impl SessionRegistry {
                 .await?;
             let activation = async {
                 if replay {
-                    let projection = actor.projection().await?;
+                    let projection = actor.controller.projection().await.map_err(internal)?;
                     replay_visible(connection, &session_id, &replay_cwd, &projection)?;
                 }
                 self.activate(id.clone(), Arc::clone(&actor)).await
             }
             .await;
             if let Err(error) = activation {
-                actor.retire();
                 shutdown_actor(&actor).await.map_err(|cleanup| {
                     internal(format!(
                         "{error}; opened session cleanup also failed: {cleanup}"
@@ -175,11 +172,14 @@ impl SessionRegistry {
             )
             .await?;
         if let Err(error) = self.activate(id, Arc::clone(&actor)).await {
-            actor.retire();
             let rollback = if restore {
                 Ok(())
             } else {
-                actor.rollback_persisted_creation().await
+                actor
+                    .controller
+                    .rollback_persisted_creation()
+                    .await
+                    .map_err(internal)
             };
             let cleanup = shutdown_actor(&actor).await;
             return match (rollback, cleanup) {
@@ -198,10 +198,6 @@ impl SessionRegistry {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "session initialization keeps persistence rollback and actor ownership transfer together"
-    )]
     async fn open_actor(
         &self,
         id: String,
@@ -211,125 +207,95 @@ impl SessionRegistry {
 
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
-    ) -> agent_client_protocol::Result<Arc<SessionActor>> {
+    ) -> agent_client_protocol::Result<Arc<SessionClient>> {
         // Retain initialization and rollback state on the heap across suspension.
         Box::pin(async move {
-        let store = self.runtime.config_store();
-        let (mut config, config_warnings) = SessionConfig::for_cwd_with_launch_options(
-            store,
-            &cwd,
-            self.args.project_trust_override,
-            crate::trust::ProjectTrustInteraction::Headless,
-        );
-        config.id.clone_from(&id);
+            let store = self.runtime.config_store();
+            let (mut config, config_warnings) = SessionConfig::for_cwd_with_launch_options(
+                store,
+                &cwd,
+                self.args.project_trust_override,
+                crate::trust::ProjectTrustInteraction::Headless,
+            );
+            config.id.clone_from(&id);
 
-        if restore {
-            let memory = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &cwd);
-            ensure_persisted_cwd(&memory, &id, &cwd).await?;
-        }
-        for warning in config_warnings {
-            eprintln!("ACP config warning: {warning}");
-        }
+            if restore {
+                let memory = mimir_memory::JsonlSessionStore::with_cwd(&config.dir, &cwd);
+                ensure_persisted_cwd(&memory, &id, &cwd).await?;
+            }
+            for warning in config_warnings {
+                eprintln!("ACP config warning: {warning}");
+            }
 
-        let prompt_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
+            let terminal = terminal_supported.then(|| {
+                self.runtime
+                    .sessions
+                    .get(&id)
+                    .and_then(|attachment| {
+                        attachment
+                            .controller
+                            .tool_extensions
+                            .get::<AcpTerminalRuntime>()
+                    })
+                    .map_or_else(
+                        || AcpTerminalRuntime::new(connection.clone(), SessionId::new(id.clone())),
+                        |terminal| (*terminal).clone(),
+                    )
+            });
+            let (attachment, host_warnings) = self
+                .runtime
+                .open_controller(
+                    SessionHostOpen {
+                        session_config: config,
+                        mode: SessionMode::Build,
 
-        let terminal = terminal_supported
-            .then(|| AcpTerminalRuntime::new(connection.clone(), SessionId::new(id.clone())));
-        let (mut host, host_warnings) = self
-            .runtime
-            .open_session(SessionHostOpen {
-                session_config: config,
-                mode: SessionMode::Build,
+                        frontend: SessionFrontend::Acp,
+                        interactive: false,
+                        connection: None,
 
-                frontend: SessionFrontend::Acp,
-                interactive: false,
-                connection: None,
+                        resolve_default: true,
+                        mcp_servers: mcp_servers.clone(),
+                        require_trace: false,
 
-                resolve_default: true,
-                completion_callback: None,
-                mcp_servers,
-                require_trace: false,
-
-                tool_extensions: terminal.as_ref().map_or_else(
-                    mimir_tools::Extensions::default,
-                    AcpTerminalRuntime::extensions,
-                ),
-            })
-            .await
-            .map_err(|error| internal(format!("failed to open Mimir session: {error}")))?;
-        for warning in host_warnings {
-            eprintln!("ACP session warning: {warning}");
-        }
-
-        let projection_result = if restore {
-            host.restore(mimir_memory::SessionLeafTarget::Default)
+                        tool_extensions: terminal.as_ref().map_or_else(
+                            mimir_tools::Extensions::default,
+                            AcpTerminalRuntime::extensions,
+                        ),
+                    },
+                    restore,
+                )
                 .await
-                .map(Some)
-                .map_err(|error| internal(format!("failed to restore session: {error}")))
-        } else {
-            let memory = host.memory().clone();
-            let entries = ConfigState::from_host(&host, SessionMode::Build)
-                .effective()
-                .persistence_entries();
-            let result: Result<(), String> = async {
-                memory
-                    .checkpoint(&id, &[], &[])
-                    .await
-                    .map_err(|error| error.to_string())?;
-                memory
-                    .append_entries(&id, mimir_memory::SessionAppendParent::Active, &entries)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                .map_err(|error| internal(format!("failed to open Mimir session: {error}")))?;
+            for warning in host_warnings {
+                eprintln!("ACP session warning: {warning}");
             }
-            .await;
-            match result {
-                Ok(()) => Ok(None),
-                Err(error) => {
-                    if let Err(cleanup) = memory.delete_session(&id).await {
-                        eprintln!(
-                            "ACP cleanup warning: failed to roll back partial session {id}: {cleanup}"
-                        );
-                    }
-                    Err(internal(format!("failed to persist new session: {error}")))
-                }
-            }
-        };
-        let restored_projection = match projection_result {
-            Ok(projection) => projection,
-            Err(error) => {
-                self.close_opened_host(&mut host).await;
-                return Err(error);
-            }
-        };
-        match SessionActor::new(
-            self.runtime.clone(),
-            host,
-            prompt_cancel,
-            terminal,
-            restored_projection.as_ref(),
-        ) {
-            Ok(actor) => {
-                if let Err(error) = actor.persist_goal_changes().await {
-                    actor.shutdown().await?;
-                    return Err(error);
-                }
-                Ok(Arc::new(actor))
-            }
-            Err((error, mut host)) => {
-                self.close_opened_host(&mut host).await;
-                Err(error)
-            }
-        }
-            }).await
-    }
 
-    async fn close_opened_host(&self, host: &mut crate::runtime::SessionHost) {
-        match tokio::time::timeout(CLEANUP_TIMEOUT, self.runtime.close_session(host)).await {
-            Ok(outcome) if outcome.completed() => {}
-            Ok(_) => eprintln!("ACP cleanup warning: opened session host did not settle"),
-            Err(_) => eprintln!("ACP cleanup warning: opened session host cleanup timed out"),
-        }
+            let warnings = attachment
+                .controller
+                .mcp
+                .set_session_servers(mcp_servers)
+                .await
+                .map_err(internal)?;
+            for warning in warnings {
+                eprintln!("ACP MCP warning: {warning}");
+            }
+            if let Some(terminal) = &terminal {
+                attachment
+                    .controller
+                    .tool_extensions
+                    .extend(&terminal.extensions());
+            }
+            attachment.controller.refresh_capabilities();
+            let (cwd, _) = attachment.controller.input_context().map_err(internal)?;
+            let context_window = attachment.controller.context_window();
+            Ok(Arc::new(SessionClient::new(
+                attachment,
+                cwd,
+                context_window,
+                terminal,
+            )))
+        })
+        .await
     }
 
     async fn reserve(&self, id: &str) -> agent_client_protocol::Result<()> {
@@ -346,7 +312,7 @@ impl SessionRegistry {
     async fn activate(
         &self,
         id: String,
-        actor: Arc<SessionActor>,
+        actor: Arc<SessionClient>,
     ) -> agent_client_protocol::Result<()> {
         if self.inner.lock().await.activate(id, actor).is_err() {
             return Err(invalid_request("session activation race was rejected"));
@@ -369,14 +335,22 @@ impl SessionRegistry {
         &self,
         session_id: &SessionId,
     ) -> agent_client_protocol::Result<crate::commands::CommandSnapshot> {
-        self.actor(session_id).await?.command_snapshot().await
+        self.actor(session_id)
+            .await?
+            .controller
+            .command_snapshot()
+            .map_err(internal)
     }
 
     pub(super) async fn command_updates(
         &self,
         session_id: &SessionId,
     ) -> agent_client_protocol::Result<tokio::sync::watch::Receiver<u64>> {
-        self.actor(session_id).await?.command_updates().await
+        self.actor(session_id)
+            .await?
+            .controller
+            .command_updates()
+            .map_err(internal)
     }
 
     pub(super) async fn set_config_option(
@@ -397,7 +371,7 @@ impl SessionRegistry {
             .actor(&session_id.to_string())
             .cloned()
         {
-            actor.cancel();
+            actor.controller.cancel();
         }
     }
 
@@ -408,9 +382,7 @@ impl SessionRegistry {
         let id = session_id.to_string();
         let actor = {
             let mut inner = self.inner.lock().await;
-            let actor = inner.begin_close(&id).map_err(close_transition_error)?;
-            actor.retire();
-            actor
+            inner.begin_close(&id).map_err(close_transition_error)?
         };
         let result = shutdown_actor(&actor).await;
         self.inner
@@ -428,13 +400,11 @@ impl SessionRegistry {
         let id = session_id.to_string();
         let actor = {
             let mut inner = self.inner.lock().await;
-            let actor = inner.begin_delete(&id).map_err(delete_transition_error)?;
-            if let Some(actor) = &actor {
-                actor.retire();
-            }
-            actor
+            inner.begin_delete(&id).map_err(delete_transition_error)?
         };
         let result = async {
+            let deletion = self.runtime.sessions.begin_delete(&id).map_err(internal)?;
+            deletion.shutdown().await.map_err(internal)?;
             if let Some(actor) = &actor {
                 shutdown_actor(actor).await?;
             }
@@ -477,6 +447,7 @@ impl SessionRegistry {
                         "failed to delete session delegation journal: {error}"
                     ))
                 })?;
+            deletion.commit();
             Ok(DeleteSessionResponse::new())
         }
         .await;
@@ -530,7 +501,7 @@ impl SessionRegistry {
             let mut inner = self.inner.lock().await;
             let actors = inner.drain();
             for actor in &actors {
-                actor.retire();
+                actor.controller.retire();
             }
             actors
         };
@@ -572,7 +543,7 @@ impl SessionRegistry {
         }
     }
 
-    async fn actor(&self, id: &SessionId) -> agent_client_protocol::Result<Arc<SessionActor>> {
+    async fn actor(&self, id: &SessionId) -> agent_client_protocol::Result<Arc<SessionClient>> {
         self.inner
             .lock()
             .await
@@ -599,7 +570,7 @@ fn delete_transition_error(error: TransitionError) -> agent_client_protocol::Err
     }
 }
 
-async fn shutdown_actor(actor: &Arc<SessionActor>) -> agent_client_protocol::Result<()> {
+async fn shutdown_actor(actor: &Arc<SessionClient>) -> agent_client_protocol::Result<()> {
     tokio::time::timeout(CLEANUP_TIMEOUT, actor.shutdown())
         .await
         .map_err(|_| internal("session cleanup exceeded the lifecycle deadline"))?

@@ -17,7 +17,8 @@ pub const PLUGIN_STATE_KEY_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StateScope {
-    Session,
+    /// In-memory state retained by the session or process that owns the plugin.
+    Memory,
     TrustedProject,
     Global,
 }
@@ -75,7 +76,7 @@ pub enum StateError {
 pub struct PluginStateService {
     durable_root: Arc<PathBuf>,
     project_id: Arc<str>,
-    session: Arc<Mutex<HashMap<String, StoredNamespace>>>,
+    memory: Arc<Mutex<HashMap<String, StoredNamespace>>>,
     namespace_bytes: u64,
     value_bytes: usize,
 }
@@ -95,7 +96,7 @@ impl PluginStateService {
         Self {
             durable_root: Arc::new(durable_root),
             project_id: opaque_path_id("project", project_identity.as_ref()).into(),
-            session: Arc::new(Mutex::new(HashMap::new())),
+            memory: Arc::new(Mutex::new(HashMap::new())),
             namespace_bytes: PLUGIN_STATE_NAMESPACE_BYTES,
             value_bytes: PLUGIN_STATE_VALUE_BYTES,
         }
@@ -327,8 +328,8 @@ impl PluginStateService {
     ) -> Result<T, StateError> {
         validate_plugin_id(plugin_id)?;
         match scope {
-            StateScope::Session => {
-                let session = self.session.lock().expect("plugin session state lock");
+            StateScope::Memory => {
+                let session = self.memory.lock().expect("plugin memory state lock");
                 operation(session.get(plugin_id).unwrap_or(&StoredNamespace::EMPTY))
             }
             StateScope::TrustedProject | StateScope::Global => {
@@ -345,8 +346,8 @@ impl PluginStateService {
     ) -> Result<T, StateError> {
         validate_plugin_id(plugin_id)?;
         match scope {
-            StateScope::Session => {
-                let mut session = self.session.lock().expect("plugin session state lock");
+            StateScope::Memory => {
+                let mut session = self.memory.lock().expect("plugin memory state lock");
                 operation(session.entry(plugin_id.to_string()).or_default())
             }
             StateScope::TrustedProject | StateScope::Global => {
@@ -363,7 +364,7 @@ impl PluginStateService {
                 .join("trusted-projects")
                 .join(self.project_id.as_ref())
                 .join(plugin_id),
-            StateScope::Session => unreachable!("session state is never durable"),
+            StateScope::Memory => unreachable!("memory state is never durable"),
         }
     }
 
@@ -591,7 +592,7 @@ mod tests {
         let second = "com.example.second";
 
         for (scope, value) in [
-            (StateScope::Session, b"session".as_slice()),
+            (StateScope::Memory, b"session".as_slice()),
             (StateScope::TrustedProject, b"project".as_slice()),
             (StateScope::Global, b"global".as_slice()),
         ] {
@@ -628,13 +629,13 @@ mod tests {
         let plugin = "com.example.plugin";
 
         assert_eq!(
-            state.put(plugin, StateScope::Session, Vec::new(), None, Vec::new()),
+            state.put(plugin, StateScope::Memory, Vec::new(), None, Vec::new()),
             Err(StateError::InvalidKey)
         );
         assert_eq!(
             state.put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 vec![b'k'; PLUGIN_STATE_KEY_BYTES + 1],
                 None,
                 Vec::new(),
@@ -644,7 +645,7 @@ mod tests {
         assert_eq!(
             state.put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 b"key".to_vec(),
                 None,
                 vec![0; 6],
@@ -654,7 +655,7 @@ mod tests {
         assert_eq!(
             state.put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 b"key".to_vec(),
                 None,
                 vec![0; 5],
@@ -662,7 +663,7 @@ mod tests {
             Ok(1)
         );
         assert_eq!(
-            state.put(plugin, StateScope::Session, b"x".to_vec(), None, Vec::new(),),
+            state.put(plugin, StateScope::Memory, b"x".to_vec(), None, Vec::new(),),
             Err(StateError::QuotaExceeded)
         );
     }
@@ -677,7 +678,7 @@ mod tests {
         assert_eq!(
             state.put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 key.clone(),
                 None,
                 vec![0; PLUGIN_STATE_VALUE_BYTES],
@@ -687,7 +688,7 @@ mod tests {
         assert_eq!(
             state.put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 b"too-large".to_vec(),
                 None,
                 vec![0; PLUGIN_STATE_VALUE_BYTES + 1],
@@ -696,7 +697,7 @@ mod tests {
         );
         assert_eq!(
             state
-                .get(plugin, StateScope::Session, &key)
+                .get(plugin, StateScope::Memory, &key)
                 .unwrap()
                 .unwrap()
                 .key,
@@ -716,7 +717,7 @@ mod tests {
         state
             .batch(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 [b"a/2".to_vec(), b"b/1".to_vec(), b"a/1".to_vec()]
                     .into_iter()
                     .map(|key| StateMutation::Put {
@@ -729,19 +730,19 @@ mod tests {
             .unwrap();
 
         let mut cursor = state
-            .cursor(plugin, StateScope::Session, b"a/".to_vec())
+            .cursor(plugin, StateScope::Memory, b"a/".to_vec())
             .unwrap();
         assert_eq!(cursor.next(1).unwrap()[0].key, b"a/1");
         assert_eq!(cursor.next(8).unwrap()[0].key, b"a/2");
         assert!(cursor.next(8).unwrap().is_empty());
 
         let mut stale = state
-            .cursor(plugin, StateScope::Session, Vec::new())
+            .cursor(plugin, StateScope::Memory, Vec::new())
             .unwrap();
         state
             .put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 b"new".to_vec(),
                 None,
                 Vec::new(),
@@ -839,7 +840,7 @@ mod tests {
         let plugin = "com.example.plugin";
 
         for scope in [
-            StateScope::Session,
+            StateScope::Memory,
             StateScope::TrustedProject,
             StateScope::Global,
         ] {
@@ -921,7 +922,7 @@ mod tests {
         first
             .put(
                 plugin,
-                StateScope::Session,
+                StateScope::Memory,
                 b"temporary".to_vec(),
                 None,
                 b"value".to_vec(),
@@ -931,7 +932,7 @@ mod tests {
 
         let next_session = service(&root, "project");
         assert_eq!(
-            next_session.get(plugin, StateScope::Session, b"temporary"),
+            next_session.get(plugin, StateScope::Memory, b"temporary"),
             Ok(None)
         );
     }

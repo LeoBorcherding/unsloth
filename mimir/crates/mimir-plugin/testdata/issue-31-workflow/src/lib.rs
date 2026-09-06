@@ -203,8 +203,8 @@ fn string_field(input: &ai::JsonValue, name: &str) -> Option<String> {
     Some(value.clone())
 }
 
-impl Guest for WorkspaceScout {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
+    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         let config = runtime::configuration();
         prompt_context::add_section(
             "workspace-scout",
@@ -284,14 +284,15 @@ impl human_command_handler::Guest for WorkspaceScout {
         callback_handlers::HumanCommand::new()
     }
 
-    fn execute_command(
+    async fn execute_command(
         _handler: &callback_handlers::HumanCommand,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         request: human_command_handler::CommandRequest,
     ) -> Result<human_command_handler::CommandOutcome, String> {
         if request.name != "scout" {
             return Err(format!("unknown command {}", request.name));
         }
-        let frontend = match runtime::current_operation().frontend {
+        let frontend = match context.snapshot().unwrap().frontend {
             runtime::Frontend::Tui => "tui",
             runtime::Frontend::Headless => "headless",
             runtime::Frontend::Acp => "acp",
@@ -312,8 +313,9 @@ impl lazy_skill_handler::Guest for WorkspaceScout {
         callback_handlers::LazySkill::new()
     }
 
-    fn load_skill(
+    async fn load_skill(
         _handler: &callback_handlers::LazySkill,
+        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "workspace-scout" {
@@ -327,8 +329,9 @@ impl lazy_skill_handler::Guest for WorkspaceScout {
 }
 
 impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for WorkspaceScout {
-    fn intercept_tool_execution(
+    async fn intercept_tool_execution(
         handler: &callback_handlers::AgentInterceptor,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         let handler_id = handler.id();
@@ -343,9 +346,13 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for Workspace
         }
         let query = string_field(&input.input, "query").ok_or("query must be a string")?;
         let path = string_field(&input.input, "read_path").unwrap_or_else(|| "Cargo.toml".into());
-        let catalog = tool_catalog::snapshot_current()?;
-        let read = catalog.invoke("read_file", &read_input(&path))?;
-        let search = catalog.invoke("search_contents_by_grep", &search_input(&query))?;
+        let catalog = tool_catalog::snapshot_current(context)?;
+        let read = catalog
+            .invoke("read_file".into(), read_input(&path))
+            .await?;
+        let search = catalog
+            .invoke("search_contents_by_grep".into(), search_input(&query))
+            .await?;
         Ok(ai::ToolResult {
             content: format!(
                 "workspace-scout variant={VARIANT}\nREAD {path}:\n{}\nSEARCH {query:?}:\n{}",

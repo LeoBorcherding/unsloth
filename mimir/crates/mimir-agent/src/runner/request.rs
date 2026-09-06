@@ -1419,12 +1419,12 @@ mod tests {
             .expect("cache key should be set")
     }
 
-    #[test]
+    #[tokio::test]
     #[expect(
         clippy::too_many_lines,
         reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
     )]
-    fn request_pins_prompt_and_skill_generations_across_live_replacement() {
+    async fn request_pins_prompt_and_skill_generations_across_live_replacement() {
         use mimir_tools::prompt_context::{
             PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
             SkillDescriptor,
@@ -1467,7 +1467,9 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok("old body".to_string())),
+                std::sync::Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Ok("old body".to_string())))
+                }),
             )
             .unwrap();
         let agent = Agent::builder()
@@ -1533,7 +1535,9 @@ mod tests {
                     layer: PromptLayer::Project,
                     order: 0,
                 },
-                std::sync::Arc::new(|_, _| Ok("new body".to_string())),
+                std::sync::Arc::new(|_, _| {
+                    Box::pin(std::future::ready(Ok("new body".to_string())))
+                }),
             )
             .unwrap();
 
@@ -1562,6 +1566,7 @@ mod tests {
                     tokio_util::sync::CancellationToken::new(),
                     None,
                 ))
+                .await
                 .unwrap(),
             "old body"
         );
@@ -1592,6 +1597,7 @@ mod tests {
                     tokio_util::sync::CancellationToken::new(),
                     None,
                 ))
+                .await
                 .unwrap(),
             "new body"
         );

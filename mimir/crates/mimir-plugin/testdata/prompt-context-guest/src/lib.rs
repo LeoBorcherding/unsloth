@@ -19,8 +19,8 @@ use mimir::plugin_runtime::{callback_handlers, prompt_context};
 
 struct PromptContextGuest;
 
-impl Guest for PromptContextGuest {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
+    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         let original = prompt_context::add_section(
             "rules",
             "guest rules",
@@ -55,17 +55,17 @@ impl lazy_skill_handler::Guest for PromptContextGuest {
         callback_handlers::LazySkill::new()
     }
 
-    fn load_skill(
+    async fn load_skill(
         _handler: &callback_handlers::LazySkill,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "deploy" {
             return Err(format!("unknown skill {}", request.name));
         }
-        if request.path.as_deref() == Some("spin") {
-            loop {
-                core::hint::spin_loop();
-            }
+        if request.path.as_deref() == Some("wait-cancel") {
+            context.cancelled().await;
+            return Err("cancelled".into());
         }
 
         assert!(

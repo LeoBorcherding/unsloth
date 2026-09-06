@@ -23,8 +23,8 @@ struct HumanCommandGuest;
 
 static COMMAND_TRAPPED: AtomicBool = AtomicBool::new(false);
 
-impl Guest for HumanCommandGuest {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
+    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         human_commands::add(&human_commands::Descriptor {
             name: "echo".into(),
             description: "Display guest command input".into(),
@@ -66,13 +66,18 @@ impl human_command_handler::Guest for HumanCommandGuest {
         callback_handlers::HumanCommand::new()
     }
 
-    fn execute_command(
+    async fn execute_command(
         _handler: &callback_handlers::HumanCommand,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         request: human_command_handler::CommandRequest,
     ) -> Result<human_command_handler::CommandOutcome, String> {
         match (request.name.as_str(), request.tail.as_str()) {
             (_, "trap-once") if !COMMAND_TRAPPED.swap(true, Ordering::SeqCst) => {
                 panic!("requested one-shot command trap");
+            }
+            (_, "wait-cancel") => {
+                context.cancelled().await;
+                Err("cancelled".into())
             }
             (_, "spin") => loop {
                 core::hint::spin_loop();
@@ -87,7 +92,7 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 request.tail
             ))),
             ("context", _) => {
-                let frontend = match runtime::current_operation().frontend {
+                let frontend = match context.snapshot().unwrap().frontend {
                     runtime::Frontend::Tui => "tui",
                     runtime::Frontend::Headless => "headless",
                     runtime::Frontend::Acp => "acp",
@@ -97,7 +102,7 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 )))
             }
             ("operation", _) => {
-                let snapshot = runtime::current_operation();
+                let snapshot = context.snapshot().unwrap();
                 Ok(human_command_handler::CommandOutcome::Display(format!(
                     "operation:{}:deadline:{}:cancelled:{}",
                     snapshot.operation_id,

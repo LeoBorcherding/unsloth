@@ -1,0 +1,474 @@
+//! Plugin access to the same owned sessions and prompt driver used by frontends.
+
+use std::{path::PathBuf, sync::Arc};
+
+use async_trait::async_trait;
+use base64::Engine as _;
+use mimir_agent::{RunImage, RunInput, SessionMode};
+use mimir_memory::JsonlSessionStore;
+use mimir_plugin::session_control::{self as api, PluginSession, SessionControl};
+use tokio::sync::{broadcast, mpsc};
+
+use crate::{
+    runtime::{
+        RuntimeHost, SessionFrontend, SessionHostOpen,
+        config::{self, SessionConfigChange, SessionConfiguration},
+        session_registry::SessionAttachment,
+    },
+    session::{SessionConfig, ThinkingEffort},
+};
+
+#[async_trait]
+impl PluginSession for SessionAttachment {
+    async fn decide_plan(
+        &self,
+        plan_id: String,
+        decision: api::PlanDecision,
+    ) -> Result<Option<String>, String> {
+        self.controller.decide_plan(&plan_id, decision).await
+    }
+    async fn release(self: Arc<Self>) -> Result<(), String> {
+        SessionAttachment::release_plugin(self).await
+    }
+
+    async fn snapshot(&self) -> Result<api::Snapshot, String> {
+        let controller = &self.controller;
+        let projection = controller.projection().await?;
+        let plan = snapshot_plan(
+            &controller.cwd,
+            &controller.session_id,
+            projection.latest_plan_lifecycle.as_ref(),
+        )?;
+        let lifecycle = controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned");
+        let user_request = controller
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
+        let queued = controller.follow_ups.ids();
+        Ok(api::Snapshot {
+            info: api::SessionInfo {
+                id: controller.session_id.clone(),
+                cwd: controller.cwd.display().to_string(),
+                title: None,
+                live: !lifecycle.retiring,
+            },
+            configuration: configuration(&controller.configuration()),
+            active_request: lifecycle.active_request.clone(),
+            requests: projection
+                .prompt_commands
+                .iter()
+                .map(|command| {
+                    use mimir_memory::PromptCommandStatus as Status;
+                    let status = if lifecycle.active_request.as_deref()
+                        == Some(command.command_id.as_str())
+                    {
+                        api::RequestStatus::Running
+                    } else {
+                        match command.status {
+                            Status::Completed => api::RequestStatus::Completed,
+                            Status::Cancelled => api::RequestStatus::Cancelled,
+                            Status::Errored => api::RequestStatus::Failed,
+                            Status::Queued if queued.contains(&command.command_id) => {
+                                api::RequestStatus::Queued
+                            }
+                            Status::Queued | Status::Started => api::RequestStatus::Interrupted,
+                        }
+                    };
+                    api::RequestInfo {
+                        id: command.command_id.clone(),
+                        status,
+                    }
+                })
+                .collect(),
+            messages: projection
+                .display_items
+                .iter()
+                .filter_map(|item| match item {
+                    mimir_memory::SessionDisplayItem::Message(message) => {
+                        Some(crate::runtime::host::observation::guest_message(message))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            plan,
+            user_request: user_request
+                .as_ref()
+                .map(crate::runtime::host::observation::guest_user_request),
+        })
+    }
+
+    fn subscribe(&self) -> Result<mpsc::Receiver<api::Event>, String> {
+        self.controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        let mut updates = self.controller.api_updates.subscribe();
+        let (sender, receiver) = mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    () = sender.closed() => return,
+                    event = updates.recv() => match event {
+                        Ok(event) => event,
+                        Err(broadcast::error::RecvError::Lagged(_)) => api::Event::Resync,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                };
+                if sender.send(event).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(receiver)
+    }
+
+    async fn prompt(&self, input: api::Input, delivery: api::Delivery) -> Result<String, String> {
+        let (_, supports_images) = self.controller.input_context()?;
+        if !supports_images && !input.images.is_empty() {
+            return Err("selected model does not accept image input".into());
+        }
+        if input.text.trim().is_empty() && input.images.is_empty() {
+            return Err("prompt is empty".into());
+        }
+        let images = input.images.into_iter().enumerate().map(|(index, image)| {
+            RunImage::new(
+                format!("[Image #{}]", index + 1),
+                mimir_types::ImageSource::base64(
+                    image.media_type,
+                    base64::engine::general_purpose::STANDARD.encode(image.data),
+                    None,
+                ),
+            )
+        });
+        self.controller
+            .submit(
+                RunInput::new(input.text).with_images(images),
+                match delivery {
+                    api::Delivery::Start => super::InputDelivery::Start,
+                    api::Delivery::FollowUp => super::InputDelivery::FollowUp,
+                },
+            )
+            .await
+            .map(|receipt| receipt.id)
+    }
+
+    fn steer(&self, text: String) -> Result<(), String> {
+        self.controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        if text.trim().is_empty() {
+            return Err("steering text is empty".into());
+        }
+        self.controller
+            .stream_control
+            .lock()
+            .expect("session stream control mutex poisoned")
+            .as_ref()
+            .is_some_and(|control| control.steer(text))
+            .then_some(())
+            .ok_or_else(|| "session has no run accepting steering".into())
+    }
+
+    async fn configure(
+        &self,
+        change: api::ConfigurationChange,
+    ) -> Result<api::Configuration, String> {
+        let selected = self
+            .controller
+            .configure(configuration_change(change)?)
+            .await?;
+        Ok(configuration(&selected))
+    }
+
+    fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), String> {
+        self.controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        let response = mimir_tools::ask_user::AskUserResponse {
+            answers: answers
+                .into_iter()
+                .map(|answer| mimir_tools::ask_user::AskUserAnswer {
+                    question_id: answer.question_id,
+                    selected_options: answer.selected_options,
+                    freeform_text: answer.freeform_text,
+                    none_of_above: answer.none_of_above,
+                })
+                .collect(),
+        };
+        self.controller
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .is_some_and(|runtime| runtime.answer_ask_user(request_id, response))
+            .then_some(())
+            .ok_or_else(|| "question request is no longer pending".into())
+    }
+
+    fn cancel(&self) {
+        self.controller.cancel();
+    }
+}
+
+pub(super) fn snapshot_plan(
+    cwd: &std::path::Path,
+    session_id: &str,
+    lifecycle: Option<&mimir_memory::SessionPlanLifecycle>,
+) -> Result<Option<api::PlanArtifact>, String> {
+    use mimir_memory::PlanLifecycleStatus as Status;
+    let Some(lifecycle) = lifecycle else {
+        return Ok(None);
+    };
+    let store = crate::plan::PlanStore::for_cwd(cwd);
+    let artifact = store.artifact_snapshot(session_id, &lifecycle.artifact);
+    let Some(document) =
+        crate::plan::PlanStore::load_artifact(&artifact).map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let status = match lifecycle.status {
+        Status::Drafting => api::PlanStatus::Drafting,
+        Status::ReviewPending => api::PlanStatus::ReviewPending,
+        Status::SavedStopped => api::PlanStatus::SavedStopped,
+        Status::Accepted => api::PlanStatus::Accepted,
+        Status::Implementing => api::PlanStatus::Implementing,
+        Status::Completed => api::PlanStatus::Completed,
+        Status::Abandoned => api::PlanStatus::Abandoned,
+    };
+    Ok(Some(api::PlanArtifact {
+        id: lifecycle.artifact.plan_id.clone(),
+        name: document.display_name(),
+        path: document.path.display().to_string(),
+        markdown: crate::plan::strip_frontmatter(&document.markdown)
+            .trim()
+            .to_string(),
+        status,
+    }))
+}
+
+#[async_trait]
+impl SessionControl for RuntimeHost {
+    fn catalog(&self) -> Vec<api::ProviderChoice> {
+        let (config, _) = SessionConfig::for_cwd_with_launch_options(
+            self.config_store(),
+            std::env::current_dir().unwrap_or_default(),
+            None,
+            crate::trust::ProjectTrustInteraction::Headless,
+        );
+        config::provider_choices(&config)
+            .into_iter()
+            .map(|provider| api::ProviderChoice {
+                id: provider.id,
+                name: provider.name,
+                models: provider
+                    .models
+                    .into_iter()
+                    .map(|model| api::ModelChoice {
+                        id: model.id,
+                        name: model.name,
+                        reasoning_levels: model
+                            .reasoning
+                            .iter()
+                            .map(|reasoning| reasoning.as_str().to_string())
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    async fn list(
+        &self,
+        cwd: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<api::SessionPage, String> {
+        let listing = JsonlSessionStore::discover_sessions(
+            mimir_memory::sessions_root(),
+            mimir_memory::SessionListRequest {
+                cwd: cwd.map(PathBuf::from),
+                cursor,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        for diagnostic in listing.diagnostics {
+            tracing::warn!(path = %diagnostic.path.display(), message = %diagnostic.message, "session discovery");
+        }
+        Ok(api::SessionPage {
+            sessions: listing
+                .sessions
+                .into_iter()
+                .map(|info| api::SessionInfo {
+                    live: self.sessions.get(&info.id).is_some(),
+                    id: info.id,
+                    cwd: info
+                        .cwd
+                        .map_or_else(String::new, |cwd| cwd.display().to_string()),
+                    title: (!info.title.is_empty()).then_some(info.title),
+                })
+                .collect(),
+            next_cursor: listing.next_cursor,
+        })
+    }
+
+    async fn create(
+        &self,
+        cwd: String,
+        change: api::ConfigurationChange,
+    ) -> Result<Arc<dyn PluginSession>, String> {
+        self.plugin_session(None, cwd.into(), configuration_change(change)?)
+            .await
+    }
+
+    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, String> {
+        if let Some(attachment) = self.sessions.get(&id) {
+            return Ok(attachment);
+        }
+        let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("saved session does not exist")?;
+        let cwd = info.cwd.ok_or("saved session has no working directory")?;
+        self.plugin_session(Some(id), cwd, SessionConfigChange::default())
+            .await
+    }
+}
+
+impl RuntimeHost {
+    fn plugin_session(
+        &self,
+        id: Option<String>,
+        cwd: PathBuf,
+        change: SessionConfigChange,
+    ) -> futures::future::BoxFuture<'_, Result<Arc<dyn PluginSession>, String>> {
+        Box::pin(async move {
+            let cwd = tokio::fs::canonicalize(cwd)
+                .await
+                .map_err(|error| format!("invalid session directory: {error}"))?;
+            if !cwd.is_dir() {
+                return Err("session directory is not a folder".into());
+            }
+            let (mut config, warnings) = SessionConfig::for_cwd_with_launch_options(
+                self.config_store(),
+                &cwd,
+                None,
+                crate::trust::ProjectTrustInteraction::Headless,
+            );
+            for warning in warnings {
+                tracing::warn!(%warning, "plugin session configuration");
+            }
+            let restore = id.is_some();
+            if let Some(id) = id {
+                config.id = id;
+            }
+            if let Some(provider) = &change.provider {
+                config.default_provider = Some(provider.clone());
+                config.default_model.clone_from(&change.model);
+            } else if let Some(model) = &change.model {
+                config.default_model = Some(model.clone());
+            }
+            if let Some(reasoning) = change.reasoning {
+                config.thinking_effort = reasoning;
+            }
+            let (credentials, _) = self.config_store().load_auth();
+            let (connection, warnings) = crate::runtime::host::resolve_default_connection(
+                self.config_store(),
+                &mut config,
+                &credentials,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            for warning in warnings {
+                tracing::warn!(%warning, "plugin session connection");
+            }
+            if change
+                .provider
+                .as_ref()
+                .is_some_and(|id| id != connection.provider_id())
+                || change
+                    .model
+                    .as_ref()
+                    .is_some_and(|id| id != connection.model())
+            {
+                return Err("requested provider/model is unavailable".into());
+            }
+            let mut selected = SessionConfiguration {
+                settings: config.clone(),
+                selected: config::EffectiveConfig {
+                    provider: Some(connection.provider_id().into()),
+                    model: Some(connection.model().into()),
+                    reasoning: config.thinking_effort,
+                    mode: change.mode.unwrap_or(SessionMode::Build),
+                },
+                providers: config::provider_choices(&config),
+            };
+            selected.select_model(connection.provider_id(), Some(connection.model()))?;
+            selected.apply(&change)?;
+            config.thinking_effort = selected.selected.reasoning;
+            let (attachment, warnings) = self
+                .open_controller(
+                    SessionHostOpen {
+                        session_config: config,
+                        mode: selected.selected.mode,
+                        frontend: SessionFrontend::Headless,
+                        interactive: true,
+                        connection: Some(connection),
+                        resolve_default: false,
+                        mcp_servers: Vec::new(),
+                        require_trace: false,
+                        tool_extensions: mimir_tools::Extensions::default(),
+                    },
+                    restore,
+                )
+                .await?;
+            for warning in warnings {
+                tracing::warn!(%warning, "plugin session initialization");
+            }
+            Ok(attachment as Arc<dyn PluginSession>)
+        })
+    }
+}
+
+pub(super) fn configuration(selected: &SessionConfiguration) -> api::Configuration {
+    let selected = selected.effective();
+    api::Configuration {
+        provider: selected.provider,
+        model: selected.model,
+        reasoning: selected.reasoning.as_str().into(),
+        mode: match selected.mode {
+            SessionMode::Build => api::Mode::Build,
+            SessionMode::Plan => api::Mode::Plan,
+        },
+    }
+}
+
+fn configuration_change(change: api::ConfigurationChange) -> Result<SessionConfigChange, String> {
+    Ok(SessionConfigChange {
+        settings: None,
+        provider: change.provider,
+        model: change.model,
+        reasoning: change
+            .reasoning
+            .as_deref()
+            .map(|reasoning| {
+                ThinkingEffort::parse(reasoning)
+                    .ok_or_else(|| "unknown reasoning level".to_string())
+            })
+            .transpose()?,
+        mode: change.mode.map(|mode| match mode {
+            api::Mode::Build => SessionMode::Build,
+            api::Mode::Plan => SessionMode::Plan,
+        }),
+    })
+}

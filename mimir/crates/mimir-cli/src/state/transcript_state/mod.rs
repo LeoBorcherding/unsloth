@@ -727,6 +727,31 @@ impl TranscriptState {
         self.mark_progressing_changed();
     }
 
+    pub(crate) fn restore_user_request(&mut self, request: &mimir_tools::ask_user::UserRequest) {
+        if let Some(current) = self.active_requests.current() {
+            let tool_id = current.id().to_string();
+            self.user_request_ready(&tool_id, &request.id);
+        } else {
+            self.start_tool_approval(
+                &request.id,
+                mimir_tools::tool_names::ASK_USER,
+                &request.questions,
+            );
+        }
+    }
+
+    pub(crate) fn settle_restored_question(&mut self) {
+        if self.active_requests.settle_restored_question() {
+            self.mark_progressing_changed();
+        }
+    }
+
+    pub(crate) fn user_request_ready(&mut self, tool_call_id: &str, request_id: &str) {
+        if self.active_requests.ready(tool_call_id, request_id) {
+            self.mark_progressing_changed();
+        }
+    }
+
     pub(crate) fn start_tool_approval(
         &mut self,
         id: &str,

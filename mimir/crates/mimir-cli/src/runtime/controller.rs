@@ -1,0 +1,1125 @@
+mod goals;
+mod open;
+mod plan;
+mod plugin;
+mod requests;
+pub(crate) use requests::InputDelivery;
+mod presentation;
+pub(crate) use presentation::SessionPresentation;
+
+use std::{
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+
+use mimir_agent::{
+    RunInput, SessionMode,
+    events::{RunEvent, SessionEvent},
+};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::runtime::{RuntimeHost, SessionHost, SessionHostFollowUp};
+
+use crate::runtime::config::{SessionConfigChange, SessionConfiguration};
+use mimir_types::StopReason;
+
+#[derive(Clone, Debug)]
+pub(crate) enum SessionUpdate {
+    State,
+    Started(Arc<RunInput>),
+    Finished(Result<PromptOutcome, PromptError>),
+    ShellFinished(Arc<Result<mimir_agent::FinishedTool, String>>),
+    CompressionFinished(Result<mimir_agent::HistoryCompressionOutcome, String>),
+    Event {
+        event: Arc<SessionEvent>,
+        kind: crate::session::ActiveStreamKind,
+        plan: Option<crate::plan::PlanDocument>,
+    },
+    Display(String),
+    Goal(Option<mimir_types::GoalRecord>),
+    ContextWindow(u64),
+    WorkersChanged,
+    WorkerCompleted(String),
+    SubagentCompletion(Arc<mimir_agent::PromptCommandSubagentCompletion>),
+    PlanChanged(mimir_memory::SessionPlanLifecycle),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PromptError {
+    InvalidInput(String),
+    InvalidState(String),
+    Failed(String),
+}
+
+impl From<String> for PromptError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl std::fmt::Display for PromptError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidInput(message) | Self::InvalidState(message) | Self::Failed(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PromptOutcome {
+    pub(crate) stop_reason: StopReason,
+    pub(crate) interaction: Option<mimir_types::GoalRecord>,
+}
+
+impl PromptOutcome {
+    fn new(stop_reason: StopReason) -> Self {
+        Self {
+            stop_reason,
+            interaction: None,
+        }
+    }
+}
+
+const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct ControllerLifecycle {
+    retiring: bool,
+    active_request: Option<String>,
+}
+
+impl ControllerLifecycle {
+    fn begin_prompt(&mut self, id: String) -> Result<(), String> {
+        if self.retiring {
+            return Err(String::from("session is retiring"));
+        }
+        if self.active_request.is_some() {
+            return Err(String::from("a prompt is already active for this session"));
+        }
+        self.active_request = Some(id);
+        Ok(())
+    }
+    fn ensure_active(&self) -> Result<(), String> {
+        if self.retiring {
+            Err(String::from("session is retiring"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_config(&self) -> Result<bool, String> {
+        if self.retiring {
+            Err(String::from("session is retiring"))
+        } else {
+            Ok(self.active_request.is_some())
+        }
+    }
+
+    fn retire(&mut self) {
+        self.retiring = true;
+    }
+
+    fn finish_prompt(&mut self) {
+        self.active_request = None;
+    }
+}
+
+pub(crate) struct SessionController {
+    runtime: RuntimeHost,
+    host: Mutex<Option<SessionHost>>,
+    lifecycle: StdMutex<ControllerLifecycle>,
+    idle: tokio::sync::Notify,
+    host_operation: Mutex<()>,
+    cancelled_flush: Mutex<()>,
+    prompt_cancel: Arc<StdMutex<CancellationToken>>,
+    config: StdMutex<crate::runtime::config::SessionConfiguration>,
+    config_pending: StdMutex<Option<crate::runtime::config::SessionConfiguration>>,
+    capabilities_dirty: std::sync::atomic::AtomicBool,
+    memory: mimir_memory::JsonlSessionStore,
+    session_id: String,
+    cwd: std::path::PathBuf,
+    supports_images: std::sync::atomic::AtomicBool,
+    context_window: std::sync::atomic::AtomicU64,
+    presentation: StdMutex<Arc<SessionPresentation>>,
+    stream_control: StdMutex<Option<mimir_agent::AgentStreamControl>>,
+    user_requests: StdMutex<Option<mimir_tools::ToolRuntimeState>>,
+    commands: crate::commands::HumanCommandRegistry,
+    pub(crate) tool_extensions: mimir_tools::Extensions,
+    pub(crate) mcp: crate::mcp::McpRuntime,
+    pub(crate) follow_ups: crate::session::FollowUpQueue,
+    completion_rx: Arc<
+        Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>>,
+    >,
+
+    updates: tokio::sync::broadcast::Sender<(Option<String>, SessionUpdate)>,
+    api_updates: tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
+    _api_observations: mimir_agent::ObservationRegistration,
+
+    subagents: StdMutex<crate::subagents::runs::SubagentRuns>,
+}
+
+impl SessionController {
+    #[cfg(test)]
+    pub(crate) fn host_for_test(&self) -> tokio::sync::MappedMutexGuard<'_, SessionHost> {
+        tokio::sync::MutexGuard::map(self.host.try_lock().expect("test host is idle"), |host| {
+            host.as_mut().expect("test session is open")
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_test_agent(&self, agent: Arc<mimir_agent::Agent>) {
+        let mut host = self.host_for_test();
+        host.session.attach_agent(agent);
+        *self.user_requests.lock().unwrap() =
+            host.session.agent().map(|agent| agent.user_request_state());
+        self.publish_presentation(&host);
+    }
+
+    pub(crate) fn new(
+        runtime: RuntimeHost,
+        host: SessionHost,
+        prompt_cancel: Arc<StdMutex<CancellationToken>>,
+    ) -> Self {
+        let config = SessionConfiguration::from_host(&host, host.mode);
+        let subagents = host.subagents().clone();
+        let memory = host.memory().clone();
+        let session_id = host.config().id.clone();
+        let cwd = host.config().cwd.clone();
+        let supports_images = std::sync::atomic::AtomicBool::new(
+            host.connected_provider
+                .as_ref()
+                .is_some_and(crate::llm::connection::Connection::model_supports_image_input),
+        );
+        let commands = host.commands.clone();
+        let tool_extensions = host.tool_extensions.clone();
+        let mcp = host.mcp.clone();
+        let completion_rx = host.completion_rx.clone();
+        let context_window = std::sync::atomic::AtomicU64::new(
+            host.connected_provider
+                .as_ref()
+                .map_or(0, crate::llm::connection::Connection::context_window),
+        );
+        let user_requests = host
+            .session()
+            .agent()
+            .map(|agent| agent.user_request_state());
+
+        let mut presentation = SessionPresentation::from_host(&host);
+        presentation.mode = config.selected.mode;
+        let presentation = StdMutex::new(Arc::new(presentation));
+        let updates = host.updates.clone();
+        let (api_updates, _) = tokio::sync::broadcast::channel(256);
+        let api_observations = {
+            let updates = api_updates.clone();
+            host.observation_broker().observe(
+                mimir_agent::ObservationOwner::native("session-control"),
+                move |observation| {
+                    if updates.receiver_count() != 0 {
+                        let _ = updates.send(mimir_plugin::session_control::Event::Observation(
+                            crate::runtime::host::observation::guest_observation(&observation),
+                        ));
+                    }
+                    std::future::ready(Ok(()))
+                },
+            )
+        };
+        Self {
+            runtime,
+            host: Mutex::new(Some(host)),
+            lifecycle: StdMutex::new(ControllerLifecycle::default()),
+            idle: tokio::sync::Notify::new(),
+            host_operation: Mutex::new(()),
+            cancelled_flush: Mutex::new(()),
+            prompt_cancel,
+            config_pending: StdMutex::new(None),
+            capabilities_dirty: std::sync::atomic::AtomicBool::new(false),
+            config: StdMutex::new(config),
+            memory,
+            session_id,
+            cwd,
+            supports_images,
+            context_window,
+            presentation,
+            stream_control: StdMutex::new(None),
+            user_requests: StdMutex::new(user_requests),
+            commands,
+            tool_extensions,
+            mcp,
+            follow_ups: crate::session::FollowUpQueue::default(),
+            completion_rx,
+
+            updates,
+            api_updates,
+            _api_observations: api_observations,
+            subagents: StdMutex::new(subagents),
+        }
+    }
+
+    async fn restore_branch(
+        &self,
+        projection: &mimir_memory::SessionProjectionSnapshot,
+    ) -> Result<(), String> {
+        let _boundary = self.host_operation.lock().await;
+        {
+            let mut locked = self.host.lock().await;
+            let host = locked.as_mut().ok_or("session is closed")?;
+            host.session_mut()
+                .restore_goal_projection(projection.goal.clone());
+            self.publish_presentation(host);
+        }
+        let mut selected = self
+            .config
+            .lock()
+            .expect("session config mutex poisoned")
+            .clone();
+        selected.restore_projection(projection)?;
+        self.rebuild_host(&selected, false, None).await?;
+        Ok(())
+    }
+
+    pub(crate) fn configuration(&self) -> SessionConfiguration {
+        self.config_pending
+            .lock()
+            .expect("session pending config mutex poisoned")
+            .clone()
+            .unwrap_or_else(|| {
+                self.config
+                    .lock()
+                    .expect("session config mutex poisoned")
+                    .clone()
+            })
+    }
+
+    pub(crate) fn input_context(&self) -> Result<(std::path::PathBuf, bool), String> {
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        Ok((
+            self.cwd.clone(),
+            self.supports_images
+                .load(std::sync::atomic::Ordering::Acquire),
+        ))
+    }
+
+    pub(crate) fn context_window(&self) -> u64 {
+        self.context_window
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn is_retiring(&self) -> bool {
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .retiring
+    }
+
+    /// Frontend capabilities are copied into each agent generation. Rebuild at
+    /// the next prompt, preserving any model/mode change already queued there.
+    pub(crate) fn refresh_capabilities(&self) {
+        self.capabilities_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn subscribe(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<(Option<String>, SessionUpdate)> {
+        self.updates.subscribe()
+    }
+
+    fn publish_update(&self, update: SessionUpdate) {
+        let request_id = self
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .active_request
+            .clone();
+        let _ = self.updates.send((request_id, update));
+    }
+
+    fn display(&self, message: impl Into<String>) {
+        let message = message.into();
+        let _ = self
+            .api_updates
+            .send(mimir_plugin::session_control::Event::Display(
+                message.clone(),
+            ));
+        self.publish_update(SessionUpdate::Display(message));
+    }
+
+    fn display_goal(&self, record: Option<mimir_types::GoalRecord>) {
+        let message = record.as_ref().map_or_else(
+            || "No goal exists in this session.".to_string(),
+            crate::goal::render,
+        );
+        let _ = self
+            .api_updates
+            .send(mimir_plugin::session_control::Event::Display(message));
+        self.publish_update(SessionUpdate::Goal(record));
+    }
+
+    pub(crate) async fn connected_context(
+        &self,
+    ) -> Result<
+        (
+            crate::session::SessionConfig,
+            crate::llm::connection::Connection,
+        ),
+        String,
+    > {
+        let host = self.host.lock().await;
+        let host = host.as_ref().ok_or("session is closed")?;
+        Ok((
+            host.config().clone(),
+            host.connected_provider
+                .clone()
+                .ok_or("session has no connected model")?,
+        ))
+    }
+
+    pub(crate) fn subagents(&self) -> crate::subagents::runs::SubagentRuns {
+        self.subagents
+            .lock()
+            .expect("session subagents mutex poisoned")
+            .clone()
+    }
+
+    pub(crate) fn command_snapshot(&self) -> Result<crate::commands::CommandSnapshot, String> {
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        Ok(self.commands.snapshot())
+    }
+
+    pub(crate) fn command_updates(&self) -> Result<tokio::sync::watch::Receiver<u64>, String> {
+        self.lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        Ok(self.commands.subscribe())
+    }
+
+    pub(crate) async fn configure(
+        &self,
+        change: SessionConfigChange,
+    ) -> Result<SessionConfiguration, String> {
+        let _serialized = self.host_operation.lock().await;
+        let prompt_active = self
+            .lifecycle
+            .lock()
+            .expect("Session lifecycle mutex poisoned")
+            .check_config()?;
+        let mut next = self.configuration();
+        next.apply(&change)?;
+        if prompt_active {
+            let entries = next.effective().persistence_entries();
+            self.memory
+                .append_entries(
+                    &self.session_id,
+                    mimir_memory::SessionAppendParent::Active,
+                    &entries,
+                )
+                .await
+                .map_err(|error| format!("failed to persist pending Session config: {error}"))?;
+            *self
+                .config_pending
+                .lock()
+                .expect("Session pending config mutex poisoned") = Some(next.clone());
+            let mut presentation = self.presentation().as_ref().clone();
+            presentation.mode = next.selected.mode;
+            presentation.config = next.settings.clone();
+            presentation.config.thinking_effort = next.selected.reasoning;
+            let presentation = Arc::new(presentation);
+            *self
+                .presentation
+                .lock()
+                .expect("session presentation mutex poisoned") = presentation.clone();
+            self.publish_update(SessionUpdate::State);
+            let _ = self
+                .api_updates
+                .send(mimir_plugin::session_control::Event::Configured(
+                    plugin::configuration(&next),
+                ));
+            return Ok(next);
+        }
+        self.rebuild_host(&next, true, None).await?;
+        *self
+            .config_pending
+            .lock()
+            .expect("Session pending config mutex poisoned") = None;
+        let _ = self
+            .api_updates
+            .send(mimir_plugin::session_control::Event::Configured(
+                plugin::configuration(&next),
+            ));
+        Ok(next)
+    }
+
+    async fn rebuild_host(
+        &self,
+        selected: &crate::runtime::config::SessionConfiguration,
+        persist: bool,
+        prompt_cancel: Option<&CancellationToken>,
+    ) -> Result<(), String> {
+        self.ensure_rebuild_allowed(prompt_cancel)?;
+
+        let mut locked = self.host.lock().await;
+        let host = locked
+            .as_mut()
+            .ok_or_else(|| String::from("session is closed"))?;
+        let warnings = host
+            .apply_configuration(
+                &self.runtime,
+                &selected.effective(),
+                &selected.settings,
+                persist,
+                prompt_cancel,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        for warning in warnings {
+            eprintln!("Session configuration warning: {warning}");
+        }
+        *self
+            .user_requests
+            .lock()
+            .expect("session question state mutex poisoned") = host
+            .session()
+            .agent()
+            .map(|agent| agent.user_request_state());
+        let context_window = host
+            .connected_provider
+            .as_ref()
+            .map_or(0, crate::llm::connection::Connection::context_window);
+        self.context_window
+            .store(context_window, std::sync::atomic::Ordering::Release);
+        self.supports_images.store(
+            host.connected_provider
+                .as_ref()
+                .is_some_and(crate::llm::connection::Connection::model_supports_image_input),
+            std::sync::atomic::Ordering::Release,
+        );
+        let mut committed = selected.clone();
+        committed.settings = host.config().clone();
+        *self.config.lock().expect("Session config mutex poisoned") = committed;
+        self.publish_update(SessionUpdate::ContextWindow(context_window));
+        self.publish_presentation(host);
+        Ok(())
+    }
+
+    fn ensure_rebuild_allowed(
+        &self,
+        prompt_cancel: Option<&CancellationToken>,
+    ) -> Result<(), String> {
+        self.lifecycle
+            .lock()
+            .expect("Session lifecycle mutex poisoned")
+            .ensure_active()?;
+        if prompt_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(String::from(
+                "prompt was cancelled before configuration applied",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn recover_after_hard_cancel(&self) -> Result<(), String> {
+        let _host_operation = self.host_operation.lock().await;
+        let pending = self
+            .config_pending
+            .lock()
+            .expect("Session pending config mutex poisoned")
+            .clone();
+        let selected = pending.clone().unwrap_or_else(|| {
+            self.config
+                .lock()
+                .expect("Session config mutex poisoned")
+                .clone()
+        });
+        self.rebuild_host(&selected, pending.is_some(), None)
+            .await?;
+        if pending.is_some() {
+            *self
+                .config_pending
+                .lock()
+                .expect("Session pending config mutex poisoned") = None;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Session prompt handling keeps command routing, execution, and response settlement together"
+    )]
+    async fn run_prompt(
+        &self,
+        input: RunInput,
+        token: &CancellationToken,
+        request_id: &str,
+        prepared_goal: Option<crate::goal::PreparedGoal>,
+    ) -> Result<PromptOutcome, PromptError> {
+        self.flush_cancelled_requests().await?;
+        let host_boundary = self.host_operation.lock().await;
+        if token.is_cancelled() {
+            return Ok(PromptOutcome::new(StopReason::Cancelled));
+        }
+
+        let pending = self
+            .config_pending
+            .lock()
+            .expect("Session pending config mutex poisoned")
+            .clone();
+        let refresh = self
+            .capabilities_dirty
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        if pending.is_some() || refresh {
+            let selected = pending.clone().unwrap_or_else(|| self.configuration());
+            if let Err(error) = self
+                .rebuild_host(&selected, pending.is_some(), Some(token))
+                .await
+            {
+                if refresh {
+                    self.refresh_capabilities();
+                }
+                if token.is_cancelled() {
+                    return Ok(PromptOutcome::new(StopReason::Cancelled));
+                }
+                return Err(PromptError::InvalidState(error));
+            }
+            *self
+                .config_pending
+                .lock()
+                .expect("Session pending config mutex poisoned") = None;
+        }
+        // Guest commands can submit next-turn configuration while awaiting a
+        // host capability. Release configuration admission before invoking them.
+        drop(host_boundary);
+        let execution_window = input.execution_window().cloned();
+        let mut use_outer_window = true;
+        let mut input = input;
+        let mut command_mode = None;
+
+        let is_prepared_goal = prepared_goal.is_some();
+        let mut pending_goal = prepared_goal;
+        let accepted = {
+            let locked = self.host.lock().await;
+            let host = locked
+                .as_ref()
+                .ok_or_else(|| String::from("session is closed"))?;
+            if is_prepared_goal {
+                None
+            } else {
+                host.command_snapshot().accept(input.visible_text())
+            }
+        };
+        let mut ordinary_prompt = !is_prepared_goal && accepted.is_none();
+        if let Some(accepted) = accepted {
+            let accepted =
+                accepted.map_err(|error| PromptError::InvalidInput(error.to_string()))?;
+            let outcome = tokio::select! {
+                biased;
+                () = token.cancelled() => {
+                    return Ok(PromptOutcome::new(StopReason::Cancelled));
+                }
+                outcome = accepted.dispatch_with_deadline(execution_window.as_ref().map(mimir_agent::ExecutionWindow::deadline)) => {
+                    outcome.map_err(PromptError::InvalidInput)?
+                }
+            };
+            match outcome {
+                crate::commands::CommandOutcome::Display(message) => {
+                    self.display(&message);
+                    return Ok(PromptOutcome::new(StopReason::EndTurn));
+                }
+                crate::commands::CommandOutcome::Prompt(prompt) => {
+                    input = RunInput::new(prompt);
+                    ordinary_prompt = true;
+                }
+                crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
+                    command,
+                )) => match command {
+                    crate::commands::SessionCommand::Compress => {
+                        let locked = self.host.lock().await;
+                        let host = locked
+                            .as_ref()
+                            .ok_or_else(|| String::from("session is closed"))?;
+                        let result = host.session().compress_context(token).await;
+                        return if token.is_cancelled() {
+                            Ok(PromptOutcome::new(StopReason::Cancelled))
+                        } else {
+                            result
+                                .map_err(|error| {
+                                    PromptError::Failed(format!(
+                                        "failed to compress context: {error}"
+                                    ))
+                                })
+                                .map(|outcome| {
+                                    self.display(compression_message(&outcome));
+                                    PromptOutcome::new(StopReason::EndTurn)
+                                })
+                        };
+                    }
+
+                    crate::commands::SessionCommand::Goal(command) => {
+                        let start_input = command
+                            .start_objective()
+                            .map(|text| input.clone().with_visible_text(text));
+                        let action = self
+                            .host
+                            .lock()
+                            .await
+                            .as_mut()
+                            .ok_or_else(|| String::from("session is closed"))?
+                            .session_mut()
+                            .lower_goal(
+                                command,
+                                start_input,
+                                execution_window
+                                    .as_ref()
+                                    .map(mimir_agent::ExecutionWindow::remaining),
+                            )
+                            .map_err(|message| PromptError::InvalidState(message.into()))?;
+                        match action {
+                            crate::goal::GoalAction::Start(goal)
+                            | crate::goal::GoalAction::Resume(goal) => {
+                                command_mode = Some(SessionMode::Build);
+                                input = goal.input();
+                                use_outer_window = false;
+                                pending_goal = Some(goal);
+                            }
+                            crate::goal::GoalAction::Show(record) => {
+                                self.display_goal(record);
+                                return Ok(PromptOutcome::new(StopReason::EndTurn));
+                            }
+                            crate::goal::GoalAction::Changed(record) => {
+                                self.persist_goal_changes().await?;
+
+                                if let Some(host) = self.host.lock().await.as_ref() {
+                                    Self::settle_stopped_goal_children(host);
+                                }
+                                self.display_goal(Some(record.clone()));
+                                return if crate::goal::interaction(&record).is_some() {
+                                    Ok(interaction_required_response(&record))
+                                } else {
+                                    Ok(PromptOutcome::new(StopReason::EndTurn))
+                                };
+                            }
+                            crate::goal::GoalAction::Cleared(record) => {
+                                self.persist_goal_changes().await?;
+                                if let Some(host) = self.host.lock().await.as_mut() {
+                                    Self::settle_terminal_goal(host);
+                                }
+                                self.display_goal(Some(record.clone()));
+                                return Ok(PromptOutcome::new(StopReason::EndTurn));
+                            }
+                        }
+                    }
+                    crate::commands::SessionCommand::Plan { task } => {
+                        command_mode = Some(SessionMode::Plan);
+                        let Some(task) = task else {
+                            let selected = self
+                                .config
+                                .lock()
+                                .expect("Session config mutex poisoned")
+                                .clone()
+                                .with_mode(SessionMode::Plan);
+                            self.rebuild_host(&selected, true, Some(token)).await?;
+                            self.display("Plan mode enabled.");
+                            return Ok(PromptOutcome::new(StopReason::EndTurn));
+                        };
+                        input = RunInput::new(task);
+                    }
+                    crate::commands::SessionCommand::Init { focus } => {
+                        command_mode = Some(SessionMode::Build);
+                        input = crate::commands::init_run_input(focus.as_deref());
+                    }
+                },
+                crate::commands::CommandOutcome::Native(_) => {
+                    return Err(PromptError::InvalidInput(
+                        "frontend-specific command reached session dispatch".into(),
+                    ));
+                }
+            }
+        }
+        if ordinary_prompt {
+            input = self
+                .host
+                .lock()
+                .await
+                .as_ref()
+                .ok_or_else(|| String::from("session is closed"))?
+                .session()
+                .route_goal_prompt(input);
+        }
+
+        if let Some(mode) = command_mode
+            && mode != self.configuration().effective().mode
+        {
+            let selected = self
+                .config
+                .lock()
+                .expect("Session config mutex poisoned")
+                .clone()
+                .with_mode(mode);
+            self.rebuild_host(&selected, true, Some(token)).await?;
+        }
+        let prompt_mode = self
+            .config
+            .lock()
+            .expect("Session config mutex poisoned")
+            .effective()
+            .mode;
+        let root_goal_id = match input.task_intent() {
+            mimir_types::TaskIntent::Goal { goal } => Some(goal.id.clone()),
+            _ => None,
+        };
+
+        let accepted_input = input.clone();
+        let mut locked = self.host.lock().await;
+        let host = locked
+            .as_mut()
+            .ok_or_else(|| String::from("session is closed"))?;
+        let mut stream = {
+            let lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("Session lifecycle mutex poisoned");
+            lifecycle.ensure_active()?;
+            if token.is_cancelled() {
+                Self::settle_terminal_goal(host);
+                return Ok(PromptOutcome::new(StopReason::Cancelled));
+            }
+            let stream = host
+                .start(
+                    input.with_prompt_command_id(request_id),
+                    use_outer_window
+                        .then_some(execution_window.as_ref())
+                        .flatten(),
+                )
+                .map_err(|error| format!("prompt could not start: {error}"))?;
+            *self
+                .stream_control
+                .lock()
+                .expect("session stream control mutex poisoned") = host.session().stream_control();
+            stream
+        };
+
+        if let Some(goal) = pending_goal {
+            host.session_mut().commit_goal(goal);
+        }
+
+        self.publish_update(SessionUpdate::ContextWindow(
+            host.connected_provider
+                .as_ref()
+                .map_or(0, crate::llm::connection::Connection::context_window),
+        ));
+        self.publish_presentation(host);
+        self.publish_update(SessionUpdate::Started(Arc::new(accepted_input)));
+        drop(locked);
+        let mut hard_cancelled = false;
+        let result: Result<PromptOutcome, String> = async {
+            let mut cancel_deadline = None;
+            loop {
+                let event = if let Some(deadline) = cancel_deadline {
+                    if let Ok(event) = tokio::time::timeout_at(deadline, stream.next()).await { event } else {
+                        hard_cancelled = true;
+                        self.host.lock().await.as_mut().ok_or("session is closed")?.session_mut().hard_cancel();
+                        return Ok(PromptOutcome::new(StopReason::Cancelled));
+                    }
+                } else {
+                    tokio::select! {
+                        biased;
+                        () = token.cancelled() => {
+                            stream.control().cancel();
+                            cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
+                            continue;
+                        }
+                        event = stream.next() => event,
+                    }
+                };
+                let mut locked = self.host.lock().await;
+                let host = locked.as_mut().ok_or("session is closed")?;
+                host.session_mut().clear_if_stream_finished(event.as_ref());
+                if host.session().active_stream_kind().is_none() { self.publish_presentation(host); }
+                let Some(event) = event else {
+                    return if cancel_deadline.is_some() {
+                        Ok(PromptOutcome::new(StopReason::Cancelled))
+                    } else {
+                        Err(String::from("Mimir event stream ended without completion"))
+                    };
+                };
+                let plan = if let SessionEvent::Plan(
+                    mimir_agent::events::PlanEvent::Submitted { id, .. }
+                    | mimir_agent::events::PlanEvent::Updated { id, .. },
+                ) = &event
+                {
+                    host.observed_plan_document(id).await
+                } else { None };
+                self.publish_update(SessionUpdate::Event { event: Arc::new(event.clone()), kind: crate::session::ActiveStreamKind::AgentTurn, plan });
+                self.publish_update(SessionUpdate::WorkersChanged);
+
+                match event {
+                    SessionEvent::Run(RunEvent::Complete(output)) => {
+                        self.stream_control.lock().expect("session stream control mutex poisoned").take();
+                        if cancel_deadline.is_some() {
+                            return Ok(PromptOutcome::new(StopReason::Cancelled));
+                        }
+
+                        Self::settle_stopped_goal_children(host);
+
+                        if let Some(record) = host.session().goal_record()
+                            .filter(|record| {
+                                crate::goal::interaction(record).is_some()
+                            })
+                        {
+                            return Ok(interaction_required_response(&record));
+                        }
+                        let stop_reason = if output.goal_completion.is_some() {
+                            StopReason::EndTurn
+                        } else {
+                            terminal_reason(&output.stop_reason, prompt_mode)?
+                        };
+
+                        if output.goal_completion.is_some() {
+                            return Ok(PromptOutcome::new(stop_reason));
+                        }
+
+                        if prompt_mode == SessionMode::Plan {
+                            let completions = host.finish_plan_turn().await.map_err(|error| {
+                                format!("failed to finish Session plan turn: {error}")
+                            })?;
+                            for completion in completions {
+                                self.publish_update(SessionUpdate::SubagentCompletion(Arc::new(completion)));
+                            }
+                            return Ok(PromptOutcome::new(stop_reason));
+                        }
+                        if root_goal_id
+                            .as_ref()
+                            .is_some_and(|goal_id| !host.session().goal_record().is_some_and(|record| &record.id == goal_id && record.phase == mimir_types::GoalPhase::Active))
+                        {
+                            return Ok(PromptOutcome::new(stop_reason));
+                        }
+
+                        drop(locked);
+                        let subagents = self.subagents();
+                        let mut completions = self.completion_rx.lock().await;
+                        let follow_up = tokio::select! {
+                            biased;
+                            () = token.cancelled() => {
+                                return Ok(PromptOutcome::new(StopReason::Cancelled));
+                            }
+                            follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,
+                        };
+
+                        drop(completions);
+                        let mut locked = self.host.lock().await;
+                        let host = locked.as_mut().ok_or("session is closed")?;
+                        self.publish_update(SessionUpdate::WorkersChanged);
+                        match follow_up {
+                            SessionHostFollowUp::Ready(completions) if !completions.is_empty() => {
+                                let input = host.session().preserve_active_goal(RunInput::subagent_completion_follow_up(completions));
+                                stream = host.start(
+                                    input.clone(),
+                                    execution_window.as_ref(),
+                                )
+                                .map_err(|error| {
+                                    format!(
+                                        "failed to integrate subagent completion: {error}"
+                                    )
+                                })?;
+                                *self.stream_control.lock().expect("session stream control mutex poisoned") = host.session().stream_control();
+                                self.publish_presentation(host);
+                                self.publish_update(SessionUpdate::Started(Arc::new(input)));
+                            }
+                            SessionHostFollowUp::Ready(_) | SessionHostFollowUp::Finished => {
+                                return Ok(PromptOutcome::new(stop_reason));
+                            }
+                        }
+                    }
+                    SessionEvent::Run(RunEvent::Error(error)) => {
+                        return if cancel_deadline.is_some() {
+                            Ok(PromptOutcome::new(StopReason::Cancelled))
+                        } else {
+                            Err(format!("Mimir prompt failed: {error}"))
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+        .await;
+        if let Some(host) = self.host.lock().await.as_mut() {
+            Self::settle_terminal_goal(host);
+            self.publish_presentation(host);
+        }
+
+        if hard_cancelled {
+            self.recover_after_hard_cancel().await?;
+        }
+        result.map_err(PromptError::Failed)
+    }
+
+    pub(crate) async fn persist_goal_changes(&self) -> Result<(), String> {
+        let Some(context) = self
+            .host
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|host| host.session().goal_context())
+        else {
+            return Ok(());
+        };
+        crate::goal::persist_changes(&self.memory, &self.session_id, &context)
+            .await
+            .map_err(|error| format!("failed to persist goal command: {error}"))
+    }
+
+    fn settle_stopped_goal_children(host: &SessionHost) {
+        if let Some(record) = host.session().goal_record()
+            && crate::goal::phase_stops_children(record.phase)
+        {
+            host.subagents().settle_goal(&record.id);
+        }
+    }
+
+    fn settle_terminal_goal(host: &mut SessionHost) {
+        let session = host.session_mut();
+        if let Some(goal_id) = session
+            .take_finished_goal()
+            .or_else(|| session.settle_terminal_goal())
+        {
+            host.subagents().settle_goal(&goal_id);
+        }
+    }
+
+    pub(crate) fn retire(&self) {
+        self.lifecycle
+            .lock()
+            .expect("Session lifecycle mutex poisoned")
+            .retire();
+        self.cancel();
+    }
+
+    pub(crate) fn cancel(&self) {
+        let subagents = self
+            .subagents
+            .lock()
+            .expect("Session subagent mutex poisoned");
+        subagents.stop_all();
+        self.cancel_requests();
+    }
+
+    pub(crate) async fn projection(
+        &self,
+    ) -> Result<mimir_memory::SessionProjectionSnapshot, String> {
+        self.flush_cancelled_requests().await?;
+        let target = self
+            .memory
+            .active_leaf_target(&self.session_id)
+            .await
+            .map_err(|error| format!("failed to read active branch: {error}"))?;
+        self.memory
+            .project_session(&self.session_id, target)
+            .await
+            .map(|projection| projection.as_ref().clone())
+            .map_err(|error| format!("failed to project session replay: {error}"))
+    }
+
+    pub(crate) async fn rollback_persisted_creation(&self) -> Result<(), String> {
+        self.memory
+            .delete_session(&self.session_id)
+            .await
+            .map_err(|error| format!("failed to roll back unactivated session: {error}"))
+    }
+
+    pub(crate) async fn retry_cleanup(self: &Arc<Self>) -> Result<(), String> {
+        self.runtime
+            .sessions
+            .retry_cleanup(&self.session_id, self)
+            .await
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<(), String> {
+        self.retire();
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned")
+                .active_request
+                .is_none()
+            {
+                break;
+            }
+            idle.await;
+        }
+        self.flush_cancelled_requests().await?;
+        let _host_operation = self.host_operation.lock().await;
+        let active_completed = {
+            let mut locked = self.host.lock().await;
+            match locked.as_mut() {
+                Some(host) => {
+                    let completed = self.runtime.close_session(host).await.completed();
+                    if completed {
+                        locked.take();
+                    }
+                    completed
+                }
+                None => true,
+            }
+        };
+
+        if !active_completed {
+            return Err(String::from("session cleanup did not settle"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) use requests::PromptLease;
+
+fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'static str {
+    match outcome {
+        mimir_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
+        mimir_agent::HistoryCompressionOutcome::NoCompletedHistory => {
+            "There is no completed history to compress."
+        }
+        mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
+            "Not enough execution time remains to compress context."
+        }
+        mimir_agent::HistoryCompressionOutcome::SessionChanged => {
+            "Session changed while compressing context."
+        }
+    }
+}
+fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptOutcome {
+    PromptOutcome {
+        stop_reason: StopReason::EndTurn,
+        interaction: Some(record.clone()),
+    }
+}
+
+fn terminal_reason(
+    reason: &mimir_types::StopReason,
+    mode: SessionMode,
+) -> Result<StopReason, String> {
+    match reason {
+        mimir_types::StopReason::EndTurn | mimir_types::StopReason::StopSequence => {
+            Ok(StopReason::EndTurn)
+        }
+        mimir_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
+        mimir_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
+        mimir_types::StopReason::ContentFilter => Ok(StopReason::ContentFilter),
+        mimir_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
+        mimir_types::StopReason::Deadline => Ok(StopReason::Deadline),
+        mimir_types::StopReason::ToolUse | mimir_types::StopReason::Error => Err(String::from(
+            "Mimir ended in an impossible terminal tool/error state",
+        )),
+    }
+}

@@ -132,7 +132,27 @@ impl App {
             return;
         };
 
-        if self.host.session.answer_user_question(response.clone()) {
+        let Some(request_id) = self
+            .state
+            .transcript
+            .active_user_request()
+            .and_then(crate::state::ActiveRequest::request_id)
+        else {
+            if self.controller().is_busy() {
+                self.state.set_status("Question is still opening");
+            } else {
+                self.state.clear_active_user_requests();
+                self.state.set_status("Question expired");
+            }
+            self.state.request_redraw();
+            return;
+        };
+        if self
+            .session
+            .runtime_state
+            .as_ref()
+            .is_some_and(|state| state.answer_ask_user(request_id, response.clone()))
+        {
             self.state
                 .transcript
                 .promote_answered_user_request(response);

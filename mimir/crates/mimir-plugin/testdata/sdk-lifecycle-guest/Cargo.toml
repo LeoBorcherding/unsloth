@@ -8,4 +8,5 @@ crate-type = ["cdylib"]
 [dependencies]
 mimir-plugin-sdk = { path = "../../../mimir-plugin-sdk" }
 wasip3 = "=0.8.0"
+futures = "0.3"
 [workspace]

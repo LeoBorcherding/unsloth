@@ -4,15 +4,26 @@
 )]
 wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
-    world: "model-runtime-test",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            import mimir:plugin-runtime/model-runtime@2.0.0;
+            export run: interface {
+                use mimir:plugin-runtime/plugin-runtime@2.0.0.{call-context};
+                run: async func(context: borrow<call-context>) -> result<string, string>;
+            }
+        }"#,
+    world: "fixture",
+    generate_all,
 });
 
 use mimir::plugin_runtime::{agent_types as ai, model_runtime};
 
 struct ModelRuntimeGuest;
 
-impl Guest for ModelRuntimeGuest {
-    fn run() -> Result<String, String> {
+impl exports::run::Guest for ModelRuntimeGuest {
+    async fn run(
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+    ) -> Result<String, String> {
         let model = model_runtime::catalog()
             .into_iter()
             .next()
@@ -45,18 +56,41 @@ impl Guest for ModelRuntimeGuest {
                 },
             },
         };
-        let inference = model_runtime::infer(&request)?;
-        let poll = inference.pull(32)?;
-        let usage = inference.usage();
-        inference.cancel();
-        drop(inference);
-        Ok(format!(
-            "model-runtime:{}:{}:{}",
-            model.name.unwrap_or_default(),
-            matches!(poll, model_runtime::StreamPoll::Pending),
-            usage.is_none()
-        ))
+        let mut response = model_runtime::infer(context, &request)?;
+        let mut text = String::new();
+        while let Some(event) = response.events.next().await {
+            if let ai::ModelStreamEvent::TextDelta(delta) = event {
+                text.push_str(&delta.text);
+            }
+        }
+        let outcome = response.completion.await;
+        assert!(matches!(
+            outcome.terminal,
+            model_runtime::Terminal::End(ai::StopReason::EndTurn)
+        ));
+        assert_eq!(outcome.usage.unwrap().input_tokens, 11);
+        assert_eq!(text, "complete");
+        drop(response.inference);
+
+        let mut cancelled = model_runtime::infer(context, &request)?;
+        assert!(cancelled.events.next().await.is_some());
+        cancelled.inference.cancel();
+        drop(cancelled.events);
+        assert!(matches!(
+            cancelled.completion.await.terminal,
+            model_runtime::Terminal::Cancelled
+        ));
+        drop(cancelled.inference);
+
+        let mut dropped = model_runtime::infer(context, &request)?;
+        assert!(dropped.events.next().await.is_some());
+        drop(dropped.inference);
+        drop(dropped.events);
+        assert!(matches!(
+            dropped.completion.await.terminal,
+            model_runtime::Terminal::Cancelled
+        ));
+        Ok("model-runtime:complete".into())
     }
 }
-
 export!(ModelRuntimeGuest);

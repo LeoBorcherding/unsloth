@@ -2,21 +2,6 @@ use super::super::*;
 
 use super::support::*;
 
-#[test]
-fn shell_output_buffer_preserves_all_pending_bytes() {
-    let first = vec![b'a'; 64 * 1024];
-    let second = vec![b'b'; 8 * 1024];
-    let mut buffer = crate::app::events::ShellOutputBuffer::default();
-
-    assert!(buffer.push(&first));
-    assert!(!buffer.push(&second));
-    let drained = buffer.drain();
-
-    assert_eq!(drained.len(), first.len() + second.len());
-    assert_eq!(&drained[..first.len()], first.as_slice());
-    assert_eq!(&drained[first.len()..], second.as_slice());
-}
-
 #[tokio::test]
 async fn empty_bang_enters_shell_and_empty_enter_returns_to_chat() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
@@ -42,10 +27,18 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
     attach_noop_agent(&mut app);
     let marker = tmp.path().join("cancelled-child-finished");
+    let started = tmp.path().join("child-started");
     let command = if cfg!(windows) {
-        "ping -n 6 127.0.0.1 >NUL".to_string()
+        format!(
+            "echo started > {} & ping -n 6 127.0.0.1 >NUL",
+            started.display()
+        )
     } else {
-        format!("sleep 1; printf finished > {}", marker.display())
+        format!(
+            "printf started > {}; sleep 1; printf finished > {}",
+            started.display(),
+            marker.display()
+        )
     };
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
@@ -64,6 +57,13 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     assert!(app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Running Shell");
 
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("shell process should start");
     app.handle_key_events(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .await
         .unwrap();
@@ -74,24 +74,20 @@ async fn foreground_shell_submit_can_be_cancelled_from_key_events() {
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
     assert!(app.state.view.is_cancelling_stream());
 
-    let event = tokio::time::timeout(Duration::from_secs(3), app.events.next())
-        .await
-        .expect("cancelled shell should finish promptly")
-        .unwrap();
-    match event {
-        Event::App(AppEvent::ShellCommandFinished { request_id, result }) => {
-            app.handle_app_event(AppEvent::ShellCommandFinished { request_id, result })
-                .await
-                .unwrap();
-        }
-        event => panic!("expected shell completion app event, got {event:?}"),
+    while app.pending_shell_command.is_some() {
+        handle_next_session_event(&mut app, "shell should settle promptly").await;
     }
 
     assert!(app.pending_shell_command.is_none());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Shell cancelled");
 
-    let agent = app.host.session.agent().expect("agent remains attached");
+    let agent = app
+        .controller()
+        .host_for_test()
+        .session
+        .agent()
+        .expect("agent remains attached");
     assert!(agent.messages().last().is_some_and(|message| {
         message
             .display_text()
@@ -175,8 +171,7 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
     let canonical = format!(
         "<user_shell_command status=\"succeeded\">\ncommand: produce output\n\n{bounded}\n</user_shell_command>"
     );
-    app.host
-        .memory
+    app.memory
         .checkpoint(
             session_id,
             &[Message::user_with_details(&canonical, details)],
@@ -186,7 +181,6 @@ async fn direct_shell_disk_restore_uses_artifact_then_bounded_model_output() {
         .unwrap();
 
     let projection = app
-        .host
         .memory
         .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -229,29 +223,21 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
 
     app.run_user_shell(command);
     assert!(app.pending_shell_command.is_some());
-    app.host.session.hard_cancel();
+    app.controller().cancel();
     app.state.abort_stream();
     app.state.set_status("Cancelled state retained");
     let transcript_parts = app.state.transcript.progressing_parts().len();
     let history_messages = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .agent()
         .expect("agent remains attached")
         .messages()
         .len();
 
-    let event = tokio::time::timeout(Duration::from_secs(3), app.events.next())
-        .await
-        .expect("hard-cancelled shell should terminate promptly")
-        .unwrap();
-    match event {
-        Event::App(AppEvent::ShellCommandFinished { request_id, result }) => {
-            app.handle_app_event(AppEvent::ShellCommandFinished { request_id, result })
-                .await
-                .unwrap();
-        }
-        event => panic!("expected stale shell completion, got {event:?}"),
+    while app.pending_shell_command.is_some() {
+        handle_next_session_event(&mut app, "shell should settle promptly").await;
     }
 
     assert!(app.pending_shell_command.is_none());
@@ -264,7 +250,8 @@ async fn stale_shell_completion_does_not_restore_cancelled_ui_state() {
         "stale completion must not mutate the transcript"
     );
     assert_eq!(
-        app.host
+        app.controller()
+            .host_for_test()
             .session
             .agent()
             .expect("agent remains attached")
@@ -367,7 +354,9 @@ async fn inline_init_command_from_shell_mode_returns_to_chat() {
 #[tokio::test]
 async fn image_submit_blocks_shell_mode_slash_commands_and_too_many_images() {
     let mut shell_app = App::new_with_events(EventHandler::new_for_test());
-    shell_app.set_input_mode(crate::state::InputMode::Shell);
+    shell_app
+        .set_input_mode(crate::state::InputMode::Shell)
+        .await;
     shell_app.state.insert_image(test_image_source("abc123"));
     shell_app
         .handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))

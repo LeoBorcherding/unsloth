@@ -1,9 +1,9 @@
 use super::{
-    AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, AtomicUsize,
-    DiagnosticsService, GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext,
-    GuestPromptContributions, GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService,
-    McpRuntimeService, ModelRuntimeService, MountFailure, MountRevision, OwnedProcess,
-    PluginStateService, StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
+    AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, DiagnosticsService,
+    GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestPromptContributions,
+    GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService, McpRuntimeService,
+    ModelRuntimeService, MountFailure, MountRevision, OwnedProcess, PluginStateService,
+    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestRegistration,
@@ -21,6 +21,7 @@ impl GuestStore {
         tool_context: Option<mimir_tools::ToolContext>,
         model_next: Option<GuestModelStreamNext>,
         tool_next: Option<GuestToolExecutionNext>,
+        command_generation: Option<u64>,
     ) -> super::CallContext {
         let rep = self.next_call_context;
         self.next_call_context = rep.checked_add(1).expect("call context identity exhausted");
@@ -31,6 +32,7 @@ impl GuestStore {
                 tool_context,
                 model_next,
                 tool_next,
+                command_generation,
             },
         );
         Resource::new_borrow(rep)
@@ -196,6 +198,10 @@ impl GuestStore {
 
         Self {
             host_system,
+            next_session_rep: 0,
+            session_handles: HashMap::new(),
+            dropped_sessions: tokio::task::JoinSet::new(),
+            session_cleanup_errors: Vec::new(),
             next_service_rep: 0,
             services: HashMap::new(),
             dropped_services: Vec::new(),
@@ -334,6 +340,10 @@ impl GuestStore {
 }
 
 pub(crate) struct GuestStore {
+    pub(super) next_session_rep: u32,
+    pub(super) session_handles: HashMap<u32, Arc<dyn crate::session_control::PluginSession>>,
+    pub(super) dropped_sessions: tokio::task::JoinSet<Result<(), String>>,
+    pub(super) session_cleanup_errors: Vec<String>,
     pub(super) next_service_rep: u32,
     pub(super) services: HashMap<u32, super::runtime::OwnedService>,
     pub(super) dropped_services: Vec<super::runtime::OwnedService>,
@@ -408,6 +418,7 @@ pub(super) struct GuestActivation {
     pub(super) diagnostics: Option<DiagnosticsService>,
     pub(super) host_system: Option<HostSystemService>,
     pub(super) model_runtime: Option<ModelRuntimeService>,
+    pub(super) session_control: Option<crate::session_control::SessionControlService>,
 
     pub(super) mcp_runtime: Option<McpRuntimeService>,
     pub(super) tui_broker: Option<TuiBrokerService>,
@@ -425,7 +436,7 @@ pub(super) struct GuestActivation {
 
     pub(super) next_operation: Arc<AtomicU64>,
     #[cfg(test)]
-    pub(super) admitted_interceptions: Arc<AtomicUsize>,
+    pub(super) admitted_interceptions: Arc<super::AtomicUsize>,
     pub(super) recovery_ledger: Arc<Mutex<GuestRecoveryLedger>>,
     pub(super) registered_interception_handlers: Arc<Mutex<HashSet<GuestAgentInterceptorCallback>>>,
 
@@ -436,8 +447,6 @@ pub(super) struct GuestActivation {
     pub(super) tool_mutations: Arc<Mutex<Vec<ToolCatalogMutation>>>,
 
     pub(super) tool_checks: ToolChecks,
-
-    pub(super) active_callbacks: Arc<AtomicUsize>,
 }
 
 impl GuestActivation {
@@ -454,7 +463,6 @@ impl GuestActivation {
             mount_failure: self.mount_failure.clone(),
             instance: Arc::clone(&self.instance),
 
-            runtime: self.runtime.clone(),
             #[cfg(test)]
             admitted_calls: Arc::clone(&self.admitted_interceptions),
         }
@@ -467,4 +475,5 @@ pub(super) struct GuestCallContext {
     pub(super) tool_context: Option<mimir_tools::ToolContext>,
     pub(super) model_next: Option<GuestModelStreamNext>,
     pub(super) tool_next: Option<GuestToolExecutionNext>,
+    pub(super) command_generation: Option<u64>,
 }

@@ -278,9 +278,9 @@ pub use conversation::persisted_usage_from_messages;
 pub use mimir_types::{ContextTokenBreakdown, SessionMode};
 
 pub use events::{
-    AgentStream, ContextEvent, HistoryCheckpointEvent, HistoryCheckpointPhase, LifecycleEvent,
-    PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TreeEvent, TreeNavigationOutcome,
-    TurnEvent, UsageEvent, WarningState,
+    AgentStream, AgentStreamControl, ContextEvent, HistoryCheckpointEvent, HistoryCheckpointPhase,
+    LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent, TreeEvent,
+    TreeNavigationOutcome, TurnEvent, UsageEvent, WarningState,
 };
 
 /// Semantic target for tree navigation.
@@ -594,8 +594,20 @@ impl Agent {
     ///
     /// Returns `false` when no user question is currently pending.
     #[must_use]
-    pub fn answer_user_question(&self, response: mimir_tools::ask_user::AskUserResponse) -> bool {
-        self.runtime.tool_runtime.answer_ask_user(response)
+    pub fn answer_user_question(
+        &self,
+        request_id: &str,
+        response: mimir_tools::ask_user::AskUserResponse,
+    ) -> bool {
+        self.runtime
+            .tool_runtime
+            .answer_ask_user(request_id, response)
+    }
+
+    /// Returns shared question state for input adapters without borrowing an active run.
+    #[must_use]
+    pub fn user_request_state(&self) -> mimir_tools::ToolRuntimeState {
+        self.runtime.tool_runtime.clone()
     }
 
     /// Toggle plan mode for this agent session.

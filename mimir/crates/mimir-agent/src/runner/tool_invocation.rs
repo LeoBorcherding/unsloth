@@ -829,7 +829,11 @@ mod tests {
             .await
         });
         tokio::time::timeout(Duration::from_secs(1), async {
-            while runtime.pending_ask_user_questions().is_none() {
+            while runtime
+                .pending_user_request()
+                .map(|request| request.questions)
+                .is_none()
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -844,7 +848,10 @@ mod tests {
             }],
         };
 
-        assert!(runtime.answer_ask_user(response.clone()));
+        assert!(runtime.answer_ask_user(
+            &runtime.pending_user_request().unwrap().id,
+            response.clone()
+        ));
         cancel_token.cancel();
         let result = task.await.expect("ask_user execution should finish");
 

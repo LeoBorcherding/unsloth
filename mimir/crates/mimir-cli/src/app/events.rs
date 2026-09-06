@@ -1,9 +1,8 @@
 use color_eyre::eyre::OptionExt;
 use ratatui::termina::{Event as TerminalEvent, EventReader};
-use std::{fmt, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
-use crate::llm::connection::Connection;
 use crate::oauth::chatgpt::DeviceCodeInfo;
 use crate::session::{SessionListItem, SessionListResult};
 use crate::ui::clipboard::ClipboardImage;
@@ -19,28 +18,6 @@ pub enum Event {
     App(AppEvent),
 }
 
-#[derive(Debug, Default)]
-pub struct ShellOutputBuffer {
-    bytes: Vec<u8>,
-    event_queued: bool,
-}
-
-impl ShellOutputBuffer {
-    pub(crate) fn push(&mut self, delta: &[u8]) -> bool {
-        self.bytes.extend_from_slice(delta);
-        if self.event_queued || self.bytes.is_empty() {
-            return false;
-        }
-        self.event_queued = true;
-        true
-    }
-
-    pub(crate) fn drain(&mut self) -> Vec<u8> {
-        self.event_queued = false;
-        std::mem::take(&mut self.bytes)
-    }
-}
-
 #[derive(Debug)]
 pub enum AppEvent {
     SubmitInput(SubmittedPrompt),
@@ -48,15 +25,6 @@ pub enum AppEvent {
     ClipboardPasteFinished {
         request_id: u64,
         result: Result<ClipboardImage, String>,
-    },
-    ShellCommandOutput {
-        request_id: u64,
-        buffer: Arc<std::sync::Mutex<ShellOutputBuffer>>,
-    },
-
-    ShellCommandFinished {
-        request_id: u64,
-        result: Box<Result<mimir_agent::FinishedTool, String>>,
     },
     #[cfg_attr(
         test,
@@ -89,23 +57,7 @@ pub enum AppEvent {
         request_id: u64,
         result: Result<Vec<mimir_memory::UsageRecord>, String>,
     },
-    FollowUpPromptPersisted {
-        session_id: String,
-        command_id: String,
-        agent: FollowUpPromptAgent,
-        result: Result<String, String>,
-    },
-    CompressionFinished {
-        request_id: u64,
-        session_id: String,
-        result: Result<mimir_agent::HistoryCompressionOutcome, String>,
-    },
 
-    FollowUpPromptStatusPersisted {
-        session_id: String,
-        command_id: String,
-        result: Result<(), String>,
-    },
     SessionResumed {
         request_id: u64,
         session: SessionListItem,
@@ -148,19 +100,6 @@ pub enum AppEvent {
         provider_id: String,
         reachable: bool,
     },
-    AgentRebuildRequested {
-        request_id: u64,
-    },
-    AgentRebuilt {
-        request_id: u64,
-        result: Box<Result<RebuiltAgent, String>>,
-    },
-    SubagentCompleted {
-        session_id: String,
-        run_id: String,
-    },
-    StartSubagentFollowUp,
-
     TreeSnapshotLoaded {
         request_id: u64,
         session_id: String,
@@ -183,35 +122,6 @@ pub struct TreeForkResult {
     pub projection: Arc<mimir_memory::SessionProjectionSnapshot>,
     pub editor_text: Option<String>,
     pub copied_plan_path: Option<PathBuf>,
-}
-
-#[derive(Clone)]
-pub struct FollowUpPromptAgent(pub Arc<mimir_agent::Agent>);
-
-impl fmt::Debug for FollowUpPromptAgent {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("FollowUpPromptAgent")
-            .field(&"<agent>")
-            .finish()
-    }
-}
-pub struct RebuiltAgent {
-    pub agent: Arc<mimir_agent::Agent>,
-    pub connection: Connection,
-    pub supports_thinking: bool,
-    pub subagent_warnings: Vec<String>,
-}
-
-impl fmt::Debug for RebuiltAgent {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RebuiltAgent")
-            .field("connection", &self.connection)
-            .field("supports_thinking", &self.supports_thinking)
-            .field("subagent_warnings", &self.subagent_warnings)
-            .finish_non_exhaustive()
-    }
 }
 
 #[derive(Debug)]

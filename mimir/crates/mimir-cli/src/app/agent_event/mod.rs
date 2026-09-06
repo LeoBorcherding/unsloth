@@ -11,23 +11,21 @@ use crate::session::ActiveStreamKind;
 impl App {
     #[cfg(test)]
     pub(super) fn handle_agent_event(&mut self, event: Option<SessionEvent>) {
-        block_on_ready(
-            self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event),
-        );
+        self.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), event, None);
     }
 
-    pub(super) async fn handle_agent_event_for_stream(
+    pub(super) fn handle_agent_event_for_stream(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
         event: Option<SessionEvent>,
+        plan: Option<crate::plan::PlanDocument>,
     ) {
         let Some(event) = event else {
             self.handle_agent_stream_closed(stream_kind);
             return;
         };
 
-        self.handle_event_outcome(stream_kind, EventOutcome::from_event(&event))
-            .await;
+        self.handle_event_outcome(stream_kind, EventOutcome::from_event(&event), plan);
     }
 
     // This intentionally flat match is the single exhaustive SessionEvent projection boundary.
@@ -36,10 +34,11 @@ impl App {
         clippy::too_many_lines,
         reason = "the event outcome dispatcher preserves frontend effect ordering across all variants"
     )]
-    async fn handle_event_outcome(
+    fn handle_event_outcome(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
         outcome: EventOutcome<'_>,
+        document: Option<crate::plan::PlanDocument>,
     ) {
         match outcome {
             EventOutcome::ContentBlockStart {
@@ -68,6 +67,15 @@ impl App {
                 partial_json,
             } => self.apply_input_json_delta(index, partial_json),
             EventOutcome::ContentBlockStop { index } => self.apply_content_block_stop(index),
+            EventOutcome::UserRequestReady {
+                tool_call_id,
+                request,
+            } => {
+                self.state
+                    .transcript
+                    .user_request_ready(tool_call_id, &request.id);
+                self.state.request_redraw();
+            }
             EventOutcome::ToolStarted(tool) => self.handle_tool_started(tool),
             EventOutcome::ToolApprovalRequested {
                 id,
@@ -110,16 +118,16 @@ impl App {
                     plan.id,
                     plan.session_id,
                     mimir_memory::PlanNoticeKind::Submitted,
-                )
-                .await;
+                    document,
+                );
             }
             EventOutcome::PlanUpdated(plan) => {
                 self.handle_plan_proposal(
                     plan.id,
                     plan.session_id,
                     mimir_memory::PlanNoticeKind::Updated,
-                )
-                .await;
+                    document,
+                );
             }
             EventOutcome::ModeSelected { selected, .. } => {
                 self.sync_input_mode_to_session_mode(selected.session_mode());
@@ -166,7 +174,7 @@ impl App {
             }
             EventOutcome::RunComplete(output) => {
                 self.pending_turn_input_echo = None;
-                self.handle_run_complete(stream_kind, output).await;
+                self.handle_run_complete(stream_kind, output);
             }
             EventOutcome::ModelResponseStarted { .. } => {
                 self.state.transcript.begin_model_attempt();
@@ -174,22 +182,6 @@ impl App {
             }
             EventOutcome::TurnStarted { .. } => self.refresh_status_from_session(),
         }
-    }
-}
-
-#[cfg(test)]
-fn block_on_ready<F>(future: F) -> F::Output
-where
-    F: std::future::Future,
-{
-    use std::task::{Context, Poll};
-
-    let waker = std::task::Waker::noop();
-    let mut context = Context::from_waker(waker);
-    let mut future = std::pin::pin!(future);
-    match future.as_mut().poll(&mut context) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("test event handler future unexpectedly yielded"),
     }
 }
 
@@ -277,8 +269,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn subagent_wait_does_not_resume_after_unsuccessful_parent_stop() {
+    #[tokio::test]
+    async fn subagent_wait_does_not_resume_after_unsuccessful_parent_stop() {
         for reason in [
             StopReason::Cancelled,
             StopReason::Deadline,
@@ -287,7 +279,7 @@ mod tests {
             let mut app = app();
             app.subagent_wait_eligible = true;
             app.state.transcript.set_subagent_waiting(2);
-            block_on_ready(app.handle_run_complete(None, &output(reason)));
+            app.handle_run_complete(None, &output(reason));
             app.refresh_subagent_waiting();
             assert!(!app.subagent_wait_eligible);
             assert!(!app.state.transcript.has_progressing_parts());
@@ -302,8 +294,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn deadline_agent_completion_keeps_visible_terminal_status() {
+    #[tokio::test]
+    async fn deadline_agent_completion_keeps_visible_terminal_status() {
         let mut app = app();
         app.state.begin_stream();
         app.state.apply_stream_event(&StreamEvent::TextDelta {
@@ -311,15 +303,15 @@ mod tests {
             text: "done".to_string(),
         });
 
-        block_on_ready(app.handle_run_complete(None, &output(StopReason::Deadline)));
+        app.handle_run_complete(None, &output(StopReason::Deadline));
 
         assert_eq!(app.state.view.status, "Deadline reached");
         assert!(!app.state.view.is_streaming);
         assert_eq!(app.state.transcript.turns.len(), 1);
     }
 
-    #[test]
-    fn accepted_goal_closing_fallback_keeps_full_authoritative_text() {
+    #[tokio::test]
+    async fn accepted_goal_closing_fallback_keeps_full_authoritative_text() {
         let mut app = app();
         app.state.begin_stream();
         app.state.apply_stream_event(&StreamEvent::TextDelta {
@@ -334,7 +326,7 @@ mod tests {
             verification: "tests passed".to_string(),
         });
 
-        block_on_ready(app.handle_run_complete(None, &output));
+        app.handle_run_complete(None, &output);
 
         assert_eq!(
             app.state.transcript.turns.last().unwrap().text_content(),
@@ -342,22 +334,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
+    #[tokio::test]
+    async fn deadline_tree_navigation_completion_keeps_visible_terminal_status() {
         let mut app = app();
         app.state.begin_stream();
 
-        block_on_ready(app.handle_run_complete(
+        app.handle_run_complete(
             Some(ActiveStreamKind::TreeNavigation),
             &output(StopReason::Deadline),
-        ));
+        );
 
         assert_eq!(app.state.view.status, "Deadline reached");
         assert!(!app.state.view.is_streaming);
     }
 
-    #[test]
-    fn agent_text_delta_starts_streaming() {
+    #[tokio::test]
+    async fn agent_text_delta_starts_streaming() {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
@@ -373,12 +365,12 @@ mod tests {
         assert_eq!(app.state.view.status, "Streaming");
     }
 
-    #[test]
+    #[tokio::test]
     #[expect(
         clippy::single_range_in_vec_init,
         reason = "this is one selected mention span, intentionally an array containing a range"
     )]
-    fn accepted_turn_input_is_the_authoritative_user_echo() {
+    async fn accepted_turn_input_is_the_authoritative_user_echo() {
         let mut app = app();
         app.pending_turn_input_echo = Some(TextPart::new("original", [0..8]));
 
@@ -393,8 +385,8 @@ mod tests {
         assert_eq!(app.state.transcript.turns[0].text_content(), "effective");
     }
 
-    #[test]
-    fn unexpected_agent_stream_close_commits_partial_turn() {
+    #[tokio::test]
+    async fn unexpected_agent_stream_close_commits_partial_turn() {
         let mut app = app();
         app.state.begin_stream();
         app.state.apply_stream_event(&StreamEvent::TextDelta {
@@ -410,8 +402,8 @@ mod tests {
         assert_eq!(app.state.transcript.turns[0].text_content(), "partial");
     }
 
-    #[test]
-    fn tree_navigation_terminal_failures_finish_stream() {
+    #[tokio::test]
+    async fn tree_navigation_terminal_failures_finish_stream() {
         let mut cancelled = app();
         cancelled.state.begin_stream();
         cancelled.handle_agent_event(Some(SessionEvent::Tree(TreeEvent::NavigationFinished(
@@ -435,8 +427,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn usage_events_keep_cumulative_usage_after_turn_completion() {
+    #[tokio::test]
+    async fn usage_events_keep_cumulative_usage_after_turn_completion() {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Usage(UsageEvent::Cumulative {
@@ -473,8 +465,8 @@ mod tests {
         assert_eq!(app.state.stats.last_cache_hit_rate_tenths(), Some(950));
     }
 
-    #[test]
-    fn context_snapshot_updates_footer_stats() {
+    #[tokio::test]
+    async fn context_snapshot_updates_footer_stats() {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Context(ContextEvent::Snapshot(
@@ -510,8 +502,8 @@ mod tests {
         assert_eq!(app.state.stats.tool_result_chars, 49_800);
     }
 
-    #[test]
-    fn completed_turn_usage_does_not_replace_active_context_snapshot() {
+    #[tokio::test]
+    async fn completed_turn_usage_does_not_replace_active_context_snapshot() {
         let mut app = app();
         app.state.stats.context_window = 1_000;
         app.state.stats.context_usage.used_prompt_tokens = 999;
@@ -544,8 +536,8 @@ mod tests {
         assert_eq!(app.state.stats.context_usage.used_prompt_tokens, 720);
     }
 
-    #[test]
-    fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
+    #[tokio::test]
+    async fn checkpoint_events_update_one_typed_notice_and_clear_active_state() {
         let mut app = app();
         let event = |phase| HistoryCheckpointEvent {
             trigger: mimir_memory::SessionCompactionTrigger::Manual,
@@ -573,8 +565,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn tool_result_compaction_attaches_to_progressing_tool_by_id() {
+    #[tokio::test]
+    async fn tool_result_compaction_attaches_to_progressing_tool_by_id() {
         let mut app = app();
         app.state.start_tool(started(
             "tool-1",
@@ -603,8 +595,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tool_result_compaction_attaches_to_committed_tool_by_id() {
+    #[tokio::test]
+    async fn tool_result_compaction_attaches_to_committed_tool_by_id() {
         let mut app = app();
         app.state.start_tool(started(
             "tool-1",
@@ -642,8 +634,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tool_finished_event_matches_by_id() {
+    #[tokio::test]
+    async fn tool_finished_event_matches_by_id() {
         let mut app = app();
 
         app.state.start_tool(started(
@@ -668,8 +660,8 @@ mod tests {
         assert_eq!(tool.output(), Some("done".into()));
     }
 
-    #[test]
-    fn tool_finished_event_uses_typed_output_profile() {
+    #[tokio::test]
+    async fn tool_finished_event_uses_typed_output_profile() {
         let mut app = app();
         let output_profile = ToolOutputProfile::FileRead(mimir_tools::FileReadProfile {
             files: vec![mimir_tools::FileReadEntry {
@@ -709,8 +701,8 @@ mod tests {
         assert_eq!(tool.output_profile.as_ref(), Some(&output_profile));
     }
 
-    #[test]
-    fn capability_tool_approval_projects_before_execution_and_settles_without_fake_tool() {
+    #[tokio::test]
+    async fn capability_tool_approval_projects_before_execution_and_settles_without_fake_tool() {
         use mimir_tools::ask_user::{AskUserOption, AskUserQuestion};
         let mut app = app();
         for (index, answer) in [true, false].into_iter().enumerate() {
@@ -767,8 +759,8 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn provisional_completion_changes_only_status_until_finished_hydrates_row() {
+    #[tokio::test]
+    async fn provisional_completion_changes_only_status_until_finished_hydrates_row() {
         let mut app = app();
         for (id, name) in [
             ("fast", "read_file"),
@@ -809,8 +801,8 @@ mod tests {
         assert_eq!(app.state.stats.tool_count, 2);
     }
 
-    #[test]
-    fn duplicate_tool_events_by_id_do_not_duplicate_progressing_blocks() {
+    #[tokio::test]
+    async fn duplicate_tool_events_by_id_do_not_duplicate_progressing_blocks() {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {

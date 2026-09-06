@@ -31,20 +31,28 @@ impl RunLifecycleScope {
         );
         let run_id = format!("run-{}", uuid::Uuid::new_v4());
         let prompt = input.prompt_command(command_id.clone(), PromptCommandStatus::Started);
-        append_session_entries(
+        let plan = implementation_transition(
             agent,
-            vec![
-                SessionAppendItem::PromptCommand(prompt.clone()),
-                SessionAppendItem::RunLifecycle(run_lifecycle_record(
-                    run_id.clone(),
-                    RunLifecycleStatus::Started,
-                    command_id.clone(),
-                    &execution.finish(ExecutionTerminalCause::Completed),
-                    &mimir_types::Usage::default(),
-                )),
-            ],
-        )
-        .await?;
+            &prompt.task_intent,
+            mimir_memory::PlanLifecycleStatus::Implementing,
+        );
+        let mut entries = vec![
+            SessionAppendItem::PromptCommand(prompt.clone()),
+            SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                run_id.clone(),
+                RunLifecycleStatus::Started,
+                command_id.clone(),
+                &execution.finish(ExecutionTerminalCause::Completed),
+                &mimir_types::Usage::default(),
+            )),
+        ];
+        if let Some(plan) = &plan {
+            entries.push(SessionAppendItem::PlanLifecycle(plan.clone()));
+        }
+        append_session_entries(agent, entries).await?;
+        if let Some(plan) = plan {
+            *agent.runtime.latest_plan_lifecycle.lock() = Some(plan);
+        }
         Ok(Self {
             prompt_command_id: command_id,
             run_id,
@@ -69,23 +77,65 @@ impl RunLifecycleScope {
         let auxiliary_run_usage = agent
             .auxiliary_usage()
             .saturating_difference(&self.starting_auxiliary_usage);
-        append_session_entries(
-            agent,
-            vec![
-                SessionAppendItem::RunLifecycle(run_lifecycle_record(
-                    self.run_id.clone(),
-                    status,
-                    self.prompt_command_id.clone(),
-                    &summary,
-                    &auxiliary_run_usage,
-                )),
-                SessionAppendItem::PromptCommand(prompt),
-            ],
-        )
-        .await?;
+        let plan = result
+            .as_ref()
+            .ok()
+            .filter(|output| {
+                matches!(
+                    output.stop_reason,
+                    StopReason::EndTurn | StopReason::StopSequence
+                )
+            })
+            .and_then(|_| {
+                implementation_transition(
+                    agent,
+                    &prompt.task_intent,
+                    mimir_memory::PlanLifecycleStatus::Completed,
+                )
+            });
+        let mut entries = vec![
+            SessionAppendItem::RunLifecycle(run_lifecycle_record(
+                self.run_id.clone(),
+                status,
+                self.prompt_command_id.clone(),
+                &summary,
+                &auxiliary_run_usage,
+            )),
+            SessionAppendItem::PromptCommand(prompt),
+        ];
+        if let Some(plan) = &plan {
+            entries.push(SessionAppendItem::PlanLifecycle(plan.clone()));
+        }
+        append_session_entries(agent, entries).await?;
+        if let Some(plan) = plan {
+            *agent.runtime.latest_plan_lifecycle.lock() = Some(plan);
+        }
 
         Ok(())
     }
+}
+
+fn implementation_transition(
+    agent: &Agent,
+    intent: &TaskIntent,
+    status: mimir_memory::PlanLifecycleStatus,
+) -> Option<mimir_memory::SessionPlanLifecycle> {
+    let TaskIntent::PlanImplement { artifact, .. } = intent else {
+        return None;
+    };
+    let mut lifecycle = agent.runtime.latest_plan_lifecycle.lock().clone()?;
+    if lifecycle.artifact.plan_id != artifact.plan_id
+        || !matches!(
+            lifecycle.status,
+            mimir_memory::PlanLifecycleStatus::Accepted
+                | mimir_memory::PlanLifecycleStatus::Implementing
+        )
+    {
+        return None;
+    }
+    lifecycle.status = status;
+    lifecycle.source_tool_id = None;
+    Some(lifecycle)
 }
 
 async fn append_session_entries(
@@ -235,7 +285,9 @@ pub(super) async fn prepare_plan_input_for_run(
         }
     ) || (requested_mode == crate::SessionMode::Plan
         && matches!(input.task_intent(), TaskIntent::AutoRoute));
-    if !planning {
+    let continuing_implementation = requested_mode == crate::SessionMode::Build
+        && matches!(input.task_intent(), TaskIntent::AutoRoute);
+    if !planning && !continuing_implementation {
         return Ok(input);
     }
     if let (Some(memory), Some(session_id)) =
@@ -249,6 +301,9 @@ pub(super) async fn prepare_plan_input_for_run(
     let Some(lifecycle) = lifecycle else {
         return Ok(input);
     };
+    if !planning && lifecycle.status != mimir_memory::PlanLifecycleStatus::Implementing {
+        return Ok(input);
+    }
     if let TaskIntent::PlanRefine { artifact, .. } = input.task_intent()
         && (artifact.plan_id != lifecycle.artifact.plan_id || !lifecycle.status.is_active())
     {
@@ -261,13 +316,15 @@ pub(super) async fn prepare_plan_input_for_run(
     let markdown = match tokio::fs::read_to_string(&path).await {
         Ok(markdown) => markdown,
         Err(error) => {
-            if !matches!(
-                input.task_intent(),
-                TaskIntent::PlanRefine {
-                    default_new: false,
-                    ..
-                }
-            ) {
+            if planning
+                && !matches!(
+                    input.task_intent(),
+                    TaskIntent::PlanRefine {
+                        default_new: false,
+                        ..
+                    }
+                )
+            {
                 // An unavailable previous artifact must not prevent a fresh planning task.
                 return Ok(input
                     .with_task_intent(TaskIntent::PlanDraft)
@@ -279,6 +336,14 @@ pub(super) async fn prepare_plan_input_for_run(
             )));
         }
     };
+    if continuing_implementation {
+        return Ok(input
+            .with_task_intent(TaskIntent::PlanImplement {
+                artifact: lifecycle.artifact,
+                context: mimir_types::AcceptedPlanContext::CurrentSession,
+            })
+            .with_plan_markdown(markdown));
+    }
     let default_new = !matches!(
         lifecycle.status,
         mimir_memory::PlanLifecycleStatus::Drafting

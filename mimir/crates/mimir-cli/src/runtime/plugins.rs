@@ -90,6 +90,7 @@ pub(crate) fn select_plugins(
     cwd: &Path,
     project_trusted: bool,
     frontend: Frontend,
+    lifetime: mimir_plugin::PluginLifetime,
 ) -> PluginSelectionPlan {
     let catalog_root = store.agent_dir().join("plugins");
     let CatalogScan {
@@ -102,7 +103,7 @@ pub(crate) fn select_plugins(
         .collect::<Vec<_>>();
 
     let global = read_plugin_settings(&store.settings_path(), frontend, &mut diagnostics);
-    let project = if project_trusted {
+    let project = if project_trusted && lifetime == mimir_plugin::PluginLifetime::Session {
         {
             read_plugin_settings(
                 &ProjectResource::Settings.path(cwd),
@@ -134,7 +135,10 @@ pub(crate) fn select_plugins(
     }
 
     let mut selected = Vec::new();
-    for package in packages {
+    for package in packages
+        .into_iter()
+        .filter(|package| package.lifetime == lifetime)
+    {
         if global.invalid_for(&package.id) || project.invalid_for(&package.id) {
             if !package.frontends.contains(&frontend) {
                 diagnostics.push(attributed(
@@ -411,6 +415,7 @@ mod tests {
             &cwd,
             true,
             Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
         );
 
         assert_eq!(plan.selected.len(), 1);
@@ -444,6 +449,7 @@ mod tests {
             &cwd,
             true,
             Frontend::Headless,
+            mimir_plugin::PluginLifetime::Session,
         );
 
         assert!(plan.selected.is_empty());
@@ -474,6 +480,7 @@ mod tests {
             &cwd,
             false,
             Frontend::Headless,
+            mimir_plugin::PluginLifetime::Session,
         );
 
         assert_eq!(plan.selected.len(), 1);
@@ -498,6 +505,7 @@ mod tests {
             Path::new("."),
             false,
             Frontend::Acp,
+            mimir_plugin::PluginLifetime::Session,
         );
 
         assert!(plan.selected.is_empty());
@@ -525,6 +533,7 @@ mod tests {
             Path::new("."),
             false,
             Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
         );
 
         assert!(plan.selected.is_empty());
@@ -546,6 +555,7 @@ mod tests {
                 Path::new("."),
                 false,
                 Frontend::Headless,
+                mimir_plugin::PluginLifetime::Session,
             );
 
             assert!(plan.selected.is_empty(), "{source}");
@@ -560,13 +570,71 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let agent = temp.path().join("agent");
         let store = ConfigStore::from_agent_dir(&agent);
-        let first = select_plugins(&store, Path::new("."), false, Frontend::Tui);
+        let first = select_plugins(
+            &store,
+            Path::new("."),
+            false,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
         install(&agent, "com.example.later", None);
-        let second = select_plugins(&store, Path::new("."), false, Frontend::Tui);
+        let second = select_plugins(
+            &store,
+            Path::new("."),
+            false,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
 
         assert!(first.selected.is_empty());
         assert_eq!(second.selected.len(), 1);
         assert_eq!(second.selected[0].package.id, "com.example.later");
+    }
+
+    #[test]
+    fn runtime_packages_use_global_configuration_and_are_not_selected_per_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(cwd.join(".mimir")).unwrap();
+        install(&agent, "example.runtime", None);
+        let manifest = agent.join("plugins/example.runtime/mimir-plugin.toml");
+        fs::write(
+            &manifest,
+            format!(
+                "{}lifetime = \"runtime\"\n",
+                fs::read_to_string(&manifest).unwrap()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            agent.join("settings.json"),
+            r#"{"plugins":{"example.runtime":{"config":{"port":7000}}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join(".mimir/settings.json"),
+            r#"{"plugins":{"example.runtime":{"enabled":false,"config":{"port":8000}}}}"#,
+        )
+        .unwrap();
+        let store = ConfigStore::from_agent_dir(&agent);
+        let runtime = select_plugins(
+            &store,
+            &cwd,
+            true,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Runtime,
+        );
+        assert_eq!(runtime.selected.len(), 1);
+        assert_eq!(runtime.selected[0].config, serde_json::json!({"port":7000}));
+        let session = select_plugins(
+            &store,
+            &cwd,
+            true,
+            Frontend::Tui,
+            mimir_plugin::PluginLifetime::Session,
+        );
+        assert!(session.selected.is_empty());
     }
 
     #[test]

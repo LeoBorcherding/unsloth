@@ -66,7 +66,7 @@ impl App {
                 self.run_user_shell(prompt.text());
             } else {
                 self.state.commit_input_submission(&prompt);
-                if self.host.session.is_streaming() {
+                if self.controller().is_busy() {
                     self.submit_prompt(prompt).await;
                 } else {
                     self.events.send(AppEvent::SubmitInput(prompt));
@@ -97,12 +97,18 @@ impl App {
                 .set_status("Image input is not supported for tool responses");
             return false;
         }
-        if self.host.command_snapshot().accept(prompt.text()).is_some() {
+        if self
+            .controller()
+            .command_snapshot()
+            .expect("attached TUI session is active")
+            .accept(prompt.text())
+            .is_some()
+        {
             self.state
                 .set_status("Image input is not supported with slash commands");
             return false;
         }
-        if !self.host.session.has_agent() {
+        if self.session.runtime_state.is_none() {
             self.state
                 .push_system("Connect a model before submitting images.");
             self.state.set_status("No agent attached");
@@ -128,9 +134,9 @@ impl App {
                 self.disarm_quit();
                 if self.state.is_shell_mode() {
                     self.state.exit_shell_mode();
-                    self.set_input_mode(self.state.input_mode());
+                    self.set_input_mode(self.state.input_mode()).await;
                 } else if self.state.is_plan_mode() {
-                    self.toggle_plan_mode();
+                    self.toggle_plan_mode().await;
                 }
             }
             Effect::CancelStream => {
@@ -179,7 +185,7 @@ impl App {
                 self.disarm_quit();
                 self.state.scroll_to_bottom();
             }
-            Effect::BackTab => self.handle_prompt_backtab(),
+            Effect::BackTab => self.handle_prompt_backtab().await,
             Effect::ApplyEdit(edit) => {
                 self.disarm_quit();
                 self.state.apply_prompt_edit(edit);
@@ -379,10 +385,9 @@ impl App {
             self.mention_file_search = None;
             return;
         };
-        let skills = crate::skills::skill_metas(&self.host.prompt_context_snapshot());
+        let skills = crate::skills::skill_metas(&self.session.prompt_context.clone());
         let plan_mode = self.state.is_plan_mode();
         let subagents = self
-            .host
             .subagents
             .types()
             .into_iter()
@@ -421,7 +426,7 @@ impl App {
 
     fn mention_file_search_session(&mut self) -> Option<&FileReferenceSearchSession> {
         if self.mention_file_search.is_none() {
-            let root = checked_search_root(&self.host.session_config.cwd).ok()?;
+            let root = checked_search_root(&self.session.config.cwd).ok()?;
             let sender = self.events.sender();
             let notify = std::sync::Arc::new(move || {
                 let _ = sender.send(Event::App(AppEvent::MentionSearchUpdated));
@@ -431,14 +436,14 @@ impl App {
         self.mention_file_search.as_ref()
     }
 
-    fn handle_prompt_backtab(&mut self) {
+    async fn handle_prompt_backtab(&mut self) {
         if !self.state.view.is_streaming {
             self.disarm_quit();
             if self.state.is_shell_mode() {
-                self.set_input_mode(InputMode::Chat);
+                self.set_input_mode(InputMode::Chat).await;
                 self.state.clear_input();
             } else {
-                self.toggle_plan_mode();
+                self.toggle_plan_mode().await;
             }
         }
     }

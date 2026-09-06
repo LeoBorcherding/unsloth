@@ -25,8 +25,6 @@ impl App {
             return;
         }
 
-        self.settle_finished_goal();
-
         self.settle_stopped_goal();
 
         self.state.end_parent_agent_execution();
@@ -41,20 +39,19 @@ impl App {
         self.state.fail_stream(message);
     }
 
-    pub(super) async fn handle_run_complete(
+    pub(super) fn handle_run_complete(
         &mut self,
         stream_kind: Option<ActiveStreamKind>,
         output: &mimir_agent::AgentOutput,
     ) {
         match stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) {
-            ActiveStreamKind::AgentTurn => self.complete_agent_run(output).await,
+            ActiveStreamKind::AgentTurn => self.complete_agent_run(output),
             ActiveStreamKind::TreeNavigation => self.complete_tree_navigation_run(output),
         }
     }
 
-    async fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
+    fn complete_agent_run(&mut self, output: &mimir_agent::AgentOutput) {
         self.subagent_wait_eligible = output.stop_reason == mimir_types::StopReason::EndTurn;
-        self.settle_finished_goal();
 
         self.settle_stopped_goal();
         if self.continue_stream_rewind_after_cancel() {
@@ -62,16 +59,12 @@ impl App {
         }
         let cancelled = output.stop_reason == mimir_types::StopReason::Cancelled;
         if output.stop_reason == mimir_types::StopReason::EndTurn && !self.state.is_plan_mode() {
-            self.complete_implementing_plan().await;
+            self.complete_implementing_plan();
         }
         if output.goal_completion.is_some() {
             self.state
                 .transcript
                 .replace_progressing_text(output.text());
-            let subagents = &self.host.subagents;
-            self.pending_subagent_completions
-                .retain(|run_id| subagents.completion_is_pending(run_id));
-            self.cancel_pending_goal_follow_ups().await;
         }
 
         self.finish_agent_turn();
@@ -104,7 +97,7 @@ impl App {
     }
 
     pub(crate) fn settle_stopped_goal(&mut self) {
-        let Some(record) = self.host.session.goal_record().filter(|record| {
+        let Some(record) = self.goal_record().filter(|record| {
             matches!(
                 record.phase,
                 mimir_types::GoalPhase::Paused | mimir_types::GoalPhase::Blocked
@@ -112,20 +105,7 @@ impl App {
         }) else {
             return;
         };
-        self.host.subagents.settle_goal(&record.id);
-        let subagents = &self.host.subagents;
-        self.pending_subagent_completions
-            .retain(|run_id| subagents.completion_is_pending(run_id));
-    }
-
-    pub(super) fn settle_finished_goal(&mut self) {
-        let Some(goal_id) = self.host.session.take_finished_goal() else {
-            return;
-        };
-        self.host.subagents.settle_goal(&goal_id);
-        let subagents = &self.host.subagents;
-        self.pending_subagent_completions
-            .retain(|run_id| subagents.completion_is_pending(run_id));
+        self.subagents.settle_goal(&record.id);
     }
 
     fn restore_plan_review_after_refinement_failure(&mut self) {

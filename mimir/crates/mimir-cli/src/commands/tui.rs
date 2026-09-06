@@ -1,7 +1,4 @@
-use crate::{
-    runtime::SessionFrontend,
-    state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index},
-};
+use crate::state::{TextEditor, clamp_choice_index, next_choice_index, previous_choice_index};
 
 use super::{
     AcceptedCommand, CommandArgument, CommandDescriptor, CommandGeneration, CommandOutcome,
@@ -57,148 +54,118 @@ pub enum TuiCommand {
     Help,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the native command catalog keeps descriptors and their handlers adjacent"
-)]
-pub(crate) fn register_native_commands(
-    registry: &HumanCommandRegistry,
-    frontend: SessionFrontend,
-) -> Result<(), CommandRegistryError> {
-    let owner = CommandOwner::native("mimir.native-commands");
+type NativeCommand = (CommandDescriptor, fn(String) -> Result<TuiCommand, String>);
 
-    if frontend == SessionFrontend::Tui {
-        register(
-            registry,
-            &owner,
+fn session_commands() -> Vec<NativeCommand> {
+    vec![
+        native_command(
+            "init",
+            "Create project AGENTS.md",
+            CommandArgument::prompt("focus"),
+            10,
+            [],
+            |tail| {
+                Ok(TuiCommand::Session(SessionCommand::Init {
+                    focus: (!tail.is_empty()).then_some(tail),
+                }))
+            },
+        ),
+        native_command(
+            "plan",
+            "Plan a task",
+            CommandArgument::prompt("task"),
+            7,
+            [],
+            |tail| {
+                Ok(TuiCommand::Session(SessionCommand::Plan {
+                    task: (!tail.is_empty()).then_some(tail),
+                }))
+            },
+        ),
+        native_command(
+            "goal",
+            "Run an autonomous objective",
+            CommandArgument::prompt(
+                "[duration] objective|resume [duration]|edit objective|pause|clear",
+            ),
+            8,
+            [],
+            |tail| {
+                parse_goal_command(&tail)
+                    .map(|command| TuiCommand::Session(SessionCommand::Goal(command)))
+                    .map_err(|error| error.to_string())
+            },
+        ),
+        native_command(
+            "compress",
+            "Compress context",
+            CommandArgument::None,
+            9,
+            [],
+            |_| Ok(TuiCommand::Session(SessionCommand::Compress)),
+        ),
+    ]
+}
+
+pub(crate) fn tui_commands() -> Vec<NativeCommand> {
+    vec![
+        native_command(
             "model",
             "Select model",
             CommandArgument::None,
             0,
             [],
             |_| Ok(TuiCommand::Model),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "sessions",
             "Switch session",
             CommandArgument::None,
             1,
             ["resume"],
             |_| Ok(TuiCommand::Sessions),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "agents",
             "Manage subagents",
             CommandArgument::None,
             2,
             [],
             |_| Ok(TuiCommand::Agents),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "settings",
             "Adjust model settings",
             CommandArgument::None,
             3,
             [],
             |_| Ok(TuiCommand::Settings),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "new",
             "Start fresh session",
             CommandArgument::None,
             4,
             ["clear"],
             |_| Ok(TuiCommand::New),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "tree",
             "Browse session tree",
             CommandArgument::None,
             5,
             [],
             |_| Ok(TuiCommand::Tree),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "stats",
             "View usage statistics",
             CommandArgument::None,
             6,
             [],
             |_| Ok(TuiCommand::Stats),
-        )?;
-    }
-
-    register(
-        registry,
-        &owner,
-        "init",
-        "Create project AGENTS.md",
-        CommandArgument::prompt("focus"),
-        10,
-        [],
-        |tail| {
-            Ok(TuiCommand::Session(SessionCommand::Init {
-                focus: (!tail.is_empty()).then_some(tail),
-            }))
-        },
-    )?;
-    register(
-        registry,
-        &owner,
-        "plan",
-        "Plan a task",
-        CommandArgument::prompt("task"),
-        7,
-        [],
-        |tail| {
-            Ok(TuiCommand::Session(SessionCommand::Plan {
-                task: (!tail.is_empty()).then_some(tail),
-            }))
-        },
-    )?;
-    register(
-        registry,
-        &owner,
-        "goal",
-        "Run an autonomous objective",
-        CommandArgument::prompt(
-            "[duration] objective|resume [duration]|edit objective|pause|clear",
         ),
-        8,
-        [],
-        |tail| {
-            parse_goal_command(&tail)
-                .map(|command| TuiCommand::Session(SessionCommand::Goal(command)))
-                .map_err(|error| error.to_string())
-        },
-    )?;
-    register(
-        registry,
-        &owner,
-        "compress",
-        "Compress context",
-        CommandArgument::None,
-        9,
-        [],
-        |_| Ok(TuiCommand::Session(SessionCommand::Compress)),
-    )?;
-
-    if frontend == SessionFrontend::Tui {
-        register(
-            registry,
-            &owner,
+        native_command(
             "mcp",
             "[reload|reconnect [server]] Manage servers",
             CommandArgument::optional("reload|reconnect [server]"),
@@ -209,69 +176,83 @@ pub(crate) fn register_native_commands(
                     .map(TuiCommand::Mcp)
                     .map_err(str::to_string)
             },
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "effort",
             "[off|minimal|low|medium|high|xhigh|max] Set effort",
             CommandArgument::optional("off|minimal|low|medium|high|xhigh|max"),
             12,
             [],
             |tail| Ok(TuiCommand::Effort((!tail.is_empty()).then_some(tail))),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "quit",
             "Quit Mimir",
             CommandArgument::None,
             13,
             ["exit"],
             |_| Ok(TuiCommand::Quit),
-        )?;
-        register(
-            registry,
-            &owner,
+        ),
+        native_command(
             "help",
             "Show keyboard shortcuts",
             CommandArgument::None,
             14,
             [],
             |_| Ok(TuiCommand::Help),
-        )?;
+        ),
+    ]
+}
+
+pub(crate) fn register_session_commands(
+    registry: &HumanCommandRegistry,
+) -> Result<(), CommandRegistryError> {
+    let owner = CommandOwner::native("mimir.session-commands");
+    for (descriptor, parse) in session_commands() {
+        registry.add(owner.clone(), descriptor, move |tail| {
+            let result = parse(tail).map(CommandOutcome::Native);
+            async move { result }
+        })?;
     }
     Ok(())
 }
 
 #[cfg(test)]
+pub(crate) fn register_test_tui_commands(registry: &HumanCommandRegistry) {
+    register_session_commands(registry).unwrap();
+    for (descriptor, parse) in tui_commands() {
+        registry
+            .add(
+                CommandOwner::native("mimir.tui-commands"),
+                descriptor,
+                move |tail| {
+                    let result = parse(tail).map(CommandOutcome::Native);
+                    async move { result }
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn test_command_snapshot() -> CommandSnapshot {
     let registry = HumanCommandRegistry::new();
-    register_native_commands(&registry, SessionFrontend::Tui).unwrap();
+    register_test_tui_commands(&registry);
     registry.snapshot()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the orchestration boundary names each service, policy input, and lifecycle authority explicitly"
-)]
-fn register<const N: usize>(
-    registry: &HumanCommandRegistry,
-    owner: &CommandOwner,
+fn native_command<const N: usize>(
     name: &str,
     description: &str,
     argument: CommandArgument,
     order: i32,
     aliases: [&str; N],
-    parse: impl Fn(String) -> Result<TuiCommand, String> + Send + Sync + 'static,
-) -> Result<(), CommandRegistryError> {
-    let descriptor = CommandDescriptor::new(name, description, argument, order).aliases(aliases);
-    registry
-        .add(owner.clone(), descriptor, move |tail| {
-            let outcome = parse(tail).map(CommandOutcome::Native);
-            async move { outcome }
-        })
-        .map(|_| ())
+    parse: fn(String) -> Result<TuiCommand, String>,
+) -> NativeCommand {
+    (
+        CommandDescriptor::new(name, description, argument, order).aliases(aliases),
+        parse,
+    )
 }
 
 fn parse_mcp_command(tail: &str) -> Result<McpCommand, &'static str> {
@@ -436,7 +417,7 @@ mod tests {
 
     fn tui_registry() -> HumanCommandRegistry {
         let registry = HumanCommandRegistry::new();
-        register_native_commands(&registry, SessionFrontend::Tui).unwrap();
+        register_test_tui_commands(&registry);
         registry
     }
 
@@ -565,9 +546,9 @@ mod tests {
 
     #[test]
     fn non_tui_frontends_receive_only_shared_commands() {
-        for frontend in [SessionFrontend::Headless, SessionFrontend::Acp] {
+        {
             let registry = HumanCommandRegistry::new();
-            register_native_commands(&registry, frontend).unwrap();
+            register_session_commands(&registry).unwrap();
             assert_eq!(
                 registry
                     .snapshot()

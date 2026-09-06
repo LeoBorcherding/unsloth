@@ -111,8 +111,17 @@ pub(crate) enum CommandOutcome {
 }
 
 type CommandFuture = Pin<Box<dyn Future<Output = Result<CommandOutcome, String>> + Send + 'static>>;
-type CommandCallback =
-    Arc<dyn Fn(String, Option<tokio::time::Instant>) -> CommandFuture + Send + Sync + 'static>;
+type CommandCallback = Arc<
+    dyn Fn(
+            CommandGeneration,
+            String,
+            Option<Arc<str>>,
+            Option<tokio::time::Instant>,
+        ) -> CommandFuture
+        + Send
+        + Sync
+        + 'static,
+>;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct CommandGeneration(u64);
@@ -187,6 +196,7 @@ impl std::error::Error for CommandRegistryError {}
 #[derive(Clone)]
 
 struct CommandEntry {
+    scope: Option<u64>,
     owner: CommandOwner,
     generation: CommandGeneration,
     descriptor: CommandDescriptor,
@@ -225,7 +235,8 @@ impl CommandEntry {
 
 #[derive(Default)]
 struct RegistryState {
-    names: BTreeMap<String, CommandGeneration>,
+    views: HashMap<u64, std::sync::Weak<SessionCommands>>,
+    names: BTreeMap<(Option<u64>, String), CommandGeneration>,
     entries: HashMap<CommandGeneration, Arc<CommandEntry>>,
 }
 
@@ -238,6 +249,35 @@ struct RegistryInner {
 #[derive(Clone)]
 pub(crate) struct HumanCommandRegistry {
     inner: Arc<RegistryInner>,
+    session: Option<Arc<SessionCommands>>,
+}
+
+struct SessionCommands {
+    changes: watch::Sender<u64>,
+    scope: u64,
+    id: Arc<str>,
+    registry: std::sync::Weak<RegistryInner>,
+}
+
+impl Drop for SessionCommands {
+    fn drop(&mut self) {
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let mut state = registry.state.lock();
+        state.views.remove(&self.scope);
+        state
+            .names
+            .retain(|(scope, _), _| *scope != Some(self.scope));
+        state.entries.retain(|_, entry| {
+            if entry.scope == Some(self.scope) {
+                entry.gate.stop();
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 impl Default for HumanCommandRegistry {
@@ -252,6 +292,10 @@ impl fmt::Debug for HumanCommandRegistry {
         formatter
             .debug_struct("HumanCommandRegistry")
             .field("commands", &state.entries.len())
+            .field(
+                "session",
+                &self.session.as_ref().map(|session| session.id.as_ref()),
+            )
             .finish()
     }
 }
@@ -265,17 +309,61 @@ impl HumanCommandRegistry {
                 state: Mutex::new(RegistryState::default()),
                 changes,
             }),
+            session: None,
         }
     }
 
+    /// A session contributes locally and sees the process's runtime commands.
+    pub(crate) fn for_session(&self, id: impl Into<Arc<str>>) -> Self {
+        let (changes, _) = watch::channel(0);
+        let session = Arc::new(SessionCommands {
+            changes,
+            scope: self.inner.next_generation.fetch_add(1, Ordering::Relaxed),
+            id: id.into(),
+            registry: Arc::downgrade(&self.inner),
+        });
+        self.inner
+            .state
+            .lock()
+            .views
+            .insert(session.scope, Arc::downgrade(&session));
+        Self {
+            inner: self.inner.clone(),
+            session: Some(session),
+        }
+    }
+
+    fn scope(&self) -> Option<u64> {
+        self.session.as_ref().map(|session| session.scope)
+    }
+
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
-        self.inner.changes.subscribe()
+        self.session.as_ref().map_or_else(
+            || self.inner.changes.subscribe(),
+            |session| session.changes.subscribe(),
+        )
     }
 
     fn notify_changed(&self) {
-        self.inner
-            .changes
-            .send_modify(|version| *version = version.wrapping_add(1));
+        let notify = |changes: &watch::Sender<u64>| {
+            changes.send_modify(|version| *version = version.wrapping_add(1));
+        };
+        if let Some(session) = &self.session {
+            notify(&session.changes);
+        } else {
+            notify(&self.inner.changes);
+            let views = self
+                .inner
+                .state
+                .lock()
+                .views
+                .values()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect::<Vec<_>>();
+            for view in views {
+                notify(&view.changes);
+            }
+        }
     }
 
     pub(crate) fn add<F, Fut>(
@@ -292,7 +380,7 @@ impl HumanCommandRegistry {
             owner,
             descriptor,
             None,
-            move |tail, _| callback(tail),
+            move |_, tail, _, _| callback(tail),
             None,
             None,
         )
@@ -308,7 +396,10 @@ impl HumanCommandRegistry {
         publication: Arc<AtomicBool>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
-        F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
+        F: Fn(CommandGeneration, String, Option<Arc<str>>, Option<tokio::time::Instant>) -> Fut
+            + Send
+            + Sync
+            + 'static,
         Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
     {
         self.register(
@@ -335,7 +426,10 @@ impl HumanCommandRegistry {
         publication: Option<Arc<AtomicBool>>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
-        F: Fn(String, Option<tokio::time::Instant>) -> Fut + Send + Sync + 'static,
+        F: Fn(CommandGeneration, String, Option<Arc<str>>, Option<tokio::time::Instant>) -> Fut
+            + Send
+            + Sync
+            + 'static,
         Fut: Future<Output = Result<CommandOutcome, String>> + Send + 'static,
     {
         validate_descriptor(&descriptor)?;
@@ -353,7 +447,7 @@ impl HumanCommandRegistry {
                 .entries
                 .get(&expected)
                 .ok_or(CommandRegistryError::UnknownGeneration(expected))?;
-            if entry.owner != owner {
+            if entry.owner != owner || entry.scope != self.scope() {
                 return Err(CommandRegistryError::WrongOwner(expected));
             }
 
@@ -365,17 +459,21 @@ impl HumanCommandRegistry {
                 ));
             }
             if !entry.gate.is_accepting()
-                || state.names.get(&entry.descriptor.name).copied() != Some(expected)
+                || state
+                    .names
+                    .get(&(entry.scope, entry.descriptor.name.clone()))
+                    .copied()
+                    != Some(expected)
             {
                 return Err(CommandRegistryError::Retired(expected));
             }
         }
         for name in std::iter::once(&descriptor.name).chain(effective_aliases.iter()) {
-            if state
-                .names
-                .get(name)
-                .is_some_and(|generation| Some(*generation) != expected)
-            {
+            if state.names.iter().any(|((scope, registered), generation)| {
+                registered == name
+                    && (scope.is_none() || self.scope().is_none() || *scope == self.scope())
+                    && Some(*generation) != expected
+            }) {
                 return Err(CommandRegistryError::Collision(name.clone()));
             }
         }
@@ -386,11 +484,14 @@ impl HumanCommandRegistry {
         let generation =
             CommandGeneration(self.inner.next_generation.fetch_add(1, Ordering::Relaxed));
         let entry = Arc::new(CommandEntry {
+            scope: self.scope(),
             owner: owner.clone(),
             generation,
             descriptor,
             effective_aliases,
-            callback: Arc::new(move |tail, deadline| Box::pin(callback(tail, deadline))),
+            callback: Arc::new(move |generation, tail, session, deadline| {
+                Box::pin(callback(generation, tail, session, deadline))
+            }),
             gate: Arc::new(UseGate::new()),
             activation_gate,
             publication,
@@ -399,9 +500,9 @@ impl HumanCommandRegistry {
         });
         state
             .names
-            .insert(entry.descriptor.name.clone(), generation);
+            .insert((entry.scope, entry.descriptor.name.clone()), generation);
         for alias in &entry.effective_aliases {
-            state.names.insert(alias.clone(), generation);
+            state.names.insert((entry.scope, alias.clone()), generation);
         }
         state.entries.insert(generation, entry);
         drop(state);
@@ -419,9 +520,14 @@ impl HumanCommandRegistry {
         let entries = current
             .into_iter()
             .filter_map(|generation| state.entries.get(&generation).cloned())
-            .filter(|entry| entry.is_accepting())
+            .filter(|entry| {
+                entry.is_accepting() && (entry.scope.is_none() || entry.scope == self.scope())
+            })
             .collect::<Vec<_>>();
-        CommandSnapshot::new(entries)
+        CommandSnapshot::new(
+            entries,
+            self.session.as_ref().map(|session| session.id.clone()),
+        )
     }
 
     pub(crate) async fn withdraw(
@@ -436,7 +542,7 @@ impl HumanCommandRegistry {
                 .get(&generation)
                 .cloned()
                 .ok_or(CommandRegistryError::UnknownGeneration(generation))?;
-            if &entry.owner != owner {
+            if &entry.owner != owner || entry.scope != self.scope() {
                 return Err(CommandRegistryError::WrongOwner(generation));
             }
             if !entry.gate.stop() {
@@ -451,11 +557,14 @@ impl HumanCommandRegistry {
                         break;
                     };
                     if previous.is_accepting() {
-                        state
-                            .names
-                            .insert(previous.descriptor.name.clone(), previous.generation);
+                        state.names.insert(
+                            (previous.scope, previous.descriptor.name.clone()),
+                            previous.generation,
+                        );
                         for alias in &previous.effective_aliases {
-                            state.names.insert(alias.clone(), previous.generation);
+                            state
+                                .names
+                                .insert((previous.scope, alias.clone()), previous.generation);
                         }
                         break;
                     }
@@ -509,6 +618,7 @@ fn valid_local_name(name: &str) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct CommandSnapshot {
+    session_id: Option<Arc<str>>,
     entries: Vec<(Arc<CommandEntry>, CommandDescriptor)>,
     names: BTreeMap<String, Vec<Arc<CommandEntry>>>,
 }
@@ -523,7 +633,7 @@ impl fmt::Debug for CommandSnapshot {
 }
 
 impl CommandSnapshot {
-    fn new(entries: Vec<Arc<CommandEntry>>) -> Self {
+    fn new(entries: Vec<Arc<CommandEntry>>, session_id: Option<Arc<str>>) -> Self {
         let mut names = BTreeMap::<String, Vec<Arc<CommandEntry>>>::new();
         for entry in &entries {
             for name in std::iter::once(&entry.descriptor.name).chain(&entry.effective_aliases) {
@@ -576,7 +686,11 @@ impl CommandSnapshot {
                 .then_with(|| left.name.cmp(&right.name))
                 .then_with(|| left_entry.generation.0.cmp(&right_entry.generation.0))
         });
-        Self { entries, names }
+        Self {
+            session_id,
+            entries,
+            names,
+        }
     }
 
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = &CommandDescriptor> {
@@ -615,6 +729,7 @@ impl CommandSnapshot {
         };
         Some(Ok(AcceptedCommand {
             entry: Arc::clone(entry),
+            session_id: self.session_id.clone(),
             name: name.to_string(),
             tail: tail.to_string(),
             _lease: lease,
@@ -638,6 +753,7 @@ impl CommandSnapshot {
             .ok_or(CommandRegistryError::Retired(generation))?;
         Ok(AcceptedCommand {
             entry: Arc::clone(entry),
+            session_id: self.session_id.clone(),
             name: descriptor.name.clone(),
             tail: tail.into(),
             _lease: lease,
@@ -649,6 +765,7 @@ impl CommandSnapshot {
 
 #[derive(Clone)]
 pub(crate) struct AcceptedCommand {
+    session_id: Option<Arc<str>>,
     entry: Arc<CommandEntry>,
     name: String,
     tail: String,
@@ -673,7 +790,7 @@ impl AcceptedCommand {
                 self.name
             ));
         }
-        (self.entry.callback)(self.tail, deadline).await
+        (self.entry.callback)(self.entry.generation, self.tail, self.session_id, deadline).await
     }
 }
 
@@ -763,6 +880,93 @@ mod tests {
 
     fn descriptor(name: &str) -> CommandDescriptor {
         CommandDescriptor::new(name, "Test command", CommandArgument::None, 0)
+    }
+
+    #[tokio::test]
+    async fn session_views_isolate_commands_and_pin_runtime_invocation_identity() {
+        let runtime = HumanCommandRegistry::new();
+        runtime
+            .register(
+                CommandOwner::guest("example.remote", "activation"),
+                descriptor("remote"),
+                None,
+                |_, _, session, _| async move {
+                    Ok(CommandOutcome::Display(
+                        session.expect("invoking session").to_string(),
+                    ))
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        let first = runtime.for_session("first");
+        let second = runtime.for_session("second");
+        let first_updates = first.subscribe();
+        let second_updates = second.subscribe();
+        for view in [&first, &second] {
+            view.add(
+                CommandOwner::native("native"),
+                descriptor("new"),
+                |_| async { Ok(CommandOutcome::Display("new".into())) },
+            )
+            .unwrap();
+        }
+        let mut first_updates = first_updates;
+        let mut second_updates = second_updates;
+        first_updates.borrow_and_update();
+        second_updates.borrow_and_update();
+        first
+            .add(
+                CommandOwner::guest("example.local", "activation"),
+                descriptor("local"),
+                |_| async { Ok(CommandOutcome::Display("local".into())) },
+            )
+            .unwrap();
+        assert!(first_updates.has_changed().unwrap());
+        assert!(!second_updates.has_changed().unwrap());
+        assert!(second.snapshot().accept("/local").is_none());
+        assert!(runtime.snapshot().accept("/new").is_none());
+        let first_snapshot = first.snapshot();
+        let accepted = first_snapshot.accept("/remote").unwrap().unwrap();
+        assert_eq!(
+            second
+                .snapshot()
+                .accept("/remote")
+                .unwrap()
+                .unwrap()
+                .dispatch()
+                .await
+                .unwrap(),
+            CommandOutcome::Display("second".into())
+        );
+        assert_eq!(
+            accepted.dispatch().await.unwrap(),
+            CommandOutcome::Display("first".into())
+        );
+        let first_generation = first_snapshot
+            .commands()
+            .find(|(_, command)| command.name == "new")
+            .unwrap()
+            .0;
+        let second_generation = second
+            .snapshot()
+            .commands()
+            .find(|(_, command)| command.name == "new")
+            .unwrap()
+            .0;
+        assert_ne!(first_generation, second_generation);
+        drop(first);
+        assert!(matches!(
+            first_snapshot.accept("/local"),
+            Some(Err(CommandRegistryError::Retired(_)))
+        ));
+        assert!(second.snapshot().accept("/new").unwrap().is_ok());
+        drop(second);
+        assert_eq!(
+            runtime.inner.state.lock().entries.len(),
+            1,
+            "only the runtime command remains"
+        );
     }
 
     #[tokio::test]
@@ -966,7 +1170,7 @@ mod tests {
                 CommandOwner::guest("com.example.staged", "activation-1"),
                 descriptor("staged"),
                 None,
-                |_, _| async { Ok(CommandOutcome::Display("committed".to_string())) },
+                |_, _, _, _| async { Ok(CommandOutcome::Display("committed".to_string())) },
                 None,
                 Some(Arc::clone(&publication)),
             )
@@ -1009,7 +1213,7 @@ mod tests {
                 owner.clone(),
                 descriptor("replace"),
                 Some(first.generation()),
-                |_, _| async { Ok(CommandOutcome::Display("new".to_string())) },
+                |_, _, _, _| async { Ok(CommandOutcome::Display("new".to_string())) },
                 None,
                 None,
             )
@@ -1105,7 +1309,7 @@ mod tests {
                 owner.clone(),
                 descriptor("layered"),
                 Some(first.generation()),
-                |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                |_, _, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
                 None,
                 None,
             )
@@ -1115,7 +1319,7 @@ mod tests {
                 owner.clone(),
                 descriptor("layered"),
                 Some(second.generation()),
-                |_, _| async { Ok(CommandOutcome::Display("third".to_string())) },
+                |_, _, _, _| async { Ok(CommandOutcome::Display("third".to_string())) },
                 None,
                 None,
             )
@@ -1170,7 +1374,7 @@ mod tests {
                 owner.clone(),
                 descriptor("live"),
                 Some(first.generation()),
-                |_, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                |_, _, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
                 None,
                 None,
             )

@@ -1,6 +1,9 @@
 use super::{ActivationScope, Component, ComponentResult, ComponentSpec, async_trait};
 
-pub(super) struct TuiAttachment(pub(super) mimir_plugin::TuiBrokerService);
+pub(super) struct TuiAttachment {
+    pub(super) broker: mimir_plugin::TuiBrokerService,
+    pub(super) commands: crate::commands::HumanCommandRegistry,
+}
 
 #[async_trait]
 impl Component for TuiAttachment {
@@ -9,8 +12,24 @@ impl Component for TuiAttachment {
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        for (descriptor, parse) in crate::commands::tui_commands() {
+            let registry = self.commands.clone();
+            scope
+                .install(mimir_runtime::Effect::new(move |_| async move {
+                    let owner = crate::commands::CommandOwner::native("mimir.tui-commands");
+                    let command = registry.add(owner.clone(), descriptor, move |tail| {
+                        let result = parse(tail).map(crate::commands::CommandOutcome::Native);
+                        async move { result }
+                    })?;
+                    Ok(mimir_runtime::AppliedEffect::new((), move || async move {
+                        registry.withdraw(&owner, command.generation()).await?;
+                        Ok(())
+                    }))
+                }))
+                .await?;
+        }
         scope
-            .provide(mimir_plugin::TUI_BROKER_SERVICE, self.0.clone())
+            .provide(mimir_plugin::TUI_BROKER_SERVICE, self.broker.clone())
             .await?;
         Ok(())
     }
@@ -91,6 +110,26 @@ impl Component for McpRuntimeAttachment {
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
             .provide(mimir_plugin::MCP_RUNTIME_SERVICE, self.0.clone())
+            .await?;
+        Ok(())
+    }
+}
+
+pub(super) struct SessionControlAttachment(
+    pub(super) mimir_plugin::session_control::SessionControlService,
+);
+
+#[async_trait]
+impl Component for SessionControlAttachment {
+    fn spec(&self) -> ComponentSpec {
+        ComponentSpec::new().provide(mimir_plugin::session_control::SESSION_CONTROL_SERVICE)
+    }
+    async fn activate(&self, scope: ActivationScope) -> ComponentResult {
+        scope
+            .provide(
+                mimir_plugin::session_control::SESSION_CONTROL_SERVICE,
+                self.0.clone(),
+            )
             .await?;
         Ok(())
     }

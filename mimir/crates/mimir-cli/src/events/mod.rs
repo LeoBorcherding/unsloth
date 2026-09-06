@@ -14,6 +14,10 @@ use mimir_types::{PlanProposal, StopReason, ThinkingKind, Usage};
 use crate::plan::PlanDocument;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventOutcome<'a> {
+    UserRequestReady {
+        tool_call_id: &'a str,
+        request: &'a mimir_tools::ask_user::UserRequest,
+    },
     ContentBlockStart {
         index: usize,
         block_type: &'a str,
@@ -174,6 +178,13 @@ impl<'a> EventOutcome<'a> {
 
     fn from_tool(event: &'a ToolEvent) -> Self {
         match event {
+            ToolEvent::UserRequestReady {
+                tool_call_id,
+                request,
+            } => Self::UserRequestReady {
+                tool_call_id,
+                request,
+            },
             ToolEvent::ApprovalRequested {
                 id,
                 name,
@@ -378,6 +389,7 @@ impl<'a> EventOutcome<'a> {
             | Self::InputJsonDelta { .. }
             | Self::ContentBlockStop { .. }
             | Self::ToolStarted(_)
+            | Self::UserRequestReady { .. }
             | Self::ToolApprovalRequested { .. }
             | Self::ToolApprovalSettled { .. }
             | Self::ToolFinished(_)
@@ -563,6 +575,7 @@ impl EventRunState {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::UserRequestReady { .. }
             | EventOutcome::ToolApprovalRequested { .. }
             | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolTerminalAttached { .. }
@@ -777,6 +790,7 @@ impl EventRunStats {
             | EventOutcome::InputJsonDelta { .. }
             | EventOutcome::ContentBlockStop { .. }
             | EventOutcome::ToolStarted(_)
+            | EventOutcome::UserRequestReady { .. }
             | EventOutcome::ToolApprovalRequested { .. }
             | EventOutcome::ToolApprovalSettled { .. }
             | EventOutcome::ToolCompletionStatus { .. }

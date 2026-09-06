@@ -11,9 +11,6 @@ impl App {
     pub(super) fn handle_agent_stream_closed(&mut self, stream_kind: Option<ActiveStreamKind>) {
         let stream_kind = stream_kind.unwrap_or(ActiveStreamKind::AgentTurn);
 
-        if stream_kind == ActiveStreamKind::AgentTurn {
-            self.settle_finished_goal();
-        }
         if stream_kind == ActiveStreamKind::AgentTurn && self.continue_stream_rewind_after_cancel()
         {
             return;
@@ -101,7 +98,7 @@ impl App {
 
     pub(super) fn handle_tool_finished(&mut self, tool: &mimir_agent::FinishedTool) {
         let refresh_status = tool.presentation.display_kind == ToolDisplayKind::Status;
-        let artifact_root = self.host.session_config.tool_output_artifact_dir().ok();
+        let artifact_root = self.session.config.tool_output_artifact_dir().ok();
         self.state
             .finish_tool_with_artifact_root(tool, artifact_root.as_deref());
         if refresh_status {
@@ -115,12 +112,12 @@ impl App {
     ) {
         match session_mode {
             mimir_agent::SessionMode::Plan if !self.state.is_plan_mode() => {
-                self.set_input_mode(InputMode::Plan);
+                self.state.set_input_mode(InputMode::Plan);
                 self.state.plan.begin_planning();
                 self.state.request_redraw();
             }
             mimir_agent::SessionMode::Build if self.state.is_plan_mode() => {
-                self.set_input_mode(InputMode::Chat);
+                self.state.set_input_mode(InputMode::Chat);
                 self.state.plan.finish_planning();
                 self.state.request_redraw();
             }

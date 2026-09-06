@@ -1464,3 +1464,45 @@ async fn saved_plan_context_survives_compression_and_reopen_without_reopening_re
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend() {
+    use mimir_memory::{PlanLifecycleStatus as Status, PlanNoticeKind, SessionPlanLifecycle};
+    let temp = tempfile::tempdir().unwrap();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let artifact = mimir_types::PlanArtifactIdentity::new("durable-plan-id", "sdk-plan", "SDK plan");
+    std::fs::create_dir_all(artifact.path_in(temp.path()).parent().unwrap()).unwrap();
+    std::fs::write(artifact.path_in(temp.path()), "Implement the saved task").unwrap();
+    let agent = Arc::new(Agent::builder()
+        .provider(PendingProvider::default())
+        .memory(memory.clone()).session_id("sdk-plan-session").model("model").working_dir(temp.path())
+        .build().unwrap());
+    agent.append_plan_lifecycle(SessionPlanLifecycle {
+        artifact: artifact.clone(), status: Status::Accepted,
+        notice_kind: PlanNoticeKind::Submitted, source_tool_id: None,
+    }).await.unwrap();
+    let input = || RunInput::accepted_plan_artifact("Implement the saved task", mimir_types::AcceptedPlanContext::CurrentSession, artifact.clone());
+    let mut stream = agent.run_stream(input());
+    wait_for_stream_event(&mut stream, "implementation request", |event| matches!(event,
+        SessionEvent::Turn(crate::TurnEvent::ModelRequestStarted { .. }))).await;
+    stream.control().cancel();
+    let output = wait_for_stream_completion(&mut stream, "implementation cancellation").await;
+    assert_eq!(output.stop_reason, StopReason::Cancelled);
+    let projection = memory.project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default).await.unwrap();
+    assert_eq!(projection.latest_plan_lifecycle.as_ref().unwrap().status, Status::Implementing);
+    let cold = Arc::new(Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory.clone()).session_id("sdk-plan-session").model("model").working_dir(temp.path())
+        .build().unwrap());
+    cold.restore_session_projection(&projection);
+    let guidance = prepare_plan_input_for_run(&cold, RunInput::new("tighten scope").with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp), SessionMode::Build).await.unwrap();
+    assert_eq!(guidance.prompt_intent(), mimir_types::PromptIntent::RealtimeFollowUp);
+    assert!(matches!(guidance.task_intent(), TaskIntent::PlanImplement { artifact: current, .. } if current == &artifact));
+    collect_stream_events_input(cold.clone(), RunInput::new("continue")).await;
+    let projection = memory.project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default).await.unwrap();
+    let lifecycle = projection.latest_plan_lifecycle.as_ref().unwrap();
+    assert_eq!(lifecycle.status, Status::Completed);
+    assert_eq!(lifecycle.artifact, artifact);
+    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("Plan a new task"), SessionMode::Plan).await.unwrap();
+    assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
+}

@@ -65,7 +65,7 @@ impl JsonlSessionStore {
         }
 
         let mut listing =
-            scan_sessions_root(sessions_root.as_ref(), request.cwd.as_deref()).await?;
+            scan_sessions_root(sessions_root.as_ref(), request.cwd.as_deref(), None).await?;
         isolate_duplicate_ids(&mut listing);
         listing.sessions.sort_by(|left, right| {
             right
@@ -114,7 +114,7 @@ impl JsonlSessionStore {
         cwd: Option<&Path>,
     ) -> Result<Option<SessionInfo>> {
         crate::validate_session_id(session_id)?;
-        let mut listing = scan_sessions_root(sessions_root.as_ref(), cwd).await?;
+        let mut listing = scan_sessions_root(sessions_root.as_ref(), cwd, Some(session_id)).await?;
         listing.diagnostics.sort_by(|left, right| {
             left.path
                 .cmp(&right.path)
@@ -142,17 +142,25 @@ impl JsonlSessionStore {
     }
 }
 
-async fn scan_sessions_root(root_path: &Path, cwd_filter: Option<&Path>) -> Result<SessionListing> {
+async fn scan_sessions_root(
+    root_path: &Path,
+    cwd_filter: Option<&Path>,
+    id_filter: Option<&str>,
+) -> Result<SessionListing> {
     let mut listing = SessionListing::default();
     let Some(root) = ContainedDir::open(root_path, false)? else {
         return Ok(listing);
     };
-    let mut root_names = root.entry_names("")?;
+    let mut root_names = match cwd_filter {
+        Some(cwd) => vec![OsString::from(crate::sanitize_session_cwd(cwd))],
+        None => root.entry_names("")?,
+    };
     root_names.sort();
     for root_name in root_names {
         let display_root = root_path.join(&root_name);
         let child = match root.open_child(&root_name) {
             Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 listing.diagnostics.push(SessionFileDiagnostic {
                     path: display_root,
@@ -161,7 +169,7 @@ async fn scan_sessions_root(root_path: &Path, cwd_filter: Option<&Path>) -> Resu
                 continue;
             }
         };
-        scan_cwd_root(&child, &root_name, cwd_filter, &mut listing).await;
+        scan_cwd_root(&child, &root_name, cwd_filter, id_filter, &mut listing).await;
     }
     Ok(listing)
 }
@@ -170,6 +178,7 @@ async fn scan_cwd_root(
     root: &ContainedDir,
     root_name: &OsString,
     cwd_filter: Option<&Path>,
+    id_filter: Option<&str>,
     listing: &mut SessionListing,
 ) {
     let mut names = match root.entry_names("") {
@@ -192,7 +201,7 @@ async fn scan_cwd_root(
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or_default();
-        if !is_valid_session_id(id) {
+        if !is_valid_session_id(id) || id_filter.is_some_and(|selected| selected != id) {
             continue;
         }
         let path = root.display_path().join(&name);
@@ -510,5 +519,61 @@ mod tests {
         memory.delete_session("delete-me").await.unwrap();
         assert!(!memory.session_path("delete-me").exists());
         assert_eq!(std::fs::read(unrelated).unwrap(), b"owned elsewhere");
+    }
+
+    #[tokio::test]
+    async fn cwd_filter_does_not_scan_unrelated_roots_and_id_lookup_still_rejects_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd_a = Path::new("/workspace/a");
+        let cwd_b = Path::new("/workspace/b");
+        let a = store(root.path(), cwd_a);
+        let b = store(root.path(), cwd_b);
+        a.create_session("selected").await.unwrap();
+        b.create_session("unrelated").await.unwrap();
+        std::fs::write(
+            b.session_path("unrelated"),
+            "malformed unrelated transcript",
+        )
+        .unwrap();
+        let malformed = root.path().join("malformed-root");
+        std::fs::write(&malformed, "not a directory").unwrap();
+        let listing = JsonlSessionStore::discover_sessions(
+            root.path(),
+            SessionListRequest {
+                cwd: Some(cwd_a.to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(listing.sessions.len(), 1);
+        assert_eq!(listing.sessions[0].id, "selected");
+        assert!(listing.diagnostics.is_empty());
+        std::fs::remove_file(malformed).unwrap();
+        assert!(
+            JsonlSessionStore::discover_session(root.path(), "selected", None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        b.create_session("selected").await.unwrap();
+        assert!(
+            JsonlSessionStore::discover_session(root.path(), "selected", None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous")
+        );
+        let absent = JsonlSessionStore::discover_sessions(
+            root.path(),
+            SessionListRequest {
+                cwd: Some(PathBuf::from("/workspace/absent")),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(absent.sessions.is_empty());
+        assert!(absent.diagnostics.is_empty());
     }
 }

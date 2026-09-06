@@ -2,9 +2,13 @@ use std::{env, fmt::Write as _, fs, path::PathBuf};
 
 use wit_bindgen_core::{
     Files, WorldGenerator,
-    wit_parser::{Resolve, WorldItem},
+    wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeOwner, WorldItem},
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one generation pass shares the resolved contract across selective callback exports"
+)]
 fn main() {
     println!("cargo:rerun-if-changed=wit");
     let mut resolve = Resolve::default();
@@ -26,6 +30,16 @@ fn main() {
     let mut options = wit_bindgen_rust::Opts {
         pub_export_macro: true,
         generate_unused_types: true,
+        additional_type_attributes: data_attributes(
+            &resolve,
+            resolve.worlds[world].imports.values().filter_map(|item| {
+                if let WorldItem::Interface { id, .. } = item {
+                    Some(*id)
+                } else {
+                    None
+                }
+            }),
+        ),
         ..Default::default()
     };
     options
@@ -75,6 +89,13 @@ fn main() {
             .worlds
             .insert(format!("sdk-{name}"), world);
         resolve.worlds[world].exports.clear();
+        options.additional_type_attributes = data_attributes(
+            &resolve,
+            match &item {
+                WorldItem::Interface { id, .. } => Some(*id),
+                _ => None,
+            },
+        );
         resolve.worlds[world].exports.insert(key, item);
         let mut files = Files::default();
         options
@@ -103,4 +124,51 @@ fn main() {
     fs::write(output.join("export-aliases.rs"), aliases).expect("write callback aliases");
     fs::write(output.join("exports.rs"), modules).expect("write export modules");
     fs::write(output.join("export-macro.rs"), rules).expect("write export macro");
+}
+
+// Runtime resources and streams have ownership, not a serialized representation.
+// Follow the canonical type graph so new data records work with ordinary Serde
+// without a second SDK model hierarchy or hand-maintained conversion functions.
+fn is_data(resolve: &Resolve, ty: Type) -> bool {
+    let Type::Id(id) = ty else {
+        return true;
+    };
+    match &resolve.types[id].kind {
+        TypeDefKind::Record(record) => record.fields.iter().all(|field| is_data(resolve, field.ty)),
+        TypeDefKind::Variant(variant) => variant
+            .cases
+            .iter()
+            .all(|case| case.ty.is_none_or(|ty| is_data(resolve, ty))),
+        TypeDefKind::Tuple(tuple) => tuple.types.iter().all(|ty| is_data(resolve, *ty)),
+        TypeDefKind::Result(result) => [result.ok, result.err]
+            .into_iter()
+            .flatten()
+            .all(|ty| is_data(resolve, ty)),
+        TypeDefKind::Option(ty)
+        | TypeDefKind::List(ty)
+        | TypeDefKind::Type(ty)
+        | TypeDefKind::FixedLengthList(ty, _) => is_data(resolve, *ty),
+        TypeDefKind::Map(key, value) => is_data(resolve, *key) && is_data(resolve, *value),
+        TypeDefKind::Enum(_) => true,
+        TypeDefKind::Flags(_)
+        | TypeDefKind::Resource
+        | TypeDefKind::Handle(_)
+        | TypeDefKind::Future(_)
+        | TypeDefKind::Stream(_) => false,
+        TypeDefKind::Unknown => unreachable!("the SDK WIT is fully resolved"),
+    }
+}
+
+fn data_attributes(
+    resolve: &Resolve,
+    interfaces: impl IntoIterator<Item = InterfaceId>,
+) -> Vec<(String, String)> {
+    let interfaces = interfaces
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    resolve.types.iter().filter_map(|(id, ty)| {
+        let TypeOwner::Interface(owner) = ty.owner else { return None; };
+        if !interfaces.contains(&owner) || !matches!(ty.kind, TypeDefKind::Record(_) | TypeDefKind::Variant(_) | TypeDefKind::Enum(_)) || !is_data(resolve, Type::Id(id)) { return None; }
+        Some((format!("{}/{}", resolve.id_of(owner)?, ty.name.as_ref()?), "#[derive(serde::Serialize, serde::Deserialize)] #[serde(rename_all = \"snake_case\")]".into()))
+    }).collect()
 }

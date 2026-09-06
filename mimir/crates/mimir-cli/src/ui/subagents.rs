@@ -587,8 +587,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tick_snapshots_keeps_recent_terminal_runs_for_inline_projection() {
+    #[tokio::test]
+    async fn tick_snapshots_keeps_recent_terminal_runs_for_inline_projection() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -627,8 +627,8 @@ mod tests {
         assert_eq!(ids, ["background", "foreground", "completed"]);
     }
 
-    #[test]
-    fn tick_visibility_tracks_only_runs_rendered_by_the_widget() {
+    #[tokio::test]
+    async fn tick_visibility_tracks_only_runs_rendered_by_the_widget() {
         let app = app_with_mode(AgentWidgetMode::Background);
         for index in 0..5 {
             insert(
@@ -705,8 +705,8 @@ mod tests {
             .join("\n")
     }
 
-    #[test]
-    fn widget_semantic_role_and_responsive_width_matrix() {
+    #[tokio::test]
+    async fn widget_semantic_role_and_responsive_width_matrix() {
         fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
             let area = Rect::new(0, 0, width, height);
             let mut buffer = Buffer::empty(area);
@@ -795,8 +795,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn background_mode_omits_foreground_run_to_avoid_inline_duplication() {
+    #[tokio::test]
+    async fn background_mode_omits_foreground_run_to_avoid_inline_duplication() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -823,8 +823,8 @@ mod tests {
         assert!(!rendered.contains("Foreground inline work"));
     }
 
-    #[test]
-    fn background_mode_never_includes_foreground_runs() {
+    #[tokio::test]
+    async fn background_mode_never_includes_foreground_runs() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -850,8 +850,8 @@ mod tests {
         assert!(rendered.contains("Background task"));
         assert!(!rendered.contains("Foreground inline task"));
     }
-    #[test]
-    fn widget_keeps_only_active_work_after_immediate_failure() {
+    #[tokio::test]
+    async fn widget_keeps_only_active_work_after_immediate_failure() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -881,8 +881,8 @@ mod tests {
         assert_eq!(after_expiry[0].id, "running-first");
     }
 
-    #[test]
-    fn off_mode_never_renders_even_when_given_a_stale_area() {
+    #[tokio::test]
+    async fn off_mode_never_renders_even_when_given_a_stale_area() {
         let app = app_with_mode(AgentWidgetMode::Off);
         insert(
             &app,
@@ -898,8 +898,8 @@ mod tests {
         assert!(rendered_text(&app, 80, 3).trim().is_empty());
     }
 
-    #[test]
-    fn queued_runs_collapse_into_one_summary_row() {
+    #[tokio::test]
+    async fn queued_runs_collapse_into_one_summary_row() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -923,8 +923,8 @@ mod tests {
         assert!(rendered.ends_with("└─ 3 queued"));
     }
 
-    #[test]
-    fn overflow_reports_hidden_running_and_queued_counts() {
+    #[tokio::test]
+    async fn overflow_reports_hidden_running_and_queued_counts() {
         let app = app_with_mode(AgentWidgetMode::Background);
         for index in 0..5 {
             insert(
@@ -955,8 +955,8 @@ mod tests {
         assert!(rendered.ends_with("└─ 2 queued"));
     }
 
-    #[test]
-    fn narrow_widget_truncates_description_before_core_metrics() {
+    #[tokio::test]
+    async fn narrow_widget_truncates_description_before_core_metrics() {
         let app = app_with_mode(AgentWidgetMode::Background);
         let mut run = snapshot(
             "long-running",
@@ -988,8 +988,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn very_narrow_widget_omits_ellipsis_only_description() {
+    #[tokio::test]
+    async fn very_narrow_widget_omits_ellipsis_only_description() {
         let app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -1008,8 +1008,8 @@ mod tests {
         assert!(rows[2].trim().is_empty());
     }
 
-    #[test]
-    fn short_terminal_caps_widget_and_summarizes_overflow() {
+    #[tokio::test]
+    async fn short_terminal_caps_widget_and_summarizes_overflow() {
         let app = app_with_mode(AgentWidgetMode::Background);
         for index in 0..5 {
             insert(
@@ -1034,8 +1034,8 @@ mod tests {
         assert!(rendered.contains("└─ 4 more running"));
     }
 
-    #[test]
-    fn composer_overlays_hide_widget_without_collision() {
+    #[tokio::test]
+    async fn composer_overlays_hide_widget_without_collision() {
         let mut app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,
@@ -1061,8 +1061,8 @@ mod tests {
         assert!(rendered_text(&app, 80, 3).trim().is_empty());
     }
 
-    #[test]
-    fn prepared_layout_reserves_widget_between_transcript_and_composer() {
+    #[tokio::test]
+    async fn prepared_layout_reserves_widget_between_transcript_and_composer() {
         let mut app = app_with_mode(AgentWidgetMode::Background);
         insert(
             &app,

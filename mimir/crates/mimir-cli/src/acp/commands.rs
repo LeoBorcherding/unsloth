@@ -43,8 +43,7 @@ mod tests {
     #[test]
     fn metadata_is_a_protocol_projection_of_the_live_registry() {
         let registry = crate::commands::HumanCommandRegistry::new();
-        crate::commands::register_native_commands(&registry, crate::runtime::SessionFrontend::Acp)
-            .unwrap();
+        crate::commands::register_session_commands(&registry).unwrap();
         registry
             .add(
                 crate::commands::CommandOwner::guest("com.example.browser", "activation-1"),

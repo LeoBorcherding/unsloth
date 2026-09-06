@@ -107,8 +107,8 @@ fn descriptor(name: &str) -> tool_catalog::Descriptor {
     }
 }
 
-impl Guest for ToolCatalogGuest {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for ToolCatalogGuest {
+    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         let configuration = runtime::configuration();
         for (role, name) in [("sender", "WebSaveSource"), ("receiver", "SourceSave")] {
             if configuration == format!(r#"{{"role":"{role}"}}"#) {
@@ -191,8 +191,9 @@ impl Guest for ToolCatalogGuest {
 }
 
 impl exports::mimir::plugin_runtime::turn_input_handler::Guest for ToolCatalogGuest {
-    fn intercept_turn_input(
+    async fn intercept_turn_input(
         handler: &callback_handlers::AgentInterceptor,
+        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
         let handler_id = handler.id();
@@ -207,8 +208,9 @@ impl exports::mimir::plugin_runtime::turn_input_handler::Guest for ToolCatalogGu
 }
 
 impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatalogGuest {
-    fn intercept_tool_execution(
+    async fn intercept_tool_execution(
         handler: &callback_handlers::AgentInterceptor,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         let handler_id = handler.id();
@@ -219,50 +221,60 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatal
                 )
             };
         if handler_id == "sender" {
-            let snapshot = tool_catalog::snapshot_current()?;
+            let snapshot = tool_catalog::snapshot_current(context)?;
             if has_value("pause") {
-                snapshot.invoke("HostPause", &object(vec![], vec![]))?;
+                snapshot
+                    .invoke("HostPause".into(), object(vec![], vec![]))
+                    .await?;
             }
             // Optional membership is an ordinary tool failure, not a callback
             // contract failure. This is the same handling used by the web guest.
             return Ok(snapshot
-                .invoke("SourceSave", &input.input)
+                .invoke("SourceSave".into(), input.input)
+                .await
                 .unwrap_or_else(|error| tool_result(error, true)));
         }
         if handler_id == "receiver" && has_value("block") {
-            return tool_catalog::snapshot_current()?.invoke("HostBlock", &object(vec![], vec![]));
+            return tool_catalog::snapshot_current(context)?
+                .invoke("HostBlock".into(), object(vec![], vec![]))
+                .await;
         }
 
         if handler_id == "echo"
-            && let Some(predecessor) = tool_catalog::pinned_predecessor()?
+            && let Some(predecessor) = tool_catalog::pinned_predecessor(context)?
         {
-            return predecessor.invoke(&object(vec![], vec![]));
+            return predecessor.invoke(object(vec![], vec![])).await;
         }
         if handler_id == "retain-snapshot" {
-            let snapshot = tool_catalog::snapshot_current()?;
+            let snapshot = tool_catalog::snapshot_current(context)?;
             ESCAPED_SNAPSHOT.with(|escaped| *escaped.borrow_mut() = Some(snapshot));
         }
         if handler_id == "use-retained-snapshot" {
-            return ESCAPED_SNAPSHOT.with(|escaped| {
-                escaped
-                    .borrow()
-                    .as_ref()
-                    .ok_or_else(|| "no retained snapshot".to_string())?
-                    .invoke("HostTarget", &object(vec![], vec![]))
-            });
+            let snapshot = ESCAPED_SNAPSHOT
+                .with(|escaped| escaped.borrow_mut().take())
+                .ok_or("no retained snapshot")?;
+            return snapshot
+                .invoke("HostTarget".into(), object(vec![], vec![]))
+                .await;
         }
         if handler_id == "self-withdraw" {
-            let snapshot = tool_catalog::snapshot_current()?;
-            snapshot.invoke("HostBlock", &object(vec![], vec![]))?;
+            let snapshot = tool_catalog::snapshot_current(context)?;
+            snapshot
+                .invoke("HostBlock".into(), object(vec![], vec![]))
+                .await?;
         }
         if handler_id == "blocking" {
-            let snapshot = tool_catalog::snapshot_current()?;
-            let result = snapshot.invoke("HostBlock", &object(vec![], vec![]))?;
+            let snapshot = tool_catalog::snapshot_current(context)?;
+            let result = snapshot
+                .invoke("HostBlock".into(), object(vec![], vec![]))
+                .await?;
             return Ok(result);
         }
         if handler_id == "nested" {
-            let snapshot = tool_catalog::snapshot_current()?;
-            let result = snapshot.invoke("HostTarget", &object(vec![], vec![]))?;
+            let snapshot = tool_catalog::snapshot_current(context)?;
+            let result = snapshot
+                .invoke("HostTarget".into(), object(vec![], vec![]))
+                .await?;
             return Ok(result);
         }
         Ok(tool_result(

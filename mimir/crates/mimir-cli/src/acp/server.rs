@@ -130,6 +130,17 @@ pub(crate) async fn run(
     runtime: crate::runtime::RuntimeHost,
     args: AcpArgs,
 ) -> color_eyre::Result<()> {
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let cwd = std::env::current_dir()?;
+    let warnings = tokio::select! {
+        biased;
+        signal = &mut interrupt => { signal?; return Ok(()); }
+        result = runtime.start_plugins(&cwd) => result?,
+    };
+    for warning in warnings {
+        eprintln!("Plugin warning: {warning}");
+    }
     let state = Arc::new(ServerState::new(runtime, args));
     let initialize_state = Arc::clone(&state);
     let new_state = Arc::clone(&state);
@@ -306,7 +317,11 @@ pub(crate) async fn run(
             agent_client_protocol::on_receive_notification!(),
         );
 
-    let transport_result = server.connect_to(Stdio::new()).await;
+    let transport_result = tokio::select! {
+        biased;
+        signal = &mut interrupt => { signal?; Ok(()) }
+        result = server.connect_to(Stdio::new()) => result,
+    };
     state.sessions.shutdown_all().await;
     transport_result.map_err(|error| color_eyre::eyre::eyre!(error.to_string()))
 }
@@ -343,7 +358,10 @@ mod tests {
     #[test]
     fn unsupported_client_version_negotiates_latest_stable_v1() {
         let state = ServerState::new(
-            crate::runtime::RuntimeHost::new(crate::config::ConfigStore::for_test()),
+            crate::runtime::RuntimeHost::new(
+                crate::config::ConfigStore::for_test(),
+                crate::runtime::SessionFrontend::Acp,
+            ),
             AcpArgs {
                 project_trust_override: None,
             },

@@ -73,7 +73,7 @@ fn skill_prompt_context(
                 layer: mimir_tools::prompt_context::PromptLayer::Project,
                 order: 0,
             },
-            Arc::new(move |_, _| Ok(body.clone())),
+            Arc::new(move |_, _| Box::pin(std::future::ready(Ok(body.clone())))),
         )
         .unwrap();
     registry
@@ -241,7 +241,6 @@ async fn active_execution_snapshot_keeps_remaining_time_live() {
     let (_description, _background, release) = next_build_start(&mut starts).await;
 
     runs.observe_event(
-        0,
         &run_id,
         &SessionEvent::Run(mimir_agent::RunEvent::ExecutionStarted(
             mimir_agent::ExecutionSnapshot {
@@ -310,6 +309,40 @@ fn fresh_replacement_routes_launch_overrides_to_the_resolver() {
         observed.1.reasoning_level,
         Some(crate::session::ThinkingEffort::High)
     );
+}
+
+#[tokio::test]
+async fn plan_continuation_checks_current_mode_without_consuming_completion() {
+    for cold in [false, true] {
+        let runs = SubagentRuns::new("plan-continuation", 1, |_| {});
+        runs.set_builder(|_| async { Err("intentional build failure".to_string()) });
+        let id = runs.launch(launch("initial code work", true, 10)).unwrap();
+        wait_outcome(&runs, &id).await;
+        if cold {
+            runs.inner
+                .state
+                .lock()
+                .unwrap()
+                .records
+                .get_mut(&id)
+                .unwrap()
+                .retained = None;
+            runs.set_resolver(|request| {
+                assert!(
+                    request.plan_mode,
+                    "cold resolution must use the current parent mode"
+                );
+                Err("not Plan-eligible".into())
+            });
+        }
+        assert!(runs.completion_is_pending(&id));
+        let mut attempt = continuation_request(launch("continue in Plan", true, 10));
+        attempt.parent_context.parent_session_mode = SessionMode::Plan;
+        let error = runs.continue_handle(&id, attempt).unwrap_err();
+        assert!(error.contains("not Plan-eligible"), "{error}");
+        assert!(runs.completion_is_pending(&id));
+        assert_eq!(runs.session_worker_presentations()[0].attempt, Some(1));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -531,7 +564,7 @@ fn model_response_started() -> SessionEvent {
 }
 
 fn observe_activity(runs: &SubagentRuns, event: &SessionEvent) -> String {
-    runs.observe_event(0, "model-activity", event);
+    runs.observe_event("model-activity", event);
     runs.snapshot("model-activity")
         .expect("running snapshot")
         .activity
@@ -549,7 +582,6 @@ fn model_request_replaces_stale_subagent_activity() {
 fn child_context_snapshot_uses_its_own_reconciled_prompt_usage() {
     let runs = model_activity_runs();
     runs.observe_event(
-        0,
         "model-activity",
         &SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(
             mimir_agent::events::ContextSnapshot {
@@ -1627,7 +1659,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     );
 
     runs.finish_completed(
-        0,
         &dependencies[0],
         "dependency one result".to_string(),
         None,
@@ -1637,7 +1668,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     let (started, _, independent_release) = next_build_start(&mut starts).await;
     assert_eq!(started, "independent work");
     runs.finish_completed(
-        0,
         &independent_id,
         "independent result".to_string(),
         None,
@@ -1653,7 +1683,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
 
     for (index, dependency) in dependencies.iter().enumerate().skip(1) {
         runs.finish_completed(
-            0,
             dependency,
             format!("dependency {} result", index + 1),
             None,
@@ -1687,7 +1716,6 @@ async fn three_way_fan_in_waits_without_blocking_independent_work() {
     );
 
     runs.finish_completed(
-        0,
         &dependent_id,
         "planner result".to_string(),
         None,
@@ -1716,7 +1744,7 @@ async fn every_unsuccessful_dependency_state_blocks_without_starting_the_child()
         dependent.attempt.relations.depends_on = vec![dependency.clone()];
         let dependent_id = runs.launch(dependent).expect("active dependency is valid");
 
-        runs.finish(0, &dependency, false, "session-a", |record| {
+        runs.finish(&dependency, false, "session-a", |record| {
             record.snapshot.status = status;
             record.snapshot.activity = status.label().to_string();
             record.error = Some(format!("dependency {}", status.label()));
@@ -1749,7 +1777,7 @@ async fn already_failed_dependency_is_rejected_before_child_creation() {
         .launch(launch("already failed", true, 30))
         .expect("dependency launch");
     let (_, _, dependency_release) = next_build_start(&mut starts).await;
-    runs.finish(0, &dependency, false, "session-a", |record| {
+    runs.finish(&dependency, false, "session-a", |record| {
         record.snapshot.status = SubagentStatus::Failed;
         record.snapshot.activity = "failed".to_string();
         record.error = Some("dependency failed".to_string());
@@ -1800,11 +1828,10 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
             .status,
         SubagentStatus::Queued
     );
-    runs.update(0, &second, |record| {
+    runs.update(&second, |record| {
         record.changed_files.insert("src/second.rs".to_string());
     });
     runs.finish_completed(
-        0,
         &first,
         "first final result".to_string(),
         None,
@@ -1812,7 +1839,6 @@ async fn dependency_results_are_captured_when_the_dependent_is_admitted() {
         "dependency-results",
     );
     runs.finish_completed(
-        0,
         &second,
         "second final result".to_string(),
         None,
@@ -2034,7 +2060,11 @@ async fn stopping_a_queued_run_never_builds_it() {
     );
 
     runs.stop(&queued_id).expect("queued run should stop");
-    let stopped = wait_outcome(&runs, &queued_id).await;
+    tokio::time::timeout(TEST_TIMEOUT, runs.wait_for_stopped())
+        .await
+        .unwrap()
+        .unwrap();
+    let stopped = runs.outcome(&queued_id).unwrap().unwrap();
     assert_eq!(stopped.snapshot.status, SubagentStatus::Stopped);
     let error = runs
         .steer(&queued_id, "too late")
@@ -2064,12 +2094,16 @@ async fn stop_all_cancels_running_and_queued_children() {
         .expect("queued child should launch");
 
     assert_eq!(runs.stop_all(), 2);
+    tokio::time::timeout(TEST_TIMEOUT, runs.wait_for_stopped())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        wait_outcome(&runs, &running).await.snapshot.status,
+        runs.outcome(&running).unwrap().unwrap().snapshot.status,
         SubagentStatus::Stopped
     );
     assert_eq!(
-        wait_outcome(&runs, &queued).await.snapshot.status,
+        runs.outcome(&queued).unwrap().unwrap().snapshot.status,
         SubagentStatus::Stopped
     );
     drop(release);
@@ -2143,54 +2177,6 @@ async fn background_stops_notify_once_but_foreground_stop_does_not() {
 }
 
 #[tokio::test]
-async fn reset_cancels_and_forgets_every_run_and_runtime_binding() {
-    let (runs, mut starts) = controlled_runs(1);
-
-    let journal_root = tempfile::tempdir().unwrap();
-    runs.set_journal(mimir_memory::DelegationStore::new(journal_root.path(), "session-a").unwrap());
-    runs.set_types(vec![SubagentType {
-        name: "general-purpose".to_string(),
-        description: "Test agent".to_string(),
-        plan_eligible: false,
-        built_in: true,
-        source: None,
-        effective_tools: Vec::new(),
-        warning: None,
-    }]);
-    runs.set_catalog_warnings(vec!["catalog warning".to_string()]);
-    let active_id = runs
-        .launch(launch("active before reset", true, 5))
-        .expect("active run should launch");
-    let (_, _, active_release) = next_build_start(&mut starts).await;
-    let queued_id = runs
-        .launch(launch("queued before reset", true, 5))
-        .expect("queued run should launch");
-
-    runs.reset("session-b");
-
-    assert!(runs.snapshots().is_empty());
-    assert!(runs.types().is_empty());
-    assert!(runs.catalog_warnings().is_empty());
-
-    assert!(
-        runs.inner
-            .journal
-            .read()
-            .expect("subagent journal lock poisoned")
-            .is_none()
-    );
-    assert!(!runs.has_background_work());
-    assert!(runs.wait(&active_id).await.is_err());
-    assert!(runs.wait(&queued_id).await.is_err());
-    assert!(
-        runs.launch(launch("after reset", false, 5))
-            .expect_err("reset should detach the child builder")
-            .contains("No subagent runtime")
-    );
-    let _ = active_release.send(());
-}
-
-#[tokio::test]
 async fn dropping_a_wait_keeps_background_work_running() {
     let (runs, mut starts) = controlled_runs(1);
     let run_id = runs.launch(launch("background wait", true, 30)).unwrap();
@@ -2231,7 +2217,6 @@ async fn wait_registration_cannot_miss_completion_before_await() {
     assert!(registration.outcome.is_none());
 
     runs.finish_completed(
-        0,
         "wait-race",
         "finished".to_string(),
         None,
@@ -2246,20 +2231,6 @@ async fn wait_registration_cannot_miss_completion_before_await() {
         .expect("terminal outcome should remain available");
     assert_eq!(outcome.snapshot.status, SubagentStatus::Completed);
     assert_eq!(outcome.result.as_deref(), Some("finished"));
-}
-
-#[test]
-fn reset_releases_a_registered_waiter() {
-    let runs = SubagentRuns::new("wait-session", 1, |_| {});
-    runs.insert_snapshot_for_test(running_snapshot("wait-reset", false));
-    let registration = runs
-        .register_wait("wait-reset")
-        .expect("running subagent should register a waiter");
-    assert!(registration.outcome.is_none());
-
-    runs.reset("next-session");
-
-    assert!(!matches!(registration.changes.has_changed(), Ok(false)));
 }
 
 #[tokio::test]
@@ -3319,7 +3290,6 @@ fn file_change_events_become_typed_completion_facts() {
         1,
     );
     runs.observe_event(
-        0,
         "agent-change",
         &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
             name: "edit_file".to_string(),
@@ -3337,7 +3307,6 @@ fn file_change_events_become_typed_completion_facts() {
         "editing 2 files"
     );
     runs.observe_event(
-        0,
         "agent-change",
         &SessionEvent::Tool(mimir_agent::ToolEvent::Finished(
             crate::state::finished_tool_for_test(
@@ -3352,7 +3321,6 @@ fn file_change_events_become_typed_completion_facts() {
         )),
     );
     runs.finish_completed(
-        0,
         "agent-change",
         "Auth updated".to_string(),
         None,
@@ -3584,10 +3552,6 @@ async fn replace_and_goal_settlement_retire_only_semantically_owned_conversation
     assert!(!warm_handles(&runs).contains(&owned_id));
     assert!(warm_handles(&runs).contains(&ordinary));
     assert!(warm_handles(&runs).contains(&replacement_id));
-
-    runs.reset("next-session");
-    assert!(runs.snapshots().is_empty());
-    assert!(warm_handles(&runs).is_empty());
 }
 
 #[tokio::test]

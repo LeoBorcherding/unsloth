@@ -390,7 +390,7 @@ async fn goal_runtime_verifier_cancellation_reports_cancelled_and_pauses() {
     })
     .await;
 
-    stream.cancel();
+    stream.control().cancel();
     let output = wait_for_stream_completion(&mut stream, "cancelled goal verifier").await;
     let record = controller.snapshot().unwrap();
 
@@ -480,7 +480,7 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
     })
     .await;
 
-    assert!(stream.steer("also preserve the public API"));
+    assert!(stream.control().steer("also preserve the public API"));
     release.notify_one();
     let output = wait_for_stream_completion(&mut stream, "steered goal completion").await;
 

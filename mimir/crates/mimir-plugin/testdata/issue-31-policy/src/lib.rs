@@ -45,10 +45,10 @@ fn latest_observation() -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-impl Guest for PolicyTelemetry {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for PolicyTelemetry {
+    async fn activate(context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         if runtime::configuration().contains("__registry_diagnostic_probe") {
-            runtime::emit_diagnostic(
+            let _ = context.emit_diagnostic(
                 runtime::Severity::Info,
                 "registry-probe",
                 "Plugin Runtime import linked",
@@ -87,9 +87,12 @@ impl Guest for PolicyTelemetry {
             "requested policy-telemetry activation trap"
         );
     }
-
-    fn observe() {
-        let observation = session_observation::current().expect("observation callback has a value");
+}
+impl exports::mimir::plugin_runtime::session_observer::Guest for PolicyTelemetry {
+    async fn observe(
+        _context: &runtime::CallContext,
+        observation: session_observation::Observation,
+    ) {
         let previous = LAST_SEQUENCE.swap(observation.sequence, Ordering::SeqCst);
         assert!(
             previous == 0 || observation.sequence > previous,
@@ -124,15 +127,16 @@ impl Guest for PolicyTelemetry {
 }
 
 impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemetry {
-    fn intercept_turn_input(
+    async fn intercept_turn_input(
         handler: &callback_handlers::AgentInterceptor,
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         mut input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
         let handler_id = handler.id();
         if handler_id != "annotate-input" {
             return Err(format!("unknown turn-input handler {handler_id}"));
         }
-        let snapshot = runtime::current_operation();
+        let snapshot = context.snapshot().unwrap();
         let frontend = match snapshot.frontend {
             runtime::Frontend::Tui => "tui",
             runtime::Frontend::Headless => "headless",
@@ -148,8 +152,9 @@ impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemet
 }
 
 impl exports::mimir::plugin_runtime::model_request_handler::Guest for PolicyTelemetry {
-    fn intercept_model_request(
+    async fn intercept_model_request(
         handler: &callback_handlers::AgentInterceptor,
+        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         mut input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         let handler_id = handler.id();
@@ -168,8 +173,9 @@ impl exports::mimir::plugin_runtime::model_request_handler::Guest for PolicyTele
 }
 
 impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for PolicyTelemetry {
-    fn intercept_tool_post_execution(
+    async fn intercept_tool_post_execution(
         handler: &callback_handlers::AgentInterceptor,
+        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
         mut input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         let handler_id = handler.id();

@@ -2,8 +2,8 @@ use super::super::*;
 
 use super::support::*;
 
-#[test]
-fn startup_context_label_is_short_for_single_project_agents_md() {
+#[tokio::test]
+async fn startup_context_label_is_short_for_single_project_agents_md() {
     let cwd = PathBuf::from("workspace").join("project");
     let instructions = vec![instruction_file(
         cwd.join("AGENTS.md"),
@@ -15,8 +15,8 @@ fn startup_context_label_is_short_for_single_project_agents_md() {
     assert_eq!(labels, vec!["AGENTS.md".to_string()]);
 }
 
-#[test]
-fn startup_context_labels_use_paths_when_multiple_agents_files_exist() {
+#[tokio::test]
+async fn startup_context_labels_use_paths_when_multiple_agents_files_exist() {
     let cwd = PathBuf::from("workspace").join("project");
     let instructions = vec![
         instruction_file(
@@ -49,8 +49,8 @@ fn startup_context_labels_use_paths_when_multiple_agents_files_exist() {
     );
 }
 
-#[test]
-fn startup_context_label_uses_home_relative_path() {
+#[tokio::test]
+async fn startup_context_label_uses_home_relative_path() {
     let cwd = PathBuf::from("workspace").join("project");
     let home = PathBuf::from("home");
     let path = home.join(".mimir").join("AGENTS.md");

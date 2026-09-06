@@ -1211,7 +1211,7 @@ mod tests {
             first,
             SessionEvent::Run(RunEvent::Status(ref status)) if status == "Summarizing branch"
         ));
-        stream.cancel();
+        stream.control().cancel();
         release.notify_one();
         let mut events = vec![first];
         events.extend(collect_stream(stream).await);
@@ -1250,7 +1250,7 @@ mod tests {
             .next()
             .await
             .expect("summarization should emit status before provider work");
-        stream.cancel();
+        stream.control().cancel();
         agent.cancel();
         release.notify_one();
         let mut events = vec![first];

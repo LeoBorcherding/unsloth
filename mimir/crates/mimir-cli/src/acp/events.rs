@@ -119,7 +119,8 @@ impl EventTranslator {
             SessionEvent::Usage(UsageEvent::Cumulative { .. }) => self.usage(),
             SessionEvent::Stream(_)
             | SessionEvent::Tool(
-                ToolEvent::ApprovalRequested { .. }
+                ToolEvent::UserRequestReady { .. }
+                | ToolEvent::ApprovalRequested { .. }
                 | ToolEvent::ApprovalSettled { .. }
                 | ToolEvent::OutputDelta(_)
                 | ToolEvent::Progress { .. }

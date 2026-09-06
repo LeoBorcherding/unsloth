@@ -210,9 +210,17 @@ fn skill_loader(
     body: String,
     source_path: Option<String>,
 ) -> mimir_tools::prompt_context::SkillBodyLoader {
-    Arc::new(move |relative_path, _context| match relative_path {
-        None => Ok(body.clone()),
-        Some(relative_path) => read_skill_document(source_path.as_deref(), relative_path),
+    Arc::new(move |relative_path, _context| {
+        let body = body.clone();
+        let source_path = source_path.clone();
+        Box::pin(async move {
+            match relative_path {
+                None => Ok(body),
+                Some(relative_path) => {
+                    read_skill_document(source_path.as_deref(), &relative_path).await
+                }
+            }
+        })
     })
 }
 
@@ -223,7 +231,10 @@ pub(crate) fn prompt_context_registry_for_session(
     NativePromptContext::for_session(session).registry()
 }
 
-fn read_skill_document(source_path: Option<&str>, relative_path: &str) -> Result<String, String> {
+async fn read_skill_document(
+    source_path: Option<&str>,
+    relative_path: &str,
+) -> Result<String, String> {
     let relative = Path::new(relative_path);
     if relative.is_absolute()
         || relative.components().any(|component| {
@@ -240,17 +251,18 @@ fn read_skill_document(source_path: Option<&str>, relative_path: &str) -> Result
         .ok_or_else(|| {
             "read_skill path is only available for directory-backed skills.".to_string()
         })?;
-    let canonical_root = root
-        .canonicalize()
+    let canonical_root = tokio::fs::canonicalize(root)
+        .await
         .map_err(|error| format!("Failed to read skill doc: {error}"))?;
-    let target = root
-        .join(relative)
-        .canonicalize()
+    let target = tokio::fs::canonicalize(root.join(relative))
+        .await
         .map_err(|error| format!("Failed to read skill doc: {error}"))?;
     if !target.starts_with(canonical_root) {
         return Err("read_skill path must stay inside the named skill directory.".to_string());
     }
-    std::fs::read_to_string(target).map_err(|error| format!("Failed to read skill doc: {error}"))
+    tokio::fs::read_to_string(target)
+        .await
+        .map_err(|error| format!("Failed to read skill doc: {error}"))
 }
 
 pub(crate) fn skill_metas(
@@ -290,8 +302,12 @@ mod tests {
             .expect("native guideline should be present")
     }
 
-    #[test]
-    fn native_refresh_replaces_edits_and_withdraws_deleted_files_without_retargeting_pins() {
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the refresh regression keeps edits, pinned readers, and withdrawal in one lifecycle"
+    )]
+    async fn native_refresh_replaces_edits_and_withdraws_deleted_files_without_retargeting_pins() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         std::fs::write(temp.path().join("AGENTS.md"), "guideline generation one")
             .expect("guideline should be written");
@@ -316,6 +332,7 @@ mod tests {
         assert_eq!(
             first_alpha
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "alpha generation one"
         );
@@ -351,6 +368,7 @@ mod tests {
         assert_eq!(
             second_alpha
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "alpha generation two"
         );
@@ -359,6 +377,7 @@ mod tests {
                 .find_skill_named("issue-26-beta")
                 .expect("added skill should be present")
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "beta generation one"
         );
@@ -370,6 +389,7 @@ mod tests {
         assert_eq!(
             first_alpha
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "alpha generation one"
         );
@@ -387,12 +407,14 @@ mod tests {
         assert_eq!(
             first_alpha
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "alpha generation one"
         );
         assert_eq!(
             second_alpha
                 .load_body(mimir_tools::prompt_context::SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "alpha generation two"
         );

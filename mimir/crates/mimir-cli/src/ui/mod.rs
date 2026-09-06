@@ -662,8 +662,8 @@ mod tests {
         assert!(text.contains("enter to submit answer"));
     }
 
-    #[test]
-    fn overlay_selection_snapshot_includes_login_device_code_text() {
+    #[tokio::test]
+    async fn overlay_selection_snapshot_includes_login_device_code_text() {
         let mut app = App::new();
         let mut login = crate::state::LoginOverlay::new(1);
         login.begin_oauth_device_login(1);
@@ -1065,8 +1065,8 @@ mod tests {
         assert!(tasks_row < agents_row);
     }
 
-    #[test]
-    fn inline_command_menu_owns_rows_above_composer() {
+    #[tokio::test]
+    async fn inline_command_menu_owns_rows_above_composer() {
         let mut app = App::new();
         app.state
             .set_status_items(vec![mimir_tools::status_update::StatusItem {
@@ -1230,8 +1230,8 @@ mod tests {
         assert!(!row_text(&buffer, area, status.y).contains("↑0 ↓0"));
     }
 
-    #[test]
-    fn root_composer_app_area_spec_layout_matrix() {
+    #[tokio::test]
+    async fn root_composer_app_area_spec_layout_matrix() {
         let cases = [
             (
                 "normal composer",

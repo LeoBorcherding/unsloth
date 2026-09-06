@@ -1,11 +1,11 @@
 use super::{
-    AGENT_RUNTIME_SERVICE, ActivationScope, AppliedEffect, Arc, AtomicBool, AtomicU64, AtomicUsize,
-    BoxError, Component, ComponentResult, Effect, GuestActivation, GuestComponent,
-    GuestContributionHandlers, GuestLease, GuestPromptContributions, GuestRecoveryLedger,
-    GuestRegistration, HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet, HostImport,
-    MCP_RUNTIME_SERVICE, MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering,
-    PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE,
-    TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
+    AGENT_RUNTIME_SERVICE, ActivationScope, AppliedEffect, Arc, AtomicBool, AtomicU64, BoxError,
+    Component, ComponentResult, Effect, GuestActivation, GuestComponent, GuestContributionHandlers,
+    GuestLease, GuestPromptContributions, GuestRecoveryLedger, GuestRegistration,
+    HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet, HostImport, MCP_RUNTIME_SERVICE,
+    MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering, PLUGIN_RUNTIME_SERVICE,
+    PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE, TUI_BROKER_SERVICE,
+    ToolCatalogMutation, async_trait, requirements,
 };
 
 #[expect(
@@ -15,7 +15,12 @@ use super::{
 #[async_trait]
 impl Component for GuestComponent {
     fn spec(&self) -> mimir_runtime::ComponentSpec {
-        requirements(&self.imports)
+        let spec = requirements(&self.imports);
+        if self.observer.is_some() {
+            spec.require(AGENT_RUNTIME_SERVICE)
+        } else {
+            spec
+        }
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
@@ -89,14 +94,14 @@ impl Component for GuestComponent {
             None
         };
         let needs_agent_runtime = imported(HostImport::AgentRuntime)
-            || imported(HostImport::SessionObservation)
+            || self.observer.is_some()
             || imported(HostImport::AgentInterception);
         let agent_runtime = if needs_agent_runtime {
             Some((*scope.require(AGENT_RUNTIME_SERVICE).await?).clone())
         } else {
             None
         };
-        let observation_service = imported(HostImport::SessionObservation).then(|| {
+        let observation_service = self.observer.is_some().then(|| {
             agent_runtime
                 .as_ref()
                 .expect("Agent Runtime import has its semantic Service")
@@ -112,6 +117,16 @@ impl Component for GuestComponent {
         });
         let tool_catalog = if imported(HostImport::ToolCatalog) {
             Some((*scope.require(TOOL_CATALOG_SERVICE).await?).clone())
+        } else {
+            None
+        };
+        let session_control = if imported(HostImport::SessionControl) {
+            Some(
+                (*scope
+                    .require(crate::session_control::SESSION_CONTROL_SERVICE)
+                    .await?)
+                    .clone(),
+            )
         } else {
             None
         };
@@ -166,6 +181,7 @@ impl Component for GuestComponent {
             plugin_state,
 
             model_runtime,
+            session_control,
 
             mcp_runtime,
 
@@ -193,8 +209,6 @@ impl Component for GuestComponent {
             tool_mutations: Arc::clone(&tool_mutations),
 
             tool_checks: Arc::clone(&tool_checks),
-
-            active_callbacks: Arc::new(AtomicUsize::new(0)),
         };
 
         let committed_activation = activation.clone();

@@ -5,7 +5,8 @@ use super::support::*;
 #[tokio::test]
 async fn only_parent_agent_runs_activate_task_metrics() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
     app.state
         .set_status_items(vec![in_progress_status("Continue implementation")]);
 
@@ -42,7 +43,7 @@ async fn only_parent_agent_runs_activate_task_metrics() {
         app.state.status.items()[0].status,
         mimir_tools::status_update::StatusItemStatus::InProgress
     );
-    app.host.session.hard_cancel();
+    app.controller().cancel();
 
     app.state.begin_stream();
     assert!(app.state.active_task_metrics().is_none());
@@ -50,8 +51,8 @@ async fn only_parent_agent_runs_activate_task_metrics() {
     assert!(app.state.active_task_metrics().is_none());
 }
 
-#[test]
-fn user_echo_preserves_selected_skill_and_subagent_mentions() {
+#[tokio::test]
+async fn user_echo_preserves_selected_skill_and_subagent_mentions() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let input =
         mimir_agent::RunInput::new("review @code-review with @explore but leave @missing literal")
@@ -96,7 +97,12 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
         SessionConfig::with_id(temp.path(), session_id),
     );
     attach_noop_agent(&mut app);
-    let agent = app.host.session.agent().expect("agent should be attached");
+    let agent = app
+        .controller()
+        .host_for_test()
+        .session
+        .agent()
+        .expect("agent should be attached");
     agent.restore_session_messages(&[Message::tool_result_with_details(
         "status-live",
         mimir_tools::tool_names::UPDATE_STATUS,
@@ -109,13 +115,11 @@ async fn live_compaction_projection_does_not_clear_the_agent_status_snapshot() {
             "total": 1
         }),
     )]);
-    app.host
-        .memory
+    app.memory
         .checkpoint(session_id, &[Message::user("compacted history")], &[])
         .await
         .expect("projection history should checkpoint");
     let projection = app
-        .host
         .memory
         .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
         .await
@@ -191,13 +195,13 @@ async fn escape_while_non_agent_streaming_queues_cancel() {
 
 #[tokio::test]
 async fn rapid_double_escape_rewinds_after_cancel_barrier() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
 
     app.submit_prompt(prompt_submission("cancel me")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
@@ -208,34 +212,38 @@ async fn rapid_double_escape_rewinds_after_cancel_barrier() {
         .await
         .unwrap();
     assert_eq!(app.state.view.status, "Rewinding stream");
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(
         tokio::time::timeout(Duration::from_millis(10), app.events.next())
             .await
             .is_err()
     );
 
-    drain_until_tree_navigation_starts(&mut app).await;
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "cancel me");
     assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
-    assert_eq!(
-        memory.active_leaf_target(&session_id).await.unwrap(),
-        mimir_memory::SessionLeafTarget::Root
+    let target = memory.active_leaf_target(&session_id).await.unwrap();
+    assert!(
+        memory
+            .project_session(&session_id, target)
+            .await
+            .unwrap()
+            .model_messages
+            .is_empty()
     );
 }
 
 #[tokio::test]
 async fn double_escape_rewinds_stream_to_submitted_prompt() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
 
     app.submit_prompt(prompt_submission("rewrite this")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
         text: "partial".to_string(),
@@ -248,29 +256,33 @@ async fn double_escape_rewinds_stream_to_submitted_prompt() {
         .await
         .unwrap();
 
-    drain_until_tree_navigation_starts(&mut app).await;
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "rewrite this");
     assert_eq!(app.state.view.status, "Stream rewound");
     assert!(!app.state.view.is_streaming);
     assert!(app.state.transcript.turns.is_empty());
-    assert_eq!(
-        memory.active_leaf_target(&session_id).await.unwrap(),
-        mimir_memory::SessionLeafTarget::Root
+    let target = memory.active_leaf_target(&session_id).await.unwrap();
+    assert!(
+        memory
+            .project_session(&session_id, target)
+            .await
+            .unwrap()
+            .model_messages
+            .is_empty()
     );
 }
 
 #[tokio::test]
 async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.host.memory.as_ref().clone();
+    let memory = &app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
 
     app.submit_prompt(prompt_submission("rerun the checks"))
         .await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
 
     let lifecycle_deadline = std::time::Instant::now() + Duration::from_secs(1);
     loop {
@@ -318,26 +330,30 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
-    drain_until_tree_navigation_starts(&mut app).await;
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "rerun the checks");
     assert!(app.state.transcript.turns.is_empty());
-    assert_eq!(
-        memory.active_leaf_target(&session_id).await.unwrap(),
-        mimir_memory::SessionLeafTarget::Root
+    let target = memory.active_leaf_target(&session_id).await.unwrap();
+    assert!(
+        memory
+            .project_session(&session_id, target)
+            .await
+            .unwrap()
+            .model_messages
+            .is_empty()
     );
 }
 
 #[tokio::test]
 async fn escape_after_cancel_completes_still_rewinds_stream() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
 
     app.submit_prompt(prompt_submission("rewrite this")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.state.apply_stream_event(&StreamEvent::TextDelta {
         index: 0,
         text: "partial".to_string(),
@@ -348,32 +364,34 @@ async fn escape_after_cancel_completes_still_rewinds_stream() {
         .unwrap();
     drain_until_stream_cancelled(&mut app).await;
     assert_eq!(app.state.view.status, "Operation aborted");
-    assert!(!app.host.session.is_streaming());
+    assert!(!app.controller().is_busy());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(
-        app.host.session.active_stream_kind(),
-        Some(ActiveStreamKind::TreeNavigation)
-    );
+    assert!(app.controller().is_busy(), "rewind request owns admission");
     drain_until_idle(&mut app).await;
 
     assert_eq!(app.state.prompt.text(), "rewrite this");
-    assert_eq!(
-        memory.active_leaf_target(&session_id).await.unwrap(),
-        mimir_memory::SessionLeafTarget::Root
+    let target = memory.active_leaf_target(&session_id).await.unwrap();
+    assert!(
+        memory
+            .project_session(&session_id, target)
+            .await
+            .unwrap()
+            .model_messages
+            .is_empty()
     );
 }
 
 #[tokio::test]
 async fn escape_closes_transcript_expansion_without_cancelling_stream() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("keep control")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL))
         .await
         .unwrap();
@@ -384,7 +402,7 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
         .unwrap();
 
     assert!(!app.state.transcript_expansion_is_open());
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -396,12 +414,12 @@ async fn escape_closes_transcript_expansion_without_cancelling_stream() {
 
 #[tokio::test]
 async fn escape_during_overlay_routes_to_stream_control() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("keep overlay")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.open_command_menu();
     assert!(app.state.view.overlay.is_open());
 
@@ -420,12 +438,12 @@ async fn escape_during_overlay_routes_to_stream_control() {
 
 #[tokio::test]
 async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("keep streaming")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
         .await
         .unwrap();
@@ -436,7 +454,7 @@ async fn escape_closes_ctrl_k_dialog_without_cancelling_stream() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(app.state.view.is_streaming);
     assert!(!app.state.view.is_cancelling_stream());
     assert!(
@@ -476,11 +494,13 @@ async fn cancel_app_event_marks_stream_as_cancelling() {
 }
 
 #[tokio::test]
-async fn first_cancel_hard_aborts_active_agent_stream() {
+async fn cancel_drains_owned_stream_and_preserves_partial_output() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
     app.submit_prompt(prompt_submission("cancel me")).await;
-    assert!(app.host.session.is_streaming());
+    wait_for_active_session_entry(&mut app).await;
+    assert!(app.controller().is_busy());
 
     app.handle_agent_event(Some(SessionEvent::Stream(StreamEvent::TextDelta {
         index: 0,
@@ -489,7 +509,8 @@ async fn first_cancel_hard_aborts_active_agent_stream() {
     app.state.view.set_model_retry(1, 3, Duration::from_secs(1));
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
 
-    assert!(!app.host.session.is_streaming());
+    drain_until_idle(&mut app).await;
+    assert!(!app.controller().is_busy());
     assert!(!app.state.view.is_streaming);
     assert_eq!(app.state.view.status, "Operation aborted");
     assert_eq!(
@@ -501,20 +522,6 @@ async fn first_cancel_hard_aborts_active_agent_stream() {
             .text_content(),
         "partial"
     );
-}
-
-#[tokio::test]
-async fn cancel_flushes_pending_settings_rebuild_state() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.state.begin_stream();
-    let request_id = app.next_background_request_id();
-    app.pending_agent_rebuild = Some(AgentRebuildState::Scheduled(request_id));
-
-    app.handle_app_event(AppEvent::Cancel).await.unwrap();
-
-    assert!(app.state.view.is_streaming);
-    assert_eq!(app.state.view.status, "Cancelling");
-    assert!(app.pending_agent_rebuild.is_none());
 }
 
 #[tokio::test]
@@ -586,12 +593,12 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
 
 #[tokio::test]
 async fn escape_leaves_user_request_notes_before_cancelling_question() {
-    let memory = mimir_memory::JsonlSessionStore::temporary();
     let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
     attach_pending_agent_with_memory(&mut app, memory);
 
     app.submit_prompt(prompt_submission("ask a question")).await;
-    wait_for_active_session_entry(&app).await;
+    wait_for_active_session_entry(&mut app).await;
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
@@ -624,7 +631,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     assert!(!request.notes_visible());
     assert_eq!(request.current_freeform_answer(), "draft notes");
     assert_eq!(app.state.prompt.text(), "draft notes");
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(!app.state.view.is_cancelling_stream());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
@@ -636,8 +643,8 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     assert!(app.state.view.is_cancelling_stream());
 }
 
-#[test]
-fn streaming_tick_requests_redraw_for_working_status() {
+#[tokio::test]
+async fn streaming_tick_requests_redraw_for_working_status() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.begin_stream();
     app.state.mark_clean();
@@ -647,190 +654,8 @@ fn streaming_tick_requests_redraw_for_working_status() {
     assert!(app.state.view.dirty);
 }
 
-#[test]
-fn stream_coalescing_accepts_only_safe_consecutive_deltas() {
-    let safe = [
-        SessionEvent::Stream(StreamEvent::TextDelta {
-            index: 0,
-            text: "a".to_string(),
-        }),
-        SessionEvent::Stream(StreamEvent::ThinkingDelta {
-            index: 1,
-            thinking: "b".to_string(),
-            kind: mimir_types::ThinkingKind::Hidden,
-        }),
-        SessionEvent::Tool(ToolEvent::Progress {
-            id: "tool-1".to_string(),
-            text: "working".to_string(),
-        }),
-        SessionEvent::Tool(ToolEvent::OutputDelta(mimir_tools::ShellOutputDelta {
-            tool_call_id: "tool-1".to_string(),
-            stream: mimir_tools::ShellOutputStream::Stdout,
-            bytes: b"output".to_vec(),
-        })),
-    ];
-    assert!(safe.iter().all(is_coalescible_stream_event));
-
-    let boundaries = [
-        SessionEvent::Stream(StreamEvent::InputJsonDelta {
-            index: 2,
-            partial_json: "{}".to_string(),
-        }),
-        SessionEvent::Stream(StreamEvent::ContentBlockStop { index: 2 }),
-        SessionEvent::Run(RunEvent::Status("boundary".to_string())),
-    ];
-    assert!(
-        boundaries
-            .iter()
-            .all(|event| !is_coalescible_stream_event(event))
-    );
-}
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the fixture constructs the optional event shape consumed directly by the stream coalescer"
-)]
-fn shell_delta(
-    id: &str,
-    stream: mimir_tools::ShellOutputStream,
-    bytes: impl Into<Vec<u8>>,
-) -> Option<Box<SessionEvent>> {
-    Some(Box::new(SessionEvent::Tool(ToolEvent::OutputDelta(
-        mimir_tools::ShellOutputDelta {
-            tool_call_id: id.to_string(),
-            stream,
-            bytes: bytes.into(),
-        },
-    ))))
-}
-
-fn delta_bytes(event: Option<&SessionEvent>) -> Option<&[u8]> {
-    match event {
-        Some(SessionEvent::Tool(ToolEvent::OutputDelta(delta))) => Some(&delta.bytes),
-        _ => None,
-    }
-}
-
-#[test]
-fn adjacent_shell_deltas_coalesce_raw_bytes_before_utf8_decode() {
-    let events = coalesce_shell_output_deltas(vec![
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            vec![b'a', 0xe2],
-        ),
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            vec![0x82],
-        ),
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            vec![0xac, b'b'],
-        ),
-    ]);
-
-    assert_eq!(events.len(), 1);
-    let bytes = delta_bytes(events[0].as_deref()).expect("merged output delta should remain typed");
-    assert_eq!(bytes, "a€b".as_bytes());
-    assert_eq!(String::from_utf8_lossy(bytes), "a€b");
-}
-
-#[test]
-fn shell_delta_coalescing_respects_ids_streams_and_all_event_barriers() {
-    let final_tool = crate::state::finished_tool_for_test(
-        "shell-1",
-        "shell",
-        "authoritative",
-        false,
-        ToolOutputProfile::default(),
-        ToolPresentation::new(ToolDisplayKind::Shell),
-        None,
-    );
-    let events = coalesce_shell_output_deltas(vec![
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            b"a".to_vec(),
-        ),
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            b"b".to_vec(),
-        ),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stdout,
-            b"c".to_vec(),
-        ),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"d".to_vec(),
-        ),
-        Some(Box::new(SessionEvent::Tool(ToolEvent::Progress {
-            id: "shell-2".to_string(),
-            text: "progress".to_string(),
-        }))),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"e".to_vec(),
-        ),
-        Some(Box::new(SessionEvent::Stream(StreamEvent::TextDelta {
-            index: 1,
-            text: "text barrier".to_string(),
-        }))),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"f".to_vec(),
-        ),
-        Some(Box::new(SessionEvent::Plan(PlanEvent::Submitted {
-            id: "plan-1".to_string(),
-            session_id: "session-1".to_string(),
-            plan: submitted_plan("plan barrier"),
-        }))),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"g".to_vec(),
-        ),
-        Some(Box::new(SessionEvent::Tool(ToolEvent::CompletionStatus {
-            id: "shell-2".to_string(),
-            is_error: false,
-        }))),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"h".to_vec(),
-        ),
-        Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(
-            final_tool,
-        )))),
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"i".to_vec(),
-        ),
-        None,
-        shell_delta(
-            "shell-2",
-            mimir_tools::ShellOutputStream::Stderr,
-            b"j".to_vec(),
-        ),
-    ]);
-
-    assert_eq!(events.len(), 15);
-    assert_eq!(delta_bytes(events[0].as_deref()), Some(b"ab".as_slice()));
-    assert_eq!(delta_bytes(events[1].as_deref()), Some(b"c".as_slice()));
-    assert_eq!(delta_bytes(events[2].as_deref()), Some(b"d".as_slice()));
-    assert!(events[13].is_none());
-}
-
-#[test]
-fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
+#[tokio::test]
+async fn streamed_shell_bytes_keep_utf8_and_finished_output_is_authoritative() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
     app.state
@@ -850,27 +675,16 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
         presentation,
         None,
     );
-    let events = coalesce_shell_output_deltas(vec![
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            vec![0xe2],
-        ),
-        shell_delta(
-            "shell-1",
-            mimir_tools::ShellOutputStream::Stdout,
-            vec![0x82, 0xac, b' ', b'l', b'i', b'v', b'e'],
-        ),
-        Some(Box::new(SessionEvent::Tool(ToolEvent::Finished(finished)))),
-    ]);
-
-    assert_eq!(
-        events.len(),
-        2,
-        "Finished must remain behind one merged delta"
-    );
-    app.handle_agent_event(events[0].clone().map(|event| *event));
-    assert_eq!(app.state.progressing_generation(), generation + 1);
+    for bytes in [vec![0xe2], vec![0x82, 0xac, b' ', b'l', b'i', b'v', b'e']] {
+        app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::OutputDelta(
+            mimir_tools::ShellOutputDelta {
+                tool_call_id: "shell-1".into(),
+                stream: mimir_tools::ShellOutputStream::Stdout,
+                bytes,
+            },
+        ))));
+    }
+    assert!(app.state.progressing_generation() > generation);
     let live = app
         .state
         .transcript
@@ -882,7 +696,7 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
         });
     assert_eq!(live, Some("€ live".into()));
 
-    app.handle_agent_event(events[1].clone().map(|event| *event));
+    app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished))));
     let tool = app
         .state
         .transcript
@@ -897,8 +711,8 @@ fn merged_shell_delta_invalidates_once_and_finished_output_is_authoritative() {
     assert_eq!(tool.output(), Some("final tail\nline two".into()));
 }
 
-#[test]
-fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
+#[tokio::test]
+async fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.git_branch_refresh_in_flight = true;
     app.open_agents();
@@ -911,8 +725,8 @@ fn deadline_schedule_is_idle_for_static_ui_and_active_for_streaming() {
     assert!(schedule.deadline().is_some());
 }
 
-#[test]
-fn long_parent_shell_ticks_keep_transcript_generations_stable() {
+#[tokio::test]
+async fn long_parent_shell_ticks_keep_transcript_generations_stable() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.git_branch_refresh_in_flight = true;
     app.state.transcript.turns = (0..10_000)
@@ -962,8 +776,8 @@ fn long_parent_shell_ticks_keep_transcript_generations_stable() {
     assert_eq!(app.state.progressing_generation(), progressing_generation);
 }
 
-#[test]
-fn active_thinking_keeps_visual_frame_cadence() {
+#[tokio::test]
+async fn active_thinking_keeps_visual_frame_cadence() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.git_branch_refresh_in_flight = true;
     app.state.apply_stream_event(&StreamEvent::ThinkingDelta {

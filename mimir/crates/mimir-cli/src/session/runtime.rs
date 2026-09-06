@@ -1,12 +1,11 @@
-use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
 use color_eyre::eyre::{Result, eyre};
 use mimir_agent::events::{RunEvent, SessionEvent, TreeEvent};
 use mimir_agent::{Agent, AgentStream, RunInput, SessionMode, TreeNavigationRequest};
+#[cfg(test)]
 use mimir_tools::PlanFileArtifact;
-use mimir_types::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveStreamKind {
@@ -14,85 +13,16 @@ pub(crate) enum ActiveStreamKind {
     TreeNavigation,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct QueuedFollowUp {
-    session_id: String,
-
-    command_id: String,
-    input: RunInput,
-    persisted: bool,
-    displayed: bool,
-}
-
-impl QueuedFollowUp {
-    pub(crate) fn new(session_id: String, command_id: String, input: RunInput) -> Self {
-        debug_assert_eq!(input.prompt_command_id(), Some(command_id.as_str()));
-        Self {
-            session_id,
-            command_id,
-            input,
-            persisted: false,
-            displayed: true,
-        }
-    }
-
-    pub(crate) fn restored(session_id: String, input: RunInput) -> Self {
-        let command_id = input
-            .prompt_command_id()
-            .expect("restored follow-up prompt command must carry its command id")
-            .to_string();
-        Self {
-            session_id,
-            command_id,
-            input,
-            persisted: true,
-            displayed: false,
-        }
-    }
-
-    pub(crate) fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    pub(crate) fn command_id(&self) -> &str {
-        &self.command_id
-    }
-
-    pub(crate) fn input(&self) -> &RunInput {
-        &self.input
-    }
-
-    pub(crate) fn into_input(self) -> RunInput {
-        self.input
-    }
-
-    pub(crate) const fn persisted(&self) -> bool {
-        self.persisted
-    }
-
-    pub(crate) const fn displayed(&self) -> bool {
-        self.displayed
-    }
-}
-#[derive(Debug, Clone)]
-pub(crate) enum QueuedFollowUpPersistence {
-    Queued,
-    CancelAfterPersist(Box<QueuedFollowUp>),
-}
-
 #[derive(Default)]
 pub struct MimirSession {
     agent: Option<Arc<Agent>>,
-    stream: Option<AgentStream>,
+    stream_control: Option<mimir_agent::AgentStreamControl>,
     stream_kind: Option<ActiveStreamKind>,
 
     stream_goal: Option<mimir_types::GoalId>,
 
-    active_tool_operation: Option<u64>,
     last_prompt: Option<String>,
     cancelling_stream: bool,
-    pending_follow_ups: VecDeque<QueuedFollowUp>,
-    late_cancelled_follow_ups: VecDeque<QueuedFollowUp>,
 
     goal: crate::goal::GoalRuntime,
 
@@ -110,18 +40,6 @@ impl MimirSession {
         self.agent = Some(agent);
     }
 
-    #[cfg(test)]
-    pub fn detach_agent(&mut self) {
-        self.hard_cancel();
-        self.clear_plan_artifact();
-        self.agent = None;
-        self.last_prompt = None;
-        self.pending_follow_ups.clear();
-        self.goal.clear();
-
-        self.finished_goal = None;
-    }
-
     pub const fn has_agent(&self) -> bool {
         self.agent.is_some()
     }
@@ -134,13 +52,6 @@ impl MimirSession {
         if let Some(agent) = &self.agent {
             agent.set_mode(mode);
         }
-    }
-
-    pub fn status_items(&self) -> Vec<mimir_tools::status_update::StatusItem> {
-        self.agent
-            .as_ref()
-            .map(|agent| agent.status_items())
-            .unwrap_or_default()
     }
 
     pub(crate) fn lower_goal(
@@ -200,18 +111,12 @@ impl MimirSession {
         self.goal.is_active()
     }
 
-    pub(crate) fn goal_phase_is_active(&self) -> bool {
-        self.goal
-            .record()
-            .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active)
-    }
-
     pub(crate) fn goal_record(&self) -> Option<mimir_types::GoalRecord> {
         self.goal.record()
     }
 
-    pub(crate) fn goal_remaining(&self) -> Option<std::time::Duration> {
-        self.goal.remaining()
+    pub(crate) fn goal_window(&self) -> Option<mimir_agent::ExecutionWindow> {
+        self.goal.window()
     }
 
     pub(crate) fn route_goal_prompt(&self, input: RunInput) -> RunInput {
@@ -222,6 +127,7 @@ impl MimirSession {
         self.goal.context()
     }
 
+    #[cfg(test)]
     pub(crate) fn active_goal_id(&self) -> Option<&mimir_types::GoalId> {
         self.goal.active_id()
     }
@@ -248,12 +154,6 @@ impl MimirSession {
         Ok(agent.active_session_leaf_target().await?)
     }
 
-    pub fn set_plan_artifact(&self, artifact: PlanFileArtifact) {
-        if let Some(agent) = &self.agent {
-            agent.set_plan_file_artifact(artifact);
-        }
-    }
-
     pub fn clear_plan_artifact(&self) {
         if let Some(agent) = &self.agent {
             agent.clear_plan_file_artifact();
@@ -267,101 +167,23 @@ impl MimirSession {
             .and_then(|agent| agent.plan_file_artifact())
     }
 
-    pub fn answer_user_question(&self, response: mimir_tools::ask_user::AskUserResponse) -> bool {
-        self.agent
-            .as_ref()
-            .is_some_and(|agent| agent.answer_user_question(response))
-    }
-
     pub const fn is_streaming(&self) -> bool {
-        self.stream.is_some()
+        self.stream_kind.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) const fn is_cancelling_stream(&self) -> bool {
-        (self.stream.is_some() || self.active_tool_operation.is_some()) && self.cancelling_stream
+        self.stream_kind.is_some() && self.cancelling_stream
     }
 
-    #[cfg(test)]
-    pub(crate) fn pending_follow_up_count(&self) -> usize {
-        self.pending_follow_ups.len()
-    }
-
-    pub(crate) fn has_pending_follow_ups(&self) -> bool {
-        !self.pending_follow_ups.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_follow_up(&self) -> Option<&QueuedFollowUp> {
-        self.pending_follow_ups.front()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn late_cancelled_follow_up_count(&self) -> usize {
-        self.late_cancelled_follow_ups.len()
-    }
-
-    pub(crate) fn push_follow_up(&mut self, follow_up: QueuedFollowUp) {
-        self.pending_follow_ups.push_back(follow_up);
+    pub(crate) fn stream_control(&self) -> Option<mimir_agent::AgentStreamControl> {
+        self.stream_control.clone()
     }
 
     pub(crate) fn steer_active(&self, message: impl Into<String>) -> bool {
-        self.stream
+        self.stream_control
             .as_ref()
-            .is_some_and(|stream| stream.steer(message))
-    }
-
-    pub(crate) fn set_pending_follow_ups(
-        &mut self,
-        follow_ups: impl IntoIterator<Item = QueuedFollowUp>,
-    ) {
-        self.pending_follow_ups = follow_ups.into_iter().collect();
-    }
-
-    pub(crate) fn mark_follow_up_persisted(
-        &mut self,
-        command_id: &str,
-    ) -> Option<QueuedFollowUpPersistence> {
-        if let Some(index) = follow_up_index(&self.pending_follow_ups, command_id) {
-            self.pending_follow_ups[index].persisted = true;
-            return Some(QueuedFollowUpPersistence::Queued);
-        }
-
-        remove_follow_up(&mut self.late_cancelled_follow_ups, command_id)
-            .map(Box::new)
-            .map(QueuedFollowUpPersistence::CancelAfterPersist)
-    }
-
-    pub(crate) fn remove_follow_up(&mut self, command_id: &str) -> Option<QueuedFollowUp> {
-        remove_follow_up(&mut self.pending_follow_ups, command_id)
-            .or_else(|| remove_follow_up(&mut self.late_cancelled_follow_ups, command_id))
-    }
-
-    pub(crate) fn drain_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
-        self.pending_follow_ups.drain(..).collect()
-    }
-
-    pub(crate) fn drain_goal_follow_ups_for_cancel(&mut self) -> Vec<QueuedFollowUp> {
-        let queued = std::mem::take(&mut self.pending_follow_ups);
-        let (goal, ordinary) = queued.into_iter().partition(|follow_up| {
-            matches!(
-                follow_up.input().task_intent(),
-                mimir_types::TaskIntent::Goal { .. }
-            )
-        });
-        self.pending_follow_ups = ordinary;
-        goal.into()
-    }
-
-    pub(crate) fn retain_late_cancelled_follow_up(&mut self, follow_up: QueuedFollowUp) {
-        self.late_cancelled_follow_ups.push_back(follow_up);
-    }
-
-    pub(crate) fn pop_next_ready_follow_up(&mut self) -> Option<QueuedFollowUp> {
-        let follow_up = self.pending_follow_ups.front()?;
-        if !follow_up.persisted {
-            return None;
-        }
-        self.pending_follow_ups.pop_front()
+            .is_some_and(|control| control.steer(message))
     }
 
     pub(crate) const fn active_stream_kind(&self) -> Option<ActiveStreamKind> {
@@ -376,8 +198,8 @@ impl MimirSession {
         self.last_prompt.as_deref()
     }
 
-    pub fn start(&mut self, input: RunInput) -> Result<()> {
-        if self.stream.is_some() {
+    pub fn start(&mut self, input: RunInput) -> Result<AgentStream> {
+        if self.stream_kind.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
 
@@ -392,19 +214,20 @@ impl MimirSession {
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
 
         self.last_prompt = Some(input.visible_text().to_string());
-        self.stream = Some(agent.run_stream(input));
+        let stream = agent.run_stream(input);
+        self.stream_control = Some(stream.control().clone());
         self.stream_kind = Some(ActiveStreamKind::AgentTurn);
 
         self.stream_goal = stream_goal;
         self.cancelling_stream = false;
-        Ok(())
+        Ok(stream)
     }
 
     pub async fn compress_context(
         &self,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<mimir_agent::HistoryCompressionOutcome> {
-        if self.stream.is_some() {
+        if self.stream_kind.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
         let agent = self
@@ -414,8 +237,8 @@ impl MimirSession {
         Ok(agent.compress_history(cancel).await?)
     }
 
-    pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<()> {
-        if self.stream.is_some() {
+    pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<AgentStream> {
+        if self.stream_kind.is_some() {
             return Err(eyre!("an agent stream is already active"));
         }
 
@@ -424,27 +247,11 @@ impl MimirSession {
             .as_ref()
             .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
 
-        self.stream = Some(agent.navigate_tree_stream(request));
+        let stream = agent.navigate_tree_stream(request);
+        self.stream_control = Some(stream.control().clone());
         self.stream_kind = Some(ActiveStreamKind::TreeNavigation);
         self.cancelling_stream = false;
-        Ok(())
-    }
-
-    pub async fn append_message(&self, message: Message) -> Result<()> {
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        agent.append_message(message).await?;
-        Ok(())
-    }
-    pub async fn release_unpersisted_artifacts(&self, messages: &[Message]) -> Result<()> {
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        agent.release_unpersisted_artifacts(messages).await;
-        Ok(())
+        Ok(stream)
     }
 
     pub async fn append_prompt_command(
@@ -469,76 +276,13 @@ impl MimirSession {
         Ok(agent.append_plan_lifecycle(lifecycle).await?)
     }
 
-    pub(crate) fn begin_tool_operation(&mut self, operation_id: u64) -> Result<Arc<Agent>> {
-        if self.stream.is_some() || self.active_tool_operation.is_some() {
-            return Err(eyre!("an agent operation is already active"));
-        }
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?
-            .clone();
-        self.active_tool_operation = Some(operation_id);
-        self.cancelling_stream = false;
-        Ok(agent)
-    }
-
-    pub(crate) fn finish_tool_operation(&mut self, operation_id: u64) -> bool {
-        if self.active_tool_operation != Some(operation_id) {
-            return false;
-        }
-        self.active_tool_operation = None;
-        if self.stream.is_none() {
-            self.cancelling_stream = false;
-        }
-        true
-    }
-
-    pub async fn next_event(&mut self) -> Option<SessionEvent> {
-        let event = match self.stream.as_mut() {
-            Some(stream) => stream.next().await,
-            None => return None,
-        };
-        self.clear_if_stream_finished(event.as_ref());
-        event
-    }
-
-    pub(crate) fn try_next_event(
-        &mut self,
-    ) -> Result<SessionEvent, tokio::sync::mpsc::error::TryRecvError> {
-        let result = self
-            .stream
-            .as_mut()
-            .ok_or(tokio::sync::mpsc::error::TryRecvError::Disconnected)?
-            .try_next();
-        match result {
-            Ok(event) => {
-                self.clear_if_stream_finished(Some(&event));
-                Ok(event)
-            }
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                self.clear_active_stream();
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn clear_if_stream_finished(&mut self, event: Option<&SessionEvent>) {
-        let goal_continuation_pending = self.pending_follow_ups.iter().any(|follow_up| {
-            matches!(
-                follow_up.input().task_intent(),
-                mimir_types::TaskIntent::Goal { .. }
-            )
-        });
-        let goal_is_terminal = match event {
-            None | Some(SessionEvent::Run(RunEvent::Error(_))) => true,
-            Some(SessionEvent::Run(RunEvent::Complete(output))) => {
-                output.goal_completion.is_some() || !goal_continuation_pending
-            }
-            _ => false,
-        };
-        if goal_is_terminal {
+    pub(crate) fn clear_if_stream_finished(&mut self, event: Option<&SessionEvent>) {
+        if matches!(
+            event,
+            None | Some(SessionEvent::Run(
+                RunEvent::Error(_) | RunEvent::Complete(_)
+            ))
+        ) {
             self.finished_goal = self.goal.finish();
         }
         let stream_finished = matches!(
@@ -558,31 +302,18 @@ impl MimirSession {
         }
     }
 
-    pub fn cancel(&mut self) {
-        if self.active_tool_operation.is_some()
-            && let Some(agent) = &self.agent
-        {
-            agent.cancel();
-            self.cancelling_stream = true;
-        }
-        if let Some(stream) = &self.stream {
-            stream.cancel();
-            self.cancelling_stream = true;
-        }
-    }
-
     pub(crate) fn hard_cancel_active_stream(&mut self) {
         if let Some(agent) = &self.agent {
             agent.cancel();
         }
-        if let Some(stream) = &self.stream {
-            stream.cancel();
+        if let Some(control) = &self.stream_control {
+            control.cancel();
             self.cancelling_stream = true;
         }
     }
 
     fn clear_active_stream(&mut self) {
-        self.stream = None;
+        self.stream_control = None;
         self.stream_kind = None;
 
         self.stream_goal = None;
@@ -593,23 +324,8 @@ impl MimirSession {
         if let Some(agent) = &self.agent {
             agent.cancel();
         }
-        self.active_tool_operation = None;
         self.clear_active_stream();
     }
-}
-
-fn remove_follow_up(
-    follow_ups: &mut VecDeque<QueuedFollowUp>,
-    command_id: &str,
-) -> Option<QueuedFollowUp> {
-    let index = follow_up_index(follow_ups, command_id)?;
-    follow_ups.remove(index)
-}
-
-fn follow_up_index(follow_ups: &VecDeque<QueuedFollowUp>, command_id: &str) -> Option<usize> {
-    follow_ups
-        .iter()
-        .position(|follow_up| follow_up.command_id == command_id)
 }
 
 #[expect(
@@ -646,7 +362,8 @@ mod tests {
 
         let error = session
             .start(RunInput::new("hello"))
-            .expect_err("missing agent should error");
+            .err()
+            .expect("missing agent should error");
 
         assert!(
             error
@@ -659,37 +376,9 @@ mod tests {
     fn cancel_without_stream_is_safe() {
         let mut session = MimirSession::new();
 
-        session.cancel();
+        session.hard_cancel();
 
         assert!(!session.is_streaming());
-    }
-
-    #[test]
-    fn goal_settlement_preserves_ordinary_follow_ups() {
-        let mut session = MimirSession::new();
-        let goal = mimir_types::GoalContext::new(mimir_types::GoalId::new("goal-test"), None);
-        session.push_follow_up(QueuedFollowUp::new(
-            "session".to_string(),
-            "goal-command".to_string(),
-            RunInput::new("continue the goal")
-                .with_task_intent(mimir_types::TaskIntent::Goal { goal })
-                .with_prompt_command_id("goal-command"),
-        ));
-        session.push_follow_up(QueuedFollowUp::new(
-            "session".to_string(),
-            "ordinary-command".to_string(),
-            RunInput::new("new ordinary request").with_prompt_command_id("ordinary-command"),
-        ));
-
-        let cancelled = session.drain_goal_follow_ups_for_cancel();
-
-        assert_eq!(cancelled.len(), 1);
-        assert_eq!(cancelled[0].input().visible_text(), "continue the goal");
-        assert_eq!(session.pending_follow_up_count(), 1);
-        assert_eq!(
-            session.pending_follow_up().unwrap().input().visible_text(),
-            "new ordinary request"
-        );
     }
 
     #[test]

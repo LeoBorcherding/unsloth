@@ -1,0 +1,73 @@
+//! Session ownership and control supplied by the application runtime.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use mimir_runtime::ServiceKey;
+use tokio::sync::mpsc;
+
+pub use crate::carrier::bindings::mimir::plugin_runtime::session_control::{
+    Answer, Completion, Configuration, ConfigurationChange, Delivery, Event, Image, Input, Mode,
+    ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question, QuestionOption,
+    RequestInfo, RequestStatus, SessionInfo, SessionPage, Snapshot, UserRequest,
+};
+
+pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
+    ServiceKey::new("mimir.session-control");
+
+/// One owned attachment to a live session. Dropping the last attachment retires
+/// its runtime resources while retaining its persisted conversation.
+#[async_trait]
+pub trait PluginSession: Send + Sync {
+    /// Release this attachment and await any retirement it starts.
+    async fn release(self: Arc<Self>) -> Result<(), String>;
+    /// Read current state and persisted conversation.
+    ///
+    /// # Errors
+    /// Returns an error if the session has retired or storage cannot be read.
+    async fn snapshot(&self) -> Result<Snapshot, String>;
+    /// Subscribe to changes while this attachment remains live.
+    ///
+    /// # Errors
+    /// Returns an error if the session has retired.
+    fn subscribe(&self) -> Result<mpsc::Receiver<Event>, String>;
+    async fn prompt(&self, input: Input, delivery: Delivery) -> Result<String, String>;
+    /// Add guidance to the active model run.
+    ///
+    /// # Errors
+    /// Returns an error when no run can accept guidance.
+    fn steer(&self, text: String) -> Result<(), String>;
+    async fn configure(&self, change: ConfigurationChange) -> Result<Configuration, String>;
+    async fn decide_plan(
+        &self,
+        plan_id: String,
+        decision: PlanDecision,
+    ) -> Result<Option<String>, String>;
+    /// Answer the currently pending request using its host-assigned identity.
+    ///
+    /// # Errors
+    /// Returns an error if the request expired or the answer is invalid.
+    fn answer(&self, request_id: &str, answers: Vec<Answer>) -> Result<(), String>;
+    fn cancel(&self);
+}
+
+/// Shared session creation and restoration. Implementations reuse one live
+/// controller per session identity, including sessions attached by a frontend.
+#[async_trait]
+pub trait SessionControl: Send + Sync {
+    fn catalog(&self) -> Vec<ProviderChoice>;
+    async fn list(
+        &self,
+        cwd: Option<String>,
+        cursor: Option<String>,
+    ) -> Result<SessionPage, String>;
+    async fn create(
+        &self,
+        cwd: String,
+        configuration: ConfigurationChange,
+    ) -> Result<Arc<dyn PluginSession>, String>;
+    async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, String>;
+}
+
+#[derive(Clone)]
+pub struct SessionControlService(pub Arc<dyn SessionControl>);

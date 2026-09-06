@@ -26,7 +26,7 @@ pub const PROMPT_CONTEXT_SERVICE: ServiceKey<mimir_tools::prompt_context::Prompt
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationSnapshot {
     pub frontend: Frontend,
-    pub session_id: String,
+    pub session_id: Option<String>,
     pub workspace_id: String,
     pub operation_id: String,
     pub deadline_remaining_ms: Option<u64>,
@@ -82,7 +82,7 @@ impl OperationContext {
 #[derive(Clone)]
 pub struct OperationContextService {
     frontend: Frontend,
-    session_id: Arc<str>,
+    session_id: Option<Arc<str>>,
     workspace_id: Arc<str>,
 }
 
@@ -98,10 +98,10 @@ impl std::fmt::Debug for OperationContextService {
 }
 
 impl OperationContextService {
-    fn new(frontend: Frontend, session_identity: &str, workspace_identity: &Path) -> Self {
+    fn new(frontend: Frontend, session_identity: Option<&str>, workspace_identity: &Path) -> Self {
         Self {
             frontend,
-            session_id: opaque_id("session", session_identity.as_bytes()).into(),
+            session_id: session_identity.map(Into::into),
             workspace_id: opaque_path_id("workspace", workspace_identity).into(),
         }
     }
@@ -137,7 +137,7 @@ impl OperationContextService {
 #[derive(Clone)]
 pub(crate) struct OperationContext {
     frontend: Frontend,
-    session_id: Arc<str>,
+    session_id: Option<Arc<str>>,
     workspace_id: Arc<str>,
     operation_id: Arc<str>,
     plugin_id: Arc<str>,
@@ -159,7 +159,7 @@ impl OperationContext {
     ) -> Self {
         Self {
             frontend: Frontend::Headless,
-            session_id: "session-unavailable".into(),
+            session_id: None,
             workspace_id: "workspace-unavailable".into(),
             operation_id: opaque_id(
                 "operation",
@@ -194,6 +194,11 @@ impl OperationContext {
         context.deadline = deadline;
         context
     }
+    pub(crate) fn with_session(mut self, session_id: Option<Arc<str>>) -> Self {
+        self.session_id = session_id;
+        self
+    }
+
     pub(crate) fn model_call(
         &self,
         activation_id: &str,
@@ -219,7 +224,7 @@ impl OperationContext {
     pub(crate) fn snapshot(&self) -> OperationSnapshot {
         OperationSnapshot {
             frontend: self.frontend,
-            session_id: self.session_id.to_string(),
+            session_id: self.session_id.as_deref().map(str::to_owned),
             workspace_id: self.workspace_id.to_string(),
             operation_id: self.operation_id.to_string(),
             deadline_remaining_ms: self.deadline.map(|deadline| {
@@ -542,7 +547,7 @@ pub struct FoundationHost {
     host_system: HostSystemService,
     plugin_runtime: PluginRuntimeService,
     plugin_state: crate::PluginStateService,
-    prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
+    prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
 }
 
 impl FoundationHost {
@@ -554,9 +559,20 @@ impl FoundationHost {
 
         prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
     ) -> Self {
+        let mut host = Self::for_runtime(state_root, frontend, workspace_identity);
+        host.plugin_runtime.operation_context.session_id = Some(session_identity.into());
+        host.prompt_context = Some(prompt_context);
+        host
+    }
+
+    /// Process services have no implicit session or Prompt Context registry.
+    pub fn for_runtime(
+        state_root: PathBuf,
+        frontend: Frontend,
+        workspace_identity: impl AsRef<Path>,
+    ) -> Self {
         let workspace_identity = workspace_identity.as_ref();
-        let operation_context =
-            OperationContextService::new(frontend, session_identity, workspace_identity);
+        let operation_context = OperationContextService::new(frontend, None, workspace_identity);
         let diagnostics = DiagnosticsService::default();
         Self {
             host_system: HostSystemService::new(frontend, workspace_identity, diagnostics.clone()),
@@ -565,7 +581,7 @@ impl FoundationHost {
                 diagnostics,
             },
             plugin_state: crate::PluginStateService::new(state_root, workspace_identity),
-            prompt_context,
+            prompt_context: None,
         }
     }
 
@@ -578,11 +594,15 @@ impl FoundationHost {
 #[async_trait]
 impl Component for FoundationHost {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new()
+        let spec = ComponentSpec::new()
             .provide(HOST_SYSTEM_SERVICE)
             .provide(PLUGIN_RUNTIME_SERVICE)
-            .provide(PLUGIN_STATE_SERVICE)
-            .provide(PROMPT_CONTEXT_SERVICE)
+            .provide(PLUGIN_STATE_SERVICE);
+        if self.prompt_context.is_some() {
+            spec.provide(PROMPT_CONTEXT_SERVICE)
+        } else {
+            spec
+        }
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
@@ -595,9 +615,11 @@ impl Component for FoundationHost {
         scope
             .provide(PLUGIN_STATE_SERVICE, self.plugin_state.clone())
             .await?;
-        scope
-            .provide(PROMPT_CONTEXT_SERVICE, self.prompt_context.clone())
-            .await?;
+        if let Some(prompt_context) = &self.prompt_context {
+            scope
+                .provide(PROMPT_CONTEXT_SERVICE, prompt_context.clone())
+                .await?;
+        }
         Ok(())
     }
 }

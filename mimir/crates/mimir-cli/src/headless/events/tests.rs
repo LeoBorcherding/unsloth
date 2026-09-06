@@ -923,6 +923,17 @@ async fn pinned_primary_success_survives_late_error() {
     );
     assert_eq!(summary["outcome"], "completed");
     assert!(summary["error"].is_null());
+
+    // Structured output settles the entire request after the integration drain.
+    state.refresh_primary_result();
+    let summary = summary_record(
+        &session,
+        SessionMode::Build,
+        &test_connection("test", "model-a"),
+        &state,
+    );
+    assert_eq!(summary["outcome"], "error");
+    assert_eq!(summary["error"], "late failure");
 }
 
 #[tokio::test]

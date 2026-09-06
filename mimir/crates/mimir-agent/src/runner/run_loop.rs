@@ -1532,7 +1532,14 @@ async fn load_context_for_run(
         agent,
         &input,
         &prompt_context,
-    )?;
+        mimir_tools::prompt_context::SkillLoadContext::new(
+            run_cancel.clone(),
+            input
+                .execution_window()
+                .map(crate::ExecutionWindow::deadline),
+        ),
+    )
+    .await?;
     if status_boundary {
         mimir_tools::status_update::mark_status_boundary(&mut user_message);
     }

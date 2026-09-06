@@ -8,27 +8,45 @@ use std::{
     rc::Rc,
 };
 struct Probe {
+    activation_session: Option<String>,
     done: Cell<u32>,
+    start_generation: u64,
     tasks: RefCell<Vec<Rc<plugin_runtime::Service>>>,
+    status: futures::lock::Mutex<()>,
 }
 impl Plugin for Probe {
-    async fn activate(_: &Context) -> Result<Self, String> {
-        for name in ["start", "wait", "stop", "status", "drop"] {
-            human_commands::add(&human_commands::Descriptor {
+    async fn activate(context: &Context) -> Result<Self, String> {
+        let mut start_generation = 0;
+        for name in ["start", "wait", "stop", "status", "drop", "identity"] {
+            let generation = human_commands::add(&human_commands::Descriptor {
                 name: name.into(),
                 description: name.into(),
                 aliases: vec![],
                 argument: human_commands::Argument::Optional("kind".into()),
                 order: 0,
             })?;
+            if name == "start" {
+                start_generation = generation;
+            }
         }
+        let temporary = human_commands::add(&human_commands::Descriptor {
+            name: "temporary".into(),
+            description: "Withdraw before publication".into(),
+            aliases: vec![],
+            argument: human_commands::Argument::None,
+            order: 0,
+        })?;
+        human_commands::withdraw(context, temporary).await?;
         let startup = plugin_runtime::start_service(
             "startup",
             &mimir_plugin_sdk::json::to_wire(&()).unwrap(),
         )?;
         Ok(Self {
+            activation_session: context.snapshot()?.session_id,
             done: Cell::new(0),
+            start_generation,
             tasks: RefCell::new(vec![Rc::new(startup)]),
+            status: futures::lock::Mutex::new(()),
         })
     }
 }
@@ -54,9 +72,25 @@ impl Services for Probe {
 impl Commands for Probe {
     async fn command(
         &self,
-        _: &Context,
+        context: &Context,
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
+        if request.name == "identity" {
+            return Ok(CommandOutcome::Display(format!(
+                "activation={:?} invoking={:?} done={}",
+                self.activation_session,
+                context.snapshot()?.session_id,
+                self.done.get(),
+            )));
+        }
+        if request.name == "start" {
+            assert!(
+                human_commands::withdraw(context, self.start_generation)
+                    .await
+                    .unwrap_err()
+                    .contains("its own withdrawal")
+            );
+        }
         let task = self.tasks.borrow().last().cloned();
         match request.name.as_str() {
             "start" => self
@@ -68,7 +102,13 @@ impl Commands for Probe {
                 )?)),
             "wait" => task.unwrap().wait().await?,
             "stop" => task.unwrap().stop().await?,
-            "status" => {}
+            "status" => {
+                let _guard = self.status.lock().await;
+                wasip3::clocks::monotonic_clock::wait_until(
+                    wasip3::clocks::monotonic_clock::now() + 30_000_000,
+                )
+                .await;
+            }
             "drop" => {
                 self.tasks.borrow_mut().pop();
                 drop(task);

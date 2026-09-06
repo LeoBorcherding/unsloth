@@ -33,7 +33,7 @@ pub struct ToolRuntimeState {
     shell_execution_sequence: Arc<AtomicU64>,
     shell_state_sequence: Arc<AtomicU64>,
     pub(crate) retained_terminals: Arc<crate::retained_terminal::RetainedTerminalStore>,
-    ask_user_request: Arc<parking_lot::Mutex<Option<Arc<AskUserPending>>>>,
+    ask_user_request: Arc<parking_lot::Mutex<Option<AskUserPending>>>,
     line_anchor_state: line_anchors::LineAnchorStore,
     file_context: file_context::FileContextStore,
     read_file_hashes: Arc<dashmap::DashMap<String, String>>,
@@ -94,9 +94,38 @@ impl PlanFileArtifact {
 }
 
 struct AskUserPending {
-    questions: Vec<ask_user::AskUserQuestion>,
-    response_tx:
-        parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<ask_user::AskUserResponse>>>,
+    request: ask_user::UserRequest,
+    response_tx: tokio::sync::oneshot::Sender<ask_user::AskUserResponse>,
+}
+
+/// An owned wait for one question request. Dropping it cancels only that request.
+pub struct AskUserWait {
+    request: ask_user::UserRequest,
+    runtime: ToolRuntimeState,
+    response_rx: tokio::sync::oneshot::Receiver<ask_user::AskUserResponse>,
+}
+
+impl AskUserWait {
+    #[must_use]
+    pub fn request(&self) -> &ask_user::UserRequest {
+        &self.request
+    }
+}
+
+impl std::future::Future for AskUserWait {
+    type Output = Result<ask_user::AskUserResponse, tokio::sync::oneshot::error::RecvError>;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.response_rx).poll(cx)
+    }
+}
+
+impl Drop for AskUserWait {
+    fn drop(&mut self) {
+        self.runtime.cancel_user_request(&self.request.id);
+    }
 }
 
 impl ToolRuntimeState {
@@ -244,45 +273,53 @@ impl ToolRuntimeState {
     pub fn begin_ask_user(
         &self,
         questions: Vec<ask_user::AskUserQuestion>,
-    ) -> std::result::Result<tokio::sync::oneshot::Receiver<ask_user::AskUserResponse>, String>
-    {
+    ) -> std::result::Result<AskUserWait, String> {
         let mut pending = self.ask_user_request.lock();
         if pending.is_some() {
             return Err("ask_user is already awaiting a response for this session".to_string());
         }
         let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-        *pending = Some(Arc::new(AskUserPending {
+        let request = ask_user::UserRequest {
+            id: uuid::Uuid::new_v4().to_string(),
             questions,
-            response_tx: parking_lot::Mutex::new(Some(response_tx)),
-        }));
-        Ok(response_rx)
+        };
+        *pending = Some(AskUserPending {
+            request: request.clone(),
+            response_tx,
+        });
+        Ok(AskUserWait {
+            request,
+            runtime: self.clone(),
+            response_rx,
+        })
     }
 
-    /// Answers the pending `ask_user` request for a session.
-    ///
-    /// Returns `false` when no request is pending or the waiter was cancelled.
-    pub fn answer_ask_user(&self, response: ask_user::AskUserResponse) -> bool {
-        let Some(pending) = self.ask_user_request.lock().take() else {
-            return false;
-        };
-        let Some(response_tx) = pending.response_tx.lock().take() else {
-            return false;
-        };
-        response_tx.send(response).is_ok()
+    /// Answers this exact request. A stale response never consumes a newer request.
+    pub fn answer_ask_user(&self, id: &str, response: ask_user::AskUserResponse) -> bool {
+        self.ask_user_request
+            .lock()
+            .take_if(|pending| pending.request.id == id)
+            .is_some_and(|pending| pending.response_tx.send(response).is_ok())
     }
 
-    /// Returns the currently pending `ask_user` questions for a session.
+    /// Returns the current question request, including its host-assigned identity.
     #[must_use]
-    pub fn pending_ask_user_questions(&self) -> Option<Vec<ask_user::AskUserQuestion>> {
+    pub fn pending_user_request(&self) -> Option<ask_user::UserRequest> {
         self.ask_user_request
             .lock()
             .as_ref()
-            .map(|pending| pending.questions.clone())
+            .map(|pending| pending.request.clone())
     }
 
-    /// Clears a pending `ask_user` request without sending a response.
-    pub fn clear_ask_user(&self) {
-        self.ask_user_request.lock().take();
+    /// Cancels this request, leaving any later request intact.
+    pub fn cancel_user_request(&self, id: &str) {
+        let mut pending = self.ask_user_request.lock();
+        if pending
+            .as_ref()
+            .is_some_and(|pending| pending.request.id == id)
+        {
+            pending.take();
+        }
     }
 
     /// Replaces the status snapshot.

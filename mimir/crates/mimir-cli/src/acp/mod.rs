@@ -12,8 +12,6 @@ mod events;
 mod mcp;
 mod plans;
 
-mod lifecycle;
-
 mod server;
 mod sessions;
 mod terminal;

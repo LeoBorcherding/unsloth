@@ -41,24 +41,30 @@ async fn main() {
 }
 
 async fn run() -> color_eyre::Result<()> {
-    let runtime = crate::runtime::RuntimeHost::from_env();
-    match headless::parse_env()? {
+    let command = headless::parse_env()?;
+    let frontend = match &command {
+        headless::Command::Tui { .. } => runtime::SessionFrontend::Tui,
+        headless::Command::Acp(_) => runtime::SessionFrontend::Acp,
+        _ => runtime::SessionFrontend::Headless,
+    };
+    let runtime = crate::runtime::RuntimeHost::from_env(frontend);
+    let result = match command {
         headless::Command::Tui {
             project_trust_override,
         } => {
             color_eyre::install()?;
-            Box::pin(run_tui(runtime, project_trust_override)).await
+            Box::pin(run_tui(runtime.clone(), project_trust_override)).await
         }
         headless::Command::Help => {
             print!("{}", headless::usage());
             Ok(())
         }
-        headless::Command::Acp(args) => acp::run(runtime, args).await,
+        headless::Command::Acp(args) => acp::run(runtime.clone(), args).await,
         headless::Command::Version => {
             println!("{}", headless::version());
             Ok(())
         }
-        headless::Command::Run(args) => headless::run(runtime, args).await,
+        headless::Command::Run(args) => headless::run(runtime.clone(), args).await,
         headless::Command::PluginInstall(source) => {
             let package = runtime.install_plugin(&source)?;
             println!(
@@ -73,8 +79,12 @@ async fn run() -> color_eyre::Result<()> {
             headless::purge_plugin_state(runtime.config_store(), &args)
         }
 
-        headless::Command::ContractDump(args) => headless::dump_contract(runtime, &args).await,
-    }
+        headless::Command::ContractDump(args) => {
+            headless::dump_contract(runtime.clone(), &args).await
+        }
+    };
+    let cleanup = runtime.shutdown().await;
+    result.and(cleanup)
 }
 
 async fn run_tui(
@@ -91,40 +101,60 @@ async fn run_tui(
         session_config.theme_name = crate::ui::theme::active_theme_name();
         warnings.push(format!("Ignoring configured UI theme: {error}"));
     }
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let plugin_warnings = tokio::select! {
+        biased;
+        signal = &mut interrupt => { signal?; return Ok(()); }
+        result = runtime.start_plugins(&session_config.cwd) => result?,
+    };
+    warnings.extend(plugin_warnings);
     let mut terminal = TerminalHost::start()?;
 
     let events = EventHandler::new(terminal.event_reader());
-    let event_sender = events.sender();
-    let (host, host_warnings) = runtime
-        .open_session(crate::runtime::SessionHostOpen {
-            session_config,
-            mode: mimir_agent::SessionMode::Build,
-            frontend: crate::runtime::SessionFrontend::Tui,
-            interactive: true,
-            connection: None,
-            resolve_default: false,
-            completion_callback: Some(std::sync::Arc::new(move |completion| {
-                let _ = event_sender.send(crate::app::events::Event::App(
-                    crate::app::events::AppEvent::SubagentCompleted {
-                        session_id: completion.session_id,
-                        run_id: completion.run_id,
-                    },
-                ));
-            })),
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
-        .await?;
-    let mut app = App::new_with_host(
+    let (attachment, host_warnings) = {
+        let opening = runtime.open_controller(
+            crate::runtime::SessionHostOpen {
+                session_config,
+                mode: mimir_agent::SessionMode::Build,
+                frontend: crate::runtime::SessionFrontend::Tui,
+                interactive: true,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            false,
+        );
+        tokio::pin!(opening);
+        tokio::select! {
+            biased;
+            signal = &mut interrupt => {
+                signal?;
+                let (attachment, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
+                let shutdown = attachment.release().await;
+                terminal.restore()?;
+                if shutdown.is_err() { return Err(color_eyre::eyre::eyre!("TUI setup cleanup did not settle")); }
+                return Ok(());
+            }
+            result = &mut opening => result.map_err(color_eyre::eyre::Error::msg)?,
+        }
+    };
+    let broker = attachment
+        .controller
+        .attach_tui()
+        .await
+        .map_err(color_eyre::eyre::Error::msg)?;
+    let mut app = App::new_with_session(
         events,
-        host,
+        attachment,
+        broker,
         runtime,
         warnings.into_iter().chain(host_warnings).collect(),
     );
 
     app.schedule_models_dev_refresh();
-    app.attach_saved_default_model().await;
     let result = Box::pin(app.run(&mut terminal)).await;
     let restore_result = terminal.restore();
 

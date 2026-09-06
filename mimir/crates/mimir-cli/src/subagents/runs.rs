@@ -396,7 +396,7 @@ struct SubagentRunsInner {
 
 struct RunsState {
     session_id: String,
-    generation: u64,
+
     next_ordinal: u64,
     max_concurrent: usize,
     running: usize,
@@ -473,7 +473,7 @@ enum RunCommand {
 
 struct RunExecution {
     session_id: String,
-    generation: u64,
+
     run_id: String,
     launch: SubagentLaunch,
 
@@ -515,7 +515,7 @@ impl SubagentRuns {
             inner: Arc::new(SubagentRunsInner {
                 state: Mutex::new(RunsState {
                     session_id: session_id.into(),
-                    generation: 0,
+
                     next_ordinal: 0,
                     max_concurrent: max_concurrent.max(1),
                     running: 0,
@@ -845,52 +845,6 @@ impl SubagentRuns {
         self.launch(resolver(request)?)
     }
 
-    pub(crate) fn reset(&self, session_id: impl Into<String>) {
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .expect("subagent state lock poisoned");
-        for record in state.records.values() {
-            record.cancel.cancel();
-        }
-        state.records.clear();
-
-        state.assignments.clear();
-        state.queued.clear();
-        state.pending_completions.clear();
-        state.running = 0;
-        state.next_ordinal = 0;
-        state.session_id = session_id.into();
-        state.generation = state.generation.saturating_add(1);
-        drop(state);
-        self.inner
-            .types
-            .write()
-            .expect("subagent types lock poisoned")
-            .clear();
-        self.inner
-            .catalog_warnings
-            .write()
-            .expect("subagent catalog warnings lock poisoned")
-            .clear();
-        *self
-            .inner
-            .resolver
-            .write()
-            .expect("subagent resolver lock poisoned") = None;
-        *self
-            .inner
-            .builder
-            .write()
-            .expect("subagent builder lock poisoned") = None;
-        *self
-            .inner
-            .journal
-            .write()
-            .expect("subagent journal lock poisoned") = None;
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "subagent admission keeps allocation, persistence, and task launch in one lifecycle boundary"
@@ -908,14 +862,14 @@ impl SubagentRuns {
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let (changes, _changes_rx) = watch::channel(());
-        let (session_id, generation, admission) = {
+        let (session_id, admission) = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .expect("subagent state lock poisoned");
             let session_id = state.session_id.clone();
-            let generation = state.generation;
+
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
 
@@ -997,7 +951,7 @@ impl SubagentRuns {
             );
             state.queued.push_back(run_id.clone());
             let admission = state.admit_queued();
-            (session_id, generation, admission)
+            (session_id, admission)
         };
         self.persist_attempt(&run_id);
         self.complete_admission(admission);
@@ -1007,7 +961,7 @@ impl SubagentRuns {
         tokio::spawn(async move {
             runs.run_one(RunExecution {
                 session_id,
-                generation,
+
                 run_id: task_run_id,
 
                 continuation: false,
@@ -1034,6 +988,8 @@ impl SubagentRuns {
         attempt: SubagentAttemptRequest,
     ) -> Result<String, String> {
         let mut attempt = attempt;
+        let plan_mode =
+            attempt.parent_context.parent_session_mode == mimir_agent::SessionMode::Plan;
         attempt.operation = DelegationOperation::Continue {
             worker: run_id.to_string(),
         };
@@ -1053,15 +1009,14 @@ impl SubagentRuns {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
-        let (session_id, generation, launch, agent, admission) = {
+        let (session_id, launch, agent, admission) = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .expect("subagent state lock poisoned");
             let session_id = state.session_id.clone();
-            let generation = state.generation;
-            let pending_completion = state.pending_completions.remove(run_id);
+
             let (mut launch, agent) = {
                 let record = state
                     .records
@@ -1073,6 +1028,17 @@ impl SubagentRuns {
                     ));
                 }
                 if let Some(retained) = record.retained.as_ref() {
+                    if plan_mode
+                        && retained.launch.mode_selection.single_mode()
+                            != Some(mimir_types::TurnMode::Build(
+                                mimir_types::BuildSubmode::Investigate,
+                            ))
+                    {
+                        return Err(format!(
+                            "Subagent '{}' is not Plan-eligible and cannot run in Plan Mode",
+                            record.snapshot.agent
+                        ));
+                    }
                     (
                         retained.launch.clone(),
                         retained.agent.as_ref().map(Arc::clone),
@@ -1085,12 +1051,13 @@ impl SubagentRuns {
                         agent: record.snapshot.agent.clone(),
                         launch_overrides: SubagentLaunchOverrides::default(),
                         attempt: attempt.clone(),
-                        plan_mode: false,
+                        plan_mode,
                     };
                     (resolver(request)?, None)
                 }
             };
             launch.attempt = attempt.resolve(launch.definition_timeout)?;
+            let pending_completion = state.pending_completions.remove(run_id);
 
             let prior_attempt = agent
                 .is_none()
@@ -1167,7 +1134,7 @@ impl SubagentRuns {
             });
             state.queued.push_back(run_id.to_string());
             let admission = state.admit_queued();
-            (session_id, generation, launch, agent, admission)
+            (session_id, launch, agent, admission)
         };
         self.persist_attempt(run_id);
         self.complete_admission(admission);
@@ -1177,7 +1144,7 @@ impl SubagentRuns {
         tokio::spawn(async move {
             runs.run_one(RunExecution {
                 session_id,
-                generation,
+
                 run_id: continued_id,
                 continuation: true,
                 launch,
@@ -1200,6 +1167,30 @@ impl SubagentRuns {
             }
             let _changed = registration.changes.changed().await;
         }
+    }
+
+    /// Join cancellation already requested by this session without stopping
+    /// unrelated work. Terminal publication follows each child's resource cleanup.
+    pub(crate) async fn wait_for_stopped(&self) -> Result<(), String> {
+        let stopped = {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            state
+                .records
+                .iter()
+                .filter(|(_, record)| {
+                    record.cancel.is_cancelled() && !record.snapshot.status.is_terminal()
+                })
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+        for id in stopped {
+            self.wait(&id).await?;
+        }
+        Ok(())
     }
 
     fn register_wait(&self, run_id: &str) -> Result<WaitRegistration, String> {
@@ -1544,6 +1535,14 @@ impl SubagentRuns {
     }
 
     #[cfg(test)]
+    pub(crate) fn complete_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
+        let run_id = snapshot.id.clone();
+        self.insert_snapshot_for_test(snapshot);
+        let session_id = self.inner.state.lock().unwrap().session_id.clone();
+        (self.inner.completion_sink)(SubagentCompletion { session_id, run_id });
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert_snapshot_for_test(&self, snapshot: SubagentSnapshot) {
         let (commands, _receiver) = mpsc::unbounded_channel();
         let (changes, _changes_rx) = watch::channel(());
@@ -1645,7 +1644,7 @@ impl SubagentRuns {
     async fn run_one(&self, execution: RunExecution) {
         let RunExecution {
             session_id,
-            generation,
+
             run_id,
             mut launch,
 
@@ -1670,19 +1669,13 @@ impl SubagentRuns {
         let Some(admitted_at) = admitted_at else {
             if semantic_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
                 self.finish_expired(
-                    generation,
                     &run_id,
                     launch.attempt.run_in_background,
                     &session_id,
                     "while queued",
                 );
             } else {
-                self.finish_stopped(
-                    generation,
-                    &run_id,
-                    launch.attempt.run_in_background,
-                    &session_id,
-                );
+                self.finish_stopped(&run_id, launch.attempt.run_in_background, &session_id);
             }
             return;
         };
@@ -1697,7 +1690,7 @@ impl SubagentRuns {
                 biased;
                 Some(command) = commands.recv() => {
                     self.queue_setup_steering(
-                        generation,
+
                         &run_id,
                         command,
                         &mut pending_steering,
@@ -1707,7 +1700,7 @@ impl SubagentRuns {
                 }
                 () = tokio::time::sleep_until(supervision_deadline) => {
                     self.finish_limit_reached(
-                        generation,
+
                         &run_id,
                         launch.attempt.run_in_background,
                         &session_id,
@@ -1719,7 +1712,7 @@ impl SubagentRuns {
                 result = &mut role_context => break result,
                 () = cancel.cancelled() => {
                     self.finish_stopped(
-                        generation,
+
                         &run_id,
                         launch.attempt.run_in_background,
                         &session_id,
@@ -1732,7 +1725,6 @@ impl SubagentRuns {
             Ok(context) => context,
             Err(error) => {
                 self.finish_failed(
-                    generation,
                     &run_id,
                     error,
                     launch.attempt.run_in_background,
@@ -1742,7 +1734,7 @@ impl SubagentRuns {
             }
         };
 
-        self.update(generation, &run_id, |record| {
+        self.update(&run_id, |record| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
             }
@@ -1761,7 +1753,7 @@ impl SubagentRuns {
                     biased;
                     Some(command) = commands.recv() => {
                         self.queue_setup_steering(
-                            generation,
+
                             &run_id,
                             command,
                             &mut pending_steering,
@@ -1771,7 +1763,7 @@ impl SubagentRuns {
                     }
                     () = tokio::time::sleep_until(supervision_deadline) => {
                         self.finish_limit_reached(
-                            generation,
+
                             &run_id,
                             launch.attempt.run_in_background,
                             &session_id,
@@ -1783,7 +1775,7 @@ impl SubagentRuns {
                     result = &mut built => break result,
                     () = cancel.cancelled() => {
                         self.finish_stopped(
-                            generation,
+
                             &run_id,
                             launch.attempt.run_in_background,
                             &session_id,
@@ -1796,7 +1788,6 @@ impl SubagentRuns {
                 Ok(agent) => agent,
                 Err(error) => {
                     self.finish_failed(
-                        generation,
                         &run_id,
                         error,
                         launch.attempt.run_in_background,
@@ -1807,7 +1798,7 @@ impl SubagentRuns {
             }
         };
 
-        self.update(generation, &run_id, |record| {
+        self.update(&run_id, |record| {
             if let Some(retained) = &mut record.retained {
                 retained.launch = launch.clone();
                 if !record.cache_retired {
@@ -1818,7 +1809,6 @@ impl SubagentRuns {
 
         let result = self
             .drive_agent(
-                generation,
                 &run_id,
                 &agent,
                 &launch,
@@ -1841,7 +1831,7 @@ impl SubagentRuns {
                 record.attempt_start_usage.clone()
             });
         let mut usage = agent.usage().saturating_difference(&attempt_start_usage);
-        self.update(generation, &run_id, |record| {
+        self.update(&run_id, |record| {
             usage.merge(&record.carried_usage);
             record.carried_usage = mimir_types::Usage::default();
             record.snapshot.tokens = usage.total();
@@ -1874,19 +1864,19 @@ impl SubagentRuns {
         let cleanup_succeeded = cleanup_failure.is_none();
         let result = cleanup_failure.map_or(result, DriveResult::Failed);
         if !cleanup_succeeded {
-            self.update(generation, &run_id, |record| {
+            self.update(&run_id, |record| {
                 record.cache_retired = true;
                 if let Some(retained) = &mut record.retained {
                     retained.agent = None;
                 }
             });
         }
-        self.finish_run(generation, &run_id, result, &launch, &session_id);
+        self.finish_run(&run_id, result, &launch, &session_id);
     }
 
     fn finish_run(
         &self,
-        generation: u64,
+
         run_id: &str,
         result: DriveResult,
         launch: &SubagentLaunch,
@@ -1895,7 +1885,6 @@ impl SubagentRuns {
         match result {
             DriveResult::Completed { output, report } => {
                 self.finish_completed(
-                    generation,
                     run_id,
                     output,
                     report,
@@ -1904,37 +1893,20 @@ impl SubagentRuns {
                 );
             }
             DriveResult::Failed(error) => {
-                self.finish_failed(
-                    generation,
-                    run_id,
-                    error,
-                    launch.attempt.run_in_background,
-                    session_id,
-                );
+                self.finish_failed(run_id, error, launch.attempt.run_in_background, session_id);
             }
             DriveResult::Deadline(error) => {
-                self.finish_deadline(
-                    generation,
-                    run_id,
-                    error,
-                    launch.attempt.run_in_background,
-                    session_id,
-                );
+                self.finish_deadline(run_id, error, launch.attempt.run_in_background, session_id);
             }
             DriveResult::Stopped => {
-                self.finish_stopped(
-                    generation,
-                    run_id,
-                    launch.attempt.run_in_background,
-                    session_id,
-                );
+                self.finish_stopped(run_id, launch.attempt.run_in_background, session_id);
             }
         }
     }
 
     fn queue_setup_steering(
         &self,
-        generation: u64,
+
         run_id: &str,
         command: RunCommand,
         pending: &mut VecDeque<RunCommand>,
@@ -1944,7 +1916,7 @@ impl SubagentRuns {
         let RunCommand::Steer { accepted_at, .. } = &command;
         refresh_inactivity_deadline(watchdog, supervision_deadline, *accepted_at);
         pending.push_back(command);
-        self.update(generation, run_id, |record| {
+        self.update(run_id, |record| {
             record.snapshot.activity = "guidance queued".to_string();
         });
     }
@@ -1959,7 +1931,7 @@ impl SubagentRuns {
     )]
     async fn drive_agent(
         &self,
-        generation: u64,
+
         run_id: &str,
         agent: &Arc<Agent>,
         launch: &SubagentLaunch,
@@ -2043,11 +2015,11 @@ impl SubagentRuns {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    stream.cancel();
+                    stream.control().cancel();
                     return DriveResult::Stopped;
                 }
                 () = tokio::time::sleep_until(supervision_deadline) => {
-                    stream.cancel();
+                    stream.control().cancel();
                     return if watchdog {
                         DriveResult::Failed(
                             "Subagent stalled after 30 minutes without activity".to_string(),
@@ -2064,8 +2036,8 @@ impl SubagentRuns {
                         accepted_at,
                     }) = command
                     {
-                        let _accepted = stream.steer(message);
-                        self.update(generation, run_id, |record| {
+                        let _accepted = stream.control().steer(message);
+                        self.update(run_id, |record| {
                             record.snapshot.activity = "guidance queued".to_string();
                         });
                         refresh_inactivity_deadline(
@@ -2087,7 +2059,7 @@ impl SubagentRuns {
                             Instant::now(),
                         );
                     }
-                    self.observe_event(generation, run_id, &event);
+                    self.observe_event(run_id, &event);
                     match event {
                         SessionEvent::Run(RunEvent::Complete(output)) => {
 
@@ -2179,8 +2151,8 @@ impl SubagentRuns {
         }
     }
 
-    fn observe_event(&self, generation: u64, run_id: &str, event: &SessionEvent) {
-        self.update(generation, run_id, |record| match event {
+    fn observe_event(&self, run_id: &str, event: &SessionEvent) {
+        self.update(run_id, |record| match event {
             SessionEvent::Turn(mimir_agent::TurnEvent::Started { .. }) => {
                 record.snapshot.turns = record.snapshot.turns.saturating_add(1);
                 record.snapshot.activity = "thinking".to_string();
@@ -2266,15 +2238,12 @@ impl SubagentRuns {
         });
     }
 
-    fn update(&self, generation: u64, run_id: &str, update: impl FnOnce(&mut RunRecord)) -> bool {
+    fn update(&self, run_id: &str, update: impl FnOnce(&mut RunRecord)) -> bool {
         let mut state = self
             .inner
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        if state.generation != generation {
-            return false;
-        }
         let Some(record) = state.records.get_mut(run_id) else {
             return false;
         };
@@ -2284,7 +2253,7 @@ impl SubagentRuns {
 
     fn finish_completed(
         &self,
-        generation: u64,
+
         run_id: &str,
         output: String,
 
@@ -2292,7 +2261,7 @@ impl SubagentRuns {
         background: bool,
         session_id: &str,
     ) {
-        self.finish(generation, run_id, background, session_id, |record| {
+        self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Completed;
             record.snapshot.activity = "completed".to_string();
             record.result = Some(output);
@@ -2301,30 +2270,16 @@ impl SubagentRuns {
         });
     }
 
-    fn finish_failed(
-        &self,
-        generation: u64,
-        run_id: &str,
-        error: String,
-        background: bool,
-        session_id: &str,
-    ) {
-        self.finish(generation, run_id, background, session_id, |record| {
+    fn finish_failed(&self, run_id: &str, error: String, background: bool, session_id: &str) {
+        self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Failed;
             record.snapshot.activity = "failed".to_string();
             record.error = Some(error);
         });
     }
 
-    fn finish_deadline(
-        &self,
-        generation: u64,
-        run_id: &str,
-        error: String,
-        background: bool,
-        session_id: &str,
-    ) {
-        self.finish(generation, run_id, background, session_id, |record| {
+    fn finish_deadline(&self, run_id: &str, error: String, background: bool, session_id: &str) {
+        self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Deadline;
             if !record.snapshot.activity.contains("deadline") {
                 record.snapshot.activity = "deadline".to_string();
@@ -2333,28 +2288,21 @@ impl SubagentRuns {
         });
     }
 
-    fn finish_stopped(&self, generation: u64, run_id: &str, background: bool, session_id: &str) {
-        self.finish(generation, run_id, background, session_id, |record| {
+    fn finish_stopped(&self, run_id: &str, background: bool, session_id: &str) {
+        self.finish(run_id, background, session_id, |record| {
             record.snapshot.status = SubagentStatus::Stopped;
             record.snapshot.activity = "stopped".to_string();
         });
     }
-    fn finish_expired(
-        &self,
-        generation: u64,
-        run_id: &str,
-        background: bool,
-        session_id: &str,
-        stage: &str,
-    ) {
-        self.finish(generation, run_id, background, session_id, |record| {
+    fn finish_expired(&self, run_id: &str, background: bool, session_id: &str, stage: &str) {
+        self.finish(run_id, background, session_id, |record| {
             mark_expired(record, stage);
         });
     }
 
     fn finish_limit_reached(
         &self,
-        generation: u64,
+
         run_id: &str,
         background: bool,
         session_id: &str,
@@ -2363,20 +2311,19 @@ impl SubagentRuns {
     ) {
         if watchdog {
             self.finish_failed(
-                generation,
                 run_id,
                 format!("Subagent stalled after 30 minutes without activity {stage}"),
                 background,
                 session_id,
             );
         } else {
-            self.finish_expired(generation, run_id, background, session_id, stage);
+            self.finish_expired(run_id, background, session_id, stage);
         }
     }
 
     fn finish(
         &self,
-        generation: u64,
+
         run_id: &str,
         notify_parent: bool,
         session_id: &str,
@@ -2387,9 +2334,6 @@ impl SubagentRuns {
             .state
             .lock()
             .expect("subagent state lock poisoned");
-        if state.generation != generation {
-            return;
-        }
         let Some(record) = state.records.get_mut(run_id) else {
             return;
         };

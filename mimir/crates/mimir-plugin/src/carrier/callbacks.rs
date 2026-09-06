@@ -5,6 +5,7 @@ use super::{
     OptionalExports, Resource, agent_types, bindings, human_command_handler,
     prompt_context_handler,
 };
+use std::sync::Arc;
 use wasmtime::component::Accessor;
 
 impl GuestInterceptor {
@@ -78,22 +79,7 @@ impl GuestInterceptor {
             .await
     }
 
-    pub(super) fn load_lazy_skill(
-        &self,
-        callback: GuestLazySkillCallback,
-        request: prompt_context_handler::Request,
-        context: mimir_tools::prompt_context::SkillLoadContext,
-    ) -> Result<String, String> {
-        let guest = self.clone();
-        let runtime = self.runtime.clone();
-        std::thread::spawn(move || {
-            runtime.block_on(guest.load_lazy_skill_async(callback, request, context))
-        })
-        .join()
-        .map_err(|_| "guest lazy-skill dispatch panicked".to_string())?
-    }
-
-    pub(super) async fn load_lazy_skill_async(
+    pub(super) async fn load_lazy_skill(
         &self,
         callback: GuestLazySkillCallback,
         request: prompt_context_handler::Request,
@@ -134,14 +120,18 @@ impl GuestInterceptor {
     pub async fn execute_accepted_command(
         &self,
         callback: GuestHumanCommandCallback,
+        generation: u64,
         name: String,
         tail: String,
+        session_id: Option<Arc<str>>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<human_command_handler::Outcome, String> {
         self.endpoint()?
             .call(
                 super::driver::Invocation {
                     point: "human-command",
+                    command_generation: Some(generation),
+                    session_id,
                     deadline,
                     ..Default::default()
                 },

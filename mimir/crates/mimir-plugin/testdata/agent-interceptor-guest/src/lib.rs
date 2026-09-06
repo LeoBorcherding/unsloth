@@ -37,8 +37,8 @@ fn null_json() -> ai::JsonValue {
     }
 }
 
-impl Guest for AgentInterceptorGuest {
-    fn activate() {
+impl exports::mimir::plugin_runtime::lifecycle::Guest for AgentInterceptorGuest {
+    async fn activate(_context: &runtime::CallContext) {
         use ai::{Placement::Normal, Point};
         for (id, point) in [
             ("turn-input", Point::TurnInput),
@@ -66,8 +66,9 @@ impl Guest for AgentInterceptorGuest {
 }
 
 impl exports::mimir::plugin_runtime::turn_input_handler::Guest for AgentInterceptorGuest {
-    fn intercept_turn_input(
+    async fn intercept_turn_input(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
         if input.visible_text == "spin" {
@@ -80,8 +81,9 @@ impl exports::mimir::plugin_runtime::turn_input_handler::Guest for AgentIntercep
 }
 
 impl exports::mimir::plugin_runtime::model_request_handler::Guest for AgentInterceptorGuest {
-    fn intercept_model_request(
+    async fn intercept_model_request(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         Ok(ai::ModelRequestOutcome::Continue(input))
@@ -91,41 +93,26 @@ impl exports::mimir::plugin_runtime::model_request_handler::Guest for AgentInter
 impl exports::mimir::plugin_runtime::model_response_stream_handler::Guest
     for AgentInterceptorGuest
 {
-    fn intercept_model_response_stream(
+    async fn intercept_model_response_stream(
         handler: &callback_handlers::AgentInterceptor,
-    ) -> Result<ai::ModelStreamPoll, String> {
-        {
-            let poll = agent_interception::run_next_model_response_stream()?;
-            if handler.id() == "reused-continuation" {
-                let _caught = agent_interception::run_next_model_response_stream();
-            }
-            match poll {
-                mimir::plugin_runtime::agent_types::ModelStreamPoll::End => {
-                    Ok(ai::ModelStreamPoll::End)
-                }
-                mimir::plugin_runtime::agent_types::ModelStreamPoll::Events(events) => events
-                    .into_iter()
-                    .map(|event| match event {
-                        mimir::plugin_runtime::agent_types::ModelStreamEvent::MessageStop => {
-                            Ok(ai::ModelStreamEvent::MessageStop)
-                        }
-                        mimir::plugin_runtime::agent_types::ModelStreamEvent::Ping => {
-                            Ok(ai::ModelStreamEvent::Ping)
-                        }
-                        _ => {
-                            Err("fixture only projects message-stop and ping stream events".into())
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(ai::ModelStreamPoll::Events),
-            }
+        context: &runtime::CallContext,
+    ) -> Result<ai::ModelResponseStream, String> {
+        let response = agent_interception::run_next_model_response_stream(context).await?;
+        if handler.id() == "reused-continuation" {
+            assert!(
+                agent_interception::run_next_model_response_stream(context)
+                    .await
+                    .is_err()
+            );
         }
+        Ok(response)
     }
 }
 
 impl exports::mimir::plugin_runtime::tool_pre_execution_handler::Guest for AgentInterceptorGuest {
-    fn intercept_tool_pre_execution(
+    async fn intercept_tool_pre_execution(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         mut input: ai::ToolPreExecution,
     ) -> Result<ai::ToolPreExecutionOutcome, String> {
         match input.tool_name.as_str() {
@@ -153,8 +140,9 @@ impl exports::mimir::plugin_runtime::tool_pre_execution_handler::Guest for Agent
 }
 
 impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for AgentInterceptorGuest {
-    fn intercept_tool_execution(
+    async fn intercept_tool_execution(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         _input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         Ok(ai::ToolResult {
@@ -171,8 +159,9 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for AgentInte
 }
 
 impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for AgentInterceptorGuest {
-    fn intercept_tool_post_execution(
+    async fn intercept_tool_post_execution(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         Ok(input)
@@ -180,8 +169,9 @@ impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for Agen
 }
 
 impl exports::mimir::plugin_runtime::turn_stopping_handler::Guest for AgentInterceptorGuest {
-    fn intercept_turn_stopping(
+    async fn intercept_turn_stopping(
         _handler: &callback_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         _input: ai::TurnStopping,
     ) -> Result<ai::TurnStoppingOutcome, String> {
         Ok(ai::TurnStoppingOutcome::Continue)

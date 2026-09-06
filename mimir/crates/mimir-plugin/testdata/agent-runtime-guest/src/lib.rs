@@ -4,7 +4,16 @@
 )]
 wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
-    world: "agent-runtime-test",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            import mimir:plugin-runtime/agent-runtime@2.0.0;
+            export run: interface {
+                use mimir:plugin-runtime/plugin-runtime@2.0.0.{call-context};
+                run: async func(context: borrow<call-context>) -> result<string, string>;
+            }
+        }"#,
+    world: "fixture",
+    generate_all,
 });
 
 use mimir::plugin_runtime::agent_runtime;
@@ -22,16 +31,21 @@ fn brief(objective: &str) -> agent_runtime::Brief {
     }
 }
 
-impl Guest for AgentRuntimeGuest {
-    fn run() -> Result<String, String> {
-        let run = agent_runtime::start(&agent_runtime::StartRequest {
-            profile: "fixture-profile".to_string(),
-            brief: brief("launch objective"),
-            description: "fixture launch".to_string(),
-            background: true,
-            model: Some("fixture-model".to_string()),
-            reasoning_level: Some("high".to_string()),
-        })?;
+impl exports::run::Guest for AgentRuntimeGuest {
+    async fn run(
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+    ) -> Result<String, String> {
+        let run = agent_runtime::start(
+            context,
+            &agent_runtime::StartRequest {
+                profile: "fixture-profile".to_string(),
+                brief: brief("launch objective"),
+                description: "fixture launch".to_string(),
+                background: true,
+                model: Some("fixture-model".to_string()),
+                reasoning_level: Some("high".to_string()),
+            },
+        )?;
         if run.id() != "agent-host-1" {
             return Err("host-run-id".to_string());
         }
@@ -49,14 +63,15 @@ impl Guest for AgentRuntimeGuest {
             return Err("observation".to_string());
         }
         run.steer("fixture guidance")?;
-        run.continue_run(&agent_runtime::Continuation {
-            brief: brief("continue objective"),
-            description: "fixture continuation".to_string(),
-            background: false,
-        })?;
-        let outcome = run
-            .collect()?
-            .ok_or_else(|| "missing-outcome".to_string())?;
+        run.continue_run(
+            context,
+            &agent_runtime::Continuation {
+                brief: brief("continue objective"),
+                description: "fixture continuation".to_string(),
+                background: false,
+            },
+        )?;
+        let outcome = run.wait().await?;
         if outcome.run_id != "agent-host-1"
             || outcome.status != agent_runtime::RunStatus::Completed
             || outcome.output.as_deref() != Some("finished")

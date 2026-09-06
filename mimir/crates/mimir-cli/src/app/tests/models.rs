@@ -1,9 +1,10 @@
 use super::super::*;
 
 use super::support::*;
+use crate::session::ThinkingEffort;
 
-#[test]
-fn connected_provider_initializes_context_window_before_first_turn() {
+#[tokio::test]
+async fn connected_provider_initializes_context_window_before_first_turn() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.set_connected_provider(text_only_connection(), false);
@@ -47,21 +48,32 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
     session_config.web_search_provider = mimir_tools::web_search::WebSearchProvider::Exa;
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
-    let old_snapshot = app.host.tool_catalog.view().snapshot();
+    let old_snapshot = app
+        .controller()
+        .host_for_test()
+        .tool_catalog
+        .view()
+        .snapshot();
     let old = old_snapshot
         .get(mimir_tools::tool_names::WEB_SEARCH)
         .expect("configured Exa generation should be advertised");
     let old_generation = old.generation();
 
-    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave);
+    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave)
+        .await;
 
-    let fresh_snapshot = app.host.tool_catalog.view().snapshot();
+    let fresh_snapshot = app
+        .controller()
+        .host_for_test()
+        .tool_catalog
+        .view()
+        .snapshot();
     let fresh = fresh_snapshot
         .get(mimir_tools::tool_names::WEB_SEARCH)
         .expect("configured Brave generation should be advertised");
     assert_ne!(fresh.generation(), old_generation);
     assert_eq!(
-        app.host.session_config.web_search_provider,
+        app.session.config.web_search_provider,
         mimir_tools::web_search::WebSearchProvider::Brave
     );
 
@@ -100,7 +112,7 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
     app.submit_prompt(prompt_submission("/effort")).await;
 
     assert_eq!(
-        app.host.session_config.thinking_effort,
+        app.session.config.thinking_effort,
         crate::session::ThinkingEffort::XHigh
     );
     assert_eq!(app.state.view.status, "Thinking effort switched to xhigh");
@@ -120,7 +132,7 @@ async fn slash_effort_sets_explicit_thinking_effort() {
     app.submit_prompt(prompt_submission("/effort max")).await;
 
     assert_eq!(
-        app.host.session_config.thinking_effort,
+        app.session.config.thinking_effort,
         crate::session::ThinkingEffort::Max
     );
     assert_eq!(app.state.view.status, "Thinking effort switched to max");
@@ -131,15 +143,15 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let session_config = SessionConfig::with_id(tempdir.path(), "session-a");
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
-    app.host.connected_provider = Some(reasoning_connection(Some(
+    app.session.connection = Some(reasoning_connection(Some(
         mimir_provider::registry::ThinkingLevelMap::from_effort_values(["high", "max"]),
     )));
-    app.host.connected_model_supports_thinking = true;
+    app.session.supports_thinking = true;
 
     app.submit_prompt(prompt_submission("/effort low")).await;
 
     assert_eq!(
-        app.host.session_config.thinking_effort,
+        app.session.config.thinking_effort,
         crate::session::ThinkingEffort::High
     );
     assert_eq!(
@@ -148,8 +160,8 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     );
 }
 
-#[test]
-fn model_selector_opens_without_credentials_ui() {
+#[tokio::test]
+async fn model_selector_opens_without_credentials_ui() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.open_model_settings();
@@ -161,8 +173,8 @@ fn model_selector_opens_without_credentials_ui() {
     assert_eq!(app.state.view.status, "Select model");
 }
 
-#[test]
-fn model_selector_lists_builtin_provider_from_auth_file() {
+#[tokio::test]
+async fn model_selector_lists_builtin_provider_from_auth_file() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     seed_openrouter_catalog(app.config_store(), "anthropic/claude-sonnet-4.5");
     app.config_store()
@@ -218,8 +230,8 @@ async fn model_selector_hides_unconfigured_catalog_models_but_connector_lists_pr
     );
 }
 
-#[test]
-fn model_selector_excludes_hidden_models() {
+#[tokio::test]
+async fn model_selector_excludes_hidden_models() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let hidden_model = "anthropic/claude-sonnet-4.5";
     seed_openrouter_catalog(app.config_store(), hidden_model);
@@ -249,8 +261,8 @@ fn model_selector_excludes_hidden_models() {
     );
 }
 
-#[test]
-fn manage_models_toggles_visibility() {
+#[tokio::test]
+async fn manage_models_toggles_visibility() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.overlay = Overlay::Model(Box::new(crate::state::ModelOverlay::new(
         vec![crate::state::ModelChoice::new(
@@ -274,7 +286,7 @@ fn manage_models_toggles_visibility() {
 
     let (settings, warnings) = app
         .config_store()
-        .load_settings_with_project(&app.host.session_config.cwd, true);
+        .load_settings_with_project(&app.session.config.cwd, true);
     assert!(warnings.is_empty());
     assert_eq!(
         settings.hidden_models.get("openrouter"),
@@ -282,8 +294,8 @@ fn manage_models_toggles_visibility() {
     );
 }
 
-#[test]
-fn manage_models_reports_project_visibility_override() {
+#[tokio::test]
+async fn manage_models_reports_project_visibility_override() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
@@ -293,8 +305,8 @@ fn manage_models_reports_project_visibility_override() {
     )
     .expect("project settings should be written");
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.host.session_config.cwd = cwd;
-    app.host.session_config.project_trusted = true;
+    app.session.config.cwd = cwd;
+    app.session.config.project_trusted = true;
     let choice = crate::state::ModelChoice::new(
         "openrouter".to_string(),
         "OpenRouter".to_string(),
@@ -316,15 +328,15 @@ fn manage_models_reports_project_visibility_override() {
         app.state.view.status,
         "Project settings override model visibility"
     );
-    assert!(app.host.session_config.hidden_models.is_empty());
+    assert!(app.session.config.hidden_models.is_empty());
     let Overlay::Model(model) = &app.state.view.overlay else {
         panic!("expected model overlay");
     };
     assert!(!model.is_hidden(&choice));
 }
 
-#[test]
-fn trusted_project_default_override_is_detected() {
+#[tokio::test]
+async fn trusted_project_default_override_is_detected() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     std::fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
@@ -334,8 +346,8 @@ fn trusted_project_default_override_is_detected() {
     )
     .expect("project settings should be written");
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.host.session_config.cwd = cwd;
-    app.host.session_config.project_trusted = true;
+    app.session.config.cwd = cwd;
+    app.session.config.project_trusted = true;
     app.config_store()
         .save_global_default_model("ollama", "global-model")
         .expect("global default should save");
@@ -376,11 +388,11 @@ async fn model_selector_uses_models_json_and_persists_default() {
 
     let (settings, warnings) = app
         .config_store()
-        .load_settings_with_project(&app.host.session_config.cwd, true);
+        .load_settings_with_project(&app.session.config.cwd, true);
     assert!(warnings.is_empty());
     assert_eq!(
-        app.host
-            .connected_provider
+        app.session
+            .connection
             .as_ref()
             .map(crate::llm::connection::Connection::display_label)
             .as_deref(),
@@ -390,8 +402,8 @@ async fn model_selector_uses_models_json_and_persists_default() {
     assert_eq!(settings.default_model.as_deref(), Some("qwen2.5-coder:7b"));
 }
 
-#[test]
-fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
+#[tokio::test]
+async fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     std::fs::create_dir_all(app.config_store().agent_dir())
         .expect("agent config dir should be created");
@@ -417,7 +429,7 @@ fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
 
     overlay.begin_provider_refresh(request_id, 1);
 
-    let queried_provider = crate::llm::connection::registry_for_session(&app.host.session_config)
+    let queried_provider = crate::llm::connection::registry_for_session(&app.session.config)
         .provider("custom-gateway-test")
         .expect("provider should be configured")
         .clone();
@@ -456,8 +468,8 @@ fn provider_model_refresh_caches_new_rows_without_mutating_models_json() {
     assert!(discovery.contains("model-new"));
     assert!(!discovery.contains("sk-test"));
 
-    app.host
-        .session_config
+    app.session
+        .config
         .custom_providers
         .get_mut("custom-gateway-test")
         .expect("provider should remain configured")
@@ -532,7 +544,7 @@ async fn custom_provider_selection_persists_split_config() {
 
     let (settings, warnings) = app
         .config_store()
-        .load_settings_with_project(&app.host.session_config.cwd, true);
+        .load_settings_with_project(&app.session.config.cwd, true);
     let (auth, auth_warnings) = app.config_store().load_auth();
     assert!(warnings.is_empty());
     assert!(auth_warnings.is_empty());
@@ -550,8 +562,8 @@ async fn custom_provider_selection_persists_split_config() {
     );
 }
 
-#[test]
-fn stale_login_model_fetch_result_after_reopen_is_ignored() {
+#[tokio::test]
+async fn stale_login_model_fetch_result_after_reopen_is_ignored() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut draft_source = crate::state::LoginOverlay::new(1);
     draft_source.open_custom_connection();
@@ -583,8 +595,8 @@ fn stale_login_model_fetch_result_after_reopen_is_ignored() {
     assert!(login.models.is_empty());
 }
 
-#[test]
-fn stale_chatgpt_oauth_completion_is_ignored() {
+#[tokio::test]
+async fn stale_chatgpt_oauth_completion_is_ignored() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.view.overlay = Overlay::Login(Box::new(crate::state::LoginOverlay::new(0)));
     let stale_request_id = app.next_background_request_id();
@@ -662,7 +674,7 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
         ]
     );
     let selectable = crate::llm::connection::selectable_model_rows(
-        &app.host.session_config,
+        &app.session.config,
         &app.provider_credentials,
     );
     assert!(selectable.iter().any(|row| {
@@ -694,10 +706,10 @@ async fn chatgpt_oauth_completion_lists_and_resolves_builtin_models() {
 #[tokio::test]
 async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let old_id = app.host.session_config.id.clone();
-    let old_cwd = app.host.session_config.cwd.clone();
-    app.host.session_config.default_provider = Some("openai".to_string());
-    app.host.session_config.default_model = Some("gpt-test".to_string());
+    let old_id = app.session.config.id.clone();
+    let old_cwd = app.session.config.cwd.clone();
+    app.session.config.default_provider = Some("openai".to_string());
+    app.session.config.default_model = Some("gpt-test".to_string());
     app.state.push_user("old prompt");
     app.state.insert_str("draft prompt");
     app.state.view.overlay = Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog(
@@ -712,14 +724,14 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
         .await
         .unwrap();
 
-    assert_ne!(app.host.session_config.id, old_id);
-    assert_eq!(app.host.session_config.cwd, old_cwd);
+    assert_ne!(app.session.config.id, old_id);
+    assert_eq!(app.session.config.cwd, old_cwd);
     assert_eq!(
-        app.host.session_config.default_provider.as_deref(),
+        app.session.config.default_provider.as_deref(),
         Some("openai")
     );
     assert_eq!(
-        app.host.session_config.default_model.as_deref(),
+        app.session.config.default_model.as_deref(),
         Some("gpt-test")
     );
     assert!(app.state.transcript.turns.is_empty());
@@ -732,8 +744,8 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
 #[tokio::test]
 async fn new_session_with_saved_provider_replaces_host_with_attached_model() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let old_id = app.host.session_config.id.clone();
-    app.host.connected_provider = Some(text_only_connection());
+    let old_id = app.session.config.id.clone();
+    app.session.connection = Some(text_only_connection());
     app.state.push_user("old prompt");
     app.state.insert_str("draft prompt");
 
@@ -741,10 +753,10 @@ async fn new_session_with_saved_provider_replaces_host_with_attached_model() {
         .await
         .unwrap();
 
-    assert_ne!(app.host.session_config.id, old_id);
+    assert_ne!(app.session.config.id, old_id);
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.prompt.is_empty());
-    assert!(app.host.session.has_agent());
+    assert!(app.controller().host_for_test().session.has_agent());
     assert_eq!(app.state.view.status, "New session");
 }
 
@@ -769,7 +781,7 @@ async fn inline_effort_command_preserves_argument() {
 
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(
-        app.host.session_config.thinking_effort,
+        app.session.config.thinking_effort,
         crate::session::ThinkingEffort::Low
     );
     assert_eq!(app.state.view.status, "Thinking effort switched to low");
@@ -808,9 +820,10 @@ async fn inline_model_command_opens_model_overlay() {
 #[tokio::test]
 async fn full_command_palette_remains_actionable_while_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
     app.submit_prompt(prompt_submission("keep streaming")).await;
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
 
     app.handle_key_events(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
         .await
@@ -825,8 +838,8 @@ async fn full_command_palette_remains_actionable_while_streaming() {
         .unwrap();
 
     assert!(matches!(app.state.view.overlay, Overlay::Model(_)));
-    assert!(app.host.session.is_streaming());
-    app.host.session.hard_cancel();
+    assert!(app.controller().is_busy());
+    app.controller().cancel();
 }
 
 #[tokio::test]
@@ -868,9 +881,8 @@ async fn command_palette_model_escape_returns_to_palette() {
 #[tokio::test]
 async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    app.host.connected_provider = Some(text_only_connection());
-
     attach_noop_agent(&mut app);
+    app.session.connection = Some(text_only_connection());
     app.state.insert_image(test_image_source("abc123"));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -888,5 +900,121 @@ async fn image_submit_blocks_non_vision_model_and_preserves_draft() {
         tokio::time::timeout(Duration::from_millis(25), app.events.next())
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn effort_changed_during_streaming_survives_state_updates_and_cancellation() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("keep working")).await;
+    wait_for_active_session_entry(&mut app).await;
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        app.set_thinking_effort(ThinkingEffort::High),
+    )
+    .await
+    .expect("settings acceptance should not wait for the model");
+    assert!(app.controller().is_busy());
+    assert_eq!(
+        app.controller().configuration().selected.reasoning,
+        ThinkingEffort::High
+    );
+    app.handle_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+    assert_eq!(app.session.config.thinking_effort, ThinkingEffort::High);
+    app.controller().cancel();
+    drain_until_idle(&mut app).await;
+    let completion = app
+        .controller()
+        .acquire_prompt()
+        .unwrap()
+        .run(mimir_agent::RunInput::new("/goal"))
+        .await
+        .unwrap();
+    assert!(completion.outcome.is_ok());
+    drop(completion);
+    assert_eq!(
+        app.controller().presentation().config.thinking_effort,
+        ThinkingEffort::High
+    );
+}
+
+#[tokio::test]
+async fn tui_settings_preserve_a_plugins_pending_model_and_subagent_preferences() {
+    use crate::runtime::config::SessionConfigChange;
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = SessionConfig::with_id(temp.path(), "settings-composition");
+    let mut model = mimir_provider::registry::ModelSpec::new("pending-model");
+    model.capabilities.thinking = true;
+    let provider = mimir_provider::registry::ProviderSpec {
+        id: "pending".into(),
+        name: "Pending".into(),
+        base_url: "http://localhost".into(),
+        api_format: mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+        credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+        auth: mimir_provider::registry::AuthRequirement::None,
+        env_keys: Vec::new(),
+        headers: Vec::new(),
+        cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+        cache_hints_configured: false,
+        default_model: model.id.clone(),
+        models: vec![model],
+    };
+    config
+        .custom_providers
+        .insert(provider.id.clone(), provider.clone());
+    let active = text_only_connection();
+    let pending = crate::llm::connection::ConnectionDraft::new(
+        provider,
+        mimir_provider::registry::AuthStore::no_credentials(),
+    )
+    .with_model("pending-model")
+    .unwrap();
+    let mut app = App::new_with_session_config(EventHandler::new_for_test(), config);
+    app.session.connection = Some(active);
+    let occupied = app.controller().acquire_prompt().unwrap();
+    app.controller()
+        .configure(SessionConfigChange {
+            provider: Some(pending.provider_id().into()),
+            model: Some(pending.model().into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.set_thinking_effort(ThinkingEffort::High).await;
+    let mut subagents = app.session.config.subagents.clone();
+    subagents.max_concurrent = 2;
+    app.set_subagent_settings(subagents, crate::state::SubagentSetting::MaxConcurrent)
+        .await;
+    let selection = app.controller().configuration();
+    assert_eq!(selection.selected.model.as_deref(), Some(pending.model()));
+    assert_eq!(selection.selected.reasoning, ThinkingEffort::High);
+    assert_eq!(selection.settings.subagents.max_concurrent, 2);
+    drop(occupied);
+    let completion = app
+        .controller()
+        .acquire_prompt()
+        .unwrap()
+        .run(mimir_agent::RunInput::new("/goal"))
+        .await
+        .unwrap();
+    assert!(completion.outcome.is_ok());
+    drop(completion);
+    app.handle_session_update(Ok((None, crate::runtime::controller::SessionUpdate::State)))
+        .await;
+    assert_eq!(
+        app.session.connection.as_ref().unwrap().model(),
+        pending.model()
+    );
+    assert_eq!(app.session.config.subagents.max_concurrent, 2);
+    assert_eq!(
+        app.controller()
+            .host_for_test()
+            .config()
+            .subagents
+            .max_concurrent,
+        2
     );
 }

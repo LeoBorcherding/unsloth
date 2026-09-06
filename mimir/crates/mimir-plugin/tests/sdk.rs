@@ -27,6 +27,7 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     let artifact = temp.path().join("plugin.wasm");
     std::fs::write(&artifact, include_bytes!("../src/sdk_lifecycle_guest.wasm")).unwrap();
     let package = Package {
+        lifetime: mimir_plugin::PluginLifetime::Session,
         id: "example.services".into(),
         version: semver::Version::new(1, 0, 0),
         artifact,
@@ -39,13 +40,25 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     let guest = Arc::new(runtime.compile(&package).unwrap().instantiate().unwrap());
     let commands = Arc::new(Mutex::new(Vec::new()));
     let registered = commands.clone();
+    let retired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let retirements = retired.clone();
     let service = HumanCommandsService::new(move |_, _, handler, descriptor, _, guest, _, _| {
         let mut commands = registered.lock().unwrap();
         let generation = commands.len() as u64 + 1;
-        commands.push((descriptor.name, handler, guest));
-        Ok(HumanCommandRegistration::new(generation, || async {
-            Ok(())
-        }))
+        commands.push((generation, descriptor.name, handler, guest));
+        let registered = registered.clone();
+        let retirements = retirements.clone();
+        Ok(HumanCommandRegistration::new(
+            generation,
+            move || async move {
+                registered
+                    .lock()
+                    .unwrap()
+                    .retain(|(id, _, _, _)| *id != generation);
+                retirements.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        ))
     });
     let context = Context::new();
     context
@@ -73,15 +86,22 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     );
     let mounted = mimir_plugin::MountedPlugin::new("example.services".into(), mount, &guest).await;
     let commands = commands.lock().unwrap().clone();
-    assert_eq!(commands.len(), 5);
+    assert_eq!(commands.len(), 6);
+    assert_eq!(retired.load(std::sync::atomic::Ordering::SeqCst), 1);
     let command = |name: &'static str, tail: &'static str| {
-        let (_, callback, guest) = commands.iter().find(|(n, _, _)| n == name).unwrap().clone();
+        let (generation, _, callback, guest) = commands
+            .iter()
+            .find(|(_, n, _, _)| n == name)
+            .unwrap()
+            .clone();
         async move {
             guest
                 .execute_accepted_command(
                     callback,
+                    generation,
                     name.into(),
                     tail.into(),
+                    Some("sdk-test-session".into()),
                     Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
                 )
                 .await
@@ -89,6 +109,13 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     };
     assert!(
         matches!(command("wait", "").await.unwrap(), mimir_plugin::human_command_handler::Outcome::Display(value) if value == "1")
+    );
+    let (first, second) = tokio::join!(command("status", ""), command("status", ""));
+    assert!(
+        matches!(first.unwrap(), mimir_plugin::human_command_handler::Outcome::Display(value) if value == "1")
+    );
+    assert!(
+        matches!(second.unwrap(), mimir_plugin::human_command_handler::Outcome::Display(value) if value == "1")
     );
     command("start", "normal").await.unwrap();
     command("wait", "").await.unwrap();
@@ -134,5 +161,6 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         .await
         .unwrap();
     assert_eq!(runtime.live_instance_count(), 0);
+    assert_eq!(retired.load(std::sync::atomic::Ordering::SeqCst), 7);
     assert_eq!(*runtime.service_activity().borrow(), 0);
 }

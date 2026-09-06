@@ -18,7 +18,7 @@ impl App {
     }
 
     pub(super) async fn implement_current_plan(&mut self) {
-        if !self.host.session.has_agent() {
+        if self.session.runtime_state.is_none() {
             self.state
                 .push_system("No agent is connected yet. Type / and choose /model.");
             self.state.set_status("No agent attached");
@@ -34,41 +34,62 @@ impl App {
             return;
         };
 
-        let document = current_document;
-        if let Err(error) = self
-            .persist_plan_lifecycle_for_document(
-                &document,
-                mimir_memory::PlanLifecycleStatus::Accepted,
-                None,
-            )
+        self.apply_plan_decision(
+            current_document,
+            mimir_plugin::session_control::PlanDecision::Implement,
+        )
+        .await;
+    }
+
+    async fn apply_plan_decision(
+        &mut self,
+        document: crate::plan::PlanDocument,
+        decision: mimir_plugin::session_control::PlanDecision,
+    ) {
+        let Some(lifecycle) = self.state.plan.lifecycle().cloned() else {
+            self.state.set_status("No current plan decision available");
+            return;
+        };
+        match self
+            .controller()
+            .decide_plan(&lifecycle.artifact.plan_id, decision)
             .await
         {
-            self.state
-                .push_system(format!("Error saving plan lifecycle: {error}"));
-            self.state.set_status("Plan lifecycle save failed");
-            return;
+            Ok(_) => {
+                let mut lifecycle = lifecycle;
+                lifecycle.status = match decision {
+                    mimir_plugin::session_control::PlanDecision::Implement => {
+                        mimir_memory::PlanLifecycleStatus::Accepted
+                    }
+                    mimir_plugin::session_control::PlanDecision::SaveAndStop => {
+                        mimir_memory::PlanLifecycleStatus::SavedStopped
+                    }
+                };
+                lifecycle.source_tool_id = None;
+                self.apply_plan_decision_state(lifecycle);
+                if decision == mimir_plugin::session_control::PlanDecision::SaveAndStop {
+                    self.state
+                        .set_status(format!("Plan saved · {}", document.path.display()));
+                }
+            }
+            Err(error) => {
+                self.state
+                    .push_system(format!("Error saving plan decision: {error}"));
+                self.state.set_status("Plan decision failed");
+            }
         }
-        if let Err(error) = self
-            .persist_plan_lifecycle_for_document(
-                &document,
-                mimir_memory::PlanLifecycleStatus::Implementing,
-                None,
-            )
-            .await
-        {
-            self.state
-                .push_system(format!("Error saving plan lifecycle: {error}"));
-            self.state.set_status("Plan lifecycle save failed");
-            return;
-        }
-        self.set_input_mode(InputMode::Chat);
+    }
+
+    pub(super) fn apply_plan_decision_state(
+        &mut self,
+        lifecycle: mimir_memory::SessionPlanLifecycle,
+    ) {
+        self.state.plan.set_lifecycle(lifecycle);
+        self.state.plan.finish_planning();
+        self.state.plan.close_view();
+        self.state.set_input_mode(InputMode::Chat);
+        self.sync_runtime_plan_artifact();
         self.state.request_redraw();
-        let artifact = document.identity();
-        self.start_agent_input(mimir_agent::RunInput::accepted_plan_artifact(
-            document.markdown,
-            mimir_agent::AcceptedPlanContext::CurrentSession,
-            artifact,
-        ));
     }
 
     pub(super) fn reload_current_plan(&mut self) -> bool {
@@ -135,33 +156,17 @@ impl App {
 
     pub(super) fn clear_current_plan(&mut self) {
         self.state.plan.clear_document();
-        self.host.session.clear_plan_artifact();
+        if let Some(state) = &self.session.runtime_state {
+            state.clear_plan_file();
+        }
         self.plan_watcher.clear();
     }
 
-    pub(super) async fn complete_implementing_plan(&mut self) {
-        if !self.state.plan.is_implementing() {
-            return;
-        }
-        let Some(document) = self.state.plan.document().cloned() else {
+    pub(super) fn complete_implementing_plan(&mut self) {
+        if self.state.plan.is_implementing() {
             self.state.plan.finish_planning();
-            return;
-        };
-        if let Err(error) = self
-            .persist_plan_lifecycle_for_document(
-                &document,
-                mimir_memory::PlanLifecycleStatus::Completed,
-                None,
-            )
-            .await
-        {
-            self.state
-                .push_system(format!("Error saving plan lifecycle: {error}"));
-            self.state.set_status("Plan lifecycle save failed");
-            return;
+            self.clear_current_plan();
         }
-        self.state.plan.finish_planning();
-        self.clear_current_plan();
     }
 
     pub(super) fn handle_assistant_completion(&mut self) {
@@ -184,24 +189,23 @@ impl App {
         self.state.set_status(PLAN_FORMAT_STATUS);
     }
 
-    pub(super) async fn handle_plan_proposal(
+    pub(super) fn handle_plan_proposal(
         &mut self,
         tool_id: &str,
         session_id: &str,
         notice_kind: mimir_memory::PlanNoticeKind,
+        document: Option<crate::plan::PlanDocument>,
     ) {
         if !self.state.is_plan_mode() {
             self.state.set_status("Plan ignored · not in Plan Mode");
             self.state.request_redraw();
             return;
         }
-        if session_id != self.host.session_config.id {
+        if session_id != self.session.config.id {
             self.state.set_status("Plan ignored · session mismatch");
             self.state.request_redraw();
             return;
         }
-
-        let document = self.host.observed_plan_document(tool_id).await;
 
         let Some(document) = document else {
             self.state
@@ -235,9 +239,8 @@ impl App {
         };
 
         let snapshot = self
-            .host
             .plan_store
-            .artifact_snapshot(&self.host.session_config.id, &lifecycle.artifact);
+            .artifact_snapshot(&self.session.config.id, &lifecycle.artifact);
         let document = match crate::plan::PlanStore::load_artifact(&snapshot) {
             Ok(Some(document)) => document,
             Ok(None) => {
@@ -280,60 +283,19 @@ impl App {
         self.sync_plan_artifact_watch();
     }
 
-    fn save_current_plan(&mut self) -> Option<String> {
-        let Some(plan) = self.state.plan.document() else {
-            self.state.set_status("No submitted plan yet");
-            return None;
-        };
-
-        match self
-            .host
-            .plan_store
-            .save(&self.host.session_config.id, &plan.slug, &plan.markdown)
-        {
-            Ok(document) => {
-                let path = document.path.display().to_string();
-                if self.state.plan.set_document(document) {
-                    self.sync_runtime_plan_artifact();
-                    self.sync_plan_artifact_watch();
-                    Some(path)
-                } else {
-                    self.state.set_status("Plan session mismatch");
-                    None
-                }
-            }
-            Err(error) => {
-                self.state
-                    .push_system(format!("Error saving plan: {error}"));
-                self.state.set_status("Plan save failed");
-                None
-            }
-        }
-    }
-
     async fn save_plan_and_stop(&mut self) {
-        let Some(path) = self.save_current_plan() else {
+        if !self.reload_current_plan() {
+            return;
+        }
+        let Some(document) = self.state.plan.document().cloned() else {
+            self.state.set_status("No submitted plan yet");
             return;
         };
-
-        self.state.plan.finish_planning();
-        self.state.plan.close_view();
-        self.state.request_redraw();
-        self.set_input_mode(InputMode::Chat);
-        self.state.set_status(format!("Plan saved · {path}"));
-        if let Some(document) = self.state.plan.document().cloned() {
-            self.persist_plan_lifecycle_for_document(
-                &document,
-                mimir_memory::PlanLifecycleStatus::SavedStopped,
-                None,
-            )
-            .await
-            .unwrap_or_else(|error| {
-                self.state
-                    .push_system(format!("Error saving plan lifecycle: {error}"));
-                self.state.set_status("Plan lifecycle save failed");
-            });
-        }
+        self.apply_plan_decision(
+            document,
+            mimir_plugin::session_control::PlanDecision::SaveAndStop,
+        )
+        .await;
     }
 
     fn sync_plan_artifact_watch(&mut self) {
@@ -352,7 +314,9 @@ impl App {
 
     pub(super) fn sync_runtime_plan_artifact(&self) {
         let Some(document) = self.state.plan.document() else {
-            self.host.session.clear_plan_artifact();
+            if let Some(state) = &self.session.runtime_state {
+                state.clear_plan_file();
+            }
             return;
         };
         if !self
@@ -361,41 +325,17 @@ impl App {
             .lifecycle()
             .is_some_and(|lifecycle| lifecycle.status.is_refinable())
         {
-            self.host.session.clear_plan_artifact();
+            if let Some(state) = &self.session.runtime_state {
+                state.clear_plan_file();
+            }
             return;
         }
 
-        self.host
-            .session
-            .set_plan_artifact(mimir_tools::PlanFileArtifact::new(
+        if let Some(state) = &self.session.runtime_state {
+            state.set_plan_file(mimir_tools::PlanFileArtifact::new(
                 document.path.clone(),
                 Some(document.display_name()),
             ));
-    }
-
-    async fn persist_plan_lifecycle_for_document(
-        &mut self,
-        document: &crate::plan::PlanDocument,
-        status: mimir_memory::PlanLifecycleStatus,
-        source_tool_id: Option<&str>,
-    ) -> color_eyre::Result<()> {
-        let notice_kind = self
-            .state
-            .plan
-            .lifecycle()
-            .map_or(mimir_memory::PlanNoticeKind::Submitted, |lifecycle| {
-                lifecycle.notice_kind
-            });
-        let lifecycle =
-            document.lifecycle(status, notice_kind, source_tool_id.map(ToString::to_string));
-        if self.host.session.has_agent() {
-            self.host
-                .session
-                .append_plan_lifecycle(lifecycle.clone())
-                .await?;
         }
-        self.state.plan.set_lifecycle(lifecycle);
-        self.sync_runtime_plan_artifact();
-        Ok(())
     }
 }

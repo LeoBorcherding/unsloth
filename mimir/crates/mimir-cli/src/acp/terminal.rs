@@ -48,6 +48,7 @@ impl AcpTerminalRuntime {
         let extensions = mimir_tools::Extensions::default();
         let adapter: ShellProcessAdapterHandle = Arc::new(self.clone());
         extensions.insert(adapter);
+        extensions.insert(self.clone());
         extensions
     }
 

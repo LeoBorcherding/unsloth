@@ -5,9 +5,9 @@ use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot};
 use mimir_tools::web_search::WebSearchProvider;
 
 use crate::llm::connection::Connection;
+use crate::runtime::config::SessionConfigChange;
 use crate::session::{
-    QueuedFollowUp, SessionConfig, SessionListItem, SessionListResult, ThinkingEffort,
-    load_sessions,
+    SessionConfig, SessionListItem, SessionListResult, ThinkingEffort, load_sessions,
 };
 use crate::ui::theme;
 
@@ -17,16 +17,9 @@ use crate::state::{
 };
 
 use super::{
-    AgentRebuildState, App, PendingSessionResume, QUIT_CONFIRM_STATUS,
-    events::{AppEvent, RebuiltAgent, TreeForkResult},
+    App, PendingSessionResume, QUIT_CONFIRM_STATUS,
+    events::{AppEvent, TreeForkResult},
 };
-
-const SETTINGS_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
-
-#[derive(Debug, Clone)]
-enum AgentBuildDestination {
-    SettingsRebuild,
-}
 
 impl App {
     pub(super) fn open_sessions(&mut self) {
@@ -34,7 +27,7 @@ impl App {
         self.pending_sessions_request = Some(request_id);
         self.state.view.overlay = Overlay::Sessions(Box::new(SessionsOverlay::loading(request_id)));
         self.state.set_status("Sessions");
-        let dir = self.host.session_config.dir.clone();
+        let dir = self.session.config.dir.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = load_sessions(&dir).await.map_err(|error| error.to_string());
@@ -106,8 +99,8 @@ impl App {
 
     pub(super) fn open_settings(&mut self) {
         self.state.view.overlay = Overlay::Settings(Box::new(SettingsOverlay::new(
-            self.host.session_config.web_search_provider,
-            self.host.session_config.theme_name.clone(),
+            self.session.config.web_search_provider,
+            self.session.config.theme_name.clone(),
             theme::available_theme_names(),
         )));
         self.state.set_status("Settings");
@@ -115,38 +108,50 @@ impl App {
 
     pub(super) fn open_agents(&mut self) {
         self.state.view.overlay = Overlay::Agents(Box::new(crate::state::AgentsOverlay::new(
-            self.host.subagents.snapshots(),
-            self.host.subagents.types(),
-            self.host.subagents.catalog_warnings(),
-            self.host.session_config.subagents.clone(),
+            self.subagents.snapshots(),
+            self.subagents.types(),
+            self.subagents.catalog_warnings(),
+            self.session.config.subagents.clone(),
         )));
         self.state.set_status("Agents");
     }
 
-    pub(super) fn set_subagent_settings(
+    pub(super) async fn set_subagent_settings(
         &mut self,
         settings: crate::config::SubagentSettings,
         changed: SubagentSetting,
     ) {
-        self.host.session_config.subagents = settings;
+        self.session.config.subagents = settings;
         let save_result = self
             .config_store
             .config_store()
-            .save_global_subagent_settings(&self.host.session_config.subagents);
+            .save_global_subagent_settings(&self.session.config.subagents);
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Agents · save error: {error}"));
             return;
         }
 
+        let mut config = self.controller().configuration().settings;
+        config.subagents = self.session.config.subagents.clone();
+        if let Err(error) = self
+            .apply_settings(SessionConfigChange {
+                settings: Some(config),
+                ..Default::default()
+            })
+            .await
+        {
+            self.state.set_status(format!("Agents · {error}"));
+            return;
+        }
         match changed {
             SubagentSetting::Widget => self.state.set_status(format!(
                 "Agents · widget {}",
-                self.host.session_config.subagents.widget_mode.as_str()
+                self.session.config.subagents.widget_mode.as_str()
             )),
             SubagentSetting::MaxConcurrent => {
-                let limit = self.host.session_config.subagents.max_concurrent;
-                match self.host.subagents.set_max_concurrent(limit) {
+                let limit = self.session.config.subagents.max_concurrent;
+                match self.subagents.set_max_concurrent(limit) {
                     Ok(()) => self
                         .state
                         .set_status(format!("Agents · concurrency {limit}")),
@@ -157,7 +162,7 @@ impl App {
     }
 
     pub(super) fn stop_subagent(&mut self, run_id: &str) {
-        match self.host.subagents.stop(run_id) {
+        match self.subagents.stop(run_id) {
             Ok(()) => self.state.set_status(format!("Agents · stopped {run_id}")),
             Err(error) => self.state.set_status(format!("Agents · {error}")),
         }
@@ -165,7 +170,7 @@ impl App {
     }
 
     pub(super) fn steer_subagent(&mut self, run_id: &str, message: String) {
-        match self.host.subagents.steer(run_id, message) {
+        match self.subagents.steer(run_id, message) {
             Ok(()) => self
                 .state
                 .set_status(format!("Agents · message sent to {run_id}")),
@@ -174,26 +179,25 @@ impl App {
         self.refresh_agents_overlay();
     }
 
-    pub(super) fn refresh_subagents(&mut self) {
-        let Some(warnings) = self.reconfigure_subagents() else {
+    pub(super) async fn refresh_subagents(&mut self) {
+        if self.session.connection.is_none() {
             self.state.set_status("Agents · connect a model to refresh");
             return;
-        };
-        if let Some(warning) = warnings.first() {
-            self.state
-                .set_status(format!("Agents · config warning: {warning}"));
-        } else {
-            self.state.set_status("Agents · refreshed");
         }
+        if let Err(error) = self.apply_settings(SessionConfigChange::default()).await {
+            self.state.set_status(format!("Settings · {error}"));
+            return;
+        }
+        self.state.set_status("Agents · refreshed");
     }
 
     pub(super) fn refresh_agents_overlay(&mut self) {
         if !matches!(&self.state.view.overlay, Overlay::Agents(_)) {
             return;
         }
-        let runs = self.host.subagents.snapshots();
-        let definitions = self.host.subagents.types();
-        let warnings = self.host.subagents.catalog_warnings();
+        let runs = self.subagents.snapshots();
+        let definitions = self.subagents.types();
+        let warnings = self.subagents.catalog_warnings();
         if let Overlay::Agents(overlay) = &mut self.state.view.overlay
             && overlay.refresh(runs, definitions, warnings)
         {
@@ -201,37 +205,35 @@ impl App {
         }
     }
 
-    pub(super) fn reconfigure_subagents(&mut self) -> Option<Vec<String>> {
-        let connection = self.host.connected_provider.as_ref()?;
-        let warnings = crate::subagents::runtime::refresh_catalog(
-            &self.host.subagents,
-            connection,
-            &self.host.session_config,
-            &self.provider_credentials,
-            self.host.mcp.clone(),
-            &self.host.tool_catalog,
-            &self.host.prompt_context_snapshot(),
-            true,
-        );
-        self.refresh_agents_overlay();
-        Some(warnings)
-    }
-
-    pub(super) fn set_theme(&mut self, theme_name: &str) {
+    pub(super) async fn set_theme(&mut self, theme_name: &str) {
         match theme::set_active_theme(theme_name) {
             Ok(()) => {
-                self.host.session_config.theme_name = theme::active_theme_name();
+                self.session.config.theme_name = theme::active_theme_name();
                 let save_result = self
                     .config_store
                     .config_store()
-                    .save_global_theme(&self.host.session_config.theme_name);
+                    .save_global_theme(&self.session.config.theme_name);
+                let mut config = self.controller().configuration().settings;
+                config
+                    .theme_name
+                    .clone_from(&self.session.config.theme_name);
+                if let Err(error) = self
+                    .apply_settings(SessionConfigChange {
+                        settings: Some(config),
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    self.state.set_status(format!("Settings · {error}"));
+                    return;
+                }
                 if let Err(error) = save_result {
                     self.state
                         .set_status(format!("Settings · save error: {error}"));
                 } else {
                     self.state.set_status(format!(
                         "Settings · theme {}",
-                        self.host.session_config.theme_name
+                        self.session.config.theme_name
                     ));
                 }
             }
@@ -239,17 +241,24 @@ impl App {
         }
     }
 
-    pub(super) fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
-        if let Err(error) = self.host.set_web_search_provider(provider) {
-            self.state
-                .set_status(format!("Settings · web search error: {error}"));
-            return;
-        }
+    pub(super) async fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
+        self.session.config.web_search_provider = provider;
         let save_result = self
             .config_store
             .config_store()
             .save_global_web_search_provider(provider);
-        self.spawn_agent_rebuild_after_settings_change();
+        let mut config = self.controller().configuration().settings;
+        config.web_search_provider = provider;
+        if let Err(error) = self
+            .apply_settings(SessionConfigChange {
+                settings: Some(config),
+                ..Default::default()
+            })
+            .await
+        {
+            self.state.set_status(format!("Settings · {error}"));
+            return;
+        }
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Settings · save error: {error}"));
@@ -259,13 +268,22 @@ impl App {
         }
     }
 
-    pub(super) fn set_thinking_effort(&mut self, effort: ThinkingEffort) {
-        self.host.session_config.thinking_effort = effort;
+    pub(super) async fn set_thinking_effort(&mut self, effort: ThinkingEffort) {
+        self.session.config.thinking_effort = effort;
         let save_result = self
             .config_store
             .config_store()
             .save_global_thinking_effort(effort);
-        self.spawn_agent_rebuild_after_settings_change();
+        if let Err(error) = self
+            .apply_settings(SessionConfigChange {
+                reasoning: Some(effort),
+                ..Default::default()
+            })
+            .await
+        {
+            self.state.set_status(format!("Settings · {error}"));
+            return;
+        }
         if let Err(error) = save_result {
             self.state
                 .set_status(format!("Settings · save error: {error}"));
@@ -275,177 +293,21 @@ impl App {
         }
     }
 
-    fn spawn_agent_rebuild_after_settings_change(&mut self) {
-        if self.host.session.is_streaming() {
-            self.state.set_status("Settings · apply after current run");
-            return;
-        }
-        if self.host.connected_provider.is_none() {
-            return;
-        }
-
-        let request_id = self.next_background_request_id();
-        self.pending_agent_rebuild = Some(AgentRebuildState::Scheduled(request_id));
-        let sender = self.events.sender();
-        tokio::spawn(async move {
-            tokio::time::sleep(SETTINGS_REBUILD_DEBOUNCE).await;
-            let _ = sender.send(crate::app::events::Event::App(
-                AppEvent::AgentRebuildRequested { request_id },
-            ));
-        });
-    }
-
-    pub(super) fn handle_agent_rebuild_requested(&mut self, request_id: u64) {
-        if !matches!(
-            self.pending_agent_rebuild,
-            Some(AgentRebuildState::Scheduled(id)) if id == request_id
-        ) {
-            return;
-        }
-        if self.host.session.is_streaming() {
-            self.state.set_status("Settings · apply after current run");
-            return;
-        }
-        self.spawn_agent_rebuild_task(request_id);
-    }
-
-    fn spawn_agent_rebuild_task(&mut self, request_id: u64) {
-        let Some(connection) = self.host.connected_provider.clone() else {
-            return;
-        };
-        self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
-        self.spawn_agent_build_task(
-            request_id,
-            connection,
-            AgentBuildDestination::SettingsRebuild,
-        );
-    }
-
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-    )]
-    fn spawn_agent_build_task(
-        &mut self,
-        request_id: u64,
-        connection: Connection,
-        destination: AgentBuildDestination,
-    ) {
-        let mode = self.session_mode();
-        let supports_thinking = connection.model_supports_thinking();
-        let result = self
-            .host
-            .build_agent_generation(
-                &self.config_store,
-                &connection,
-                &self.provider_credentials,
-                mode,
-                true,
-            )
-            .map(|(agent, warnings)| RebuiltAgent {
-                agent: Arc::new(agent),
-                connection,
-                supports_thinking,
-                subagent_warnings: warnings,
-            })
-            .map_err(|error| error.to_string());
-        let app_event = match destination {
-            AgentBuildDestination::SettingsRebuild => AppEvent::AgentRebuilt {
-                request_id,
-                result: Box::new(result),
-            },
-        };
-        self.events.send(app_event);
-    }
-
-    pub(super) fn handle_agent_rebuilt(
-        &mut self,
-        request_id: u64,
-        result: Result<RebuiltAgent, String>,
-    ) {
-        if !matches!(
-            self.pending_agent_rebuild,
-            Some(AgentRebuildState::Running(id)) if id == request_id
-        ) {
-            return;
-        }
-        if self.host.session.is_streaming() {
-            self.pending_agent_rebuild = Some(AgentRebuildState::Ready(Box::new(result)));
-            self.state.set_status("Settings · apply after current run");
-            return;
-        }
-        self.apply_agent_rebuild_result(result);
-    }
-
-    pub(super) fn flush_pending_agent_rebuild_if_idle(&mut self) {
-        if self.host.session.is_streaming() || self.stream_control_blocks_idle_work() {
-            return;
-        }
-        match self.pending_agent_rebuild.take() {
-            Some(AgentRebuildState::Scheduled(request_id)) => {
-                self.spawn_agent_rebuild_task(request_id);
-            }
-            Some(AgentRebuildState::Ready(result)) => {
-                self.apply_agent_rebuild_result(*result);
-            }
-            Some(AgentRebuildState::Running(request_id)) => {
-                self.pending_agent_rebuild = Some(AgentRebuildState::Running(request_id));
-            }
-            None => {}
-        }
-    }
-
-    fn attach_rebuilt_agent(&mut self, mut rebuilt: RebuiltAgent) {
-        let session_config = self.host.session_config.clone();
-        let subagents = self.host.subagents.clone();
-        rebuilt
-            .subagent_warnings
-            .extend(self.host.commit_agent_generation_context(
-                &self.config_store,
-                &session_config,
-                Some(&rebuilt.connection),
-                true,
-                &subagents,
-            ));
-        if let Some(warning) = rebuilt.subagent_warnings.first() {
-            self.state
-                .push_system(format!("Subagent configuration warning: {warning}"));
-        }
-        self.host.session.attach_agent(rebuilt.agent);
-        self.sync_agent_mode();
-        self.sync_runtime_plan_artifact();
-        self.set_connected_provider(rebuilt.connection, rebuilt.supports_thinking);
+    async fn apply_settings(&mut self, change: SessionConfigChange) -> Result<(), String> {
+        self.controller().configure(change).await?;
+        self.session = self.controller().presentation().as_ref().clone();
+        self.refresh_agents_overlay();
+        Ok(())
     }
 
     async fn persist_restored_goal(&self) -> color_eyre::Result<()> {
-        if let Some(context) = self.host.session.goal_context() {
-            crate::goal::persist_changes(&self.host.memory, &self.host.session_config.id, &context)
-                .await?;
+        if let Some(context) = self.session.goal.clone() {
+            crate::goal::persist_changes(&self.memory, &self.session.config.id, &context).await?;
         }
         Ok(())
     }
 
-    fn apply_agent_rebuild_result(&mut self, result: Result<RebuiltAgent, String>) {
-        self.pending_agent_rebuild = None;
-        match result {
-            Ok(rebuilt) => {
-                self.attach_rebuilt_agent(rebuilt);
-                self.state.set_status("Settings applied");
-            }
-            Err(error) => {
-                self.state
-                    .set_status(format!("Settings · rebuild error: {error}"));
-            }
-        }
-    }
-
-    fn cancel_pending_agent_rebuild(&mut self) {
-        self.pending_agent_rebuild = None;
-    }
-
     pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
-        self.cancel_pending_follow_ups_for_transition();
-        self.cancel_pending_agent_rebuild();
         self.cancel_pending_tree_fork_for_transition();
         self.clear_stream_control();
         self.pending_session_resume = None;
@@ -453,23 +315,21 @@ impl App {
         self.pending_clipboard_paste = None;
         self.cancel_pending_compression();
 
-        let mut next_config = self.host.session_config.clone();
+        let mut next_config = self.session.config.clone();
         next_config.id = mimir_memory::new_session_id();
-        let connected = self.host.connected_provider.clone();
+        let connected = self.session.connection.clone();
         let warnings = self
             .replace_tui_session(next_config, connected, None)
             .await?;
 
-        self.pending_subagent_completions.clear();
         self.subagent_wait_eligible = false;
-        self.state = crate::state::AppState::for_session(&self.host.session_config.id);
+        self.state = crate::state::AppState::for_session(&self.session.config.id);
         self.state.view.overlay = Overlay::None;
-        self.state
-            .set_status(if self.host.connected_provider.is_some() {
-                "New session"
-            } else {
-                "New session · connect a model"
-            });
+        self.state.set_status(if self.session.connection.is_some() {
+            "New session"
+        } else {
+            "New session · connect a model"
+        });
 
         self.show_startup_warnings(warnings);
         Ok(())
@@ -481,51 +341,48 @@ impl App {
         connection: Option<Connection>,
         projection: Option<&SessionProjectionSnapshot>,
     ) -> color_eyre::Result<Vec<String>> {
-        // Retain initialization and rollback state on the heap across suspension.
-        Box::pin(async move {
-        let event_sender = self.events.sender();
-        let mode = self.session_mode();
+        if session_config.id == self.session.config.id {
+            return Ok(Vec::new());
+        }
         let (next, warnings) = self
             .config_store
-            .open_session(crate::runtime::SessionHostOpen {
-                session_config,
-                mode,
-                frontend: crate::runtime::SessionFrontend::Tui,
-                interactive: true,
-                connection,
-                resolve_default: false,
-                completion_callback: Some(Arc::new(move |completion| {
-                    let _ = event_sender.send(crate::app::events::Event::App(
-                        AppEvent::SubagentCompleted {
-                            session_id: completion.session_id,
-                            run_id: completion.run_id,
-                        },
-                    ));
-                })),
-                mcp_servers: Vec::new(),
-                require_trace: false,
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
-            .await?;
-        if let Some(projection) = projection
-            && let Some(agent) = next.session.agent()
-        {
-            agent.restore_session_projection(projection);
-        }
-        let shutdown = self
-            .config_store
-            .replace_session(&mut self.host, next, false)
-            .await?;
-        if !shutdown.completed() {
-            return Err(color_eyre::eyre::eyre!(
-                "replaced TUI session did not settle: parent={:?}, subagents_settled={}, mcp_settled={}",
-                shutdown.parent,
-                shutdown.subagents_settled,
-                shutdown.mcp_settled
-            ));
-        }
+            .open_controller(
+                crate::runtime::SessionHostOpen {
+                    session_config,
+                    mode: self.session_mode(),
+                    frontend: crate::runtime::SessionFrontend::Tui,
+                    interactive: true,
+                    connection,
+                    resolve_default: false,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                projection.is_some(),
+            )
+            .await
+            .map_err(color_eyre::eyre::Error::msg)?;
+        let broker = next
+            .controller
+            .attach_tui()
+            .await
+            .map_err(color_eyre::eyre::Error::msg)?;
+        self.controller().detach_tui().await;
+        self.pending_shell_command = None;
+        self.pending_turn_input_echo = None;
+        self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
+        let previous = std::mem::replace(&mut self.attachment, next);
+        self.updates = self.controller().subscribe();
+        self.session = self.controller().presentation().as_ref().clone();
+        self.memory = self.controller().memory().clone();
+        self.subagents = self.controller().subagents();
+        self.tui_broker = broker;
+        self.plan_store = crate::plan::PlanStore::for_cwd(&self.session.config.cwd);
+        previous
+            .release()
+            .await
+            .map_err(color_eyre::eyre::Error::msg)?;
         Ok(warnings)
-            }).await
     }
     pub(super) fn arm_quit(&mut self) {
         if self.quit_armed {
@@ -574,7 +431,7 @@ impl App {
             crate::llm::connection::connection_for_saved_model(
                 provider_id,
                 model,
-                &self.host.session_config,
+                &self.session.config,
                 &self.provider_credentials,
             )
             .map_err(|error| color_eyre::eyre::eyre!(error))?
@@ -588,51 +445,42 @@ impl App {
         };
 
         let connection = self.refreshed_connection_for_attach(connection).await?;
-        self.attach_connection(connection.clone())?;
+        self.attach_connection(connection.clone()).await?;
         self.state.view.overlay = Overlay::None;
         self.set_default_connection(&connection, custom_provider_id.as_deref());
-        self.start_next_follow_up_if_idle();
+
         Ok(())
     }
 
-    pub(super) fn attach_connection(&mut self, connection: Connection) -> color_eyre::Result<()> {
-        self.cancel_pending_agent_rebuild();
-        let supports_thinking = connection.model_supports_thinking();
-        let mode = self.session_mode();
-        let (agent, mut warnings) = self.host.build_agent_generation(
-            &self.config_store,
-            &connection,
-            &self.provider_credentials,
-            mode,
-            true,
-        )?;
-        let session_config = self.host.session_config.clone();
-        let subagents = self.host.subagents.clone();
-        warnings.extend(self.host.commit_agent_generation_context(
-            &self.config_store,
-            &session_config,
-            Some(&connection),
-            true,
-            &subagents,
-        ));
-        if let Some(warning) = warnings.first() {
-            self.state.set_status(format!("Config warning: {warning}"));
-        }
-        self.host.session.attach_agent(Arc::new(agent));
-        self.sync_agent_mode();
+    pub(super) async fn attach_connection(
+        &mut self,
+        connection: Connection,
+    ) -> color_eyre::Result<()> {
+        let change = crate::runtime::config::SessionConfigChange {
+            provider: Some(connection.provider_id().to_string()),
+            model: Some(connection.model().to_string()),
+            reasoning: None,
+            settings: Some(self.session.config.clone()),
+            ..Default::default()
+        };
+        self.controller()
+            .configure(change)
+            .await
+            .map_err(color_eyre::eyre::Error::msg)?;
+        self.session = self.controller().presentation().as_ref().clone();
         self.sync_runtime_plan_artifact();
-        self.set_connected_provider(connection, supports_thinking);
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn set_connected_provider(
         &mut self,
         connection: Connection,
         supports_thinking: bool,
     ) {
         self.state.stats.context_window = connection.context_window();
-        self.host.connected_provider = Some(connection);
-        self.host.connected_model_supports_thinking = supports_thinking;
+        self.session.connection = Some(connection);
+        self.session.supports_thinking = supports_thinking;
     }
 
     pub(super) fn set_default_connection(
@@ -641,8 +489,8 @@ impl App {
         custom_provider_id: Option<&str>,
     ) {
         let provider_id = custom_provider_id.unwrap_or_else(|| connection.provider_id());
-        self.host.session_config.default_provider = Some(provider_id.to_string());
-        self.host.session_config.default_model = Some(connection.model().to_string());
+        self.session.config.default_provider = Some(provider_id.to_string());
+        self.session.config.default_model = Some(connection.model().to_string());
         let save_result = self
             .config_store
             .config_store()
@@ -661,41 +509,34 @@ impl App {
 
     pub(super) fn reload_saved_connection_settings(&mut self) {
         let (settings, _) = self.config_store.config_store().load_settings_with_project(
-            &self.host.session_config.cwd,
-            self.host.session_config.project_trusted,
+            &self.session.config.cwd,
+            self.session.config.project_trusted,
         );
-        self.host.session_config.apply_settings(settings);
+        self.session.config.apply_settings(settings);
     }
 
-    pub(super) async fn resume_session(
-        &mut self,
-        session: SessionListItem,
-    ) -> color_eyre::Result<()> {
-        self.cancel_pending_follow_ups().await;
-        self.cancel_pending_agent_rebuild();
+    pub(super) fn resume_session(&mut self, session: SessionListItem) {
         self.cancel_pending_tree_fork_for_transition();
 
         self.clear_stream_control();
-        self.host.session.hard_cancel();
 
         self.state.end_parent_agent_execution();
         self.pending_mcp_command = None;
         self.pending_clipboard_paste = None;
 
         self.cancel_pending_compression();
-        self.host.session.clear_plan_artifact();
 
         let request_id = self.next_background_request_id();
         self.pending_session_resume = Some(PendingSessionResume {
             request_id,
             target_session_id: session.id.clone(),
         });
-        let mut session_config = self.host.session_config.clone();
+        let mut session_config = self.session.config.clone();
         session_config.id.clone_from(&session.id);
         self.state.view.overlay = Overlay::None;
         self.state.set_status("Resuming session...");
 
-        let memory = self.host.memory.clone();
+        let memory = self.memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = async {
@@ -712,7 +553,6 @@ impl App {
                 result: Box::new(result),
             }));
         });
-        Ok(())
     }
 
     pub(super) async fn handle_session_resumed(
@@ -736,7 +576,7 @@ impl App {
                 self.state
                     .push_system(format!("Error resuming session: {error}"));
                 self.state.set_status("Session resume failed");
-                self.start_next_follow_up_if_idle();
+
                 return Ok(());
             }
         };
@@ -744,26 +584,29 @@ impl App {
         self.pending_session_resume = None;
 
         self.cancel_pending_compression();
-        let mut next_config = self.host.session_config.clone();
+        let mut next_config = self.session.config.clone();
         next_config.id.clone_from(&session.id);
-        let connection = self.host.connected_provider.clone();
+        let connection = self.session.connection.clone();
         let warnings = self
             .replace_tui_session(next_config, connection, Some(&projection))
             .await?;
 
-        self.pending_subagent_completions.clear();
         self.subagent_wait_eligible = false;
-        let session_id = self.host.session_config.id.clone();
+        let session_id = self.session.config.id.clone();
         self.state.plan.start_session(&session_id);
+        let projection = self
+            .controller()
+            .projection()
+            .await
+            .map_err(color_eyre::eyre::Error::msg)?;
         self.apply_session_projection(&projection);
         self.persist_restored_goal().await?;
 
-        self.state
-            .set_status(if self.host.connected_provider.is_some() {
-                "Session resumed"
-            } else {
-                "Session selected · connect a model"
-            });
+        self.state.set_status(if self.session.connection.is_some() {
+            "Session resumed"
+        } else {
+            "Session selected · connect a model"
+        });
 
         self.show_startup_warnings(warnings);
         Ok(())
@@ -771,13 +614,13 @@ impl App {
 
     pub(super) fn open_tree(&mut self) {
         let request_id = self.next_background_request_id();
-        let session_id = self.host.session_config.id.clone();
+        let session_id = self.session.config.id.clone();
         self.state.view.overlay = Overlay::Tree(Box::new(TreeOverlay::loading(
             request_id,
             session_id.clone(),
         )));
         self.state.set_status("Session tree");
-        let memory = self.host.memory.clone();
+        let memory = self.memory.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = memory
@@ -800,7 +643,7 @@ impl App {
         session_id: &str,
         result: Result<Arc<mimir_memory::SessionTreeSnapshot>, String>,
     ) {
-        if session_id != self.host.session_config.id {
+        if session_id != self.session.config.id {
             return;
         }
         let Overlay::Tree(tree) = &mut self.state.view.overlay else {
@@ -816,7 +659,7 @@ impl App {
     }
 
     pub(super) fn start_tree_navigation(&mut self, selection: TreeNavigationSelection) {
-        if !self.host.session.has_agent() {
+        if self.session.runtime_state.is_none() {
             if !self
                 .restore_tree_overlay_after_operation("Connect a model before navigating the tree")
             {
@@ -833,9 +676,9 @@ impl App {
             from: None,
             summary: selection.summary,
         };
-        if let Err(error) = self.host.session.navigate_tree(request) {
-            if !self.restore_tree_overlay_after_operation(error.to_string()) {
-                self.state.fail_stream(error.to_string());
+        if let Err(error) = self.controller().navigate_tree(request) {
+            if !self.restore_tree_overlay_after_operation(error.clone()) {
+                self.state.fail_stream(error.clone());
             }
             return;
         }
@@ -869,22 +712,21 @@ impl App {
             pending.cancellation.cancel();
         }
         self.cancel_pending_follow_ups().await;
-        self.cancel_pending_agent_rebuild();
         self.clear_stream_control();
         self.state.end_parent_agent_execution();
         self.pending_mcp_command = None;
         self.cancel_pending_compression();
 
         let request_id = self.next_background_request_id();
-        let source_session_id = self.host.session_config.id.clone();
+        let source_session_id = self.session.config.id.clone();
         let cancellation = tokio_util::sync::CancellationToken::new();
         self.pending_tree_fork = Some(super::PendingTreeFork {
             request_id,
             source_session_id: source_session_id.clone(),
             cancellation: cancellation.clone(),
         });
-        let memory = self.host.memory.clone();
-        let plan_store = self.host.plan_store.clone();
+        let memory = self.memory.clone();
+        let plan_store = self.plan_store.clone();
         let sender = self.events.sender();
         tokio::spawn(async move {
             let result = create_tree_fork(
@@ -928,16 +770,16 @@ impl App {
     ) -> color_eyre::Result<()> {
         let Some(pending) = self.pending_tree_fork.as_ref() else {
             if let Ok(result) = result {
-                cleanup_tree_fork_result(&self.host.memory, &result).await;
+                cleanup_tree_fork_result(&self.memory, &result).await;
             }
             return Ok(());
         };
         if pending.request_id != request_id
             || pending.source_session_id != source_session_id
-            || self.host.session_config.id != source_session_id
+            || self.session.config.id != source_session_id
         {
             if let Ok(result) = result {
-                cleanup_tree_fork_result(&self.host.memory, &result).await;
+                cleanup_tree_fork_result(&self.memory, &result).await;
             }
             return Ok(());
         }
@@ -947,7 +789,7 @@ impl App {
             .expect("matched tree fork must remain pending");
         if pending.cancellation.is_cancelled() {
             if let Ok(result) = result {
-                cleanup_tree_fork_result(&self.host.memory, &result).await;
+                cleanup_tree_fork_result(&self.memory, &result).await;
             }
             return Ok(());
         }
@@ -968,9 +810,9 @@ impl App {
     ) -> color_eyre::Result<()> {
         let cancellation = tokio_util::sync::CancellationToken::new();
         let result = create_tree_fork(
-            &self.host.memory,
-            &self.host.plan_store,
-            &self.host.session_config.id,
+            &self.memory,
+            &self.plan_store,
+            &self.session.config.id,
             &selection,
             &cancellation,
         )
@@ -979,21 +821,20 @@ impl App {
     }
 
     async fn apply_tree_fork_result(&mut self, result: TreeForkResult) -> color_eyre::Result<()> {
-        let mut next_config = self.host.session_config.clone();
+        let mut next_config = self.session.config.clone();
         next_config.id.clone_from(&result.target_session_id);
-        let connection = self.host.connected_provider.clone();
+        let connection = self.session.connection.clone();
         let warnings = self
             .replace_tui_session(next_config, connection, Some(&result.projection))
             .await?;
 
-        self.pending_subagent_completions.clear();
         self.subagent_wait_eligible = false;
-        let session_id = self.host.session_config.id.clone();
+        let session_id = self.session.config.id.clone();
         self.state.plan.start_session(&session_id);
         self.apply_session_projection(&result.projection);
         self.persist_restored_goal().await?;
 
-        let status = if self.host.connected_provider.is_some() {
+        let status = if self.session.connection.is_some() {
             "Forked session"
         } else {
             "Forked session · connect a model"
@@ -1012,18 +853,19 @@ impl App {
     }
 
     pub(super) fn apply_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
-        if projection.session_id != self.host.session_config.id {
+        if projection.session_id != self.session.config.id {
             return;
         }
-        let Ok(artifact_root) = self.host.session_config.tool_output_artifact_dir() else {
+        let Ok(artifact_root) = self.session.config.tool_output_artifact_dir() else {
             return;
         };
         self.state.replace_history_projection_with_artifact_root(
             projection,
             &artifact_root,
-            &self.host.session_config.cwd.join(".mimir").join("plans"),
+            &self.session.config.cwd.join(".mimir").join("plans"),
         );
-        self.apply_projection_runtime_state(projection, true, true);
+        self.apply_projection_runtime_state(projection, true);
+        self.reconcile_live_session();
     }
 
     pub(super) fn apply_live_session_projection(
@@ -1032,7 +874,7 @@ impl App {
         usage: &mimir_agent::context_analyzer::PromptTokenUsage,
         context_window: u64,
     ) {
-        if projection.session_id != self.host.session_config.id {
+        if projection.session_id != self.session.config.id {
             return;
         }
         self.state.apply_live_history_projection(projection);
@@ -1040,7 +882,7 @@ impl App {
         if context_window > 0 {
             self.state.stats.context_window = context_window;
         }
-        self.apply_projection_runtime_state(projection, false, false);
+        self.apply_projection_runtime_state(projection, false);
         self.refresh_status_from_session();
     }
 
@@ -1048,16 +890,9 @@ impl App {
         &mut self,
         projection: &SessionProjectionSnapshot,
         restore_input_mode: bool,
-        restore_agent_messages: bool,
     ) {
         self.restore_plan_for_session(projection.plan_lifecycle.clone());
 
-        if restore_agent_messages {
-            self.host
-                .session
-                .restore_goal_projection(projection.goal.clone());
-        }
-        self.restore_pending_follow_ups(&projection.pending_prompt_commands);
         if restore_input_mode {
             let session_mode = projection
                 .selected_mode
@@ -1066,50 +901,18 @@ impl App {
                 });
             self.sync_input_mode_to_session_mode(session_mode);
         }
-        if restore_agent_messages && let Some(agent) = self.host.session.agent() {
-            agent.restore_session_projection(projection);
-        }
         self.sync_runtime_plan_artifact();
     }
 
     pub(super) fn refresh_status_from_session(&mut self) {
-        self.state
-            .set_status_items(self.host.session.status_items());
-    }
-
-    pub(super) fn restore_pending_follow_ups(
-        &mut self,
-        commands: &[mimir_memory::SessionPromptCommand],
-    ) {
-        let follow_ups: Vec<_> = commands
-            .iter()
-            .cloned()
-            .map(|command| {
-                QueuedFollowUp::restored(
-                    self.host.session_config.id.clone(),
-                    self.hydrate_restored_follow_up(mimir_agent::RunInput::from_prompt_command(
-                        command,
-                    )),
-                )
-            })
-            .collect();
-        self.host.session.set_pending_follow_ups(follow_ups);
-    }
-
-    fn hydrate_restored_follow_up(&self, input: mimir_agent::RunInput) -> mimir_agent::RunInput {
-        let Some(plan) = self.state.plan.document() else {
-            return input;
-        };
-        let matches_plan = match input.task_intent() {
-            mimir_agent::TaskIntent::PlanRefine { artifact, .. }
-            | mimir_agent::TaskIntent::PlanImplement { artifact, .. } => artifact.slug == plan.slug,
-            _ => false,
-        };
-        if matches_plan {
-            input.with_plan_markdown(plan.markdown.clone())
-        } else {
-            input
-        }
+        self.state.set_status_items(
+            self.session
+                .runtime_state
+                .as_ref()
+                .and_then(mimir_tools::ToolRuntimeState::get_status_update)
+                .map(|snapshot| snapshot.items)
+                .unwrap_or_default(),
+        );
     }
 }
 

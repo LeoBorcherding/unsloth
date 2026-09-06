@@ -1325,8 +1325,7 @@ fn cancelled_provider_prompt_returns_cancelled_and_session_is_reusable() {
     acp.finish();
 }
 
-#[test]
-fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
+fn stdio_mcp_descriptor(marker: &str) -> Value {
     let python = String::from_utf8(
         Command::new("sh")
             .args(["-c", "command -v python3"])
@@ -1342,6 +1341,11 @@ fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
         .join("tests/support/stdio_mcp.py")
         .canonicalize()
         .expect("stdio MCP fixture");
+    json!({"name":"fixture", "command":python, "args":[server_script], "env":[{"name":"MIMIR_TEST_MCP_MARKER", "value":marker}]})
+}
+
+#[test]
+fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
     let cwd = acp.cwd("stdio-mcp");
@@ -1351,11 +1355,7 @@ fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
         "session/new",
         json!({
             "cwd": cwd,
-            "mcpServers": [{
-                "name": "fixture", "command": python,
-                "args": [server_script],
-                "env": [{"name": "MIMIR_TEST_MCP_MARKER", "value": "client-env"}]
-            }]
+            "mcpServers": [stdio_mcp_descriptor("client-env")]
         }),
     );
     let created = acp.response(2);
@@ -1420,4 +1420,359 @@ fn acp_surfaces_every_attributed_plugin_diagnostic() {
     assert!(stderr.contains("com.example.second"), "{stderr}");
     assert!(stderr.contains("frontend=acp"), "{stderr}");
     assert!(stderr.contains("stage=manifest"), "{stderr}");
+}
+
+fn complete_client_terminal(acp: &mut AcpProcess, session: &str, terminal: &str) {
+    loop {
+        let request = acp.matching(|message| {
+            message["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("terminal/"))
+        });
+        assert_eq!(request["params"]["sessionId"], session);
+        let method = request["method"].as_str().unwrap();
+        let result = match method {
+            "terminal/create" => json!({"terminalId":terminal}),
+            "terminal/wait_for_exit" => json!({"exitCode":0}),
+            "terminal/output" => {
+                json!({"output":"terminal fixture complete\n", "truncated":false, "exitStatus":{"exitCode":0}})
+            }
+            "terminal/release" => json!({}),
+            _ => panic!("unexpected terminal request: {method}"),
+        };
+        acp.send_raw(&json!({"jsonrpc":"2.0", "id":request["id"], "result":result}).to_string());
+        if method == "terminal/release" {
+            break;
+        }
+    }
+}
+
+fn session_probe(acp: &mut AcpProcess, id: u64, frontend: &str, action: &Value) -> Value {
+    send_prompt(acp, id, frontend, &format!("/session-probe {action}"));
+    session_probe_result(acp, id, frontend)
+}
+
+fn session_probe_result(acp: &AcpProcess, id: u64, frontend: &str) -> Value {
+    let response = acp.response(id);
+    assert_prompt_end_turn(&response, id);
+    let update = acp.matching(|message| {
+        message["params"]["sessionId"] == frontend
+            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+            && message["params"]["update"]["content"]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with('{') || text.starts_with('['))
+    });
+    serde_json::from_str(
+        update["params"]["update"]["content"]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one real SDK activation verifies shared session ownership across queued runs, cancellation and reopening"
+)]
+fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.session-probe");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"dev.mimir.session-probe\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
+    )
+    .unwrap();
+    let parent_cwd = acp.cwd("plugin-owner");
+    let child_cwd = acp.cwd("plugin-work");
+    acp.send(
+        1,
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{"terminal":true}}),
+    );
+    assert!(acp.response(1).get("result").is_some());
+    acp.send(
+        2,
+        "session/new",
+        json!({"cwd": parent_cwd, "mcpServers": []}),
+    );
+    let response = acp.response(2);
+    let parent = response["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let commands = acp.matching(|message| {
+        message["params"]["update"]["sessionUpdate"] == "available_commands_update"
+    });
+    assert!(
+        commands.to_string().contains("session-probe"),
+        "{commands}; {}",
+        acp.finish()
+    );
+
+    let created = session_probe(
+        &mut acp,
+        3,
+        &parent,
+        &json!({"action":"create", "name":"work", "cwd": child_cwd, "configuration": {"provider":"process-test", "model":"offline", "reasoning":"off"}}),
+    );
+    let child = created["info"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["info"]["cwd"], child_cwd.to_str().unwrap());
+    let duplicate = session_probe(
+        &mut acp,
+        4,
+        &parent,
+        &json!({"action":"open", "name":"second", "id":child}),
+    );
+    assert_eq!(duplicate["info"]["id"], child);
+    let first = session_probe(
+        &mut acp,
+        5,
+        &parent,
+        &json!({"action":"prompt", "name":"work", "input":{"text":"Create evidence in this folder", "images":[]}, "delivery":"start", "wait":false}),
+    );
+    let first_id = first["accepted"].as_str().unwrap();
+    let first_request = provider.request();
+    send_prompt(
+        &mut acp,
+        6,
+        &parent,
+        &format!(
+            "/session-probe {}",
+            json!({"action":"prompt", "name":"second", "input":{"text":"must reject busy", "images":[]}, "delivery":"start", "wait":false})
+        ),
+    );
+    assert!(
+        acp.response(6)["error"]
+            .to_string()
+            .contains("already active")
+    );
+    let queued = session_probe(
+        &mut acp,
+        7,
+        &parent,
+        &json!({"action":"prompt", "name":"second", "input":{"text":"Then review the evidence", "images":[]}, "delivery":"follow_up", "wait":false}),
+    );
+    let queued_id = queued["accepted"].as_str().unwrap();
+    assert_ne!(first_id, queued_id);
+    let configured = session_probe(
+        &mut acp,
+        8,
+        &parent,
+        &json!({"action":"configure", "name":"second", "configuration":{"mode":"plan"}}),
+    );
+    assert_eq!(configured["mode"], "plan");
+    session_probe(
+        &mut acp,
+        9,
+        &parent,
+        &json!({"action":"steer", "name":"second", "text":"Include the steering sentinel ORCHID"}),
+    );
+    first_request.respond(&tool_completion(
+        "create-evidence",
+        "create",
+        json!({"path":"evidence.txt", "content":"owned SDK session\n"}),
+    ));
+    let steered = provider.request();
+    assert!(steered.body["messages"].to_string().contains("ORCHID"));
+    assert_eq!(
+        fs::read_to_string(child_cwd.join("evidence.txt")).unwrap(),
+        "owned SDK session\n"
+    );
+    steered.respond(&text_completion("evidence created ORCHID"));
+    let follow_up = provider.request();
+    assert!(
+        follow_up.body["messages"]
+            .to_string()
+            .contains("Then review the evidence")
+    );
+    follow_up.respond(&text_completion("evidence review complete"));
+    let snapshot = session_probe(
+        &mut acp,
+        10,
+        &parent,
+        &json!({"action":"wait", "name":"work", "request_id":queued_id}),
+    );
+    for id in [first_id, queued_id] {
+        assert!(
+            snapshot["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|request| request["id"] == id && request["status"] == "completed"),
+            "{snapshot}"
+        );
+    }
+    assert_eq!(snapshot["configuration"]["mode"], "plan");
+    assert!(
+        snapshot["messages"]
+            .to_string()
+            .contains("evidence review complete")
+    );
+
+    // A frontend and two plugin resources attach to the same controller.
+    acp.send(11, "session/resume", lifecycle_params(&child, &child_cwd));
+    assert!(acp.response(11).get("result").is_some());
+    acp.matching(|message| {
+        message["params"]["sessionId"] == child
+            && message["params"]["update"]["sessionUpdate"] == "available_commands_update"
+    });
+    session_probe(
+        &mut acp,
+        12,
+        &parent,
+        &json!({"action":"drop", "name":"work"}),
+    );
+    session_probe(
+        &mut acp,
+        13,
+        &parent,
+        &json!({"action":"drop", "name":"second"}),
+    );
+    send_prompt(
+        &mut acp,
+        14,
+        &child,
+        "Continue after releasing plugin attachments",
+    );
+    provider
+        .request()
+        .respond(&text_completion("frontend still owns the session"));
+    assert_agent_chunk(&acp, &child, "frontend still owns the session");
+    assert_prompt_end_turn(&acp.response(14), 14);
+    acp.send(15, "session/close", json!({"sessionId": child}));
+    assert_empty_success(&acp.response(15), 15);
+    let reopened = session_probe(
+        &mut acp,
+        16,
+        &parent,
+        &json!({"action":"open", "name":"reopened", "id":child}),
+    );
+    assert!(
+        reopened["messages"]
+            .to_string()
+            .contains("frontend still owns the session")
+    );
+    assert_eq!(reopened["configuration"]["mode"], "plan");
+    assert!(reopened["active_request"].is_null());
+    provider.assert_no_request();
+
+    let started = session_probe(
+        &mut acp,
+        17,
+        &parent,
+        &json!({"action":"prompt", "name":"reopened", "input":{"text":"Wait for explicit cancellation", "images":[]}, "delivery":"start", "wait":false}),
+    );
+    let in_flight = provider.request();
+    session_probe(
+        &mut acp,
+        18,
+        &parent,
+        &json!({"action":"cancel", "name":"reopened"}),
+    );
+    let cancelled = session_probe(
+        &mut acp,
+        19,
+        &parent,
+        &json!({"action":"wait", "name":"reopened", "request_id":started["accepted"]}),
+    );
+    assert!(cancelled["requests"].as_array().unwrap().iter().any(|request| request["id"] == started["accepted"] && request["status"] == "cancelled"), "{cancelled}");
+    in_flight.respond(&text_completion("cancelled response ignored"));
+
+    let asking = session_probe(
+        &mut acp,
+        20,
+        &parent,
+        &json!({"action":"prompt", "name":"reopened", "input":{"text":"Ask before continuing", "images":[]}, "delivery":"start", "wait":false}),
+    );
+    provider.request().respond(&tool_completion("reused-provider-id", "ask_user", json!({"questions":[{"id":"choice", "prompt":"Which fixture?", "options":[{"label":"Jasmine", "description":"Use the jasmine fixture"},{"label":"Orchid", "description":"Use the orchid fixture"}]}]})));
+    let question = session_probe(
+        &mut acp,
+        21,
+        &parent,
+        &json!({"action":"question", "name":"reopened"}),
+    );
+    let question_id = question["id"].as_str().unwrap();
+    assert_ne!(question_id, "reused-provider-id");
+    let answers = json!([{"question_id":"choice", "selected_options":["Jasmine"], "freeform_text":null, "none_of_above":false}]);
+    send_prompt(
+        &mut acp,
+        22,
+        &parent,
+        &format!(
+            "/session-probe {}",
+            json!({"action":"answer", "name":"reopened", "request_id":"expired-request", "answers":answers})
+        ),
+    );
+    assert!(
+        acp.response(22)["error"]
+            .to_string()
+            .contains("no longer pending")
+    );
+    let pending = session_probe(
+        &mut acp,
+        23,
+        &parent,
+        &json!({"action":"snapshot", "name":"reopened"}),
+    );
+    assert_eq!(pending["user_request"]["id"], question_id);
+    session_probe(
+        &mut acp,
+        24,
+        &parent,
+        &json!({"action":"answer", "name":"reopened", "request_id":question_id, "answers":answers}),
+    );
+    let answered = provider.request();
+    assert!(answered.body["messages"].to_string().contains("Jasmine"));
+    answered.respond(&text_completion("Jasmine selected"));
+    session_probe(
+        &mut acp,
+        25,
+        &parent,
+        &json!({"action":"wait", "name":"reopened", "request_id":asking["accepted"]}),
+    );
+    // Both frontend attachments borrow the same live plugin-owned conversation.
+    // Closing ACP removes its terminal/MCP capabilities; reattaching installs
+    // the new client's set and sends cleanup to the adapter that executed work.
+    for (base, marker) in [(100, "first-client"), (110, "second-client")] {
+        acp.send(base, "session/resume", json!({"sessionId":child, "cwd":child_cwd, "mcpServers":[stdio_mcp_descriptor(marker)]}));
+        assert!(acp.response(base).get("result").is_some());
+        acp.matching(|message| {
+            message["params"]["sessionId"] == child
+                && message["params"]["update"]["sessionUpdate"] == "available_commands_update"
+        });
+        send_prompt(
+            &mut acp,
+            base + 1,
+            &child,
+            "Use this frontend's terminal and MCP server",
+        );
+        provider.request().respond(&tool_completion(
+            "client-shell",
+            "shell",
+            json!({"action":"run", "command":"echo terminal fixture", "timeout_seconds":30}),
+        ));
+        complete_client_terminal(&mut acp, &child, marker);
+        provider.request().respond(&tool_completion("client-mcp", "mcp", json!({"action":"call_tool", "server":"fixture", "tool":"fixture_echo", "arguments":{"text":"attached"}})));
+        let next = provider.request();
+        assert!(
+            next.body["messages"]
+                .to_string()
+                .contains(&format!("mcp:attached:{marker}"))
+        );
+        next.respond(&text_completion(marker));
+        assert_agent_chunk(&acp, &child, marker);
+        assert_prompt_end_turn(&acp.response(base + 1), base + 1);
+        acp.send(base + 2, "session/close", json!({"sessionId":child}));
+        assert_empty_success(&acp.response(base + 2), base + 2);
+    }
+
+    let stderr = acp.finish();
+    assert!(
+        !stderr.contains("session cleanup did not settle"),
+        "{stderr}"
+    );
 }

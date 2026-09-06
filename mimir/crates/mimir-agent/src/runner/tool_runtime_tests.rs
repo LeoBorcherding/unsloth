@@ -2499,31 +2499,41 @@ mod tests {
                 else {
                     panic!("approval must be published before waiting for input")
                 };
-                assert_eq!(id, "approval:approval-call");
+                assert_eq!(id, runtime.pending_user_request().unwrap().id);
                 assert_eq!(
-                    runtime.pending_ask_user_questions().as_ref(),
+                    runtime
+                        .pending_user_request()
+                        .map(|request| request.questions)
+                        .as_ref(),
                     Some(&questions)
                 );
                 assert_eq!(executions.load(Ordering::SeqCst), 0);
                 assert!(questions[0].prompt.contains("approval-sentinel.txt"));
                 match choice {
                     "cancel" => state.tool_ctx.cancel_token.cancel(),
-                    "drop" => runtime.clear_ask_user(),
-                    _ => assert!(runtime.answer_ask_user(AskUserResponse {
-                        answers: vec![AskUserAnswer {
-                            question_id: questions[0].id.clone(),
-                            selected_options: vec![choice.into()],
-                            freeform_text: None,
-                            none_of_above: false,
-                        }],
-                    })),
+                    "drop" => {
+                        runtime.cancel_user_request(&runtime.pending_user_request().unwrap().id);
+                    }
+                    _ => assert!(runtime.answer_ask_user(
+                        &id,
+                        AskUserResponse {
+                            answers: vec![AskUserAnswer {
+                                question_id: questions[0].id.clone(),
+                                selected_options: vec![choice.into()],
+                                freeform_text: None,
+                                none_of_above: false,
+                            }],
+                        }
+                    )),
                 }
+                id
             };
-            let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(run, answer)
-            })
-            .await
-            .expect("approval must settle");
+            let (results, request_id) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::join!(run, answer)
+                })
+                .await
+                .expect("approval must settle");
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].tool_input, input);
             assert_eq!(
@@ -2550,14 +2560,15 @@ mod tests {
                 state
                     .tool_ctx
                     .tool_runtime
-                    .pending_ask_user_questions()
+                    .pending_user_request()
+                    .map(|request| request.questions)
                     .is_none()
             );
             let settled = tokio::time::timeout(std::time::Duration::from_secs(5), events_rx.recv())
                 .await
                 .expect("settlement event must arrive");
             assert!(
-                matches!(settled, Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalSettled { id })) if id == "approval:approval-call")
+                matches!(settled, Some(crate::SessionEvent::Tool(crate::ToolEvent::ApprovalSettled { id })) if id == request_id)
             );
         }
     }

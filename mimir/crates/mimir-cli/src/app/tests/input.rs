@@ -206,7 +206,7 @@ async fn inline_quit_command_uses_the_shutdown_event() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let mut running = completed_subagent_snapshot("agent-on-quit", "Inspect shutdown");
     running.status = crate::subagents::runs::SubagentStatus::Running;
-    app.host.subagents.insert_snapshot_for_test(running);
+    app.subagents.insert_snapshot_for_test(running);
     let mut commands =
         crate::commands::CommandPalette::inline(crate::commands::test_command_snapshot());
     commands.filter.insert_str("quit");
@@ -225,7 +225,10 @@ async fn inline_quit_command_uses_the_shutdown_event() {
     app.handle_app_event(AppEvent::Quit).await.unwrap();
 
     assert!(app.state.view.should_quit);
-    assert!(app.host.subagents.snapshots().is_empty());
+    assert!(
+        !app.subagents.snapshots().is_empty(),
+        "session owner retains children until shutdown"
+    );
 }
 
 #[tokio::test]
@@ -357,11 +360,66 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     })
     .await
     .expect("agent should resume after the answer");
-    assert!(app.host.session.is_streaming());
+    assert!(app.controller().is_busy());
     assert!(app.state.view.is_streaming);
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
     drain_until_stream_cancelled(&mut app).await;
+}
+
+#[tokio::test]
+async fn attaching_during_a_question_restores_it_and_observes_an_external_answer() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_ask_user_agent(&mut app, calls.clone());
+    app.submit_prompt(prompt_submission("ask me")).await;
+    let runtime = app.session.runtime_state.clone().unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(request) = runtime.pending_user_request() {
+                break request;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // Attach after ToolStarted and UserRequestReady, as an existing-session UI does.
+    app.updates = app.controller().subscribe();
+    app.reconcile_live_session();
+    assert_eq!(
+        app.state
+            .transcript
+            .active_user_request()
+            .unwrap()
+            .request_id(),
+        Some(request.id.as_str())
+    );
+    assert!(app.state.view.is_streaming);
+    assert!(runtime.answer_ask_user(
+        &request.id,
+        mimir_tools::ask_user::AskUserResponse {
+            answers: vec![mimir_tools::ask_user::AskUserAnswer {
+                question_id: "provider".into(),
+                selected_options: vec!["Both".into()],
+                freeform_text: None,
+                none_of_above: false,
+            }],
+        }
+    ));
+    while app.state.transcript.active_user_request().is_some() {
+        handle_next_session_event(
+            &mut app,
+            "external answer should close the restored question",
+        )
+        .await;
+    }
+    assert!(
+        app.controller().is_busy(),
+        "answer resumes the same owned request"
+    );
+    app.handle_app_event(AppEvent::Cancel).await.unwrap();
+    drain_until_idle(&mut app).await;
 }
 
 #[tokio::test]
@@ -534,34 +592,19 @@ async fn enter_submits_buffered_input() {
 #[tokio::test]
 async fn conflicting_goal_and_plan_commands_are_rejected_while_streaming() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut app, mimir_memory::JsonlSessionStore::temporary());
-    let action = app
-        .host
-        .session
-        .lower_goal(
-            crate::commands::GoalCommand::Start {
-                objective: "keep working".to_string(),
-                duration: mimir_types::GoalDuration::from_seconds(1_800),
-            },
-            Some(mimir_agent::RunInput::new("keep working")),
-            None,
-        )
-        .expect("goal should start");
-    let crate::goal::GoalAction::Start(goal) = action else {
-        panic!("expected a goal start");
-    };
-    assert!(app.start_agent_input(goal.input()));
-    app.host.session.commit_goal(goal);
-    assert!(app.host.session.is_streaming());
-    assert!(app.host.session.has_active_goal());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("/goal keep working"))
+        .await;
+    wait_for_active_session_entry(&mut app).await;
 
     for command in ["/goal another objective", "/plan replace the goal"] {
         app.state.insert_str(command);
         app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .await
             .unwrap();
-        assert!(app.host.session.has_active_goal());
-        assert!(app.host.session.is_streaming());
+        assert!(app.controller().host_for_test().session.has_active_goal());
+        assert!(app.controller().is_busy());
         assert_eq!(app.state.view.status, "Command rejected");
     }
     assert!(app.state.input_is_empty());
@@ -574,23 +617,44 @@ async fn failed_goal_start_does_not_commit_active_state() {
     app.submit_prompt(prompt_submission("/goal 30m work without an agent"))
         .await;
 
-    assert!(!app.host.session.has_active_goal());
+    assert!(!app.controller().host_for_test().session.has_active_goal());
     assert_eq!(app.state.view.status, "No agent attached");
 }
 
 #[tokio::test]
 async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    attach_noop_agent(&mut app);
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
     app.submit_prompt(prompt_submission("/goal 30m finish cleanly"))
         .await;
-    assert!(app.host.session.has_active_goal());
+    wait_for_active_session_entry(&mut app).await;
+    assert!(
+        app.controller()
+            .presentation()
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal
+                .controller
+                .snapshot()
+                .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active))
+    );
 
-    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"));
+    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"))
+        .await;
 
-    assert_eq!(app.host.session.pending_follow_up_count(), 0);
-    assert!(app.host.session.is_streaming());
-    assert!(app.host.session.has_active_goal());
+    assert_eq!(app.controller().follow_ups.pending_count(), 0);
+    assert!(app.controller().is_busy());
+    assert!(
+        app.controller()
+            .presentation()
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal
+                .controller
+                .snapshot()
+                .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active))
+    );
     assert_eq!(
         app.active_agent_turn_interruption,
         AgentTurnInterruption::None
@@ -603,7 +667,8 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let crate::goal::GoalAction::Start(goal) = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
@@ -617,32 +682,28 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     else {
         panic!("goal should start");
     };
-    app.host.session.commit_goal(goal);
-    assert!(app.host.session.has_active_goal());
-    assert!(!app.host.session.is_streaming());
+    app.controller().host_for_test().session.commit_goal(goal);
+    assert!(app.controller().host_for_test().session.has_active_goal());
+    assert!(!app.controller().is_busy());
 
-    app.enqueue_realtime_follow_up(prompt_submission("start the next request"));
+    let _admission = app.controller().acquire_prompt().unwrap();
+    app.enqueue_realtime_follow_up(prompt_submission("start the next request"))
+        .await;
 
     let queued = app
-        .host
-        .session
-        .pending_follow_up()
+        .controller()
+        .follow_ups
+        .front()
         .expect("rejected steering should queue the prompt");
     assert!(!matches!(
         queued.input().task_intent(),
         mimir_types::TaskIntent::Goal { .. }
     ));
-    assert!(
-        app.host
-            .session
-            .drain_goal_follow_ups_for_cancel()
-            .is_empty()
-    );
-    assert_eq!(app.host.session.pending_follow_up_count(), 1);
+    assert_eq!(app.controller().follow_ups.pending_count(), 1);
     assert_eq!(
-        app.host
-            .session
-            .pending_follow_up()
+        app.controller()
+            .follow_ups
+            .front()
             .unwrap()
             .input()
             .visible_text(),
@@ -651,16 +712,19 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
 }
 
 #[tokio::test]
-async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
-    let mut ordinary = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut ordinary, mimir_memory::JsonlSessionStore::temporary());
-    assert!(ordinary.start_agent_input(mimir_agent::RunInput::new("ordinary work")));
-    let crate::goal::GoalAction::Start(goal) = ordinary
-        .host
+async fn goal_controls_leave_an_unrelated_root_running() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.start_agent_input(mimir_agent::RunInput::new("ordinary work"));
+    wait_for_active_session_entry(&mut app).await;
+    let controller = app.controller().clone();
+    let crate::goal::GoalAction::Start(goal) = controller
+        .host_for_test()
         .session
         .lower_goal(
             crate::commands::GoalCommand::Start {
-                objective: "separate goal".to_string(),
+                objective: "separate goal".into(),
                 duration: None,
             },
             Some(mimir_agent::RunInput::new("separate goal")),
@@ -668,66 +732,66 @@ async fn goal_controls_preempt_only_the_matching_root_and_edit_steers_it() {
         )
         .unwrap()
     else {
-        panic!("goal should start");
+        panic!("goal should prepare");
     };
-    ordinary.host.session.commit_goal(goal);
-    ordinary
-        .host
-        .session
-        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+    controller.host_for_test().session.commit_goal(goal);
+    controller
+        .execute_goal(crate::commands::GoalCommand::Pause, None)
+        .await
         .unwrap();
-    assert!(ordinary.host.session.is_streaming());
-    assert!(!ordinary.host.session.is_cancelling_stream());
-    ordinary.host.session.hard_cancel();
+    assert!(controller.is_busy());
+    assert!(!controller.host_for_test().session.is_cancelling_stream());
+    controller.cancel();
+    drain_until_idle(&mut app).await;
+}
 
-    let mut matching = App::new_with_events(EventHandler::new_for_test());
-    attach_pending_agent_with_memory(&mut matching, mimir_memory::JsonlSessionStore::temporary());
-    let crate::goal::GoalAction::Start(goal) = matching
-        .host
-        .session
-        .lower_goal(
-            crate::commands::GoalCommand::Start {
-                objective: "old objective".to_string(),
-                duration: None,
-            },
-            Some(mimir_agent::RunInput::new("old objective")),
-            None,
-        )
-        .unwrap()
-    else {
-        panic!("goal should start");
-    };
-    assert!(matching.start_agent_input(goal.input()));
-    matching.host.session.commit_goal(goal);
-    let goal_id = matching.host.session.goal_record().unwrap().id.clone();
+#[tokio::test]
+async fn goal_edit_steers_and_pause_cancels_the_matching_root() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let memory = app.memory.clone();
+    attach_pending_agent_with_memory(&mut app, memory);
+    app.submit_prompt(prompt_submission("/goal old objective"))
+        .await;
+    wait_for_active_session_entry(&mut app).await;
+    let controller = app.controller().clone();
+    let record = controller.host_for_test().session.goal_record().unwrap();
     assert_eq!(
-        matching.host.session.active_stream_goal_id(),
-        Some(&goal_id)
+        controller.presentation().stream_goal.as_ref(),
+        Some(&record.id)
     );
-
-    matching
-        .host
-        .session
-        .lower_goal(
+    controller
+        .execute_goal(
             crate::commands::GoalCommand::Edit {
-                objective: "new objective".to_string(),
+                objective: "new objective".into(),
             },
             None,
-            None,
         )
+        .await
         .unwrap();
     assert_eq!(
-        matching.host.session.goal_record().unwrap().objective,
+        controller
+            .host_for_test()
+            .session
+            .goal_record()
+            .unwrap()
+            .objective,
         "new objective"
     );
-    assert!(!matching.host.session.is_cancelling_stream());
-
-    matching
-        .host
-        .session
-        .lower_goal(crate::commands::GoalCommand::Pause, None, None)
+    assert!(!controller.host_for_test().session.is_cancelling_stream());
+    controller
+        .execute_goal(crate::commands::GoalCommand::Pause, None)
+        .await
         .unwrap();
-    assert!(matching.host.session.is_cancelling_stream());
+    drain_until_idle(&mut app).await;
+    assert_eq!(
+        controller
+            .host_for_test()
+            .session
+            .goal_record()
+            .unwrap()
+            .phase,
+        mimir_types::GoalPhase::Paused
+    );
 }
 
 #[tokio::test]
@@ -740,9 +804,9 @@ async fn blocked_submission_does_not_overwrite_newer_draft() {
         .expect("image prompt should prepare");
     app.state.commit_input_submission(&submitted);
     app.state.insert_str("newer draft");
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
-        request_id: 42,
+        request_id: "42".into(),
         session_id,
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
@@ -763,9 +827,9 @@ async fn blocked_submission_restores_image_attachment() {
         .prepare_input_submission()
         .expect("image prompt should prepare");
     app.state.commit_input_submission(&submitted);
-    let session_id = app.host.session_config.id.clone();
+    let session_id = app.session.config.id.clone();
     app.pending_compression = Some(PendingCompression {
-        request_id: 42,
+        request_id: "42".into(),
         session_id,
         cancellation: CancellationToken::new(),
         started_at: Instant::now(),
@@ -1366,8 +1430,8 @@ async fn paste_non_image_path_remains_prompt_text() {
     assert_eq!(app.state.prompt.image_count(), 0);
 }
 
-#[test]
-fn clipboard_paste_error_is_visible_and_actionable() {
+#[tokio::test]
+async fn clipboard_paste_error_is_visible_and_actionable() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.pending_clipboard_paste = Some(7);
 

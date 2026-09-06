@@ -57,7 +57,7 @@ pub(super) fn strip_timestamp_prefix(slug: &str) -> &str {
         slug
     }
 }
-pub(super) fn strip_frontmatter(markdown: &str) -> &str {
+pub(crate) fn strip_frontmatter(markdown: &str) -> &str {
     let Some(rest) = markdown.strip_prefix("---\n") else {
         return markdown;
     };

@@ -9,4 +9,5 @@ mod tests;
 
 pub use self::artifact::PlanArtifactSnapshot;
 pub use self::document::{PlanDocument, PlanSection};
+pub(crate) use self::frontmatter::strip_frontmatter;
 pub use self::store::PlanStore;

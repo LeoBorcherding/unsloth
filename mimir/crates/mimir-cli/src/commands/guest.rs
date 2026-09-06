@@ -29,14 +29,21 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                     owner.clone(),
                     descriptor,
                     expected.map(CommandGeneration::from_raw),
-                    move |tail, deadline| {
+                    move |generation, tail, session, deadline| {
                         let guest = guest.clone();
                         let callback: GuestHumanCommandCallback = callback;
 
                         let command_name = command_name.clone();
                         async move {
                             guest
-                                .execute_accepted_command(callback, command_name, tail, deadline)
+                                .execute_accepted_command(
+                                    callback,
+                                    generation.get(),
+                                    command_name,
+                                    tail,
+                                    session,
+                                    deadline,
+                                )
                                 .await
                                 .map(outcome_from_guest)
                         }

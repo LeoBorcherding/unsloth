@@ -5,7 +5,7 @@ use std::{
     fmt,
     path::Path,
     sync::{
-        Arc, OnceLock, RwLock,
+        Arc, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -158,8 +158,14 @@ impl SkillLoadContext {
     }
 }
 
-pub type SkillBodyLoader =
-    Arc<dyn Fn(Option<&str>, SkillLoadContext) -> SkillLoadResult + Send + Sync>;
+pub type SkillBodyLoader = Arc<
+    dyn Fn(
+            Option<String>,
+            SkillLoadContext,
+        ) -> std::pin::Pin<Box<dyn Future<Output = SkillLoadResult> + Send>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum ContributionKind {
@@ -227,7 +233,7 @@ struct SkillRecord {
     effective_name: Arc<str>,
     descriptor: SkillDescriptor,
     loader: SkillBodyLoader,
-    body: OnceLock<Result<Arc<str>, Arc<str>>>,
+    body: tokio::sync::OnceCell<Arc<str>>,
     publication: Option<Arc<AtomicBool>>,
 }
 
@@ -471,7 +477,7 @@ impl PromptContextRegistry {
                 effective_name: effective_name.clone().into(),
                 descriptor,
                 loader,
-                body: OnceLock::new(),
+                body: tokio::sync::OnceCell::new(),
                 publication,
             }),
         );
@@ -522,7 +528,7 @@ impl PromptContextRegistry {
                 effective_name: effective_name.clone().into(),
                 descriptor,
                 loader,
-                body: OnceLock::new(),
+                body: tokio::sync::OnceCell::new(),
                 publication,
             }),
         );
@@ -856,21 +862,25 @@ impl PinnedSkill {
         }
     }
 
-    pub fn load_body(&self, context: SkillLoadContext) -> SkillLoadResult {
-        self.record
+    pub async fn load_body(&self, context: SkillLoadContext) -> SkillLoadResult {
+        let body = self
+            .record
             .body
-            .get_or_init(|| {
+            .get_or_try_init(|| async {
                 (self.record.loader)(None, context)
-                    .map(Arc::from)
-                    .map_err(Arc::from)
+                    .await
+                    .map(Arc::<str>::from)
             })
-            .as_ref()
-            .map(ToString::to_string)
-            .map_err(ToString::to_string)
+            .await?;
+        Ok(body.to_string())
     }
 
-    pub fn load_document(&self, relative_path: &str, context: SkillLoadContext) -> SkillLoadResult {
-        (self.record.loader)(Some(relative_path), context)
+    pub async fn load_document(
+        &self,
+        relative_path: &str,
+        context: SkillLoadContext,
+    ) -> SkillLoadResult {
+        (self.record.loader)(Some(relative_path.to_owned()), context).await
     }
 }
 
@@ -987,8 +997,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn skill_body_is_lazy_cached_and_pinned_across_replacement() {
+    #[tokio::test]
+    async fn skill_body_is_lazy_cached_and_pinned_across_replacement() {
         let registry = PromptContextRegistry::new();
         let owner = PromptOwner::native("mimir.skills");
         let loads = Arc::new(AtomicUsize::new(0));
@@ -999,7 +1009,7 @@ mod tests {
                 skill("deploy", PromptLayer::Project),
                 Arc::new(move |_, _| {
                     first_loads.fetch_add(1, Ordering::SeqCst);
-                    Ok("old body".to_string())
+                    Box::pin(std::future::ready(Ok("old body".to_string())))
                 }),
             )
             .unwrap();
@@ -1010,15 +1020,21 @@ mod tests {
                 owner,
                 first.generation(),
                 skill("deploy", PromptLayer::Project),
-                Arc::new(|_, _| Ok("new body".to_string())),
+                Arc::new(|_, _| Box::pin(std::future::ready(Ok("new body".to_string())))),
             )
             .unwrap();
         assert_eq!(
-            pinned.load_body(SkillLoadContext::unbounded()).unwrap(),
+            pinned
+                .load_body(SkillLoadContext::unbounded())
+                .await
+                .unwrap(),
             "old body"
         );
         assert_eq!(
-            pinned.load_body(SkillLoadContext::unbounded()).unwrap(),
+            pinned
+                .load_body(SkillLoadContext::unbounded())
+                .await
+                .unwrap(),
             "old body"
         );
         assert_eq!(loads.load(Ordering::SeqCst), 1);
@@ -1029,13 +1045,14 @@ mod tests {
                 .next()
                 .unwrap()
                 .load_body(SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "new body"
         );
     }
 
-    #[test]
-    fn activation_contributions_publish_atomically() {
+    #[tokio::test]
+    async fn activation_contributions_publish_atomically() {
         let registry = PromptContextRegistry::new();
         let owner = PromptOwner::guest("com.example.staged", "activation-1");
         let publication = Arc::new(AtomicBool::new(false));
@@ -1050,7 +1067,7 @@ mod tests {
             .add_skill(
                 owner.clone(),
                 skill("deploy", PromptLayer::Plugin),
-                Arc::new(|_, _| Ok("staged body".to_string())),
+                Arc::new(|_, _| Box::pin(std::future::ready(Ok("staged body".to_string())))),
             )
             .unwrap();
 
@@ -1075,6 +1092,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .load_body(SkillLoadContext::unbounded())
+                .await
                 .unwrap(),
             "staged body"
         );

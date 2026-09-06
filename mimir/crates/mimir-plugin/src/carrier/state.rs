@@ -6,7 +6,7 @@ use super::{
 
 fn wit_state_scope(scope: bindings::mimir::plugin_runtime::plugin_state::StateScope) -> StateScope {
     match scope {
-        bindings::mimir::plugin_runtime::plugin_state::StateScope::Session => StateScope::Session,
+        bindings::mimir::plugin_runtime::plugin_state::StateScope::Memory => StateScope::Memory,
         bindings::mimir::plugin_runtime::plugin_state::StateScope::TrustedProject => {
             StateScope::TrustedProject
         }

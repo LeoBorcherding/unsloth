@@ -4,7 +4,16 @@
 )]
 wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
-    world: "mcp-runtime-test",
+    inline: r#"package mimir:fixture;
+        world fixture {
+            import mimir:plugin-runtime/mcp-runtime@2.0.0;
+            export run: interface {
+                use mimir:plugin-runtime/plugin-runtime@2.0.0.{call-context};
+                run: async func(context: borrow<call-context>) -> result<string, string>;
+            }
+        }"#,
+    world: "fixture",
+    generate_all,
 });
 
 use mimir::plugin_runtime::{agent_types as ai, mcp_runtime};
@@ -18,48 +27,71 @@ fn empty_object() -> ai::JsonValue {
     }
 }
 
-fn exercise(operation: mcp_runtime::Operation) -> Result<(), String> {
-    let _ = operation.pull(64)?;
-    operation.cancel();
-    drop(operation);
+async fn exercise(mut operation: mcp_runtime::PendingOperation) -> Result<(), String> {
+    let progress = operation.progress.next().await.ok_or("missing progress")?;
+    assert_eq!(progress.progress.to_bits(), 1.0_f64.to_bits());
+    drop(operation.progress);
+    assert!(matches!(
+        operation.completion.await,
+        mcp_runtime::Terminal::Complete(_)
+    ));
+    operation.operation.cancel();
+    drop(operation.operation);
     Ok(())
 }
 
-impl Guest for McpRuntimeGuest {
-    fn run() -> Result<String, String> {
+impl exports::run::Guest for McpRuntimeGuest {
+    async fn run(
+        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+    ) -> Result<String, String> {
         let server = mcp_runtime::servers()
             .into_iter()
             .next()
             .ok_or_else(|| "empty-catalog".to_string())?;
         let name = server.name;
-        exercise(mcp_runtime::list_tools(&name, None)?)?;
+        exercise(mcp_runtime::list_tools(context, &name, None)?).await?;
         exercise(mcp_runtime::call_tool(
+            context,
             &name,
             "fixture-tool",
             &empty_object(),
-        )?)?;
-        exercise(mcp_runtime::list_resources(&name, None)?)?;
-        exercise(mcp_runtime::list_resource_templates(&name, None)?)?;
-        exercise(mcp_runtime::read_resource(&name, "fixture://resource")?)?;
+        )?)
+        .await?;
+        exercise(mcp_runtime::list_resources(context, &name, None)?).await?;
+        exercise(mcp_runtime::list_resource_templates(context, &name, None)?).await?;
+        exercise(mcp_runtime::read_resource(
+            context,
+            &name,
+            "fixture://resource",
+        )?)
+        .await?;
         exercise(mcp_runtime::subscribe_resource(
+            context,
             &name,
             "fixture://resource",
-        )?)?;
+        )?)
+        .await?;
         exercise(mcp_runtime::unsubscribe_resource(
+            context,
             &name,
             "fixture://resource",
-        )?)?;
-        exercise(mcp_runtime::list_prompts(&name, None)?)?;
+        )?)
+        .await?;
+        exercise(mcp_runtime::list_prompts(context, &name, None)?).await?;
         exercise(mcp_runtime::get_prompt(
+            context,
             &name,
             "fixture-prompt",
             &empty_object(),
-        )?)?;
+        )?)
+        .await?;
         exercise(mcp_runtime::direct_call(
+            context,
             &name,
             "fixture/direct",
             &empty_object(),
-        )?)?;
+        )?)
+        .await?;
         Ok(format!(
             "mcp-runtime:{name}:{}",
             server.capabilities.is_some()

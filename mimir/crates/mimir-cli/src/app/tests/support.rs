@@ -371,14 +371,23 @@ pub(super) fn complete_agent_turn(app: &mut App) {
 
 pub(super) async fn handle_observed_agent_event(app: &mut App, event: SessionEvent) {
     let agent = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .agent()
         .expect("observed test event requires an attached agent");
     agent.event_emitter().emit(event.clone());
     agent.observation_broker().drain().await;
-    app.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), Some(event))
-        .await;
+    let plan = match &event {
+        SessionEvent::Plan(PlanEvent::Submitted { id, .. } | PlanEvent::Updated { id, .. }) => {
+            app.controller()
+                .host_for_test()
+                .observed_plan_document(id)
+                .await
+        }
+        _ => None,
+    };
+    app.handle_agent_event_for_stream(Some(ActiveStreamKind::AgentTurn), Some(event), plan);
 }
 
 pub(super) async fn handle_next_app_event(app: &mut App) {
@@ -396,34 +405,40 @@ pub(super) async fn open_sessions_and_wait(app: &mut App) {
 }
 
 pub(super) fn attach_noop_agent(app: &mut App) {
-    attach_noop_agent_with_memory(app, mimir_memory::JsonlSessionStore::temporary());
+    attach_noop_agent_with_memory(app, app.memory.clone());
 }
 
 pub(super) fn attach_noop_agent_with_memory(
     app: &mut App,
     memory: mimir_memory::JsonlSessionStore,
 ) {
+    let tool_view = app.controller().host_for_test().tool_catalog.view();
     let agent = mimir_agent::Agent::builder()
         .provider(NoopProvider)
+        .tool_catalog(tool_view)
         .shared_memory(Arc::new(memory))
-        .session_id(app.host.session_config.id.clone())
+        .session_id(app.session.config.id.clone())
         .observation_broker(
-            app.host.observation_broker(),
-            app.host.session_config.id.clone(),
+            app.controller().host_for_test().observation_broker(),
+            app.session.config.id.clone(),
             None,
         )
-        .working_dir(app.host.session_config.cwd.clone())
+        .working_dir(app.session.config.cwd.clone())
         .build()
         .expect("noop agent should build");
-    app.host.session.attach_agent(Arc::new(agent));
-    app.sync_agent_mode();
+    app.controller().attach_test_agent(Arc::new(agent));
+    app.session = app.controller().presentation().as_ref().clone();
+    app.controller()
+        .host_for_test()
+        .session
+        .set_mode(app.session_mode());
 }
 
 pub(super) fn attach_recording_agent(
     app: &mut App,
     request: Arc<std::sync::Mutex<Option<RecordedCompletionRequest>>>,
 ) {
-    attach_recording_agent_with_memory(app, request, mimir_memory::JsonlSessionStore::temporary());
+    attach_recording_agent_with_memory(app, request, app.memory.clone());
 }
 
 pub(super) fn attach_recording_agent_with_memory(
@@ -432,7 +447,7 @@ pub(super) fn attach_recording_agent_with_memory(
     memory: mimir_memory::JsonlSessionStore,
 ) {
     let tool_view = crate::agent::tools::tool_view_for_agent(
-        &app.host.tool_catalog,
+        &app.controller().host_for_test().tool_catalog,
         false,
         false,
         false,
@@ -444,17 +459,21 @@ pub(super) fn attach_recording_agent_with_memory(
         .provider(RecordingProvider { request })
         .tool_catalog(tool_view)
         .shared_memory(Arc::new(memory))
-        .session_id(app.host.session_config.id.clone())
+        .session_id(app.session.config.id.clone())
         .observation_broker(
-            app.host.observation_broker(),
-            app.host.session_config.id.clone(),
+            app.controller().host_for_test().observation_broker(),
+            app.session.config.id.clone(),
             None,
         )
-        .working_dir(app.host.session_config.cwd.clone())
+        .working_dir(app.session.config.cwd.clone())
         .build()
         .expect("recording agent should build");
-    app.host.session.attach_agent(Arc::new(agent));
-    app.sync_agent_mode();
+    app.controller().attach_test_agent(Arc::new(agent));
+    app.session = app.controller().presentation().as_ref().clone();
+    app.controller()
+        .host_for_test()
+        .session
+        .set_mode(app.session_mode());
 }
 
 pub(super) fn attach_pending_agent_with_memory(
@@ -464,17 +483,21 @@ pub(super) fn attach_pending_agent_with_memory(
     let agent = mimir_agent::Agent::builder()
         .provider(PendingProvider)
         .shared_memory(Arc::new(memory))
-        .session_id(app.host.session_config.id.clone())
+        .session_id(app.session.config.id.clone())
         .observation_broker(
-            app.host.observation_broker(),
-            app.host.session_config.id.clone(),
+            app.controller().host_for_test().observation_broker(),
+            app.session.config.id.clone(),
             None,
         )
-        .working_dir(app.host.session_config.cwd.clone())
+        .working_dir(app.session.config.cwd.clone())
         .build()
         .expect("pending agent should build");
-    app.host.session.attach_agent(Arc::new(agent));
-    app.sync_agent_mode();
+    app.controller().attach_test_agent(Arc::new(agent));
+    app.session = app.controller().presentation().as_ref().clone();
+    app.controller()
+        .host_for_test()
+        .session
+        .set_mode(app.session_mode());
 }
 
 pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic::AtomicUsize>) {
@@ -488,17 +511,21 @@ pub(super) fn attach_ask_user_agent(app: &mut App, calls: Arc<std::sync::atomic:
     let agent = mimir_agent::Agent::builder()
         .provider(AskUserProvider { calls })
         .tool_catalog(catalog.view())
-        .session_id(app.host.session_config.id.clone())
+        .session_id(app.session.config.id.clone())
         .observation_broker(
-            app.host.observation_broker(),
-            app.host.session_config.id.clone(),
+            app.controller().host_for_test().observation_broker(),
+            app.session.config.id.clone(),
             None,
         )
-        .working_dir(app.host.session_config.cwd.clone())
+        .working_dir(app.session.config.cwd.clone())
         .build()
         .expect("ask_user agent should build");
-    app.host.session.attach_agent(Arc::new(agent));
-    app.sync_agent_mode();
+    app.controller().attach_test_agent(Arc::new(agent));
+    app.session = app.controller().presentation().as_ref().clone();
+    app.controller()
+        .host_for_test()
+        .session
+        .set_mode(app.session_mode());
 }
 
 pub(super) fn completed_subagent_snapshot(
@@ -530,7 +557,8 @@ pub(super) fn completed_subagent_snapshot(
 
 pub(super) fn assert_registered_plan_artifact(app: &App, document: &PlanDocument, name: &str) {
     let artifact = app
-        .host
+        .controller()
+        .host_for_test()
         .session
         .plan_artifact()
         .expect("plan artifact should register on the agent runtime");
@@ -591,7 +619,8 @@ pub(super) fn restore_without_plan_lifecycle(app: &mut App) {
 }
 
 pub(super) fn open_plan_review(app: &mut App) {
-    app.set_input_mode(crate::state::InputMode::Plan);
+    app.state.set_input_mode(crate::state::InputMode::Plan);
+    app.session.mode = mimir_agent::SessionMode::Plan;
     app.state.plan.start_session("session-a");
     app.state.plan.review_submitted_plan(PlanDocument::new(
         "session-a".to_string(),
@@ -604,29 +633,15 @@ pub(super) fn open_plan_review(app: &mut App) {
 }
 
 pub(super) async fn handle_next_session_event(app: &mut App, reason: &str) {
-    let stream_kind = app.host.session.active_stream_kind();
-    let event = tokio::time::timeout(Duration::from_secs(1), app.host.session.next_event())
+    let update = tokio::time::timeout(Duration::from_secs(2), app.updates.recv())
         .await
-        .expect(reason)
         .expect(reason);
-    app.handle_agent_event_for_stream(stream_kind, Some(event))
-        .await;
-}
-
-pub(super) async fn drain_until_tree_navigation_starts(app: &mut App) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while app.host.session.active_stream_kind() != Some(ActiveStreamKind::TreeNavigation) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "tree rewind should start after cancel barrier"
-        );
-        handle_next_session_event(app, "cancelled stream should emit events").await;
-    }
+    app.handle_session_update(update).await;
 }
 
 pub(super) async fn drain_until_idle(app: &mut App) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while app.host.session.is_streaming() || app.state.view.is_streaming {
+    while app.controller().is_busy() || app.state.view.is_streaming {
         assert!(
             std::time::Instant::now() < deadline,
             "session stream should finish"
@@ -637,7 +652,7 @@ pub(super) async fn drain_until_idle(app: &mut App) {
 
 pub(super) async fn drain_until_stream_cancelled(app: &mut App) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while app.host.session.is_streaming() {
+    while app.controller().is_busy() {
         assert!(
             std::time::Instant::now() < deadline,
             "cancelled stream should finish"
@@ -646,7 +661,7 @@ pub(super) async fn drain_until_stream_cancelled(app: &mut App) {
     }
 }
 
-pub(super) async fn wait_for_active_session_entry(app: &App) {
+pub(super) async fn wait_for_active_session_entry(app: &mut App) {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     loop {
         assert!(
@@ -654,9 +669,12 @@ pub(super) async fn wait_for_active_session_entry(app: &App) {
             "session active leaf should update"
         );
         if matches!(
-            app.host.session.active_leaf_target().await.unwrap(),
+            app.controller().active_leaf_target().await.unwrap(),
             mimir_memory::SessionLeafTarget::Entry(_)
         ) {
+            while let Ok(update) = app.updates.try_recv() {
+                app.handle_session_update(Ok(update)).await;
+            }
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

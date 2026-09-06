@@ -5,6 +5,7 @@ use crate::state::conversation::{ToolCall, ToolStartedUpdate};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveRequest {
     tool: ToolCall,
+    pub(super) request_id: Option<String>,
     current_question_index: usize,
     highlighted_option_indices: Vec<usize>,
     selected_option_indices: Vec<Vec<usize>>,
@@ -20,6 +21,7 @@ impl ActiveRequest {
         let question_count = tool.input.ask_questions.len();
         Self {
             tool,
+            request_id: None,
             current_question_index: 0,
             highlighted_option_indices: vec![0; question_count],
             selected_option_indices: vec![Vec::new(); question_count],
@@ -28,6 +30,19 @@ impl ActiveRequest {
             notes_visible: false,
             transient: false,
         }
+    }
+
+    pub(super) fn bind_tool(&mut self, request: Self) {
+        self.tool = request.tool;
+        self.transient = request.transient;
+    }
+
+    pub(super) fn is_restored_question(&self) -> bool {
+        self.transient && self.tool.name == mimir_tools::tool_names::ASK_USER
+    }
+
+    pub(crate) fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     pub fn id(&self) -> &str {
