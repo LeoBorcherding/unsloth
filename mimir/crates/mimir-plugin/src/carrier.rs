@@ -24,10 +24,7 @@ use wasmtime::{
 
 use crate::{
     Package,
-    agent_runtime::{
-        AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
-        AgentRunOutcome, AgentRunRequest, AgentRunService, AgentRunStatus,
-    },
+    agent_runtime::{AgentRun, AgentRunCallContext, AgentRunRequest, AgentRunService},
     foundation::{
         DiagnosticsService, OperationContext, PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE,
         PROMPT_CONTEXT_SERVICE,
@@ -35,17 +32,20 @@ use crate::{
     host_system::{HOST_SYSTEM_SERVICE, HostSystemService, HostSystemState},
     mcp_runtime::{
         MCP_RUNTIME_MAX_OWNED_OPERATIONS, MCP_RUNTIME_SERVICE, McpOperation, McpRequest,
-        McpResponse, McpRuntimeService, McpTerminal,
+        McpRuntimeService,
     },
     model_runtime::{
         MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, MODEL_RUNTIME_SERVICE, ModelInference,
-        ModelRuntimeService, ModelTerminal,
+        ModelRuntimeService,
     },
     service_registry::{HostImport, inspect_imports, requirements},
     state::{
         PluginStateService, StateCursor, StateError, StateMutation, StateMutationResult, StateScope,
     },
 };
+
+#[cfg(test)]
+use crate::{AgentRunBrief, AgentRunObservation, AgentRunOutcome, AgentRunStatus, McpResponse};
 
 use crate::tui::{
     Emphasis, HostSlot, PanelRole, ResponsiveScenes, SceneBlock, SceneBounds, SceneLine,
@@ -86,7 +86,7 @@ mod state;
 pub use agent::{
     AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,
     AgentProfileRegistration, AgentRuntimeService, GuestAgentBackgroundHint, GuestAgentIsolation,
-    GuestAgentProfile,
+    GuestAgentProfile, GuestAgentRequirements,
 };
 
 pub(crate) mod bindings;
@@ -632,16 +632,12 @@ type GuestRecoveryAction = Box<dyn FnOnce() -> GuestRecoveryFuture + Send + 'sta
 struct GuestRecoveryEntry {
     id: u64,
     description: String,
-    recover: Option<GuestRecoveryAction>,
+    recover: GuestRecoveryAction,
 }
 
 impl GuestRecoveryEntry {
-    async fn recover(mut self) -> Result<(), String> {
-        let recover = self
-            .recover
-            .take()
-            .expect("guest recovery entry runs exactly once");
-        recover()
+    async fn recover(self) -> Result<(), String> {
+        (self.recover)()
             .await
             .map_err(|error| format!("cannot recover {}: {error}", self.description))
     }
@@ -664,7 +660,7 @@ impl GuestRecoveryLedger {
         self.entries.push(GuestRecoveryEntry {
             id,
             description: description.into(),
-            recover: Some(Box::new(move || Box::pin(recover()))),
+            recover: Box::new(move || Box::pin(recover())),
         });
         id
     }
@@ -678,8 +674,6 @@ impl GuestRecoveryLedger {
 struct GuestRegistration {
     generation: u64,
     recovery_id: u64,
-
-    _callback_rep: u32,
 }
 
 const MAX_OWNED_PROCESSES: usize = 64;

@@ -7,7 +7,6 @@ mod cache_affinity;
 pub mod context_analyzer;
 pub mod contract;
 mod conversation;
-pub mod effort;
 pub mod events;
 
 pub mod execution;
@@ -30,7 +29,6 @@ mod summary_runtime;
 pub mod turn_mode;
 
 // Re-export runner utilities
-pub use effort::EffortLevel;
 #[doc(inline)]
 pub use execution::{
     ExecutionBudgetSource, ExecutionController, ExecutionSnapshot, ExecutionSummary,
@@ -364,8 +362,6 @@ pub struct Agent {
 
     observations: observations::ObservationPublisher,
 
-    #[allow(dead_code, reason = "registration lifetime is the agent generation")]
-    observation_registrations: Vec<ObservationRegistration>,
     conversation: ConversationState,
 }
 

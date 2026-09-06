@@ -448,11 +448,11 @@ async fn setting_same_active_leaf_is_noop() {
         .unwrap();
 
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(root.clone()))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(root.clone()), None)
         .await
         .unwrap();
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(root))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(root), None)
         .await
         .unwrap();
 
@@ -725,7 +725,7 @@ async fn conditional_append_rejects_leaf_move_and_same_leaf_new_generation() {
     let expected = memory.session_revision("session-a").await.unwrap();
 
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(first))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(first), None)
         .await
         .unwrap();
     assert!(matches!(
@@ -740,7 +740,7 @@ async fn conditional_append_rejects_leaf_move_and_same_leaf_new_generation() {
         SessionRevisionAppendOutcome::Stale { .. }
     ));
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(second))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(second), None)
         .await
         .unwrap();
     let stale = memory
@@ -910,7 +910,7 @@ async fn independent_stores_leaf_move_and_conditional_append_are_linearizable() 
     let move_leaf = tokio::spawn(async move {
         move_barrier.wait().await;
         move_store
-            .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+            .move_active_leaf("session-a", SessionLeafTarget::Root, None)
             .await
             .unwrap();
     });
@@ -1000,7 +1000,7 @@ async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
     assert_eq!(transcript.entries.len(), 2);
 
     writer
-        .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+        .move_active_leaf("session-a", SessionLeafTarget::Root, None)
         .await
         .unwrap();
     assert_eq!(
@@ -1010,7 +1010,7 @@ async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
 
     let external_target = SessionLeafTarget::Entry(external.clone());
     writer
-        .set_active_leaf_target("session-a", external_target.clone())
+        .move_active_leaf("session-a", external_target.clone(), None)
         .await
         .unwrap();
     let tree = cached.tree_snapshot("session-a").await.unwrap();
@@ -1039,7 +1039,7 @@ async fn cached_live_reads_refresh_after_independent_appends_and_leaf_moves() {
     );
 
     writer
-        .set_active_leaf_target("session-a", SessionLeafTarget::Root)
+        .move_active_leaf("session-a", SessionLeafTarget::Root, None)
         .await
         .unwrap();
     assert!(

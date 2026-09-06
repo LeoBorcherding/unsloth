@@ -2,9 +2,6 @@
 
 use mimir_types::{ContentBlock, Message, MessageContent, RequestTokenAnchor, ToolResultContent};
 
-const CONTEXT_VIZ_BAR_WIDTH: usize = 40;
-const CONTEXT_VIZ_BAR_WIDTH_TOKENS: u64 = 40;
-
 // The fallback estimator uses a chars/4 heuristic when provider usage is
 // unavailable. Keep Mimir aligned so fallback estimates do not trigger
 // compaction far earlier than provider-reported usage would.
@@ -13,33 +10,6 @@ const APPROX_CHARS_PER_TOKEN: u64 = 4;
 // Provider image tokenization varies substantially. A fixed upper-biased estimate keeps context
 // pressure useful without coupling the core analyzer to provider or model naming conventions.
 const CONSERVATIVE_IMAGE_TOKENS: u64 = 8_192;
-
-// ─── Context categories ─────────────────────────────────────────────────────
-
-/// Token breakdown categories.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContextCategory {
-    SystemPrompt,
-    ToolDefinitions,
-    ConversationHistory,
-    ToolResults,
-    Attachments,
-    Unknown,
-}
-
-impl ContextCategory {
-    #[must_use]
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::SystemPrompt => "System Prompt",
-            Self::ToolDefinitions => "Tool Definitions",
-            Self::ConversationHistory => "Conversation",
-            Self::ToolResults => "Tool Results",
-            Self::Attachments => "Attachments",
-            Self::Unknown => "Other",
-        }
-    }
-}
 
 // ─── Context analysis ────────────────────────────────────────────────────────
 
@@ -52,8 +22,6 @@ pub struct ContextAnalysis {
     pub tool_results_tokens: u64,
     pub attachments_tokens: u64,
     pub total_tokens: u64,
-    /// 0.0 (not compressible) to 1.0 (highly compressible).
-    pub compressibility: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -112,34 +80,11 @@ fn reconcile_prompt_tokens_from_anchor(
     }
 }
 
-impl ContextAnalysis {
-    /// Percentage of context used by a category.
-    #[must_use]
-    pub fn category_pct(&self, cat: ContextCategory) -> f64 {
-        if self.total_tokens == 0 {
-            return 0.0;
-        }
-        let tokens = match cat {
-            ContextCategory::SystemPrompt => self.system_prompt_tokens,
-            ContextCategory::ToolDefinitions => self.tool_definitions_tokens,
-            ContextCategory::ConversationHistory => self.conversation_history_tokens,
-            ContextCategory::ToolResults => self.tool_results_tokens,
-            ContextCategory::Attachments => self.attachments_tokens,
-            ContextCategory::Unknown => 0,
-        };
-        tokens_as_f64(tokens) / tokens_as_f64(self.total_tokens)
-    }
-}
-
 // ─── Analysis ────────────────────────────────────────────────────────────────
 
 fn estimate_tokens(text: &str) -> u64 {
     let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
     len.div_ceil(APPROX_CHARS_PER_TOKEN)
-}
-
-fn tokens_as_f64(tokens: u64) -> f64 {
-    u32::try_from(tokens).map_or(f64::from(u32::MAX), f64::from)
 }
 
 /// Analyze context window usage by category.
@@ -179,14 +124,6 @@ pub fn analyze_context(
         .saturating_add(tool_result_tokens)
         .saturating_add(attachment_tokens);
 
-    // Compressibility: tool results are ~90% compressible, conversation is ~50%
-    let compressibility = if total > 0 {
-        (tokens_as_f64(tool_result_tokens) * 0.9 + tokens_as_f64(conversation_tokens) * 0.5)
-            / tokens_as_f64(total)
-    } else {
-        0.0
-    };
-
     ContextAnalysis {
         system_prompt_tokens,
         tool_definitions_tokens,
@@ -194,7 +131,6 @@ pub fn analyze_context(
         tool_results_tokens: tool_result_tokens,
         attachments_tokens: attachment_tokens,
         total_tokens: total,
-        compressibility,
     }
 }
 
@@ -229,73 +165,6 @@ fn estimate_content_block_tokens(block: &ContentBlock) -> u64 {
         ContentBlock::Thinking { thinking, .. } => estimate_tokens(thinking),
         _ => 10,
     }
-}
-
-/// Format a human-readable context visualization.
-#[must_use]
-pub fn format_ctx_viz(analysis: &ContextAnalysis, context_limit: u64) -> String {
-    let usage_pct = if context_limit > 0 {
-        (tokens_as_f64(analysis.total_tokens) / tokens_as_f64(context_limit)) * 100.0
-    } else {
-        0.0
-    };
-
-    let filled_tokens = if context_limit > 0 {
-        analysis
-            .total_tokens
-            .saturating_mul(CONTEXT_VIZ_BAR_WIDTH_TOKENS)
-            .checked_div(context_limit)
-            .unwrap_or_default()
-            .min(CONTEXT_VIZ_BAR_WIDTH_TOKENS)
-    } else {
-        0
-    };
-    let filled = usize::try_from(filled_tokens).unwrap_or(CONTEXT_VIZ_BAR_WIDTH);
-    let bar: String = format!(
-        "[{}{}]",
-        "#".repeat(filled),
-        ".".repeat(CONTEXT_VIZ_BAR_WIDTH - filled)
-    );
-
-    let categories = [
-        (ContextCategory::SystemPrompt, analysis.system_prompt_tokens),
-        (
-            ContextCategory::ToolDefinitions,
-            analysis.tool_definitions_tokens,
-        ),
-        (
-            ContextCategory::ConversationHistory,
-            analysis.conversation_history_tokens,
-        ),
-        (ContextCategory::ToolResults, analysis.tool_results_tokens),
-    ];
-
-    let mut lines = vec![
-        format!(
-            "Context: {} {:.1}% of {} tokens",
-            bar, usage_pct, context_limit
-        ),
-        String::new(),
-    ];
-
-    for (cat, tokens) in &categories {
-        if *tokens > 0 {
-            let pct =
-                (tokens_as_f64(*tokens) / tokens_as_f64(analysis.total_tokens.max(1))) * 100.0;
-            lines.push(format!(
-                "  {:<20} {:>8} tokens ({:.1}%)",
-                cat.label(),
-                tokens,
-                pct
-            ));
-        }
-    }
-
-    lines.push(format!(
-        "\n  Compressibility: {:.0}%",
-        analysis.compressibility * 100.0
-    ));
-    lines.join("\n")
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -346,41 +215,6 @@ mod tests {
         assert!(analysis.conversation_history_tokens > 0);
         assert!(analysis.tool_results_tokens > 0);
         assert!(analysis.total_tokens > 0);
-        assert!(analysis.compressibility > 0.0);
-        assert!(analysis.compressibility <= 1.0);
-    }
-
-    #[test]
-    fn test_category_pct() {
-        let analysis = ContextAnalysis {
-            system_prompt_tokens: 100,
-            tool_definitions_tokens: 200,
-            conversation_history_tokens: 300,
-            tool_results_tokens: 400,
-            attachments_tokens: 0,
-            total_tokens: 1000,
-            compressibility: 0.5,
-        };
-
-        assert!((analysis.category_pct(ContextCategory::SystemPrompt) - 0.1).abs() < 0.01);
-        assert!((analysis.category_pct(ContextCategory::ToolResults) - 0.4).abs() < 0.01);
-    }
-
-    #[test]
-    fn test_format_ctx_viz() {
-        let analysis = ContextAnalysis {
-            system_prompt_tokens: 5000,
-            tool_definitions_tokens: 3000,
-            conversation_history_tokens: 20000,
-            tool_results_tokens: 10000,
-            attachments_tokens: 0,
-            total_tokens: 38000,
-            compressibility: 0.5,
-        };
-        let viz = format_ctx_viz(&analysis, 200_000);
-        assert!(viz.contains("Context:"));
-        assert!(viz.contains("System Prompt"));
-        assert!(viz.contains("Compressibility"));
     }
 
     #[test]
@@ -508,6 +342,5 @@ mod tests {
     fn test_empty_analysis() {
         let analysis = analyze_context(None, None, &[]);
         assert_eq!(analysis.total_tokens, 0);
-        assert!(analysis.compressibility.abs() < f64::EPSILON);
     }
 }

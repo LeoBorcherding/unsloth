@@ -362,9 +362,10 @@ async fn enter_on_session_resumes_persisted_active_leaf() {
         .await
         .expect("new branch should append");
     memory
-        .set_active_leaf_target(
+        .move_active_leaf(
             "session-a",
             mimir_memory::SessionLeafTarget::Entry(old_leaf.clone()),
+            None,
         )
         .await
         .expect("active leaf should persist");

@@ -27,9 +27,6 @@ pub use serde;
 pub use serde_json;
 pub use wit_bindgen;
 
-/// The canonical component contract, also used to generate host bindings.
-pub const WIT: &str = include_str!("../wit/plugin.wit");
-
 /// Generated callback traits for authors using the raw contract directly.
 pub mod exports {
     include!(concat!(env!("OUT_DIR"), "/export-aliases.rs"));

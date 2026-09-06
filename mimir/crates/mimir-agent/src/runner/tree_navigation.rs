@@ -929,9 +929,10 @@ mod tests {
         let (_root_user_id, root_assistant_id, _source_leaf_id) =
             checkpoint_linear_session(&memory).await;
         memory
-            .set_active_leaf_target(
+            .move_active_leaf(
                 "tree-session",
                 SessionLeafTarget::Entry(root_assistant_id.clone()),
+                None,
             )
             .await
             .expect("fixture leaf should move");

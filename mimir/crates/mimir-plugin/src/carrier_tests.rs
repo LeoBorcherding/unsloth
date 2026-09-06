@@ -157,8 +157,21 @@ impl CarrierCatalogTool {
                 examples: descriptor.examples.clone(),
                 recovery: descriptor.recovery.clone(),
             },
-            permission: descriptor.permission_level,
-            scope: descriptor.use_scope,
+            permission: match descriptor.permission_level {
+                crate::tool_catalog::PermissionLevel::None => mimir_tools::PermissionLevel::None,
+                crate::tool_catalog::PermissionLevel::ReadOnly => {
+                    mimir_tools::PermissionLevel::ReadOnly
+                }
+                crate::tool_catalog::PermissionLevel::Write => mimir_tools::PermissionLevel::Write,
+                crate::tool_catalog::PermissionLevel::Execute => {
+                    mimir_tools::PermissionLevel::Execute
+                }
+            },
+            scope: match descriptor.use_scope {
+                crate::tool_catalog::UseScope::AllModes => mimir_tools::ToolUseScope::AllModes,
+                crate::tool_catalog::UseScope::PlanOnly => mimir_tools::ToolUseScope::PlanOnly,
+                crate::tool_catalog::UseScope::GoalOnly => mimir_tools::ToolUseScope::GoalOnly,
+            },
             on_drop,
         }
     }

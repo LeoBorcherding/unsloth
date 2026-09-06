@@ -515,6 +515,7 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
 
 #[tokio::test]
 async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
+    let guidance = "focus the final answer on boundary safety";
     let memory = mimir_memory::JsonlSessionStore::temporary();
     let tool = ControlledTool::default();
     let provider = ControlledToolThenCaptureProvider::default();
@@ -534,7 +535,7 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
     })
     .await;
-    assert!(control.steer("focus the final answer on boundary safety"));
+    assert!(control.steer(guidance));
     tool.release.notify_one();
 
     let output = wait_for_stream_completion(&mut stream, "steered completion").await;
@@ -547,21 +548,24 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         .expect("request capture mutex should not be poisoned")
         .clone();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].messages.iter().any(|message| {
-        message.role() == Role::User
-            && message
-                .display_text()
-                .contains("focus the final answer on boundary safety")
-    }));
-
-    assert!(requests[1].messages.iter().any(|message| {
-        message.role() == Role::User && message.model_text().contains("<real_time_follow_up>")
-    }));
-
     let stored = memory
         .load("stream-steering-boundary")
         .await
         .expect("history should load after steering");
+    for messages in [&requests[1].messages, &stored] {
+        let steering = messages
+            .iter()
+            .find(|message| {
+                message.role() == Role::User
+                    && message.model_text().contains("<real_time_follow_up>")
+            })
+            .expect("steering should reach the next request and persisted history");
+        assert_eq!(steering.display_text(), guidance);
+        assert_eq!(
+            steering.model_text(),
+            RunInput::new(guidance).realtime_follow_up().model_text()
+        );
+    }
     assert!(stored.iter().any(|message| {
         message.as_tool_result().is_some_and(|result| {
             result.tool_name == "ControlledTool"
@@ -580,7 +584,10 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
     assert!(!control.steer("late guidance must not enter another run"));
     let next = agent.run_stream(RunInput::new("continue in a separate run"));
     control.cancel();
-    let output = next.collect().await.expect("stale control cannot cancel the new run");
+    let output = next
+        .collect()
+        .await
+        .expect("stale control cannot cancel the new run");
     assert_eq!(output.stop_reason, StopReason::EndTurn);
 }
 

@@ -346,21 +346,6 @@ pub struct FileReadEntry {
 }
 
 impl FileReadProfile {
-    /// Returns the first file entry in this read, if any.
-    #[must_use]
-    pub fn first_file(&self) -> Option<&FileReadEntry> {
-        self.files.first()
-    }
-
-    /// Returns true when all file entries were full-file reads.
-    #[must_use]
-    pub fn is_full_file_read(&self) -> bool {
-        !self.files.is_empty()
-            && self.files.iter().all(|file| {
-                file.requested_start_line.is_none() && file.requested_end_line.is_none()
-            })
-    }
-
     /// Returns true when at least one file entry used line anchors.
     #[must_use]
     pub fn includes_anchors(&self) -> bool {
@@ -370,12 +355,6 @@ impl FileReadProfile {
 
 impl ToolOutputProfile {
     pub const DETAILS_KEY: &'static str = "output_profile";
-
-    /// Returns true when this profile carries no structured compaction data.
-    #[must_use]
-    pub const fn is_generic(&self) -> bool {
-        matches!(self, Self::Generic)
-    }
 
     /// Reads a profile previously stored in tool-result details.
     #[must_use]

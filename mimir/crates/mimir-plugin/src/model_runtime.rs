@@ -8,7 +8,7 @@ use mimir_runtime::{ServiceKey, UseGate};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason, Usage};
+use crate::agent_types::{ModelRequest, ModelStreamEvent, ProviderFailure, StopReason};
 
 pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
     ServiceKey::new("mimir.model-runtime");
@@ -16,42 +16,10 @@ pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
 pub const MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES: usize = 4;
 pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
-)]
-pub struct ModelCapabilities {
-    pub streaming: bool,
-    pub tool_use: bool,
-    pub vision: bool,
-    pub thinking: bool,
-    pub system_prompt: bool,
-    pub caching: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ModelDescriptor {
-    pub id: String,
-    pub name: Option<String>,
-    pub context_window: Option<u64>,
-    pub max_output_tokens: Option<u32>,
-    pub capabilities: ModelCapabilities,
-}
-
-#[derive(Clone, Debug)]
-pub enum ModelTerminal {
-    End(StopReason),
-    Cancelled,
-    Deadline,
-    Failed(ProviderFailure),
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ModelOutcome {
-    pub(crate) terminal: ModelTerminal,
-    pub(crate) usage: Option<Usage>,
-}
+pub(crate) use crate::carrier::bindings::mimir::plugin_runtime::model_runtime::Outcome as ModelOutcome;
+pub use crate::carrier::bindings::mimir::plugin_runtime::model_runtime::{
+    Capabilities as ModelCapabilities, Model as ModelDescriptor, Terminal as ModelTerminal,
+};
 
 #[derive(Clone)]
 pub struct ModelCallContext {
@@ -204,9 +172,6 @@ impl ModelRuntimeService {
                 "model `{}` is not in the sanitized catalog",
                 request.model
             ));
-        }
-        if context.cancellation.is_cancelled() {
-            return Err("model inference is already cancelled".to_string());
         }
         if context
             .deadline
@@ -419,7 +384,7 @@ fn sanitize_failure(mut failure: ProviderFailure) -> ProviderFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_types::{CacheAffinity, OpenaiOptions, ProviderOptions, ToolChoice};
+    use crate::agent_types::{CacheAffinity, OpenaiOptions, ProviderOptions, ToolChoice, Usage};
     use std::{
         collections::VecDeque,
         sync::{

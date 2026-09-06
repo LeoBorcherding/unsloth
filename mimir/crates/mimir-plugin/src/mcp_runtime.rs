@@ -11,26 +11,10 @@ pub const MCP_RUNTIME_MAX_OWNED_OPERATIONS: usize = 32;
 
 pub const MCP_RUNTIME_STREAM_CAPACITY: usize = 256;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "these flags represent independent capabilities or concurrent state, not mutually exclusive alternatives"
-)]
-pub struct McpCapabilities {
-    pub tools: bool,
-    pub resources: bool,
-    pub resource_subscriptions: bool,
-    pub prompts: bool,
-    pub completion: bool,
-    pub logging: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct McpServerDescriptor {
-    pub name: String,
-    pub connected: bool,
-    pub capabilities: Option<McpCapabilities>,
-}
+pub use crate::carrier::bindings::mimir::plugin_runtime::mcp_runtime::{
+    Capabilities as McpCapabilities, Progress as McpProgress, Response as McpResponse,
+    Server as McpServerDescriptor, Terminal as McpTerminal,
+};
 
 #[derive(Clone, Debug)]
 pub enum McpRequest {
@@ -96,30 +80,6 @@ impl McpRequest {
         }
     }
 }
-
-#[derive(Clone, Debug)]
-pub enum McpResponse {
-    Tools(crate::agent_types::JsonValue),
-    Tool(crate::agent_types::JsonValue),
-    Resources(crate::agent_types::JsonValue),
-    ResourceTemplates(crate::agent_types::JsonValue),
-    Resource(crate::agent_types::JsonValue),
-    Subscribed,
-    Unsubscribed,
-    Prompts(crate::agent_types::JsonValue),
-    Prompt(crate::agent_types::JsonValue),
-    Direct(crate::agent_types::JsonValue),
-}
-
-#[derive(Clone, Debug)]
-pub enum McpTerminal {
-    Complete(McpResponse),
-    Cancelled,
-    Deadline,
-    Failed(String),
-}
-
-pub use crate::carrier::bindings::mimir::plugin_runtime::mcp_runtime::Progress as McpProgress;
 
 #[derive(Clone)]
 pub struct McpCallContext {
@@ -396,7 +356,11 @@ mod tests {
                     connected: true,
                     capabilities: Some(McpCapabilities {
                         tools: true,
-                        ..McpCapabilities::default()
+                        resources: false,
+                        resource_subscriptions: false,
+                        prompts: false,
+                        completion: false,
+                        logging: false,
                     }),
                 }]
             },

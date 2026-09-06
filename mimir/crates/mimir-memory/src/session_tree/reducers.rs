@@ -23,20 +23,6 @@ impl SessionTranscript {
             &self.active_path_entries(target)?,
         ))
     }
-    /// Returns the latest generic provider/model/reasoning state on the active branch.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the active path is invalid.
-    pub fn active_branch_state(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<Option<SessionBranchState>> {
-        Ok(active_branch_state_from_path(
-            &self.active_path_entries(target)?,
-        ))
-    }
-
     /// Returns the latest plan lifecycle on the selected branch.
     ///
     /// # Errors
@@ -51,20 +37,6 @@ impl SessionTranscript {
         ))
     }
 
-    /// Returns the active plan lifecycle on the selected branch.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the selected active path is invalid.
-    pub fn active_plan_lifecycle(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<Option<SessionPlanLifecycle>> {
-        Ok(active_plan_lifecycle_from_path(
-            &self.active_path_entries(target)?,
-        ))
-    }
-
     /// Returns queued prompt commands on the selected branch.
     ///
     /// # Errors
@@ -75,20 +47,6 @@ impl SessionTranscript {
         target: &SessionLeafTarget,
     ) -> Result<Vec<SessionPromptCommand>> {
         Ok(pending_prompt_commands_from_path(
-            &self.active_path_entries(target)?,
-        ))
-    }
-
-    /// Returns the latest run lifecycle on the selected branch.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the selected active path is invalid.
-    pub fn current_run_lifecycle(
-        &self,
-        target: &SessionLeafTarget,
-    ) -> Result<Option<SessionRunLifecycle>> {
-        Ok(current_run_lifecycle_from_path(
             &self.active_path_entries(target)?,
         ))
     }

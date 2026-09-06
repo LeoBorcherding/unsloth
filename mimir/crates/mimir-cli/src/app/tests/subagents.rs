@@ -779,92 +779,6 @@ async fn session_picker_does_not_own_accepted_follow_up_execution() {
 }
 
 #[tokio::test]
-async fn queued_prompt_lifecycle_restores_exact_realtime_run_input() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let session_id = app.session.config.id.clone();
-    app.state.plan.start_session(&session_id);
-    assert!(app.state.plan.set_document(PlanDocument::new(
-        session_id,
-        "ship-feature".to_string(),
-        "plan.md".into(),
-        None,
-        "# Requirements\nNeed it\n# Delivery Plan\n1. [*] Ship it".to_string(),
-    )));
-    set_plan_lifecycle(&mut app, mimir_memory::PlanLifecycleStatus::Implementing);
-
-    let artifact =
-        mimir_agent::PlanArtifactIdentity::new("ship-feature", "ship-feature", "Ship Feature");
-    let reference = mimir_agent::RunReference::new(
-        "@src/lib.rs:2-4",
-        "src/lib.rs",
-        mimir_agent::RunReferenceKind::File,
-    )
-    .with_line_range(mimir_agent::LineRange::new(2, 4));
-    let skill = mimir_agent::RunSkill::new(
-        "@deploy",
-        "deploy",
-        Some(PathBuf::from("/skills/deploy/SKILL.md")),
-        None,
-    );
-    let input = mimir_agent::RunInput::plan_implementation_artifact(
-        "tighten scope",
-        "# stale markdown should be replaced from active plan",
-        mimir_agent::AcceptedPlanContext::CurrentSession,
-        artifact,
-    )
-    .with_reference(reference.clone())
-    .with_skill(skill.clone())
-    .with_image(mimir_agent::RunImage::new(
-        "[Image #1]",
-        test_image_source("abc123"),
-    ))
-    .realtime_follow_up()
-    .with_prompt_command_id("prompt-1");
-
-    let transcript = mimir_memory::SessionTranscript {
-        header: None,
-        entries: vec![
-            mimir_memory::SessionEntry::new_message(
-                "root".to_string(),
-                None,
-                "2026-06-24T12:00:00.000Z".to_string(),
-                Message::user("root"),
-            ),
-            mimir_memory::SessionEntry::new_prompt_command(
-                "prompt-entry".to_string(),
-                Some("root".to_string()),
-                "2026-06-24T12:00:01.000Z".to_string(),
-                input.prompt_command("prompt-1", mimir_memory::PromptCommandStatus::Queued),
-            ),
-        ],
-        path: None,
-    };
-
-    let commands = transcript
-        .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Entry(
-            "prompt-entry".to_string(),
-        ))
-        .expect("queued follow-up should restore");
-    let restored = mimir_agent::RunInput::from_prompt_command(commands[0].clone());
-    assert_eq!(restored.visible_text(), "tighten scope");
-    assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
-    assert_eq!(
-        restored.prompt_intent(),
-        mimir_agent::PromptIntent::RealtimeFollowUp
-    );
-    assert_eq!(restored.references(), &[reference]);
-    assert_eq!(restored.skills(), &[skill]);
-
-    assert_eq!(restored.images().len(), 1);
-    assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
-    assert_eq!(restored.images()[0].source(), &test_image_source("abc123"));
-    assert!(matches!(
-        restored.task_intent(),
-        mimir_agent::TaskIntent::PlanImplement { .. }
-    ));
-}
-
-#[tokio::test]
 async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
@@ -951,10 +865,9 @@ fn assert_cancelled_transcript_owner(
         .pending_prompt_commands(&mimir_memory::SessionLeafTarget::Default)
         .expect("queued follow-up should restore");
     assert_eq!(commands.len(), 1);
-    let durable_input = mimir_agent::RunInput::from_prompt_command(commands[0].clone());
-    assert_eq!(durable_input.visible_text(), "resume follow-up");
+    assert_eq!(commands[0].text, "resume follow-up");
     assert_eq!(
-        durable_input.prompt_intent(),
+        commands[0].prompt_intent,
         mimir_agent::PromptIntent::RealtimeFollowUp
     );
     commands

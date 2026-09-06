@@ -22,7 +22,7 @@ async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
         .await
         .unwrap();
     memory
-        .set_active_leaf_target("artifact-session", SessionLeafTarget::Root)
+        .move_active_leaf("artifact-session", SessionLeafTarget::Root, None)
         .await
         .unwrap();
 

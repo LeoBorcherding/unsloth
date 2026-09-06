@@ -109,10 +109,6 @@ impl RuntimeHost {
 
     /// Closes a session and retries resources still retiring within it.
     pub(crate) async fn close_session(&self, host: &mut SessionHost) -> SessionHostShutdownOutcome {
-        Self::close_host(host).await
-    }
-
-    async fn close_host(host: &mut SessionHost) -> SessionHostShutdownOutcome {
         let mut outcome = Box::pin(host.shutdown()).await;
         if !outcome.completed() {
             outcome = Box::pin(host.shutdown()).await;

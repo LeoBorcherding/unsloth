@@ -1,0 +1,45 @@
+/// Host-owned model discovery and cancellable inference. Provider credentials,
+/// configuration, registration, and raw response bodies never cross this boundary.
+interface model-runtime {
+    use plugin-runtime.{call-context};
+    use agent-types.{model-request, model-stream-event, provider-failure, stop-reason, usage};
+
+    record capabilities {
+        streaming: bool,
+        tool-use: bool,
+        vision: bool,
+        thinking: bool,
+        system-prompt: bool,
+        caching: bool,
+    }
+
+    record model {
+        id: string,
+        name: option<string>,
+        context-window: option<u64>,
+        max-output-tokens: option<u32>,
+        capabilities: capabilities,
+    }
+
+    variant terminal {
+        end(stop-reason),
+        cancelled,
+        deadline,
+        failed(provider-failure),
+    }
+
+    record outcome {
+        terminal: terminal,
+        usage: option<usage>,
+    }
+
+    resource inference { cancel: func(); }
+    record response {
+        inference: inference,
+        events: stream<model-stream-event>,
+        completion: future<outcome>,
+    }
+
+    catalog: func() -> list<model>;
+    infer: func(context: borrow<call-context>, request: model-request) -> result<response, string>;
+}

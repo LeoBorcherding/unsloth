@@ -1,8 +1,8 @@
 //! Mcp host interface.
 
 use super::{
-    GuestStore, MCP_RUNTIME_MAX_OWNED_OPERATIONS, McpRequest, McpResponse, McpTerminal, Ordering,
-    Resource, agent_types, host_mcp_runtime,
+    GuestStore, MCP_RUNTIME_MAX_OWNED_OPERATIONS, McpRequest, Ordering, Resource, agent_types,
+    host_mcp_runtime,
 };
 
 impl host_mcp_runtime::Host for GuestStore {
@@ -12,22 +12,6 @@ impl host_mcp_runtime::Host for GuestStore {
             .as_ref()
             .expect("declared MCP Runtime service is available")
             .catalog()
-            .into_iter()
-            .map(|server| host_mcp_runtime::Server {
-                name: server.name,
-                connected: server.connected,
-                capabilities: server.capabilities.map(|capabilities| {
-                    host_mcp_runtime::Capabilities {
-                        tools: capabilities.tools,
-                        resources: capabilities.resources,
-                        resource_subscriptions: capabilities.resource_subscriptions,
-                        prompts: capabilities.prompts,
-                        completion: capabilities.completion,
-                        logging: capabilities.logging,
-                    }
-                }),
-            })
-            .collect()
     }
 }
 
@@ -225,7 +209,7 @@ impl GuestStore {
             wasmtime::component::StreamReader::new(&mut access, super::stream::Events(progress))
                 .map_err(|error| error.to_string())?;
         let completion = wasmtime::component::FutureReader::new(&mut access, async move {
-            Ok::<_, wasmtime::Error>(host_mcp_terminal(completion.await))
+            Ok::<_, wasmtime::Error>(completion.await)
         })
         .map_err(|error| error.to_string())?;
         Ok(host_mcp_runtime::PendingOperation {
@@ -233,33 +217,5 @@ impl GuestStore {
             progress,
             completion,
         })
-    }
-}
-
-fn host_mcp_response(response: McpResponse) -> host_mcp_runtime::Response {
-    match response {
-        McpResponse::Tools(value) => host_mcp_runtime::Response::Tools(value),
-        McpResponse::Tool(value) => host_mcp_runtime::Response::Tool(value),
-        McpResponse::Resources(value) => host_mcp_runtime::Response::Resources(value),
-        McpResponse::ResourceTemplates(value) => {
-            host_mcp_runtime::Response::ResourceTemplates(value)
-        }
-        McpResponse::Resource(value) => host_mcp_runtime::Response::ResourceResult(value),
-        McpResponse::Subscribed => host_mcp_runtime::Response::Subscribed,
-        McpResponse::Unsubscribed => host_mcp_runtime::Response::Unsubscribed,
-        McpResponse::Prompts(value) => host_mcp_runtime::Response::Prompts(value),
-        McpResponse::Prompt(value) => host_mcp_runtime::Response::Prompt(value),
-        McpResponse::Direct(value) => host_mcp_runtime::Response::Direct(value),
-    }
-}
-
-fn host_mcp_terminal(terminal: McpTerminal) -> host_mcp_runtime::Terminal {
-    match terminal {
-        McpTerminal::Complete(response) => {
-            host_mcp_runtime::Terminal::Complete(host_mcp_response(response))
-        }
-        McpTerminal::Cancelled => host_mcp_runtime::Terminal::Cancelled,
-        McpTerminal::Deadline => host_mcp_runtime::Terminal::Deadline,
-        McpTerminal::Failed(error) => host_mcp_runtime::Terminal::Failed(error),
     }
 }

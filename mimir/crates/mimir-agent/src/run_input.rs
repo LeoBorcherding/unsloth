@@ -493,43 +493,6 @@ impl RunInput {
         }
     }
 
-    /// Hydrates run input from a persisted prompt command.
-    #[must_use]
-    pub fn from_prompt_command(command: SessionPromptCommand) -> Self {
-        let SessionPromptCommand {
-            command_id,
-            text,
-            references,
-            skills,
-            subagents,
-            subagent_completions,
-            images,
-            prompt_intent,
-            task_intent,
-            ..
-        } = command;
-        Self {
-            visible_text: text,
-            references: references.into_iter().map(RunReference::from).collect(),
-            skills: skills.into_iter().map(RunSkill::from).collect(),
-            subagent_mentions: subagents
-                .into_iter()
-                .map(RunSubagentMention::from)
-                .collect(),
-            subagent_completions,
-            session_workers: Vec::new(),
-            omitted_session_workers: 0,
-            images: images.into_iter().map(RunImage::from).collect(),
-            prompt_intent,
-            task_intent,
-            plan_markdown: None,
-
-            subagent_role_context: None,
-            prompt_command_id: Some(command_id),
-            execution_window: None,
-        }
-    }
-
     #[must_use]
     pub(crate) fn with_effective_visible_text(mut self, visible_text: String) -> Self {
         self.visible_text = visible_text;
@@ -744,34 +707,11 @@ impl From<&RunReference> for PromptCommandReference {
     }
 }
 
-impl From<PromptCommandReference> for RunReference {
-    fn from(reference: PromptCommandReference) -> Self {
-        let mut run_reference = Self::new(
-            reference.visible_text,
-            reference.path,
-            reference.kind.into(),
-        );
-        if let Some(line_range) = reference.line_range {
-            run_reference = run_reference.with_line_range(line_range.into());
-        }
-        run_reference
-    }
-}
-
 impl From<RunReferenceKind> for PromptCommandReferenceKind {
     fn from(kind: RunReferenceKind) -> Self {
         match kind {
             RunReferenceKind::File => Self::File,
             RunReferenceKind::Directory => Self::Directory,
-        }
-    }
-}
-
-impl From<PromptCommandReferenceKind> for RunReferenceKind {
-    fn from(kind: PromptCommandReferenceKind) -> Self {
-        match kind {
-            PromptCommandReferenceKind::File => Self::File,
-            PromptCommandReferenceKind::Directory => Self::Directory,
         }
     }
 }
@@ -782,12 +722,6 @@ impl From<LineRange> for PromptCommandLineRange {
             start: range.start(),
             end: range.end(),
         }
-    }
-}
-
-impl From<PromptCommandLineRange> for LineRange {
-    fn from(range: PromptCommandLineRange) -> Self {
-        Self::new(range.start, range.end)
     }
 }
 
@@ -805,17 +739,6 @@ impl From<&RunSkill> for PromptCommandSkill {
     }
 }
 
-impl From<PromptCommandSkill> for RunSkill {
-    fn from(skill: PromptCommandSkill) -> Self {
-        Self::new(
-            skill.visible_text,
-            skill.name,
-            skill.path,
-            skill.text_range.map(|range| range.start..range.end),
-        )
-    }
-}
-
 impl From<&RunSubagentMention> for PromptCommandSubagentMention {
     fn from(mention: &RunSubagentMention) -> Self {
         Self {
@@ -830,29 +753,12 @@ impl From<&RunSubagentMention> for PromptCommandSubagentMention {
     }
 }
 
-impl From<PromptCommandSubagentMention> for RunSubagentMention {
-    fn from(mention: PromptCommandSubagentMention) -> Self {
-        Self::new(
-            mention.visible_text,
-            mention.name,
-            mention.description,
-            mention.text_range.map(|range| range.start..range.end),
-        )
-    }
-}
-
 impl From<&RunImage> for PromptCommandImage {
     fn from(image: &RunImage) -> Self {
         Self {
             placeholder: image.placeholder().to_string(),
             source: image.source().clone(),
         }
-    }
-}
-
-impl From<PromptCommandImage> for RunImage {
-    fn from(image: PromptCommandImage) -> Self {
-        Self::new(image.placeholder, image.source)
     }
 }
 
@@ -1132,12 +1038,11 @@ mod tests {
             default_new: true,
         });
         let command = input.prompt_command("plan-next", PromptCommandStatus::Started);
-        let restored = RunInput::from_prompt_command(
-            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap(),
-        );
-        assert_eq!(restored.task_intent(), input.task_intent());
+        let restored: SessionPromptCommand =
+            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
+        assert_eq!(&restored.task_intent, input.task_intent());
         assert!(
-            restored
+            input
                 .plan_guidance(std::path::Path::new("/repo"))
                 .unwrap()
                 .contains("Default to a fresh planning task")
@@ -1226,22 +1131,49 @@ mod tests {
             .realtime_follow_up()
             .with_prompt_command_id("prompt-1");
 
-        let restored = RunInput::from_prompt_command(
-            input.prompt_command("prompt-1", PromptCommandStatus::Queued),
+        let command = input.prompt_command("prompt-1", PromptCommandStatus::Queued);
+        let restored: SessionPromptCommand =
+            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
+
+        assert_eq!(restored.text, "ship @deploy with @explore");
+        assert_eq!(restored.command_id, "prompt-1");
+        assert_eq!(restored.prompt_intent, PromptIntent::RealtimeFollowUp);
+        assert_eq!(restored.references.len(), 1);
+        assert_eq!(
+            restored.references[0].visible_text,
+            reference.visible_text()
+        );
+        assert_eq!(restored.references[0].path, reference.path());
+        assert_eq!(
+            restored.references[0].kind,
+            PromptCommandReferenceKind::File
+        );
+        assert_eq!(
+            restored.references[0].line_range,
+            Some(PromptCommandLineRange { start: 3, end: 5 })
+        );
+        assert_eq!(restored.skills.len(), 1);
+        assert_eq!(restored.skills[0].visible_text, skill.visible_text());
+        assert_eq!(restored.skills[0].name, skill.name());
+        assert_eq!(restored.skills[0].path.as_deref(), skill.path());
+        assert_eq!(
+            restored.skills[0].text_range,
+            Some(PromptCommandTextRange { start: 5, end: 12 })
+        );
+        assert_eq!(restored.subagents.len(), 1);
+        assert_eq!(restored.subagents[0].visible_text, subagent.visible_text());
+        assert_eq!(restored.subagents[0].name, subagent.name());
+        assert_eq!(restored.subagents[0].description, subagent.description());
+        assert_eq!(
+            restored.subagents[0].text_range,
+            Some(PromptCommandTextRange { start: 18, end: 26 })
         );
 
-        assert_eq!(restored.visible_text(), "ship @deploy with @explore");
-        assert_eq!(restored.prompt_command_id(), Some("prompt-1"));
-        assert_eq!(restored.prompt_intent(), PromptIntent::RealtimeFollowUp);
-        assert_eq!(restored.references(), &[reference]);
-        assert_eq!(restored.skills(), &[skill]);
-        assert_eq!(restored.subagent_mentions(), &[subagent]);
-
-        assert_eq!(restored.images().len(), 1);
-        assert_eq!(restored.images()[0].placeholder(), "[Image #1]");
+        assert_eq!(restored.images.len(), 1);
+        assert_eq!(restored.images[0].placeholder, "[Image #1]");
         assert_eq!(
-            restored.images()[0].source(),
-            &ImageSource::local_path("/tmp/image.png", Some(ImageDetail::High))
+            restored.images[0].source,
+            ImageSource::local_path("/tmp/image.png", Some(ImageDetail::High))
         );
     }
 
@@ -1263,15 +1195,16 @@ mod tests {
         assert!(command.text.is_empty());
         assert_eq!(command.subagent_completions.len(), 1);
 
-        let restored = RunInput::from_prompt_command(command);
+        let restored: SessionPromptCommand =
+            serde_json::from_value(serde_json::to_value(command).unwrap()).unwrap();
 
-        assert!(restored.visible_text().is_empty());
-        assert_eq!(restored.prompt_intent(), PromptIntent::Continue);
-        assert_eq!(restored.subagent_completions(), &[completion]);
+        assert!(restored.text.is_empty());
+        assert_eq!(restored.prompt_intent, PromptIntent::Continue);
+        assert_eq!(restored.subagent_completions, [completion]);
     }
 
     #[test]
-    fn session_worker_snapshot_is_bounded_and_request_local() {
+    fn session_worker_snapshot_is_bounded_and_replaced_on_refresh() {
         let subagents = (0..10).map(|index| {
             SubagentRunPresentation::new(
                 format!("agent-{index}"),
@@ -1296,10 +1229,6 @@ mod tests {
         assert_eq!(input.session_workers().len(), 1);
         assert_eq!(input.omitted_session_workers(), 0);
         assert_eq!(input.session_workers()[0].agent_id, "agent-current");
-        let restored = RunInput::from_prompt_command(
-            input.prompt_command("prompt-1", PromptCommandStatus::Queued),
-        );
-        assert!(restored.session_workers().is_empty());
     }
 
     #[test]

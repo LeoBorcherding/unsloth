@@ -106,14 +106,13 @@ impl ThinkingEffort {
     }
 
     pub fn thinking_budget_tokens(self) -> Option<u32> {
-        let effort = match self {
-            Self::Off => return None,
-            Self::Minimal | Self::Low => mimir_agent::EffortLevel::Low,
-            Self::Medium => mimir_agent::EffortLevel::Medium,
-            Self::High => mimir_agent::EffortLevel::High,
-            Self::XHigh | Self::Max => mimir_agent::EffortLevel::Max,
-        };
-        Some(effort.thinking_budget_tokens())
+        match self {
+            Self::Off => None,
+            Self::Minimal | Self::Low => Some(1024),
+            Self::Medium => Some(4096),
+            Self::High => Some(8192),
+            Self::XHigh | Self::Max => Some(32768),
+        }
     }
 
     pub fn supported_for_model(
@@ -476,6 +475,17 @@ mod tests {
         assert_eq!(ThinkingEffort::XHigh.as_str(), "xhigh");
         assert_eq!(ThinkingEffort::Max.as_str(), "max");
         assert_eq!(ThinkingEffort::parse("HIGH"), Some(ThinkingEffort::High));
+        for (effort, budget) in [
+            (ThinkingEffort::Off, None),
+            (ThinkingEffort::Minimal, Some(1024)),
+            (ThinkingEffort::Low, Some(1024)),
+            (ThinkingEffort::Medium, Some(4096)),
+            (ThinkingEffort::High, Some(8192)),
+            (ThinkingEffort::XHigh, Some(32768)),
+            (ThinkingEffort::Max, Some(32768)),
+        ] {
+            assert_eq!(effort.thinking_budget_tokens(), budget);
+        }
     }
 
     #[test]

@@ -2,44 +2,11 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::UseGate;
 
-/// Guest-authored assignment accepted by the host-owned Agent Runtime.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunBrief {
-    pub objective: String,
-    pub scope: Option<String>,
-    pub known_findings: Vec<String>,
-    pub constraints: Vec<String>,
-    pub acceptance_criteria: Vec<String>,
-    pub verification: Vec<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunRequest {
-    pub profile: String,
-    pub brief: AgentRunBrief,
-    pub description: String,
-    pub background: bool,
-    pub model: Option<String>,
-    pub reasoning_level: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunContinuation {
-    pub brief: AgentRunBrief,
-    pub description: String,
-    pub background: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentRunStatus {
-    Queued,
-    Running,
-    Completed,
-    Failed,
-    Deadline,
-    Cancelled,
-    Interrupted,
-}
+pub use crate::carrier::bindings::mimir::plugin_runtime::agent_runtime::{
+    Brief as AgentRunBrief, Continuation as AgentRunContinuation,
+    Observation as AgentRunObservation, Outcome as AgentRunOutcome, RunStatus as AgentRunStatus,
+    StartRequest as AgentRunRequest, Usage as AgentRunUsage,
+};
 
 impl AgentRunStatus {
     #[must_use]
@@ -49,39 +16,6 @@ impl AgentRunStatus {
             Self::Completed | Self::Failed | Self::Deadline | Self::Cancelled | Self::Interrupted
         )
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunObservation {
-    pub run_id: String,
-    pub profile: String,
-    pub description: String,
-    pub status: AgentRunStatus,
-    pub background: bool,
-    pub turns: u32,
-    pub tool_uses: u32,
-    pub tokens: u64,
-    pub activity: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_tokens: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentRunOutcome {
-    pub run_id: String,
-    pub status: AgentRunStatus,
-    pub result: Option<String>,
-    pub error: Option<String>,
-    pub changed_files: Vec<String>,
-    pub usage: AgentRunUsage,
 }
 
 /// Host attribution and lifecycle state for one guest-requested run.

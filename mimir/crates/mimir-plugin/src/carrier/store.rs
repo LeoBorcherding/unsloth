@@ -7,11 +7,11 @@ use super::{
 };
 use super::{
     AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestRegistration,
-    HashMap, HashSet, HostSystemService, HostSystemState, HumanCommandArgument,
-    HumanCommandDescriptor, MAX_CORE_INSTANCES, MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES,
-    MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
-    OptionalExports, Ordering, Resource, StoreLimitsBuilder, ToolCatalogDescriptor,
-    ToolCatalogMutation, agent_types, bindings, human_commands, tool_catalog, tui,
+    HashMap, HashSet, HostSystemService, HostSystemState, MAX_CORE_INSTANCES,
+    MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES, MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation,
+    ModelInference, Mutex, OperationContext, OptionalExports, Ordering, Resource,
+    StoreLimitsBuilder, ToolCatalogMutation, agent_types, bindings, human_commands, tool_catalog,
+    tui,
 };
 
 impl GuestStore {
@@ -75,16 +75,6 @@ impl GuestStore {
                 "guest command replacement does not own the expected generation".to_string(),
             );
         }
-        let descriptor = HumanCommandDescriptor {
-            name: descriptor.name,
-            description: descriptor.description,
-            aliases: descriptor.aliases,
-            argument: match descriptor.argument {
-                human_commands::Argument::None => HumanCommandArgument::None,
-                human_commands::Argument::Optional(hint) => HumanCommandArgument::Optional(hint),
-            },
-            order: descriptor.order,
-        };
         let service = activation
             .human_commands
             .as_ref()
@@ -117,8 +107,6 @@ impl GuestStore {
             .push(GuestRegistration {
                 generation,
                 recovery_id,
-
-                _callback_rep: callback_resource.0,
             });
         Ok(generation)
     }
@@ -134,26 +122,6 @@ impl GuestStore {
         if activation.publication.load(Ordering::Acquire) {
             return Err("Tool Catalog mutations are only available during Activation".to_string());
         }
-        let descriptor = ToolCatalogDescriptor {
-            name: descriptor.name,
-            summary: descriptor.summary,
-            usage: descriptor.usage,
-            input_schema: descriptor.input_schema,
-            examples: descriptor.examples,
-            recovery: descriptor.recovery,
-            permission_level: match descriptor.permission_level {
-                tool_catalog::PermissionLevel::None => mimir_tools::PermissionLevel::None,
-                tool_catalog::PermissionLevel::ReadOnly => mimir_tools::PermissionLevel::ReadOnly,
-                tool_catalog::PermissionLevel::Write => mimir_tools::PermissionLevel::Write,
-                tool_catalog::PermissionLevel::Execute => mimir_tools::PermissionLevel::Execute,
-            },
-            use_scope: match descriptor.use_scope {
-                tool_catalog::UseScope::AllModes => mimir_tools::ToolUseScope::AllModes,
-                tool_catalog::UseScope::PlanOnly => mimir_tools::ToolUseScope::PlanOnly,
-                tool_catalog::UseScope::GoalOnly => mimir_tools::ToolUseScope::GoalOnly,
-            },
-            presentation: descriptor.presentation,
-        };
         let mut mutations = activation
             .tool_mutations
             .lock()

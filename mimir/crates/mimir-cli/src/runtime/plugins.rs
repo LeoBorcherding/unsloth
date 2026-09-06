@@ -165,7 +165,7 @@ pub(crate) fn select_plugins(
         if let Some(value) = project.and_then(|settings| settings.config.0.as_ref()) {
             merge_json(&mut config, value);
         }
-        canonicalize_json(&mut config);
+        config.sort_all_objects();
 
         if !enabled {
             diagnostics.push(attributed(
@@ -297,25 +297,6 @@ fn merge_json(base: &mut Value, overlay: &Value) {
             }
         }
         (base, overlay) => base.clone_from(overlay),
-    }
-}
-
-fn canonicalize_json(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            let mut ordered = object
-                .iter_mut()
-                .map(|(key, value)| {
-                    canonicalize_json(value);
-                    (key.clone(), value.clone())
-                })
-                .collect::<Vec<_>>();
-            ordered.sort_by(|left, right| left.0.cmp(&right.0));
-            object.clear();
-            object.extend(ordered);
-        }
-        Value::Array(values) => values.iter_mut().for_each(canonicalize_json),
-        _ => {}
     }
 }
 

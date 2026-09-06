@@ -247,9 +247,10 @@ async fn set_active_leaf_replays_selected_branch_only() {
 
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     memory
-        .set_active_leaf_target(
+        .move_active_leaf(
             "session-a",
             SessionLeafTarget::Entry("old-leaf".to_string()),
+            None,
         )
         .await
         .unwrap();
@@ -1057,7 +1058,7 @@ async fn active_leaf_selection_persists_across_store_reload() {
         .await
         .unwrap();
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(root.clone()))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(root.clone()), None)
         .await
         .unwrap();
 
@@ -1098,7 +1099,7 @@ async fn active_leaf_selection_advances_to_appended_descendant_on_reload() {
         .default_leaf_id()
         .unwrap();
     memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(selected_leaf))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(selected_leaf), None)
         .await
         .unwrap();
     write_test_message_entry(&memory, "session-a", Message::user("continue"), None)

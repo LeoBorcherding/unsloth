@@ -80,7 +80,7 @@ async fn executable_guest_round_trips_the_complete_run_resource_contract() {
                         Ok(Some(AgentRunOutcome {
                             run_id: "agent-host-1".into(),
                             status: AgentRunStatus::Completed,
-                            result: Some("finished".into()),
+                            output: Some("finished".into()),
                             error: None,
                             changed_files: vec!["src/lib.rs".into()],
                             usage: crate::AgentRunUsage {

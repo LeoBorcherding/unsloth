@@ -1,0 +1,119 @@
+/// Host-owned registry for attributed prompt sections and lazy skills.
+interface prompt-context {
+    enum section-stability {
+        stable,
+        request-local,
+    }
+
+    add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    replace-section: func(expected-generation: u64, name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
+    add-skill: func(name: string, description: string, order: s32) -> result<u64, string>;
+    replace-skill: func(expected-generation: u64, name: string, description: string, order: s32) -> result<u64, string>;
+    withdraw: func(generation: u64) -> result<_, string>;
+}
+
+/// Owner-scoped access to the session's sole live Human Command Registry.
+interface human-commands {
+    use plugin-runtime.{call-context};
+    variant argument {
+        none,
+        optional(string),
+    }
+
+    /// Names are local to the contributing plugin; the host applies the
+    /// deterministic plugin namespace and owns generation identity. Commands
+    /// and aliases are shown and accepted without the namespace when unambiguous.
+    /// Native names take priority; conflicting plugin names remain qualified.
+    record descriptor {
+        name: string,
+        description: string,
+        aliases: list<string>,
+        argument: argument,
+        order: s32,
+    }
+
+    add: func(descriptor: descriptor) -> result<u64, string>;
+    replace: func(expected-generation: u64, descriptor: descriptor) -> result<u64, string>;
+    /// Waits for accepted invocations to finish. A command cannot withdraw its own generation.
+    withdraw: async func(context: borrow<call-context>, generation: u64) -> result<_, string>;
+}
+
+/// Optional lazy-skill callback exported by one Activation.
+interface lazy-skill-handler {
+    use plugin-runtime.{call-context};
+    use callback-handlers.{lazy-skill};
+    record prompt-request {
+        name: string,
+        path: option<string>,
+    }
+    get-handler: func() -> lazy-skill;
+    load-skill: async func(handler: borrow<lazy-skill>, context: borrow<call-context>, request: prompt-request) -> result<string, string>;
+}
+
+/// Optional Human Command callback exported by one Activation.
+interface human-command-handler {
+    use plugin-runtime.{call-context};
+    use callback-handlers.{human-command};
+    record command-request {
+        name: string,
+        tail: string,
+    }
+
+    variant command-outcome {
+        display(string),
+        prompt(string),
+    }
+
+    get-handler: func() -> human-command;
+    execute-command: async func(handler: borrow<human-command>, context: borrow<call-context>, request: command-request) -> result<command-outcome, string>;
+}
+
+/// Owner-scoped access to the session's sole live Tool Catalog.
+interface tool-catalog {
+    use plugin-runtime.{call-context};
+    use agent-types.{json-value, tool-result};
+    use callback-handlers.{agent-interceptor};
+
+    enum permission-level { none, read-only, write, execute }
+    enum use-scope { all-modes, plan-only, goal-only }
+
+    /// Complete immutable host tool contract. The host derives owner and
+    /// generation identity; guests supply only an owned typed handler.
+    record descriptor {
+        name: string,
+        summary: string,
+        usage: string,
+        input-schema: json-value,
+        examples: list<string>,
+        recovery: string,
+        permission-level: permission-level,
+        use-scope: use-scope,
+        presentation: json-value,
+    }
+
+    record inspection {
+        generation: u64,
+    }
+
+    resource snapshot {
+        invoke: async func(name: string, input: json-value) -> result<tool-result, string>;
+    }
+
+    resource predecessor {
+        invoke: async func(input: json-value) -> result<tool-result, string>;
+    }
+
+    inspect: func(name: string) -> option<inspection>;
+    add: func(callback: agent-interceptor, descriptor: descriptor) -> result<_, string>;
+    takeover: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor, pin-predecessor: bool) -> result<_, string>;
+
+    /// Suppresses this exact tool name for the activation's lifetime. Available
+    /// during activation; publishes with its other contributions. Retirement or
+    /// revision removes this owner's suppression and preserves other owners.
+    suppress: func(name: string) -> result<_, string>;
+
+    /// Operation-scoped capabilities. Handles are invalidated when their
+    /// admitted callback returns and never resolve live names on invocation.
+    snapshot-current: func(context: borrow<call-context>) -> result<snapshot, string>;
+    pinned-predecessor: func(context: borrow<call-context>) -> result<option<predecessor>, string>;
+}

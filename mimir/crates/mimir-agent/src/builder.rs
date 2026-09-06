@@ -33,8 +33,6 @@ pub struct AgentBuilder {
     observation_broker: Option<crate::SessionObservationBroker>,
     observation_agent_id: Option<String>,
     observation_parent_agent_id: Option<String>,
-
-    observation_registrations: Vec<crate::ObservationRegistration>,
 }
 
 struct BuilderRuntimeSettings {
@@ -116,7 +114,6 @@ impl Default for AgentBuilder {
 
             interception: crate::AgentInterception::default(),
 
-            observation_registrations: Vec::new(),
             conversation: BuilderConversationState::default(),
         }
     }
@@ -363,16 +360,6 @@ impl AgentBuilder {
         self
     }
 
-    /// Retains an owner-scoped broker registration for this agent generation.
-    #[must_use]
-    pub fn observation_registration(
-        mut self,
-        registration: crate::ObservationRegistration,
-    ) -> Self {
-        self.observation_registrations.push(registration);
-        self
-    }
-
     #[must_use]
     pub fn cancel_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
         self.runtime.cancel_token = Some(token);
@@ -497,8 +484,6 @@ impl AgentBuilder {
             self.observation_parent_agent_id,
         );
 
-        let observation_registrations = self.observation_registrations;
-
         Ok(Agent {
             provider,
             execution_provider_id,
@@ -546,7 +531,6 @@ impl AgentBuilder {
 
             observations,
 
-            observation_registrations,
             conversation: ConversationState {
                 session_id: Some(session_id),
 

@@ -1,8 +1,7 @@
 //! Agent host interface.
 
 use super::{
-    AgentRun, AgentRunBrief, AgentRunCallContext, AgentRunContinuation, AgentRunObservation,
-    AgentRunOutcome, AgentRunRequest, AgentRunService, AgentRunStatus, Arc, AtomicBool, Future,
+    AgentRun, AgentRunCallContext, AgentRunRequest, AgentRunService, Arc, AtomicBool, Future,
     GuestAgentInterceptorCallback, GuestInterceptor, GuestStore, Ordering, Pin, Resource,
     ServiceKey, SessionObservationService, agent_types, bindings, host_agent_runtime,
 };
@@ -18,41 +17,6 @@ impl bindings::mimir::plugin_runtime::agent_runtime::Host for GuestStore {
                 "Agent Profile contributions are only available during Activation".to_string(),
             );
         }
-        let profile = GuestAgentProfile {
-            name: profile.name,
-            description: profile.description,
-            instructions: profile.instructions,
-            allowed_tools: profile.allowed_tools,
-            denied_tools: profile.denied_tools,
-            mcp_servers: profile.mcp_servers,
-            model_class: profile.model_class,
-            reasoning_level: profile.reasoning_level,
-            timeout_seconds: profile.timeout_seconds,
-            skills: profile.skills,
-            background: match profile.background {
-                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::Either => {
-                    GuestAgentBackgroundHint::Either
-                }
-                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::PreferForeground => {
-                    GuestAgentBackgroundHint::PreferForeground
-                }
-                bindings::mimir::plugin_runtime::agent_runtime::BackgroundHint::PreferBackground => {
-                    GuestAgentBackgroundHint::PreferBackground
-                }
-            },
-            isolation: match profile.isolation {
-                bindings::mimir::plugin_runtime::agent_runtime::Isolation::SharedWorkspace => {
-                    GuestAgentIsolation::SharedWorkspace
-                }
-                bindings::mimir::plugin_runtime::agent_runtime::Isolation::IsolatedWorkspace => {
-                    GuestAgentIsolation::IsolatedWorkspace
-                }
-            },
-            required_tools: profile.requirements.tools,
-            required_skills: profile.requirements.skills,
-            required_mcp_servers: profile.requirements.mcp_servers,
-            requires_trusted_project: profile.requirements.trusted_project,
-        };
         let service = activation
             .agent_runtime
             .as_ref()
@@ -95,17 +59,7 @@ impl bindings::mimir::plugin_runtime::agent_runtime::Host for GuestStore {
             .as_ref()
             .ok_or_else(|| "Agent Runtime is unavailable".to_string())?
             .runs
-            .start(
-                AgentRunRequest {
-                    profile: request.profile,
-                    brief: guest_agent_brief(request.brief),
-                    description: request.description,
-                    background: request.background,
-                    model: request.model,
-                    reasoning_level: request.reasoning_level,
-                },
-                context,
-            )?;
+            .start(request, context)?;
         let rep = self.next_agent_run_rep;
         self.next_agent_run_rep = self
             .next_agent_run_rep
@@ -113,61 +67,6 @@ impl bindings::mimir::plugin_runtime::agent_runtime::Host for GuestStore {
             .ok_or_else(|| "Agent Runtime resource identity exhausted".to_string())?;
         self.agent_runs.insert(rep, run);
         Ok(Resource::new_own(rep))
-    }
-}
-
-fn guest_agent_brief(brief: host_agent_runtime::Brief) -> AgentRunBrief {
-    AgentRunBrief {
-        objective: brief.objective,
-        scope: brief.scope,
-        known_findings: brief.known_findings,
-        constraints: brief.constraints,
-        acceptance_criteria: brief.acceptance_criteria,
-        verification: brief.verification,
-    }
-}
-
-fn host_agent_status(status: AgentRunStatus) -> host_agent_runtime::RunStatus {
-    match status {
-        AgentRunStatus::Queued => host_agent_runtime::RunStatus::Queued,
-        AgentRunStatus::Running => host_agent_runtime::RunStatus::Running,
-        AgentRunStatus::Completed => host_agent_runtime::RunStatus::Completed,
-        AgentRunStatus::Failed => host_agent_runtime::RunStatus::Failed,
-        AgentRunStatus::Deadline => host_agent_runtime::RunStatus::Deadline,
-        AgentRunStatus::Cancelled => host_agent_runtime::RunStatus::Cancelled,
-        AgentRunStatus::Interrupted => host_agent_runtime::RunStatus::Interrupted,
-    }
-}
-
-fn host_agent_observation(observation: AgentRunObservation) -> host_agent_runtime::Observation {
-    host_agent_runtime::Observation {
-        run_id: observation.run_id,
-        profile: observation.profile,
-        description: observation.description,
-        status: host_agent_status(observation.status),
-        background: observation.background,
-        turns: observation.turns,
-        tool_uses: observation.tool_uses,
-        tokens: observation.tokens,
-        activity: observation.activity,
-    }
-}
-
-fn host_agent_outcome(outcome: AgentRunOutcome) -> host_agent_runtime::Outcome {
-    host_agent_runtime::Outcome {
-        run_id: outcome.run_id,
-        status: host_agent_status(outcome.status),
-        output: outcome.result,
-        error: outcome.error,
-        changed_files: outcome.changed_files,
-        usage: host_agent_runtime::Usage {
-            input_tokens: outcome.usage.input_tokens,
-            output_tokens: outcome.usage.output_tokens,
-            reasoning_tokens: outcome.usage.reasoning_tokens,
-            cache_read_tokens: outcome.usage.cache_read_tokens,
-            cache_write_tokens: outcome.usage.cache_write_tokens,
-            total_tokens: outcome.usage.total_tokens,
-        },
     }
 }
 
@@ -188,7 +87,6 @@ impl host_agent_runtime::HostRun for GuestStore {
             .get(&run.rep())
             .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
             .observe()
-            .map(host_agent_observation)
     }
 
     fn continue_run(
@@ -204,14 +102,7 @@ impl host_agent_runtime::HostRun for GuestStore {
         self.agent_runs
             .get(&run.rep())
             .ok_or_else(|| "unknown Agent Runtime run resource".to_string())?
-            .continue_run(
-                AgentRunContinuation {
-                    brief: guest_agent_brief(request.brief),
-                    description: request.description,
-                    background: request.background,
-                },
-                context,
-            )
+            .continue_run(request, context)
     }
 
     fn steer(
@@ -256,7 +147,7 @@ impl host_agent_runtime::HostRunWithStore<GuestStore> for wasmtime::component::H
                 .map(AgentRun::wait)
                 .ok_or_else(|| "unknown Agent Runtime run resource".to_string())
         })?;
-        completion.await.map(host_agent_outcome)
+        completion.await
     }
 }
 
@@ -334,7 +225,7 @@ impl AgentInterceptionService {
 
 /// Exact inverse retained by the guest activation ledger for one contribution.
 pub struct AgentInterceptionRegistration {
-    retire: Option<Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>>,
+    retire: Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>,
 }
 
 impl AgentInterceptionRegistration {
@@ -345,52 +236,19 @@ impl AgentInterceptionRegistration {
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
         Self {
-            retire: Some(Box::new(move || Box::pin(retire()))),
+            retire: Box::new(move || Box::pin(retire())),
         }
     }
 
-    pub(super) async fn retire(mut self) -> Result<(), String> {
-        let retire = self
-            .retire
-            .take()
-            .expect("interception registration retires exactly once");
-        retire().await
+    pub(super) async fn retire(self) -> Result<(), String> {
+        (self.retire)().await
     }
 }
 
-/// Carrier-neutral Agent Profile contributed by one guest Activation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GuestAgentProfile {
-    pub name: String,
-    pub description: String,
-    pub instructions: String,
-    pub allowed_tools: Option<Vec<String>>,
-    pub denied_tools: Vec<String>,
-    pub mcp_servers: Vec<String>,
-    pub model_class: Option<String>,
-    pub reasoning_level: Option<String>,
-    pub timeout_seconds: Option<u64>,
-    pub skills: Vec<String>,
-    pub background: GuestAgentBackgroundHint,
-    pub isolation: GuestAgentIsolation,
-    pub required_tools: Vec<String>,
-    pub required_skills: Vec<String>,
-    pub required_mcp_servers: Vec<String>,
-    pub requires_trusted_project: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GuestAgentBackgroundHint {
-    Either,
-    PreferForeground,
-    PreferBackground,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GuestAgentIsolation {
-    SharedWorkspace,
-    IsolatedWorkspace,
-}
+pub use host_agent_runtime::{
+    BackgroundHint as GuestAgentBackgroundHint, Isolation as GuestAgentIsolation,
+    Profile as GuestAgentProfile, Requirements as GuestAgentRequirements,
+};
 
 type AgentProfileRegistrar = Arc<
     dyn Fn(
@@ -406,7 +264,7 @@ type AgentProfileRegistrar = Arc<
 /// Exact inverse retained by an Activation for one guest profile contribution.
 pub struct AgentProfileRegistration {
     generation: String,
-    retire: Option<Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>>,
+    retire: Box<dyn FnOnce() -> InterceptionRetirement + Send + 'static>,
 }
 
 impl AgentProfileRegistration {
@@ -418,7 +276,7 @@ impl AgentProfileRegistration {
     {
         Self {
             generation: generation.into(),
-            retire: Some(Box::new(move || Box::pin(retire()))),
+            retire: Box::new(move || Box::pin(retire())),
         }
     }
 
@@ -427,12 +285,8 @@ impl AgentProfileRegistration {
         &self.generation
     }
 
-    pub(super) async fn retire(mut self) -> Result<(), String> {
-        let retire = self
-            .retire
-            .take()
-            .expect("profile registration retires exactly once");
-        retire().await
+    pub(super) async fn retire(self) -> Result<(), String> {
+        (self.retire)().await
     }
 }
 

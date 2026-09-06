@@ -434,7 +434,7 @@ impl McpRuntime {
             ),
             mimir_plugin::McpRequest::ReadResource { server, uri } => plugin_response(
                 self.read_resource(&server, uri, &ctx).await?,
-                mimir_plugin::McpResponse::Resource,
+                mimir_plugin::McpResponse::ResourceResult,
             ),
             mimir_plugin::McpRequest::SubscribeResource { server, uri } => {
                 self.empty_request(

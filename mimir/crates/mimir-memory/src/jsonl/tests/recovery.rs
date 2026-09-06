@@ -102,9 +102,10 @@ async fn missing_active_leaf_returns_error() {
         .unwrap();
 
     let error = memory
-        .set_active_leaf_target(
+        .move_active_leaf(
             "session-a",
             SessionLeafTarget::Entry("missing-leaf".to_string()),
+            None,
         )
         .await
         .expect_err("missing leaf should not silently produce an empty branch");
@@ -148,7 +149,7 @@ async fn parent_cycle_returns_error() {
 
     let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
     let error = memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry("a".to_string()))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry("a".to_string()), None)
         .await
         .expect_err("parent cycles should be rejected");
 
@@ -171,7 +172,7 @@ async fn active_leaf_finalize_failure_keeps_the_durable_selection() {
 
     memory.inject_mutation_fault(TestMutationFault::Finalize);
     let error = memory
-        .set_active_leaf_target("session-a", SessionLeafTarget::Entry(root))
+        .move_active_leaf("session-a", SessionLeafTarget::Entry(root), None)
         .await
         .expect_err("failed finalization should roll back the leaf selection");
 

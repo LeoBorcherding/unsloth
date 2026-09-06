@@ -641,10 +641,14 @@ async fn session_reload_surfaces_missing_plan_artifact() {
     app.state
         .replace_history_transcript(&transcript)
         .expect("session transcript should project");
-    let lifecycle = transcript
-        .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Entry("plan".to_string()))
-        .expect("plan lifecycle should project");
-    app.restore_plan_for_session(lifecycle);
+    let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
+        &app.session.config.id,
+        0,
+        &transcript,
+        &mimir_memory::SessionLeafTarget::Entry("plan".to_string()),
+    )
+    .expect("plan lifecycle should project");
+    app.restore_plan_for_session(projection.plan_lifecycle);
 
     assert!(app.state.plan.document().is_none());
     assert_eq!(app.state.view.status, "Plan unavailable · file missing");
@@ -1568,16 +1572,11 @@ async fn completed_plan_implementation_clears_active_plan_lifecycle() {
         None,
     );
 
-    let transcript = memory
-        .load_transcript(&session_id)
+    let projection = memory
+        .project_session(&session_id, mimir_memory::SessionLeafTarget::Default)
         .await
-        .expect("transcript should load");
-    assert!(
-        transcript
-            .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Default)
-            .expect("active plan lookup should succeed")
-            .is_none()
-    );
+        .expect("active branch should project");
+    assert!(projection.plan_lifecycle.is_none());
     assert!(app.state.plan.is_idle());
     assert!(app.state.plan.document().is_none());
     assert!(

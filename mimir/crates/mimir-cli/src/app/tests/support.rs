@@ -608,9 +608,13 @@ pub(super) fn restore_plan_for_document(
     status: mimir_memory::PlanLifecycleStatus,
 ) -> color_eyre::Result<()> {
     let transcript = transcript_with_plan_lifecycle(document, status);
-    let lifecycle = transcript
-        .active_plan_lifecycle(&mimir_memory::SessionLeafTarget::Entry("plan".to_string()))?;
-    app.restore_plan_for_session(lifecycle);
+    let projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
+        &app.session.config.id,
+        0,
+        &transcript,
+        &mimir_memory::SessionLeafTarget::Entry("plan".to_string()),
+    )?;
+    app.restore_plan_for_session(projection.plan_lifecycle);
     Ok(())
 }
 
@@ -662,23 +666,18 @@ pub(super) async fn drain_until_stream_cancelled(app: &mut App) {
 }
 
 pub(super) async fn wait_for_active_session_entry(app: &mut App) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "session active leaf should update"
-        );
-        if matches!(
-            app.controller().active_leaf_target().await.unwrap(),
-            mimir_memory::SessionLeafTarget::Entry(_)
-        ) {
-            while let Ok(update) = app.updates.try_recv() {
-                app.handle_session_update(Ok(update)).await;
-            }
-            return;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while app.session.stream_kind != Some(crate::session::ActiveStreamKind::AgentTurn) {
+            let update = app.updates.recv().await.expect("session should stay open");
+            app.handle_session_update(Ok(update)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("session execution should start after prompt persistence");
+    assert!(matches!(
+        app.controller().active_leaf_target().await.unwrap(),
+        mimir_memory::SessionLeafTarget::Entry(_)
+    ));
 }
 
 pub(super) fn write_test_png(path: &std::path::Path) {

@@ -909,13 +909,9 @@ async fn apply_pending_steering_from(
     agent.flush_goal_changes().await?;
 
     emit_status(agent, event_tx, "applying guidance").await;
-    history::append_messages_and_pending_file_contexts(
-        agent,
-        vec![mimir_types::Message::user(
-            crate::run_input::realtime_follow_up_text(&messages.join("\n\n")),
-        )],
-    )
-    .await?;
+    let input = RunInput::new(messages.join("\n\n")).realtime_follow_up();
+    let message = reference_context::user_message_with_model_context(agent, &input, "")?;
+    history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
     Ok(true)
 }
 

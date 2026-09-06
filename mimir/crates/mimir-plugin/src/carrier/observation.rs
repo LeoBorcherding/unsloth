@@ -51,7 +51,7 @@ impl SessionObservationService {
 
 /// Exact inverse retained by the plugin activation ledger for one listener generation.
 pub struct SessionObservationRegistration {
-    retire: Option<Box<dyn FnOnce() -> ObservationRetirement + Send + 'static>>,
+    retire: Box<dyn FnOnce() -> ObservationRetirement + Send + 'static>,
 }
 
 impl SessionObservationRegistration {
@@ -62,15 +62,11 @@ impl SessionObservationRegistration {
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
         Self {
-            retire: Some(Box::new(move || Box::pin(retire()))),
+            retire: Box::new(move || Box::pin(retire())),
         }
     }
 
-    pub(super) async fn retire(mut self) -> Result<(), String> {
-        let retire = self
-            .retire
-            .take()
-            .expect("observation registration retires exactly once");
-        retire().await
+    pub(super) async fn retire(self) -> Result<(), String> {
+        (self.retire)().await
     }
 }

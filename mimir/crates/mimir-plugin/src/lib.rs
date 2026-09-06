@@ -32,13 +32,14 @@ pub use carrier::{
     AGENT_RUNTIME_SERVICE, AgentInterceptionRegistration, AgentInterceptionService,
     AgentProfileRegistration, AgentRuntimeService, CarrierDiagnostic, CarrierStage,
     GuestAgentBackgroundHint, GuestAgentInterceptorCallback, GuestAgentIsolation,
-    GuestAgentProfile, GuestComponent, GuestHumanCommandCallback, GuestInterceptor,
-    GuestModelStream, GuestModelStreamNext, GuestObservation, GuestObservationSource,
-    GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor,
-    HumanCommandRegistration, HumanCommandsService, InstanceFactory, MountedPlugin, PluginRuntime,
-    SessionObservationRegistration, SessionObservationService, TOOL_CATALOG_SERVICE,
-    ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration, ToolCatalogService,
-    agent_types, human_command_handler, human_commands, session_observation, tool_catalog,
+    GuestAgentProfile, GuestAgentRequirements, GuestComponent, GuestHumanCommandCallback,
+    GuestInterceptor, GuestModelStream, GuestModelStreamNext, GuestObservation,
+    GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument,
+    HumanCommandDescriptor, HumanCommandRegistration, HumanCommandsService, InstanceFactory,
+    MountedPlugin, PluginRuntime, SessionObservationRegistration, SessionObservationService,
+    TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration,
+    ToolCatalogService, agent_types, human_command_handler, human_commands, session_observation,
+    tool_catalog,
 };
 
 pub use foundation::{

@@ -219,19 +219,7 @@ impl tool_catalog::HostPredecessorWithStore<GuestStore>
 pub const TOOL_CATALOG_SERVICE: ServiceKey<ToolCatalogService> =
     ServiceKey::new("mimir.tools.catalog");
 
-/// Carrier-neutral guest descriptor presented to the host Tool Catalog adapter.
-#[derive(Clone)]
-pub struct ToolCatalogDescriptor {
-    pub name: String,
-    pub summary: String,
-    pub usage: String,
-    pub input_schema: agent_types::JsonValue,
-    pub examples: Vec<String>,
-    pub recovery: String,
-    pub permission_level: mimir_tools::PermissionLevel,
-    pub use_scope: mimir_tools::ToolUseScope,
-    pub presentation: agent_types::JsonValue,
-}
+pub use tool_catalog::Descriptor as ToolCatalogDescriptor;
 
 pub struct ToolCatalogMutation {
     pub callback: GuestAgentInterceptorCallback,
@@ -358,7 +346,7 @@ impl ToolCatalogService {
                 .map_err(|_| "guest predecessor pin is unavailable".to_string())? = pin;
             registrations.push(ToolCatalogRegistration {
                 catalog: self.catalog.clone(),
-                contribution: Some(contribution),
+                contribution,
             });
         }
         Ok(registrations)
@@ -367,28 +355,17 @@ impl ToolCatalogService {
 
 pub struct ToolCatalogRegistration {
     catalog: mimir_tools::ToolCatalog,
-    contribution: Option<mimir_tools::ToolContribution>,
+    contribution: mimir_tools::ToolContribution,
 }
 
 impl ToolCatalogRegistration {
     #[must_use]
-    ///
-    /// # Panics
-    ///
-    /// Panics if the live registration has already lost its contribution, indicating a registration lifecycle violation.
     pub fn generation(&self) -> u64 {
-        self.contribution
-            .as_ref()
-            .expect("live tool registration has a contribution")
-            .generation()
-            .get()
+        self.contribution.generation().get()
     }
 
-    pub(super) async fn retire(mut self) -> Result<(), String> {
-        let contribution = self
-            .contribution
-            .take()
-            .expect("tool registration retires exactly once");
+    pub(super) async fn retire(self) -> Result<(), String> {
+        let contribution = self.contribution;
         self.catalog
             .withdraw(contribution.owner(), contribution.generation())
             .await

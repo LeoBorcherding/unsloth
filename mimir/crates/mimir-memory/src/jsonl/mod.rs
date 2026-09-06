@@ -467,47 +467,6 @@ impl JsonlSessionStore {
         }
     }
 
-    /// Durably creates a zero-turn session containing only its canonical header.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid id, an existing session, or a persistence failure.
-    pub async fn create_session(&self, session_id: &str) -> Result<SessionHeader> {
-        crate::validate_session_id(session_id)?;
-        let session_lock = self.session_lock(session_id);
-        let _guard = session_lock.lock().await;
-        let _write_guard = self.lock_session_write(session_id).await?;
-        if self.session_metadata(session_id).await?.is_some() {
-            return Err(MimirError::Config(format!(
-                "Session '{session_id}' already exists"
-            )));
-        }
-        let root = self
-            .root(true)?
-            .ok_or_else(|| MimirError::Config("Session root could not be created".to_string()))?;
-        let name = Self::session_file_name(session_id)?;
-        let create_root = root.clone();
-        let file = tokio::task::spawn_blocking(move || create_root.create_new(name))
-            .await
-            .map_err(|error| {
-                MimirError::Config(format!("Session create task failed: {error}"))
-            })??;
-        let mut file = tokio::fs::File::from_std(file);
-        let header = self.new_header(session_id, None);
-        let result = async {
-            Self::write_json_line(&mut file, &header).await?;
-            self.finalize_mutation(&root, file).await
-        }
-        .await;
-        if let Err(source) = result {
-            let name = Self::session_file_name(session_id)?;
-            let rollback_root = root.clone();
-            let _ = tokio::task::spawn_blocking(move || rollback_root.remove_file(name)).await;
-            return Err(source);
-        }
-        self.cached.lock().remove(session_id);
-        Ok(header)
-    }
-
     /// Loads the full tree-shaped transcript for a session.
     ///
     /// # Errors
@@ -614,52 +573,6 @@ impl JsonlSessionStore {
         let summary = self.read_session_summary(session_id).await?;
         validate_summary_header_session_id(&summary.header, session_id)?;
         active_summary_target(&summary.entries, summary.active_leaf.as_ref())
-    }
-
-    /// Sets the in-memory active leaf target for future active-path loads/stores.
-    ///
-    /// # Errors
-    /// Returns an error if the transcript cannot be read or the target is invalid.
-    pub async fn set_active_leaf_target(
-        &self,
-        session_id: &str,
-        target: SessionLeafTarget,
-    ) -> Result<()> {
-        crate::validate_session_id(session_id)?;
-        let session_lock = self.session_lock(session_id);
-        let _guard = session_lock.lock().await;
-
-        let _write_guard = self.lock_session_write(session_id).await?;
-        self.refresh_cached_from_durable(session_id).await?;
-        self.set_active_leaf_target_locked(session_id, target).await
-    }
-
-    async fn set_active_leaf_target_locked(
-        &self,
-        session_id: &str,
-        target: SessionLeafTarget,
-    ) -> Result<()> {
-        self.ensure_cached(session_id).await?;
-        let (active_leaf, current_leaf, parent_id, header_present) = {
-            let cached = self.cached.lock();
-            let session = cached.get(session_id).ok_or_else(|| {
-                MimirError::Config(format!("Session '{session_id}' is not loaded"))
-            })?;
-            let active_path = session.active_path_entries(&target)?;
-            let active_leaf =
-                SessionLeafTarget::from_path(active_path.last().map(|entry| entry.id()));
-            (
-                active_leaf.clone(),
-                session.active_leaf.clone(),
-                session.resolved_entry_id(&active_leaf),
-                session.header.is_some(),
-            )
-        };
-        if current_leaf == active_leaf {
-            return Ok(());
-        }
-        self.append_leaf_move(session_id, header_present, parent_id, None)
-            .await
     }
 
     /// Builds indexed tree rows for a live session.

@@ -76,7 +76,7 @@ pub(super) fn guest_agent_outcome(
     mimir_plugin::AgentRunOutcome {
         run_id: outcome.snapshot.id,
         status: guest_agent_status(outcome.snapshot.status),
-        result: outcome.result,
+        output: outcome.result,
         error: outcome.error,
         changed_files: outcome.changed_files,
         usage: mimir_plugin::AgentRunUsage {

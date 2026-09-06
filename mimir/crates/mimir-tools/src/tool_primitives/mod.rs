@@ -9,8 +9,8 @@
 //! // Read a file with line numbers
 //! let content = fs::read_file(path, 0, 100).await?;
 //!
-//! // Produce a unified diff
-//! let patch = diff::unified_diff(&old_text, &new_text, 3);
+//! // Produce line diff hunks with surrounding context
+//! let hunks = diff::hunked_line_diff(&old_text, &new_text, 3);
 //!
 //! // Search files
 //! let matches = search::grep("TODO", path, Default::default()).await?;

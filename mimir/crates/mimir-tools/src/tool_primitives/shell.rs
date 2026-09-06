@@ -23,12 +23,6 @@ pub enum ShellKind {
 }
 
 impl ShellKind {
-    /// Returns whether this shell uses POSIX command syntax.
-    #[must_use]
-    pub const fn is_posix(self) -> bool {
-        matches!(self, Self::Sh | Self::Bash | Self::Zsh)
-    }
-
     /// Returns the stable display name for this shell family.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

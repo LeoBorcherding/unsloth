@@ -68,7 +68,7 @@ pub(super) async fn user_message_for_input_with_prompt_context(
     user_message_with_model_context(agent, input, &model_context)
 }
 
-fn user_message_with_model_context(
+pub(super) fn user_message_with_model_context(
     agent: &crate::Agent,
     input: &RunInput,
     model_context: &str,

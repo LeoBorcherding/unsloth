@@ -1,8 +1,8 @@
 //! Model host interface.
 
 use super::{
-    GuestStore, MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, ModelTerminal, Ordering, Resource,
-    agent_types, host_model_runtime,
+    GuestStore, MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES, Ordering, Resource, agent_types,
+    host_model_runtime,
 };
 
 impl host_model_runtime::Host for GuestStore {
@@ -12,22 +12,6 @@ impl host_model_runtime::Host for GuestStore {
             .as_ref()
             .expect("declared Model Runtime service is available")
             .catalog()
-            .into_iter()
-            .map(|model| host_model_runtime::Model {
-                id: model.id,
-                name: model.name,
-                context_window: model.context_window,
-                max_output_tokens: model.max_output_tokens,
-                capabilities: host_model_runtime::Capabilities {
-                    streaming: model.capabilities.streaming,
-                    tool_use: model.capabilities.tool_use,
-                    vision: model.capabilities.vision,
-                    thinking: model.capabilities.thinking,
-                    system_prompt: model.capabilities.system_prompt,
-                    caching: model.capabilities.caching,
-                },
-            })
-            .collect()
     }
 }
 
@@ -67,11 +51,7 @@ impl host_model_runtime::HostWithStore<GuestStore> for wasmtime::component::HasS
             wasmtime::component::StreamReader::new(&mut access, super::stream::Events(events))
                 .map_err(|error| error.to_string())?;
         let completion = wasmtime::component::FutureReader::new(&mut access, async move {
-            let outcome = completion.await;
-            Ok::<_, wasmtime::Error>(host_model_runtime::Outcome {
-                terminal: host_terminal(outcome.terminal),
-                usage: outcome.usage,
-            })
+            Ok::<_, wasmtime::Error>(completion.await)
         })
         .map_err(|error| error.to_string())?;
         Ok(host_model_runtime::Response {
@@ -97,14 +77,5 @@ impl host_model_runtime::HostInference for GuestStore {
         inference.cancel();
         self.dropped_model_inferences.push(inference);
         Ok(())
-    }
-}
-
-fn host_terminal(terminal: ModelTerminal) -> host_model_runtime::Terminal {
-    match terminal {
-        ModelTerminal::End(reason) => host_model_runtime::Terminal::End(reason),
-        ModelTerminal::Cancelled => host_model_runtime::Terminal::Cancelled,
-        ModelTerminal::Deadline => host_model_runtime::Terminal::Deadline,
-        ModelTerminal::Failed(failure) => host_model_runtime::Terminal::Failed(failure),
     }
 }

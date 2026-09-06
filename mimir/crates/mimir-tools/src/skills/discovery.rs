@@ -58,12 +58,6 @@ impl SkillCatalog {
         &self.skills
     }
 
-    /// Returns metadata for loaded skills.
-    #[must_use]
-    pub fn metas(&self) -> Vec<SkillMeta> {
-        self.skills.iter().map(|skill| skill.meta.clone()).collect()
-    }
-
     /// Returns non-fatal discovery warnings.
     #[must_use]
     pub fn warnings(&self) -> &[SkillWarning] {

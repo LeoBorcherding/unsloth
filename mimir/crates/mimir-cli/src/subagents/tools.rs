@@ -1310,39 +1310,6 @@ mod tests {
     }
 
     #[test]
-    fn scripted_parent_calls_cover_reuse_recovery_and_independence() {
-        let research = json!({"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace parser ownership"},"description":"Trace parser ownership","run_in_background":false});
-        let research_follow_up = json!({"operation":{"kind":"continue","handle":"agent-research"},"brief":{"objective":"Trace parser ownership","known_findings":["The first pass found the parser entry point"]},"description":"Clarify parser ownership","run_in_background":false});
-        let executor = json!({"operation":{"kind":"launch","agent":"general-purpose"},"brief":{"objective":"Fix parser ownership"},"description":"Fix parser ownership","run_in_background":false});
-        let review = json!({"operation":{"kind":"launch","agent":"review"},"reviews":"agent-executor","brief":{"objective":"Review parser ownership fix"},"description":"Review parser fix","run_in_background":false});
-        let narrow_correction = json!({"operation":{"kind":"continue","handle":"agent-executor"},"brief":{"objective":"Fix parser ownership","known_findings":["Review found one missing malformed-input test"],"verification":["Add and run the focused regression"]},"description":"Correct parser test","run_in_background":false});
-        let fresh_recovery = json!({"operation":{"kind":"replace","handle":"agent-executor","agent":"general-purpose"},"brief":{"objective":"Replace the stalled parser strategy","known_findings":["The same malformed-input defect remained after two reviewed attempts"],"constraints":["Use the existing token scanner instead of delimiter splitting"],"verification":["Run malformed-input regressions"]},"description":"Recover parser fix","run_in_background":false});
-        let independent = json!({"operation":{"kind":"launch","agent":"explore"},"brief":{"objective":"Trace serializer ownership"},"description":"Trace serializer ownership","run_in_background":true});
-
-        for call in [
-            &research,
-            &research_follow_up,
-            &executor,
-            &review,
-            &narrow_correction,
-            &fresh_recovery,
-            &independent,
-        ] {
-            serde_json::from_value::<AgentInput>(call.clone()).expect("scripted provider call");
-        }
-        assert_eq!(research_follow_up["operation"]["handle"], "agent-research");
-        assert_eq!(narrow_correction["operation"]["handle"], "agent-executor");
-        assert_eq!(review["reviews"], "agent-executor");
-        assert_eq!(fresh_recovery["operation"]["kind"], "replace");
-        assert_eq!(fresh_recovery["operation"]["agent"], "general-purpose");
-        assert!(fresh_recovery["brief"]["known_findings"].is_array());
-        assert!(fresh_recovery["brief"]["constraints"].is_array());
-        assert!(fresh_recovery["brief"]["verification"].is_array());
-        assert_eq!(independent["operation"]["agent"], "explore");
-        assert!(independent["run_in_background"].as_bool().unwrap());
-    }
-
-    #[test]
     fn background_launch_receipt_states_only_active_run_lifecycle() {
         let receipt = AgentTool::background_receipt("queued", "agent-3f8b2c");
 

@@ -41,7 +41,6 @@ pub struct GitLogEntry {
 /// Git errors.
 #[derive(Debug)]
 pub enum GitError {
-    NotARepo,
     CommandFailed(String),
     IoError(std::io::Error),
 }
@@ -49,7 +48,6 @@ pub enum GitError {
 impl std::fmt::Display for GitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotARepo => write!(f, "not a git repository"),
             Self::CommandFailed(msg) => write!(f, "git command failed: {msg}"),
             Self::IoError(e) => write!(f, "I/O error: {e}"),
         }

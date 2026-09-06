@@ -15,7 +15,7 @@ type Recover = Box<dyn FnOnce() -> RecoveryFuture + Send + 'static>;
 /// for the transformation it accepted. [`ActivationScope::install`](crate::ActivationScope::install)
 /// retains that inverse before exposing the output to the component.
 pub struct Effect<T> {
-    apply: Option<Apply<T>>,
+    apply: Apply<T>,
 }
 
 impl<T> Effect<T>
@@ -28,16 +28,12 @@ where
         Fut: Future<Output = Result<AppliedEffect<T>, BoxError>> + Send + 'static,
     {
         Self {
-            apply: Some(Box::new(move |owner| Box::pin(apply(owner)))),
+            apply: Box::new(move |owner| Box::pin(apply(owner))),
         }
     }
 
-    pub(crate) async fn apply(mut self, owner: MountId) -> Result<AppliedEffect<T>, BoxError> {
-        let apply = self
-            .apply
-            .take()
-            .expect("an Effect is consumed by exactly one installation");
-        apply(owner).await
+    pub(crate) async fn apply(self, owner: MountId) -> Result<AppliedEffect<T>, BoxError> {
+        (self.apply)(owner).await
     }
 }
 
@@ -56,22 +52,18 @@ impl<T> AppliedEffect<T> {
         Self {
             output,
             recovery: Recovery {
-                recover: Some(Box::new(move || Box::pin(recover()))),
+                recover: Box::new(move || Box::pin(recover())),
             },
         }
     }
 }
 
 pub(crate) struct Recovery {
-    recover: Option<Recover>,
+    recover: Recover,
 }
 
 impl Recovery {
-    pub(crate) async fn run(mut self) -> Result<(), BoxError> {
-        let recover = self
-            .recover
-            .take()
-            .expect("a retained recovery is consumed exactly once");
-        recover().await
+    pub(crate) async fn run(self) -> Result<(), BoxError> {
+        (self.recover)().await
     }
 }

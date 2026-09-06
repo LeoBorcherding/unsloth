@@ -369,10 +369,10 @@ pub(crate) fn guest_profile_descriptor(
             }
         },
         requirements: AgentProfileRequirements {
-            tools: profile.required_tools.into_iter().collect(),
-            skills: profile.required_skills.into_iter().collect(),
-            mcp_servers: profile.required_mcp_servers.into_iter().collect(),
-            trusted_project: profile.requires_trusted_project,
+            tools: profile.requirements.tools.into_iter().collect(),
+            skills: profile.requirements.skills.into_iter().collect(),
+            mcp_servers: profile.requirements.mcp_servers.into_iter().collect(),
+            trusted_project: profile.requirements.trusted_project,
         },
         role: None,
     })
@@ -734,10 +734,12 @@ mod tests {
             skills: vec!["review".to_string()],
             background: mimir_plugin::GuestAgentBackgroundHint::PreferBackground,
             isolation: mimir_plugin::GuestAgentIsolation::IsolatedWorkspace,
-            required_tools: vec![mimir_tools::tool_names::READ_FILE.to_string()],
-            required_skills: vec!["review".to_string()],
-            required_mcp_servers: vec!["github".to_string()],
-            requires_trusted_project: true,
+            requirements: mimir_plugin::GuestAgentRequirements {
+                tools: vec![mimir_tools::tool_names::READ_FILE.to_string()],
+                skills: vec!["review".to_string()],
+                mcp_servers: vec!["github".to_string()],
+                trusted_project: true,
+            },
         }
     }
 

@@ -64,20 +64,7 @@ impl human_commands::HostWithStore<GuestStore> for wasmtime::component::HasSelf<
 pub const HUMAN_COMMANDS_SERVICE: ServiceKey<HumanCommandsService> =
     ServiceKey::new("mimir.human-commands");
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HumanCommandArgument {
-    None,
-    Optional(String),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HumanCommandDescriptor {
-    pub name: String,
-    pub description: String,
-    pub aliases: Vec<String>,
-    pub argument: HumanCommandArgument,
-    pub order: i32,
-}
+pub use human_commands::{Argument as HumanCommandArgument, Descriptor as HumanCommandDescriptor};
 
 type CommandRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type CommandRegistrar = Arc<
@@ -134,7 +121,7 @@ impl HumanCommandsService {
 
 pub struct HumanCommandRegistration {
     generation: u64,
-    retire: Option<Box<dyn FnOnce() -> CommandRetirement + Send + 'static>>,
+    retire: Box<dyn FnOnce() -> CommandRetirement + Send + 'static>,
 }
 
 impl HumanCommandRegistration {
@@ -146,7 +133,7 @@ impl HumanCommandRegistration {
     {
         Self {
             generation,
-            retire: Some(Box::new(move || Box::pin(retire()))),
+            retire: Box::new(move || Box::pin(retire())),
         }
     }
 
@@ -155,10 +142,7 @@ impl HumanCommandRegistration {
         self.generation
     }
 
-    pub(super) async fn retire(mut self) -> Result<(), String> {
-        self.retire
-            .take()
-            .expect("human command registration retires exactly once")()
-        .await
+    pub(super) async fn retire(self) -> Result<(), String> {
+        (self.retire)().await
     }
 }

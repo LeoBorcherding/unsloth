@@ -394,18 +394,14 @@ fn plan_lifecycle_is_branch_state_not_model_projection() {
 
     let target = SessionLeafTarget::Entry("03".to_string());
 
-    let lifecycle = transcript
-        .active_plan_lifecycle(&target)
-        .expect("active plan lifecycle should reduce")
+    let projection =
+        SessionProjectionSnapshot::from_transcript("session-a", 1, &transcript, &target)
+            .expect("active branch should project");
+    let lifecycle = projection
+        .plan_lifecycle
         .expect("review-pending plan should be active");
     assert_eq!(lifecycle.status, PlanLifecycleStatus::ReviewPending);
-    assert_eq!(
-        transcript
-            .active_model_messages(&target)
-            .expect("projection should succeed")
-            .len(),
-        2
-    );
+    assert_eq!(projection.model_messages.len(), 2);
     assert_eq!(
         transcript
             .tree_rows(&target)
@@ -424,10 +420,15 @@ fn terminal_plan_lifecycle_clears_active_plan() {
     ]);
 
     assert!(
-        transcript
-            .active_plan_lifecycle(&SessionLeafTarget::Entry("03".to_string()))
-            .expect("active plan lifecycle should reduce")
-            .is_none()
+        SessionProjectionSnapshot::from_transcript(
+            "session-a",
+            1,
+            &transcript,
+            &SessionLeafTarget::Entry("03".to_string()),
+        )
+        .expect("active branch should project")
+        .plan_lifecycle
+        .is_none()
     );
 }
 

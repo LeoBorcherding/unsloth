@@ -54,7 +54,7 @@ async fn executable_guest_covers_discovery_progress_completion_and_all_operation
                     }
                     McpRequest::ReadResource { uri, .. } => {
                         assert_eq!(uri, "fixture://resource");
-                        McpResponse::Resource(empty())
+                        McpResponse::ResourceResult(empty())
                     }
                     McpRequest::SubscribeResource { uri, .. } => {
                         assert_eq!(uri, "fixture://resource");

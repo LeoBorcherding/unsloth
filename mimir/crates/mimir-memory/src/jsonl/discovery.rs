@@ -367,7 +367,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = Path::new("/workspace/a");
         let memory = store(root.path(), cwd);
-        memory.create_session("empty").await.unwrap();
+        memory.checkpoint("empty", &[], &[]).await.unwrap();
         let empty = store(root.path(), cwd)
             .load_transcript("empty")
             .await
@@ -400,16 +400,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let transcript = store(root.path(), cwd)
-            .load_transcript("state")
+        let projection = store(root.path(), cwd)
+            .project_session("state", SessionLeafTarget::Default)
             .await
             .unwrap();
-        assert_eq!(
-            transcript
-                .active_branch_state(&SessionLeafTarget::Default)
-                .unwrap(),
-            Some(state)
-        );
+        assert_eq!(projection.branch_state, Some(state));
     }
 
     #[tokio::test]
@@ -420,10 +415,10 @@ mod tests {
         let a = store(root.path(), cwd_a);
         let b = store(root.path(), cwd_b);
         for id in ["a-1", "a-2", "duplicate"] {
-            a.create_session(id).await.unwrap();
+            a.checkpoint(id, &[], &[]).await.unwrap();
         }
         for id in ["b-1", "duplicate"] {
-            b.create_session(id).await.unwrap();
+            b.checkpoint(id, &[], &[]).await.unwrap();
         }
         std::fs::write(root.path().join("malformed-root"), b"not a directory").unwrap();
 
@@ -512,7 +507,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cwd = Path::new("/workspace/a");
         let memory = store(root.path(), cwd);
-        memory.create_session("delete-me").await.unwrap();
+        memory.checkpoint("delete-me", &[], &[]).await.unwrap();
         let unrelated = memory.dir.join("delete-me.notes");
         std::fs::write(&unrelated, b"owned elsewhere").unwrap();
         memory.delete_session("delete-me").await.unwrap();
@@ -528,8 +523,8 @@ mod tests {
         let cwd_b = Path::new("/workspace/b");
         let a = store(root.path(), cwd_a);
         let b = store(root.path(), cwd_b);
-        a.create_session("selected").await.unwrap();
-        b.create_session("unrelated").await.unwrap();
+        a.checkpoint("selected", &[], &[]).await.unwrap();
+        b.checkpoint("unrelated", &[], &[]).await.unwrap();
         std::fs::write(
             b.session_path("unrelated"),
             "malformed unrelated transcript",
@@ -556,7 +551,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        b.create_session("selected").await.unwrap();
+        b.checkpoint("selected", &[], &[]).await.unwrap();
         assert!(
             JsonlSessionStore::discover_session(root.path(), "selected", None)
                 .await
