@@ -663,18 +663,24 @@ impl TranscriptState {
     }
 
     pub(crate) fn append_live_shell_output(&mut self, delta: &[u8]) -> bool {
-        let Some(TurnPart::Shell(shell)) = self
-            .turns
-            .iter_mut()
-            .rev()
-            .flat_map(|turn| turn.parts.iter_mut().rev())
-            .find(|part| matches!(part, TurnPart::Shell(_)))
+        let Some((index, shell)) =
+            self.turns
+                .iter_mut()
+                .enumerate()
+                .rev()
+                .find_map(|(index, turn)| {
+                    turn.parts.iter_mut().rev().find_map(|part| match part {
+                        TurnPart::Shell(shell) => Some((index, shell)),
+                        _ => None,
+                    })
+                })
         else {
             return false;
         };
         if !shell.append_output(delta) {
             return false;
         }
+        self.mark_turn_render_changed(index);
         self.mark_transcript_changed();
         true
     }
@@ -687,17 +693,23 @@ impl TranscriptState {
         duration_ms: Option<u64>,
     ) {
         let output = output.into();
-        let Some(TurnPart::Shell(shell)) = self
-            .turns
-            .iter_mut()
-            .rev()
-            .flat_map(|turn| turn.parts.iter_mut().rev())
-            .find(|part| matches!(part, TurnPart::Shell(shell) if shell.command == command))
+        let Some((index, shell)) =
+            self.turns
+                .iter_mut()
+                .enumerate()
+                .rev()
+                .find_map(|(index, turn)| {
+                    turn.parts.iter_mut().rev().find_map(|part| match part {
+                        TurnPart::Shell(shell) if shell.command == command => Some((index, shell)),
+                        _ => None,
+                    })
+                })
         else {
             self.push_shell(command, output, is_error, duration_ms);
             return;
         };
         shell.finish(output, is_error, duration_ms);
+        self.mark_turn_render_changed(index);
         self.mark_transcript_changed();
     }
 

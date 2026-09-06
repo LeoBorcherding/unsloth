@@ -19,11 +19,29 @@ use super::ui_action::{GlobalAction, UiAction};
 use super::{App, MOUSE_SCROLL_ROWS};
 
 impl App {
+    #[cfg(test)]
     pub async fn handle_key_events(&mut self, key_event: KeyEvent) -> color_eyre::Result<()> {
+        self.handle_key_events_at(key_event, std::time::Instant::now())
+            .await
+    }
+
+    pub(super) async fn handle_key_events_at(
+        &mut self,
+        key_event: KeyEvent,
+        received_at: std::time::Instant,
+    ) -> color_eyre::Result<()> {
+        if key_event.code != KeyCode::Escape
+            || self.rewind_escape_at.is_some_and(|first| {
+                received_at.saturating_duration_since(first) > std::time::Duration::from_millis(300)
+            })
+        {
+            self.rewind_escape_at = None;
+        }
         let Some(input) = broker::key_input(key_event) else {
             return Ok(());
         };
         let Some(target) = self.route_tui_input(input).await else {
+            self.rewind_escape_at = None;
             return Ok(());
         };
         if key_event.modifiers.contains(KeyModifiers::CONTROL)
@@ -34,6 +52,7 @@ impl App {
         }
 
         if target == mimir_plugin::HostFocus::Goal && self.handle_goal_view_key(key_event).await {
+            self.rewind_escape_at = None;
             return Ok(());
         }
 
@@ -56,8 +75,11 @@ impl App {
                 _ => false,
             };
 
+        if local_escape {
+            self.rewind_escape_at = None;
+        }
         if key_event.code == KeyCode::Escape && !local_escape && self.stream_escape_is_available() {
-            self.handle_stream_escape().await?;
+            self.handle_stream_escape(received_at).await?;
             return Ok(());
         }
         if key_event.code == KeyCode::Escape && self.state.view.text_selection.clear() {
@@ -179,6 +201,15 @@ impl App {
     }
 
     pub(super) async fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+        if matches!(
+            mouse_event.kind,
+            MouseEventKind::Down(_)
+                | MouseEventKind::Drag(_)
+                | MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+        ) {
+            self.rewind_escape_at = None;
+        }
         if self
             .route_tui_input(broker::pointer_input(mouse_event))
             .await
@@ -433,6 +464,7 @@ impl App {
         self.state.prompt.move_cursor_to_byte_offset(cursor);
     }
     pub(super) async fn handle_paste(&mut self, text: &str) {
+        self.rewind_escape_at = None;
         if self
             .route_tui_input(mimir_plugin::TuiInput::Paste(text.to_string()))
             .await

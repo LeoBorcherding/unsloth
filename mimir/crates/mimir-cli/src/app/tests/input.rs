@@ -7,12 +7,15 @@ async fn resize_event_requests_redraw() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.state.mark_clean();
 
-    app.handle_event(Event::Terminal(TerminalEvent::WindowResized(WindowSize {
-        cols: 120,
-        rows: 40,
-        pixel_width: None,
-        pixel_height: None,
-    })))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::WindowResized(WindowSize {
+            cols: 120,
+            rows: 40,
+            pixel_width: None,
+            pixel_height: None,
+        }),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -23,12 +26,15 @@ async fn resize_event_requests_redraw() {
 async fn resize_burst_defers_repeated_redraws_until_the_rate_limit() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let resize = || {
-        Event::Terminal(TerminalEvent::WindowResized(WindowSize {
-            cols: 120,
-            rows: 40,
-            pixel_width: None,
-            pixel_height: None,
-        }))
+        Event::Terminal(
+            TerminalEvent::WindowResized(WindowSize {
+                cols: 120,
+                rows: 40,
+                pixel_width: None,
+                pixel_height: None,
+            }),
+            Instant::now(),
+        )
     };
 
     app.handle_event(resize()).await.unwrap();
@@ -534,9 +540,12 @@ async fn user_request_large_paste_is_restored_as_text() {
     })));
     let pasted = "12345".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD / 5 + 1);
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(pasted.clone())))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(pasted.clone()),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
     assert!(app.state.prompt.text().starts_with("[Pasted Content "));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
@@ -1325,9 +1334,10 @@ async fn mouse_wheel_does_not_scroll_behind_overlay() {
 async fn paste_inserts_multiline_prompt_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(
-        "first\nsecond".to_string(),
-    )))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste("first\nsecond".to_string()),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -1338,9 +1348,10 @@ async fn paste_inserts_multiline_prompt_text() {
 async fn paste_normalizes_carriage_return_newlines() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(
-        "first\rsecond\r\nthird".to_string(),
-    )))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste("first\rsecond\r\nthird".to_string()),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -1351,10 +1362,10 @@ async fn paste_normalizes_carriage_return_newlines() {
 async fn ctrl_v_requests_a_native_clipboard_image() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Key(KeyEvent::new(
-        KeyCode::Char('v'),
-        KeyModifiers::CONTROL,
-    ))))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -1370,9 +1381,12 @@ async fn paste_file_url_image_survives_source_deletion() {
     let url = url::Url::from_file_path(&path).expect("file URL should be built");
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(url.to_string()),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
     std::fs::remove_file(&path).expect("transient source should be removable");
     let submitted = app
         .state
@@ -1401,10 +1415,10 @@ async fn paste_quoted_image_path_attaches_prompt_image() {
     write_test_png(&path);
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(format!(
-        "\"{}\"",
-        path.display()
-    ))))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(format!("\"{}\"", path.display())),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -1420,9 +1434,10 @@ async fn paste_non_image_path_remains_prompt_text() {
     std::fs::write(&path, "not an image").expect("test text file should be written");
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(
-        path.display().to_string(),
-    )))
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(path.display().to_string()),
+        Instant::now(),
+    ))
     .await
     .unwrap();
 
@@ -1456,9 +1471,12 @@ async fn pasted_image_path_invalidates_stale_clipboard_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.pending_clipboard_paste = Some(7);
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(url.to_string())))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(url.to_string()),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
     app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
 
     assert_eq!(app.state.prompt.text(), "[Image #1]");
@@ -1472,9 +1490,12 @@ async fn repeated_space_key_inserts_prompt_spaces() {
     let mut repeated_space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
     repeated_space.kind = KeyEventKind::Repeat;
 
-    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_space)))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Key(repeated_space),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
 
     assert_eq!(app.state.prompt.text(), " ");
 }
@@ -1503,9 +1524,12 @@ async fn repeated_ctrl_c_does_not_arm_quit() {
     let mut repeated_ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     repeated_ctrl_c.kind = KeyEventKind::Repeat;
 
-    app.handle_event(Event::Terminal(TerminalEvent::Key(repeated_ctrl_c)))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Key(repeated_ctrl_c),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
 
     assert!(!app.quit_armed);
     assert!(!app.state.view.should_quit);
@@ -1517,9 +1541,12 @@ async fn large_paste_displays_placeholder_and_submits_full_text() {
     let large = "x".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD + 10);
     let placeholder = format!("[Pasted Content {} chars]", large.chars().count());
 
-    app.handle_event(Event::Terminal(TerminalEvent::Paste(large.clone())))
-        .await
-        .unwrap();
+    app.handle_event(Event::Terminal(
+        TerminalEvent::Paste(large.clone()),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
 
     assert_eq!(app.state.prompt.text(), placeholder);
 

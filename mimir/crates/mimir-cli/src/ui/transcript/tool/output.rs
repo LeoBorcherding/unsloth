@@ -126,13 +126,9 @@ fn bounded_text(value: &str, max_chars: usize, max_lines: usize, clipped: bool) 
 }
 
 fn shell_preview_text(value: &str) -> DisplayText {
-    let lines = value.lines().collect::<Vec<_>>();
-    let total = lines.len();
+    let total = value.lines().count();
     if total <= SHELL_PREVIEW_HEAD_LINES + SHELL_PREVIEW_TAIL_LINES + 1 {
-        let preview_lines = lines
-            .into_iter()
-            .map(shell_preview_line)
-            .collect::<Vec<_>>();
+        let preview_lines = value.lines().map(shell_preview_line).collect::<Vec<_>>();
         return DisplayText {
             content: preview_lines
                 .iter()
@@ -146,8 +142,8 @@ fn shell_preview_text(value: &str) -> DisplayText {
 
     let omitted = total.saturating_sub(SHELL_PREVIEW_HEAD_LINES + SHELL_PREVIEW_TAIL_LINES);
     let mut truncated = false;
-    let mut selected = lines
-        .iter()
+    let mut selected = value
+        .lines()
         .take(SHELL_PREVIEW_HEAD_LINES)
         .map(|line| {
             let (preview, line_truncated) = shell_preview_line(line);
@@ -159,9 +155,13 @@ fn shell_preview_text(value: &str) -> DisplayText {
         "... +{omitted} lines (ctrl + t to view transcript)"
     ));
     selected.extend(
-        lines
-            .iter()
-            .skip(total.saturating_sub(SHELL_PREVIEW_TAIL_LINES))
+        value
+            .lines()
+            .rev()
+            .take(SHELL_PREVIEW_TAIL_LINES)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
             .map(|line| {
                 let (preview, line_truncated) = shell_preview_line(line);
                 truncated |= line_truncated;

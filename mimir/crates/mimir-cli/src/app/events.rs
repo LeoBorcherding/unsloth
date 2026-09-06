@@ -1,6 +1,11 @@
 use color_eyre::eyre::OptionExt;
 use ratatui::termina::{Event as TerminalEvent, EventReader};
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 use crate::oauth::chatgpt::DeviceCodeInfo;
@@ -14,7 +19,7 @@ const TERMINAL_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub enum Event {
-    Terminal(TerminalEvent),
+    Terminal(TerminalEvent, Instant),
     App(AppEvent),
 }
 
@@ -179,7 +184,7 @@ fn read_terminal_events(reader: &EventReader, sender: &mpsc::UnboundedSender<Eve
         match reader.poll(Some(TERMINAL_EVENT_POLL_TIMEOUT), |_| true) {
             Ok(true) => match reader.read(|_| true) {
                 Ok(event) => {
-                    if sender.send(Event::Terminal(event)).is_err() {
+                    if sender.send(Event::Terminal(event, Instant::now())).is_err() {
                         break;
                     }
                 }

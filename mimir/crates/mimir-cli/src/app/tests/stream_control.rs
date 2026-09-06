@@ -346,42 +346,70 @@ async fn double_escape_after_persisted_tool_result_rewinds_the_entire_run() {
 }
 
 #[tokio::test]
-async fn escape_after_cancel_completes_still_rewinds_stream() {
-    let mut app = App::new_with_events(EventHandler::new_for_test());
-    let memory = app.memory.clone();
-    attach_pending_agent_with_memory(&mut app, memory.clone());
-    let session_id = app.session.config.id.clone();
+async fn rewind_requires_a_rapid_uninterrupted_pair_even_when_input_was_queued() {
+    for (elapsed_ms, cancellation_finished, intervening_key) in [
+        (299, false, false),
+        (300, true, false),
+        (301, false, false),
+        (1_000, true, false),
+        (100, false, true),
+        (100, true, true),
+    ] {
+        let mut app = App::new_with_events(EventHandler::new_for_test());
+        let memory = app.memory.clone();
+        attach_pending_agent_with_memory(&mut app, memory.clone());
+        let session_id = app.session.config.id.clone();
+        app.submit_prompt(prompt_submission("rewrite this")).await;
+        wait_for_active_session_entry(&mut app).await;
+        app.state.apply_stream_event(&StreamEvent::TextDelta {
+            index: 0,
+            text: "partial".to_string(),
+        });
 
-    app.submit_prompt(prompt_submission("rewrite this")).await;
-    wait_for_active_session_entry(&mut app).await;
-    app.state.apply_stream_event(&StreamEvent::TextDelta {
-        index: 0,
-        text: "partial".to_string(),
-    });
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    drain_until_stream_cancelled(&mut app).await;
-    assert_eq!(app.state.view.status, "Operation aborted");
-    assert!(!app.controller().is_busy());
-
-    app.handle_key_events(KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE))
-        .await
-        .unwrap();
-    assert!(app.controller().is_busy(), "rewind request owns admission");
-    drain_until_idle(&mut app).await;
-
-    assert_eq!(app.state.prompt.text(), "rewrite this");
-    let target = memory.active_leaf_target(&session_id).await.unwrap();
-    assert!(
-        memory
-            .project_session(&session_id, target)
+        // Both events can be processed long after their arrival. The gesture uses arrival time.
+        let first = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let escape = KeyEvent::new(KeyCode::Escape, KeyModifiers::NONE);
+        app.handle_event(Event::Terminal(ratatui::termina::Event::Key(escape), first))
             .await
-            .unwrap()
-            .model_messages
-            .is_empty()
-    );
+            .unwrap();
+        if cancellation_finished {
+            drain_until_stream_cancelled(&mut app).await;
+        }
+        if intervening_key {
+            app.handle_key_events_at(
+                KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+                first + Duration::from_millis(50),
+            )
+            .await
+            .unwrap();
+        }
+        app.handle_event(Event::Terminal(
+            ratatui::termina::Event::Key(escape),
+            first + Duration::from_millis(elapsed_ms),
+        ))
+        .await
+        .unwrap();
+        drain_until_idle(&mut app).await;
+
+        let rewound = elapsed_ms <= 300 && !intervening_key;
+        let target = memory.active_leaf_target(&session_id).await.unwrap();
+        let projection = memory.project_session(&session_id, target).await.unwrap();
+        assert_eq!(
+            projection.model_messages.is_empty(),
+            rewound,
+            "{elapsed_ms}ms, finished={cancellation_finished}, intervening={intervening_key}"
+        );
+        assert_eq!(
+            app.state.prompt.text(),
+            if rewound {
+                "rewrite this"
+            } else if intervening_key {
+                "x"
+            } else {
+                ""
+            }
+        );
+    }
 }
 
 #[tokio::test]

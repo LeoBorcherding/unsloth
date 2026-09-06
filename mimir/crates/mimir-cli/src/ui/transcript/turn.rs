@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::state::{ToolStatus, Turn, TurnPart, TurnRole};
 use ratatui::text::{Line, Span};
@@ -21,6 +21,42 @@ use super::{
 #[derive(Debug, Default, Clone)]
 pub(super) struct LivePartsRenderCache {
     assistant_markdown: StreamingAssistantMessageCache,
+    configuration: Option<(u16, ToolOutputMode, u64)>,
+    blocks: HashMap<usize, CachedBlock>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedBlock {
+    source: Vec<TurnPart>,
+    segments: Vec<RenderedSegment>,
+}
+
+impl LivePartsRenderCache {
+    fn prepare(&mut self, width: u16, mode: ToolOutputMode, count: usize) {
+        let configuration = (width, mode, theme::theme_revision());
+        if self.configuration != Some(configuration) {
+            self.blocks.clear();
+            self.configuration = Some(configuration);
+        }
+        self.blocks.retain(|index, _| *index < count);
+    }
+
+    fn get(&self, index: usize, source: &[TurnPart]) -> Option<Vec<RenderedSegment>> {
+        self.blocks
+            .get(&index)
+            .filter(|block| block.source == source)
+            .map(|block| block.segments.clone())
+    }
+
+    fn insert(&mut self, index: usize, source: &[TurnPart], segments: &[RenderedSegment]) {
+        self.blocks.insert(
+            index,
+            CachedBlock {
+                source: source.to_vec(),
+                segments: segments.to_vec(),
+            },
+        );
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +201,10 @@ pub(super) fn render_active_thinking_segment(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the exhaustive part dispatch keeps cache reuse and layout ordering together"
+)]
 fn render_part_segments(
     parts: &[TurnPart],
     width: u16,
@@ -173,12 +213,17 @@ fn render_part_segments(
     mut live_cache: Option<&mut LivePartsRenderCache>,
 ) -> (Vec<RenderedSegment>, Option<usize>) {
     let mut segments = Vec::new();
+    if let Some(cache) = live_cache.as_deref_mut() {
+        cache.prepare(width, output_mode, parts.len());
+    }
 
     let mut active_thinking_segment = None;
     let mut rendered_part = false;
     let mut index = 0usize;
     while let Some(part) = parts.get(index) {
-        if let Some((rendered, next)) = render_group_at(parts, index, width, output_mode) {
+        if let Some((rendered, next)) =
+            render_group_at(parts, index, width, output_mode, live_cache.as_deref_mut())
+        {
             push_rendered_part(&mut segments, &mut rendered_part, rendered);
             index = next;
             continue;
@@ -191,6 +236,21 @@ fn render_part_segments(
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(thinking) if thinking.is_active())
             && is_final_part;
+        // Active markdown and thinking have their own incremental/time-dependent rendering.
+        let cacheable = !render_active_text
+            && !matches!(part, TurnPart::Thinking(thinking) if thinking.is_active());
+        let source = std::slice::from_ref(part);
+        if cacheable
+            && let Some(cached) = live_cache
+                .as_deref()
+                .and_then(|cache| cache.get(index, source))
+        {
+            if part_segments_have_lines(&cached) {
+                push_part_segments(&mut segments, &mut rendered_part, cached);
+            }
+            index += 1;
+            continue;
+        }
         let part_segments = match part {
             TurnPart::Text(content) if render_active_text => {
                 let cell = TranscriptCell::Assistant {
@@ -242,6 +302,9 @@ fn render_part_segments(
             }
             TurnPart::Shell(_) | TurnPart::Checkpoint(_) | TurnPart::BranchSummary(_) => Vec::new(),
         };
+        if cacheable && let Some(cache) = live_cache.as_deref_mut() {
+            cache.insert(index, source, &part_segments);
+        }
         let rendered_active_thinking =
             render_active_thinking && part_segments_have_lines(&part_segments);
         if part_segments_have_lines(&part_segments) {
@@ -346,18 +409,48 @@ fn render_group_at(
     index: usize,
     width: u16,
     output_mode: ToolOutputMode,
+    cache: Option<&mut LivePartsRenderCache>,
 ) -> Option<(RenderedSegment, usize)> {
     if let Some((notices, next)) = completion_group_at(parts, index) {
         return Some((
-            super::subagent_notice::completion_lines(&notices, width, output_mode),
+            cached_group(cache, index, &parts[index..next], || {
+                super::subagent_notice::completion_lines(&notices, width, output_mode)
+            }),
             next,
         ));
     }
     if let Some((tools, next)) = subagent_group_at(parts, index) {
-        return Some((grouped_subagent_lines(&tools, width, output_mode), next));
+        return Some((
+            cached_group(cache, index, &parts[index..next], || {
+                grouped_subagent_lines(&tools, width, output_mode)
+            }),
+            next,
+        ));
     }
-    exploration_group_at(parts, index)
-        .map(|(tools, next)| (grouped_exploration_lines(&tools, width, output_mode), next))
+    exploration_group_at(parts, index).map(|(tools, next)| {
+        (
+            cached_group(cache, index, &parts[index..next], || {
+                grouped_exploration_lines(&tools, width, output_mode)
+            }),
+            next,
+        )
+    })
+}
+
+fn cached_group(
+    cache: Option<&mut LivePartsRenderCache>,
+    index: usize,
+    source: &[TurnPart],
+    render: impl FnOnce() -> RenderedSegment,
+) -> RenderedSegment {
+    if let Some(cached) = cache.as_deref().and_then(|cache| cache.get(index, source)) {
+        return cached.into_iter().next().expect("one group segment");
+    }
+    let rendered = render();
+    if let Some(cache) = cache {
+        cache.insert(index, source, std::slice::from_ref(&rendered));
+    }
+    rendered
 }
 
 fn completion_group_at(

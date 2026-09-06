@@ -2828,24 +2828,35 @@ async fn full_session_streaming_reuses_committed_full_segments() {
     assert_eq!(rendered[live - 1], "");
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "manual performance-profile shell streaming probe"]
-fn shell_streaming_profile() {
+async fn shell_streaming_profile() {
     let mut app = App::new();
+    for index in 0..32 {
+        stream_text(
+            &mut app,
+            index,
+            &format!(
+                "Earlier block {index}\n\n```rust\n{}\n```",
+                "let value = 42;\n".repeat(40)
+            ),
+        );
+    }
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "profile-shell",
         "shell",
         &serde_json::json!({"command": "printf streaming"}),
         ToolPresentation::new(ToolDisplayKind::Shell),
     ));
-    stream_thinking(&mut app, 2, "checking output", ThinkingKind::Summary);
+    stream_thinking(&mut app, 33, "checking output", ThinkingKind::Summary);
 
     let mut cache = TranscriptRenderCache::default();
     let chunk = "x".repeat(8 * 1024);
     let mut append_total = Duration::ZERO;
     let mut prepare_total = Duration::ZERO;
+    let mut uncached_total = Duration::ZERO;
 
-    for _ in 0..128 {
+    for _ in 0..32 {
         let started = Instant::now();
         assert!(
             app.state
@@ -2857,6 +2868,9 @@ fn shell_streaming_profile() {
         let started = Instant::now();
         let _ = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24);
         prepare_total += started.elapsed();
+        let started = Instant::now();
+        let _ = prepare_transcript_viewport(&app, 80, &mut TranscriptRenderCache::default(), 0, 24);
+        uncached_total += started.elapsed();
 
         let renders = cache.progressing_segment_render_count();
         let _ = prepare_transcript_viewport(&app, 80, &mut cache, 0, 24);
@@ -2864,16 +2878,17 @@ fn shell_streaming_profile() {
     }
 
     eprintln!(
-        "chunks=128 append_us={} prepare_us={} stable_segment_renders={}",
+        "chunks=32 prior_blocks=32 append_us={} cached_prepare_us={} uncached_prepare_us={} stable_segment_renders={}",
         append_total.as_micros(),
         prepare_total.as_micros(),
+        uncached_total.as_micros(),
         cache.progressing_segment_render_count(),
     );
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "manual release-profile TUI scaling probe"]
-fn long_session_profile() {
+async fn long_session_profile() {
     for turn_count in [100usize, 1_000, 10_000] {
         let mut app = App::new();
         app.state.transcript.turns = (0..turn_count)
@@ -2973,4 +2988,105 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
     assert!(rendered.contains("✓ queued"));
     assert!(rendered.contains("Waiting · running"));
     assert!(!rendered.contains("2 assignments"));
+}
+
+#[test]
+fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
+    let mut parts = vec![
+        TurnPart::Text("Before **the tools**.".into()),
+        TurnPart::Tool(finished_tool(
+            "first",
+            "shell",
+            &serde_json::json!({"command":"echo first"}),
+            "first output",
+        )),
+        TurnPart::Text("Between tools.".into()),
+        TurnPart::Tool(ToolCall::running(
+            "live",
+            "shell",
+            &serde_json::json!({"command":"echo live"}),
+            ToolPresentation::new(ToolDisplayKind::Shell),
+        )),
+    ];
+    let mut cache = LivePartsRenderCache::default();
+    let mut initial = None;
+    for step in 0..5 {
+        if step == 1
+            && let TurnPart::Tool(tool) = &mut parts[3]
+        {
+            tool.append_live_output(b"new live output");
+        }
+        if step == 2
+            && let TurnPart::Tool(tool) = &mut parts[1]
+        {
+            tool.status = crate::state::ToolStatus::Error;
+            tool.set_complete_output("corrected earlier result");
+        }
+        if step == 3 {
+            parts.remove(2);
+            parts.swap(1, 2);
+        }
+        let width = if step == 4 { 24 } else { 80 };
+        let mode = if step == 4 {
+            ToolOutputMode::Full
+        } else {
+            ToolOutputMode::Preview
+        };
+        let rendered = render_live_parts_segments_with_cache(
+            &parts,
+            width,
+            mode,
+            ThinkingState::Streaming,
+            &mut cache,
+        )
+        .0;
+        let expected = render_live_parts_segments_with_cache(
+            &parts,
+            width,
+            mode,
+            ThinkingState::Streaming,
+            &mut LivePartsRenderCache::default(),
+        )
+        .0;
+        assert_eq!(rendered.len(), expected.len());
+        for (actual, expected) in rendered.iter().zip(&expected) {
+            assert_eq!(actual.lines, expected.lines, "step {step}");
+            assert_eq!(actual.pending_headers, expected.pending_headers);
+        }
+        if step == 0 {
+            initial = Some(rendered);
+        } else if step == 1 {
+            let initial = initial.as_ref().unwrap();
+            assert!(std::sync::Arc::ptr_eq(
+                &initial[0].lines,
+                &rendered[0].lines
+            ));
+            assert!(std::sync::Arc::ptr_eq(
+                &initial[2].lines,
+                &rendered[2].lines
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn direct_shell_updates_invalidate_only_the_changed_turn() {
+    let mut app = App::new();
+    app.state.push_user("earlier message");
+    app.state.transcript.begin_live_shell("echo live");
+    let mut cache = TranscriptRenderCache::default();
+    let _ = all_viewport_lines(&app, 80, &mut cache);
+    let earlier = app.state.transcript.turn_render_version(0);
+    app.state
+        .transcript
+        .append_live_shell_output(b"live output");
+    assert!(rendered_text(&all_viewport_lines(&app, 80, &mut cache)).contains("live output"));
+    app.state
+        .transcript
+        .finish_live_shell("echo live", "final output", true, Some(42));
+    let text = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    assert!(text.contains("final output"));
+    assert!(!text.contains("live output"));
+    assert!(text.contains("error"));
+    assert_eq!(app.state.transcript.turn_render_version(0), earlier);
 }

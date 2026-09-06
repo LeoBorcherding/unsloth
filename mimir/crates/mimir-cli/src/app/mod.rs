@@ -224,6 +224,7 @@ pub(crate) struct App {
     resize_redraw: frame_schedule::ResizeRedraw,
 
     stream_control: StreamControl,
+    rewind_escape_at: Option<Instant>,
     pub events: EventHandler,
     quit_armed: bool,
     next_background_request_id: u64,
@@ -462,6 +463,7 @@ impl App {
             goal_view: None,
             resize_redraw: frame_schedule::ResizeRedraw::default(),
             stream_control: StreamControl::Idle,
+            rewind_escape_at: None,
             events,
             quit_armed: false,
             next_background_request_id: 0,
@@ -643,7 +645,10 @@ impl App {
     }
 
     pub(super) fn stream_escape_is_available(&self) -> bool {
-        self.stream_control.accepts_rewind_escape() || self.parent_request_is_active()
+        (self.stream_control.accepts_rewind_escape()
+            && (self.rewind_escape_at.is_some()
+                || !matches!(self.stream_control, StreamControl::Cancelled(_))))
+            || self.parent_request_is_active()
     }
 
     fn stream_control_blocks_idle_work(&self) -> bool {
@@ -652,6 +657,7 @@ impl App {
 
     fn clear_stream_control(&mut self) {
         self.stream_control = StreamControl::Idle;
+        self.rewind_escape_at = None;
     }
 
     async fn capture_stream_rewind_target(&mut self) -> StreamRewindTarget {
@@ -673,18 +679,28 @@ impl App {
             .unwrap_or(StreamRewindTarget::PromptOnly { prompt })
     }
 
-    pub(super) async fn handle_stream_escape(&mut self) -> color_eyre::Result<()> {
+    pub(super) async fn handle_stream_escape(
+        &mut self,
+        received_at: Instant,
+    ) -> color_eyre::Result<()> {
         self.disarm_quit();
         match std::mem::take(&mut self.stream_control) {
             StreamControl::Idle => {
                 if self.parent_request_is_active() {
+                    self.rewind_escape_at = Some(received_at);
                     self.begin_agent_turn_cancel().await;
                 } else {
                     self.stream_control = StreamControl::Idle;
                     return Ok(());
                 }
             }
+            state @ (StreamControl::Cancelling(_) | StreamControl::Cancelled(_))
+                if self.rewind_escape_at.is_none() =>
+            {
+                self.stream_control = state;
+            }
             StreamControl::Cancelling(target) | StreamControl::Cancelled(target) => {
+                self.rewind_escape_at = None;
                 self.request_stream_rewind(target).await;
             }
             StreamControl::RewindPending(target) => {
@@ -888,9 +904,9 @@ impl App {
 
     async fn handle_event(&mut self, event: Event) -> color_eyre::Result<()> {
         match event {
-            Event::Terminal(event) => match event {
+            Event::Terminal(event, received_at) => match event {
                 ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
-                    self.handle_key_events(key_event).await?;
+                    self.handle_key_events_at(key_event, received_at).await?;
                 }
                 ratatui::termina::Event::Paste(text) => {
                     self.handle_paste(&text).await;

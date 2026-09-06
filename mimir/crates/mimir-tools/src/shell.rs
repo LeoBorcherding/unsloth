@@ -1201,14 +1201,48 @@ async fn read_terminal_stream<R>(
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
-    let mut chunk = [0_u8; 8 * 1024];
+    let mut chunk = vec![0_u8; 64 * 1024];
     loop {
-        let read = reader.read(&mut chunk).await?;
+        let mut read = reader.read(&mut chunk).await?;
         if read == 0 {
             log.lock().await.file.flush().await?;
             runtime.notify_terminal_output(session_id);
             return Ok(());
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(16);
+        let mut read_error = None;
+        while read < chunk.len() {
+            match tokio::time::timeout_at(deadline, reader.read(&mut chunk[read..])).await {
+                Ok(Ok(0)) | Err(_) => break,
+                Ok(Ok(count)) => read += count,
+                Ok(Err(error)) => {
+                    read_error = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut log = log.lock().await;
+        if !log.truncated {
+            let data_limit = log
+                .limit
+                .saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
+            let available = data_limit.saturating_sub(log.written);
+            let retained = read.min(usize::try_from(available).unwrap_or(usize::MAX));
+            if retained > 0 {
+                log.file.write_all(&chunk[..retained]).await?;
+                log.written = log.written.saturating_add(retained as u64);
+            }
+            if retained < read {
+                log.file.write_all(TERMINAL_LOG_TRUNCATION_MARKER).await?;
+                log.written = log
+                    .written
+                    .saturating_add(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
+                log.truncated = true;
+            }
+            log.file.flush().await?;
+        }
+        drop(log);
+        runtime.notify_terminal_output(session_id);
         if let (Some(emitter), Some(tool_call_id)) = (&emitter, &tool_call_id) {
             emitter.emit(ShellOutputDelta {
                 tool_call_id: tool_call_id.clone(),
@@ -1216,29 +1250,9 @@ where
                 bytes: chunk[..read].to_vec(),
             });
         }
-        let mut log = log.lock().await;
-        if log.truncated {
-            continue;
+        if let Some(error) = read_error {
+            return Err(error);
         }
-        let data_limit = log
-            .limit
-            .saturating_sub(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
-        let available = data_limit.saturating_sub(log.written);
-        let retained = read.min(usize::try_from(available).unwrap_or(usize::MAX));
-        if retained > 0 {
-            log.file.write_all(&chunk[..retained]).await?;
-            log.file.flush().await?;
-            log.written = log.written.saturating_add(retained as u64);
-        }
-        if retained < read {
-            log.file.write_all(TERMINAL_LOG_TRUNCATION_MARKER).await?;
-            log.file.flush().await?;
-            log.written = log
-                .written
-                .saturating_add(TERMINAL_LOG_TRUNCATION_MARKER.len() as u64);
-            log.truncated = true;
-        }
-        runtime.notify_terminal_output(session_id);
     }
 }
 
@@ -1373,6 +1387,60 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streamed_batches_preserve_bytes_through_deadline_eof_and_log_truncation() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let log = std::sync::Arc::new(tokio::sync::Mutex::new(BoundedTerminalLog {
+            file: tokio::fs::File::from_std(file.reopen().unwrap()),
+            written: 0,
+            limit: 128,
+            truncated: false,
+        }));
+        let (mut writer, reader) = tokio::io::duplex(128 * 1024);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let emitter = ShellOutputEmitter::new(move |delta| {
+            tx.send(delta).unwrap();
+        });
+        let task = tokio::spawn(read_terminal_stream(
+            reader,
+            log,
+            crate::ToolRuntimeState::default(),
+            1,
+            Some(std::sync::Arc::new(emitter)),
+            Some("shell-1".into()),
+            ShellOutputStream::Stderr,
+        ));
+
+        // Tiny writes are collected without waiting for EOF; split UTF-8 is unchanged.
+        for byte in "€ hello".as_bytes() {
+            writer.write_all(&[*byte]).await.unwrap();
+        }
+        let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.bytes, "€ hello".as_bytes());
+        assert_eq!(first.stream, ShellOutputStream::Stderr);
+        assert_eq!(std::fs::read(file.path()).unwrap(), first.bytes);
+
+        // A full batch publishes immediately, and the final partial batch flushes at EOF.
+        let burst = vec![b'x'; 64 * 1024];
+        writer.write_all(&burst).await.unwrap();
+        let full = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(full.bytes, burst);
+        writer.write_all(b"last bytes").await.unwrap();
+        drop(writer);
+        task.await.unwrap().unwrap();
+        assert_eq!(rx.recv().await.unwrap().bytes, b"last bytes");
+        assert!(rx.recv().await.is_none());
+        let retained = std::fs::read(file.path()).unwrap();
+        assert_eq!(retained.len(), 128);
+        assert!(retained.ends_with(TERMINAL_LOG_TRUNCATION_MARKER));
+    }
 
     fn test_ctx(name: &str) -> ToolContext {
         ToolContext {
