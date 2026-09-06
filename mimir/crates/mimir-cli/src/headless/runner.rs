@@ -506,10 +506,6 @@ impl<'a> RunOutput<'a> {
                 plan,
                 kind: _,
             } => {
-                if !self.started {
-                    self.write_start()?;
-                    self.started = true;
-                }
                 state.observe_event(&event, self.mode, plan);
                 self.write_event(&event, state)?;
                 if matches!(
@@ -517,6 +513,12 @@ impl<'a> RunOutput<'a> {
                     SessionEvent::Run(mimir_agent::RunEvent::Complete(_))
                 ) {
                     state.pin_primary_result();
+                }
+            }
+            SessionUpdate::Started(_) => {
+                if !self.started {
+                    self.write_start()?;
+                    self.started = true;
                 }
             }
             SessionUpdate::Display(message) => {
@@ -536,7 +538,6 @@ impl<'a> RunOutput<'a> {
             | SessionUpdate::ShellFinished(_)
             | SessionUpdate::CompressionFinished(_)
             | SessionUpdate::State
-            | SessionUpdate::Started(_)
             | SessionUpdate::Finished(_)
             | SessionUpdate::ContextWindow(_)
             | SessionUpdate::WorkerCompleted(_)

@@ -1404,7 +1404,7 @@ mod tests {
                 )
                 .unwrap();
             let generation = registrations[0].generation();
-            app.tui_broker().activate_view(&owner, generation).unwrap();
+            app.tui_broker().present(&owner, generation).unwrap();
             let mut buffer = Buffer::empty(area);
             render_app_for_test(&mut app, area, &mut buffer, &mut cache);
             assert!(buffer_text(&buffer).contains("Plugin catalog body"));

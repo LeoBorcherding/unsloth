@@ -622,6 +622,7 @@ impl HistoryProcessor {
         cancellation.check()?;
         let represented_observation_sequence = agent
             .runtime
+            .tools
             .tool_runtime
             .latest_runtime_observation_sequence();
         let preparation = async {
@@ -853,11 +854,12 @@ impl HistoryProcessor {
                 .clone_from(&projection.model_messages);
             agent.restore_status_state(&projection.model_messages);
             crate::runner::history::restore_session_projection(agent, &projection).await?;
-            agent.runtime.tool_runtime.clear_file_state();
+            agent.runtime.tools.tool_runtime.clear_file_state();
 
             if let Some(sequence) = represented_observation_sequence {
                 agent
                     .runtime
+                    .tools
                     .tool_runtime
                     .clear_runtime_observations_through(sequence);
             }

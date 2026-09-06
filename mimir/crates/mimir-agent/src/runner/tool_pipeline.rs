@@ -32,28 +32,7 @@ pub(super) async fn execute_tool_calls(
     run_context: ToolExecutionRunContext<'_>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
-    let event_emitter = event_tx.clone();
-    state.tool_ctx.extensions.insert(event_emitter.clone());
-    let question_events = event_emitter.clone();
-    state
-        .tool_ctx
-        .extensions
-        .insert(mimir_tools::ask_user::RequestPublisher(
-            std::sync::Arc::new(move |tool_call_id, request| {
-                question_events.emit(SessionEvent::Tool(crate::ToolEvent::UserRequestReady {
-                    tool_call_id,
-                    request,
-                }));
-            }),
-        ));
-    state
-        .tool_ctx
-        .extensions
-        .insert(mimir_tools::ShellOutputEmitter::new(move |delta| {
-            event_emitter.emit(SessionEvent::Tool(crate::events::ToolEvent::OutputDelta(
-                delta,
-            )));
-        }));
+    event_tx.attach(&state.tool_ctx);
     state.tool_ctx.session_mode = run_context.mode_selection.session_mode();
     let tool_use_blocks = tool_use_blocks(response_message);
 
@@ -109,28 +88,7 @@ pub(super) async fn execute_tool_once(
 ) -> FinishedTool {
     let state = ToolExecutionState::new(agent, cancel_token);
     let event_emitter = agent.event_emitter().new_activity();
-    state.tool_ctx.extensions.insert(event_emitter.clone());
-    let question_events = event_emitter.clone();
-    state
-        .tool_ctx
-        .extensions
-        .insert(mimir_tools::ask_user::RequestPublisher(
-            std::sync::Arc::new(move |tool_call_id, request| {
-                question_events.emit(SessionEvent::Tool(crate::ToolEvent::UserRequestReady {
-                    tool_call_id,
-                    request,
-                }));
-            }),
-        ));
-    let output_events = event_emitter.clone();
-    state
-        .tool_ctx
-        .extensions
-        .insert(mimir_tools::ShellOutputEmitter::new(move |delta| {
-            output_events.emit(SessionEvent::Tool(crate::events::ToolEvent::OutputDelta(
-                delta,
-            )));
-        }));
+    event_emitter.attach(&state.tool_ctx);
     let tool_id = format!("user-{}", uuid::Uuid::new_v4());
     let blocks = vec![(tool_id.clone(), tool_name.clone(), tool_input.clone())];
     let message_count = agent.conversation.messages.lock().len();

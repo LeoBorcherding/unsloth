@@ -396,7 +396,7 @@ type ModelStreamCallback =
 /// metadata are host-owned; listeners may replace only input and context.
 #[derive(Debug, Clone)]
 pub struct ToolPreExecution {
-    tool_call_id: String,
+    execution_context: mimir_tools::ToolContext,
     tool_name: String,
     pub input: serde_json::Value,
     pub context: Vec<String>,
@@ -425,14 +425,14 @@ impl std::error::Error for ToolPreExecutionFailure {
 
 impl ToolPreExecution {
     pub(crate) fn new(
-        tool_call_id: String,
+        execution_context: mimir_tools::ToolContext,
         tool_name: String,
         input: serde_json::Value,
         turn: u32,
         message_count: usize,
     ) -> Self {
         Self {
-            tool_call_id,
+            execution_context,
             tool_name,
             input,
             context: Vec::new(),
@@ -442,8 +442,16 @@ impl ToolPreExecution {
     }
 
     #[must_use]
+    pub fn execution_context(&self) -> &mimir_tools::ToolContext {
+        &self.execution_context
+    }
+
+    #[must_use]
     pub fn tool_call_id(&self) -> &str {
-        &self.tool_call_id
+        self.execution_context
+            .tool_call_id
+            .as_deref()
+            .expect("accepted tool identity")
     }
 
     #[must_use]
@@ -476,23 +484,35 @@ type ToolPreCallback =
 /// Immutable value passed through the tool-execution around chain.
 #[derive(Clone)]
 pub struct ToolExecution {
-    tool_call_id: String,
+    execution_context: mimir_tools::ToolContext,
     tool_name: String,
     input: serde_json::Value,
 }
 
 impl ToolExecution {
-    pub(crate) fn new(tool_call_id: String, tool_name: String, input: serde_json::Value) -> Self {
+    pub(crate) fn new(
+        execution_context: mimir_tools::ToolContext,
+        tool_name: String,
+        input: serde_json::Value,
+    ) -> Self {
         Self {
-            tool_call_id,
+            execution_context,
             tool_name,
             input,
         }
     }
 
     #[must_use]
+    pub fn execution_context(&self) -> &mimir_tools::ToolContext {
+        &self.execution_context
+    }
+
+    #[must_use]
     pub fn tool_call_id(&self) -> &str {
-        &self.tool_call_id
+        self.execution_context
+            .tool_call_id
+            .as_deref()
+            .expect("accepted tool identity")
     }
 
     #[must_use]
@@ -609,7 +629,7 @@ type ToolExecutionCallback =
 /// identity and lifecycle metadata remain host-owned.
 #[derive(Debug, Clone)]
 pub struct ToolPostExecution {
-    tool_call_id: String,
+    execution_context: mimir_tools::ToolContext,
     tool_name: String,
     input: serde_json::Value,
     pub result: ToolResult,
@@ -620,7 +640,7 @@ pub struct ToolPostExecution {
 
 impl ToolPostExecution {
     pub(crate) fn new(
-        tool_call_id: String,
+        execution_context: mimir_tools::ToolContext,
         tool_name: String,
         input: serde_json::Value,
         result: ToolResult,
@@ -629,7 +649,7 @@ impl ToolPostExecution {
         message_count: usize,
     ) -> Self {
         Self {
-            tool_call_id,
+            execution_context,
             tool_name,
             input,
             result,
@@ -640,8 +660,16 @@ impl ToolPostExecution {
     }
 
     #[must_use]
+    pub fn execution_context(&self) -> &mimir_tools::ToolContext {
+        &self.execution_context
+    }
+
+    #[must_use]
     pub fn tool_call_id(&self) -> &str {
-        &self.tool_call_id
+        self.execution_context
+            .tool_call_id
+            .as_deref()
+            .expect("accepted tool identity")
     }
 
     #[must_use]
@@ -1649,8 +1677,21 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
 
+    fn tool_context(id: &str) -> mimir_tools::ToolContext {
+        let mut context = crate::ToolExecutionRuntime::new(
+            std::path::PathBuf::from("."),
+            "interception-test",
+            None,
+            None,
+        )
+        .unwrap()
+        .context(Default::default(), Default::default());
+        context.tool_call_id = Some(id.to_string());
+        context
+    }
+
     fn execution(input: serde_json::Value) -> ToolExecution {
-        ToolExecution::new("call-1".to_string(), "test".to_string(), input)
+        ToolExecution::new(tool_context("call-1"), "test".to_string(), input)
     }
 
     fn completion_stream(events: impl IntoIterator<Item = StreamEvent>) -> CompletionStream {
@@ -2127,7 +2168,7 @@ mod tests {
         let _registrations = (rewrite, ask, later);
         let outcome = interception
             .tool_pre_execution(ToolPreExecution::new(
-                "call-1".to_string(),
+                tool_context("call-1"),
                 "test".to_string(),
                 json!({"effective": false}),
                 1,
@@ -2347,7 +2388,7 @@ mod tests {
         );
         let completed = interception
             .tool_post_execution(ToolPostExecution::new(
-                "call-1".to_string(),
+                tool_context("call-1"),
                 "test".to_string(),
                 json!({}),
                 ToolResult::success("base"),

@@ -22,7 +22,8 @@ pub(in crate::runner) use artifacts::release_unpersisted_artifact_publications;
 pub(crate) use artifacts::{
     InFlightArtifact, checkpoint_artifact_details, cleanup_artifacts, delete_session,
     mark_artifacts_durable, open_artifact_filesystem, recover_pending_artifact_deletion,
-    recover_pending_artifact_deletions, release_unpersisted_artifacts,
+    recover_pending_artifact_deletions, release_session_artifact_publications,
+    release_unpersisted_artifacts,
 };
 pub(in crate::runner) use projection::{
     hydrate_artifact_recovery_paths_from_filesystem, project_largest_file_read_for_pressure,

@@ -25,6 +25,80 @@ use crate::{
 
 #[async_trait]
 impl PluginSession for SessionAttachment {
+    async fn tools(
+        self: Arc<Self>,
+        call: mimir_plugin::ToolCallContext,
+    ) -> Result<mimir_plugin::ToolInvocation, String> {
+        let controller = &self.controller;
+        controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        let mode = controller
+            .config
+            .lock()
+            .expect("session config mutex poisoned")
+            .selected
+            .mode;
+        let selected = controller
+            .tool_runtime
+            .selected_mode()
+            .filter(|selected| selected.session_mode() == mode)
+            .unwrap_or_else(|| {
+                mimir_agent::turn_mode::SelectedMode::new(
+                    match mode {
+                        SessionMode::Build => mimir_agent::turn_mode::TurnMode::Build(
+                            mimir_agent::turn_mode::BuildSubmode::Code,
+                        ),
+                        SessionMode::Plan => mimir_agent::turn_mode::TurnMode::Plan,
+                    },
+                    mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
+                )
+            });
+        let mut context = controller
+            .tool_runtime
+            .context(call.cancellation, controller.tool_extensions.fork());
+        context.session_mode = mode;
+        context.invocation_deadline = call.deadline.map(mimir_tools::InvocationDeadline::new);
+        if let Some(parent) = call.parent {
+            mimir_agent::ToolInvocationBroker::inherit_lineage(&parent, &context);
+        }
+        if let Some(goal) = controller
+            .presentation
+            .lock()
+            .expect("session presentation mutex poisoned")
+            .goal
+            .clone()
+        {
+            context.extensions.insert(goal);
+        }
+        context
+            .extensions
+            .insert(crate::mcp::McpToolAccess::all(false));
+        context
+            .extensions
+            .insert(mimir_tools::view_image::ImageInputSupport::new(
+                controller
+                    .supports_images
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ));
+        let broker = mimir_agent::ToolInvocationBroker::for_session(
+            controller.tool_catalog.view(),
+            controller.tool_interception.clone(),
+            controller.tool_runtime.clone(),
+            selected,
+        );
+        context.extensions.insert(broker);
+        mimir_agent::SessionEventEmitter::activity(
+            controller.observation_broker.clone(),
+            controller.session_id.clone(),
+            call.plugin_id,
+        )
+        .attach(&context);
+        crate::agent::guest_tools::invocation(context, Some(self))
+    }
+
     async fn attach_mcp(
         self: Arc<Self>,
         servers: Vec<api::McpServer>,
@@ -267,11 +341,7 @@ impl PluginSession for SessionAttachment {
                 .collect(),
         };
         self.controller
-            .user_requests
-            .lock()
-            .expect("session question state mutex poisoned")
-            .as_ref()
-            .is_some_and(|runtime| runtime.answer_ask_user(request_id, response))
+            .answer_user_request(request_id, response)
             .then_some(())
             .ok_or_else(|| "question request is no longer pending".into())
     }
@@ -457,38 +527,45 @@ impl RuntimeHost {
                 config.thinking_effort = reasoning;
             }
             let (credentials, _) = self.config_store().load_auth();
-            let (connection, warnings) = crate::runtime::host::resolve_default_connection(
-                self.config_store(),
-                &mut config,
-                &credentials,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+            let (connection, warnings) =
+                crate::llm::connection::saved_default_connection_with_discovery(
+                    self.config_store(),
+                    &mut config,
+                    &credentials,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session connection");
             }
-            if change
-                .provider
-                .as_ref()
-                .is_some_and(|id| id != connection.provider_id())
-                || change
-                    .model
+            if change.provider.as_ref().is_some_and(|id| {
+                connection
                     .as_ref()
-                    .is_some_and(|id| id != connection.model())
-            {
+                    .is_none_or(|connection| id != connection.provider_id())
+            }) || change.model.as_ref().is_some_and(|id| {
+                connection
+                    .as_ref()
+                    .is_none_or(|connection| id != connection.model())
+            }) {
                 return Err("requested provider/model is unavailable".into());
             }
             let mut selected = SessionConfiguration {
                 settings: config.clone(),
                 selected: config::EffectiveConfig {
-                    provider: Some(connection.provider_id().into()),
-                    model: Some(connection.model().into()),
+                    provider: connection
+                        .as_ref()
+                        .map(|connection| connection.provider_id().into()),
+                    model: connection
+                        .as_ref()
+                        .map(|connection| connection.model().into()),
                     reasoning: config.thinking_effort,
                     mode: change.mode.unwrap_or(SessionMode::Build),
                 },
                 providers: config::provider_choices(&config),
             };
-            selected.select_model(connection.provider_id(), Some(connection.model()))?;
+            if let Some(connection) = &connection {
+                selected.select_model(connection.provider_id(), Some(connection.model()))?;
+            }
             selected.apply(&change)?;
             config.thinking_effort = selected.selected.reasoning;
             let (attachment, warnings) = self
@@ -498,7 +575,7 @@ impl RuntimeHost {
                         mode: selected.selected.mode,
                         frontend: SessionFrontend::Headless,
                         interactive: true,
-                        connection: Some(connection),
+                        connection,
                         resolve_default: false,
                         mcp_servers: Vec::new(),
                         require_trace: false,

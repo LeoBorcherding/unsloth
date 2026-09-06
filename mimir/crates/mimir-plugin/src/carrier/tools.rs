@@ -1,8 +1,8 @@
 //! Tools host interface.
 
 use super::{
-    Arc, AtomicBool, Future, GuestAgentInterceptorCallback, GuestInterceptor, GuestStore, Mutex,
-    Pin, Resource, ServiceKey, agent_types, bindings, tool_catalog,
+    Arc, AtomicBool, GuestAgentInterceptorCallback, GuestInterceptor, GuestStore, Mutex, Resource,
+    ServiceKey, agent_types, bindings, tool_catalog,
 };
 
 impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
@@ -90,129 +90,6 @@ impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
             pin_predecessor,
         )
     }
-
-    fn snapshot_current(
-        &mut self,
-        context: super::CallContext,
-    ) -> Result<Resource<tool_catalog::Snapshot>, String> {
-        let tool_context = self
-            .call_context(&context)?
-            .tool_context
-            .clone()
-            .ok_or_else(|| "Tool Catalog snapshots require a tool operation context".to_string())?;
-        let snapshot = self
-            .activation()
-            .tool_catalog
-            .as_ref()
-            .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
-            .catalog
-            .view()
-            .snapshot();
-        let rep = self.next_tool_snapshot_rep;
-        self.next_tool_snapshot_rep = rep
-            .checked_add(1)
-            .ok_or_else(|| "snapshot identity exhausted".to_string())?;
-        self.tool_snapshots
-            .insert(rep, (context.rep(), snapshot, tool_context));
-        Ok(Resource::new_own(rep))
-    }
-
-    fn pinned_predecessor(
-        &mut self,
-        context: super::CallContext,
-    ) -> Result<Option<Resource<tool_catalog::Predecessor>>, String> {
-        let tool_context = self
-            .call_context(&context)?
-            .tool_context
-            .clone()
-            .ok_or_else(|| "predecessors require a tool operation context".to_string())?;
-        let Some(predecessor) = tool_context.extensions.get::<mimir_tools::PinnedTool>() else {
-            return Ok(None);
-        };
-        let rep = self.next_tool_predecessor_rep;
-        self.next_tool_predecessor_rep = rep
-            .checked_add(1)
-            .ok_or_else(|| "predecessor identity exhausted".to_string())?;
-        self.tool_predecessors
-            .insert(rep, (context.rep(), (*predecessor).clone(), tool_context));
-        Ok(Some(Resource::new_own(rep)))
-    }
-}
-
-impl bindings::mimir::plugin_runtime::tool_catalog::HostSnapshot for GuestStore {
-    fn drop(
-        &mut self,
-        snapshot: Resource<bindings::mimir::plugin_runtime::tool_catalog::Snapshot>,
-    ) -> wasmtime::Result<()> {
-        self.tool_snapshots.remove(&snapshot.rep());
-        Ok(())
-    }
-}
-
-impl bindings::mimir::plugin_runtime::tool_catalog::HostPredecessor for GuestStore {
-    fn drop(
-        &mut self,
-        predecessor: Resource<bindings::mimir::plugin_runtime::tool_catalog::Predecessor>,
-    ) -> wasmtime::Result<()> {
-        self.tool_predecessors.remove(&predecessor.rep());
-        Ok(())
-    }
-}
-
-impl tool_catalog::HostSnapshotWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
-    async fn invoke(
-        accessor: &wasmtime::component::Accessor<GuestStore>,
-        snapshot: Resource<tool_catalog::Snapshot>,
-        name: String,
-        input: agent_types::JsonValue,
-    ) -> Result<agent_types::ToolResult, String> {
-        let (tool, context, invoke) = accessor.with(|mut access| {
-            let store = access.get();
-            let (_, snapshot, context) = store
-                .tool_snapshots
-                .get(&snapshot.rep())
-                .ok_or_else(|| "unknown or expired tool snapshot".to_string())?;
-            let tool = snapshot
-                .get(&name)
-                .ok_or_else(|| format!("snapshot does not contain tool `{name}`"))?;
-            let invoke = store
-                .activation()
-                .tool_catalog
-                .as_ref()
-                .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
-                .invoke
-                .clone();
-            Ok::<_, String>((tool.clone(), context.clone(), invoke))
-        })?;
-        invoke(tool, input, context).await
-    }
-}
-
-impl tool_catalog::HostPredecessorWithStore<GuestStore>
-    for wasmtime::component::HasSelf<GuestStore>
-{
-    async fn invoke(
-        accessor: &wasmtime::component::Accessor<GuestStore>,
-        predecessor: Resource<tool_catalog::Predecessor>,
-        input: agent_types::JsonValue,
-    ) -> Result<agent_types::ToolResult, String> {
-        let (tool, context, invoke) = accessor.with(|mut access| {
-            let store = access.get();
-            let (_, tool, context) = store
-                .tool_predecessors
-                .get(&predecessor.rep())
-                .ok_or_else(|| "unknown or expired predecessor".to_string())?;
-            let invoke = store
-                .activation()
-                .tool_catalog
-                .as_ref()
-                .ok_or_else(|| "Tool Catalog service is unavailable".to_string())?
-                .invoke
-                .clone();
-            Ok::<_, String>((tool.clone(), context.clone(), invoke))
-        })?;
-        invoke(tool, input, context).await
-    }
 }
 
 /// Session service through which guest adapters become ordinary catalog Tools.
@@ -244,22 +121,10 @@ type ToolBuilder = Arc<
         > + Send
         + Sync,
 >;
-type ToolInvoker = Arc<
-    dyn Fn(
-            mimir_tools::PinnedTool,
-            agent_types::JsonValue,
-            mimir_tools::ToolContext,
-        ) -> Pin<
-            Box<dyn Future<Output = Result<agent_types::ToolResult, String>> + Send + 'static>,
-        > + Send
-        + Sync,
->;
-
 #[derive(Clone)]
 pub struct ToolCatalogService {
     catalog: mimir_tools::ToolCatalog,
     build: ToolBuilder,
-    pub(super) invoke: ToolInvoker,
 }
 
 impl std::fmt::Debug for ToolCatalogService {
@@ -272,7 +137,7 @@ impl std::fmt::Debug for ToolCatalogService {
 
 impl ToolCatalogService {
     #[must_use]
-    pub fn new<B, I, Fut>(catalog: mimir_tools::ToolCatalog, build: B, invoke: I) -> Self
+    pub fn new<B>(catalog: mimir_tools::ToolCatalog, build: B) -> Self
     where
         B: Fn(
                 ToolCatalogMutation,
@@ -288,16 +153,10 @@ impl ToolCatalogService {
             > + Send
             + Sync
             + 'static,
-        I: Fn(mimir_tools::PinnedTool, agent_types::JsonValue, mimir_tools::ToolContext) -> Fut
-            + Send
-            + Sync
-            + 'static,
-        Fut: Future<Output = Result<agent_types::ToolResult, String>> + Send + 'static,
     {
         Self {
             catalog,
             build: Arc::new(build),
-            invoke: Arc::new(move |tool, input, context| Box::pin(invoke(tool, input, context))),
         }
     }
 

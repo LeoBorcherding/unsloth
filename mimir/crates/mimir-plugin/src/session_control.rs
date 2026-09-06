@@ -26,6 +26,12 @@ pub trait PluginMcpAttachment: Send + Sync {
 /// its runtime resources while retaining its persisted conversation.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
+    /// Pins tools and execution state without starting a model turn.
+    async fn tools(
+        self: Arc<Self>,
+        call: crate::ToolCallContext,
+    ) -> Result<crate::ToolInvocation, String>;
+
     /// Atomically connect and own transient MCP servers, retaining this session.
     /// Cancellation returns None only after rollback succeeds. The caller must
     /// retain and join this operation through cancellation to observe cleanup errors.

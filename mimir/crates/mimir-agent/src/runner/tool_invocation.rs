@@ -18,7 +18,7 @@ use crate::{Agent, turn_mode::SelectedMode};
 pub(super) type ToolUseBlock = (String, String, serde_json::Value);
 
 #[derive(Clone, Default)]
-struct ToolInvocationLineage(Vec<(mimir_tools::ToolGeneration, String)>);
+struct ToolInvocationLineage(Vec<(String, mimir_tools::ToolGeneration, String)>);
 
 #[derive(Clone, Default)]
 struct NestedArtifactPublications(Arc<parking_lot::Mutex<Vec<crate::RawOutputArtifact>>>);
@@ -32,6 +32,54 @@ impl NestedArtifactPublications {
 
     fn take(&self) -> Vec<crate::RawOutputArtifact> {
         std::mem::take(&mut *self.0.lock())
+    }
+}
+
+/// The session's catalog and execution path, scoped to its caller's accounting.
+#[derive(Clone)]
+pub struct ToolInvocationBroker {
+    catalog: mimir_tools::ToolCatalogView,
+    interception: crate::AgentInterception,
+    runtime: Arc<crate::ToolExecutionRuntime>,
+    metadata: ToolBatchMetadata,
+    nested_call_count: Arc<AtomicUsize>,
+}
+
+impl std::fmt::Debug for ToolInvocationBroker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ToolInvocationBroker(..)")
+    }
+}
+
+impl ToolInvocationBroker {
+    /// Uses the same execution path for calls made outside a model turn.
+    #[must_use]
+    pub fn for_session(
+        catalog: mimir_tools::ToolCatalogView,
+        interception: crate::AgentInterception,
+        runtime: Arc<crate::ToolExecutionRuntime>,
+        mode_selection: SelectedMode,
+    ) -> Self {
+        Self {
+            catalog,
+            interception,
+            runtime,
+            metadata: ToolBatchMetadata {
+                turn: 0,
+                message_count: 0,
+                origin: ToolInvocationOrigin::Plugin,
+                mode_selection,
+                invocation_deadline: None,
+            },
+            nested_call_count: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Carries only invocation ancestry across a change of target conversation.
+    pub fn inherit_lineage(context: &ToolContext, target: &ToolContext) {
+        if let Some(lineage) = context.extensions.get::<ToolInvocationLineage>() {
+            target.extensions.insert((*lineage).clone());
+        }
     }
 }
 
@@ -61,13 +109,13 @@ pub(super) async fn run_tools_parallel_pinned(
     metadata: ToolBatchMetadata,
 ) -> (Vec<ToolExecutionResult>, usize) {
     let nested_call_count = Arc::new(AtomicUsize::new(0));
-    let broker = tool_invocation_broker(
-        agent.tools.clone(),
-        agent.interception.clone(),
-        Arc::clone(&agent.runtime),
-        metadata.clone(),
-        Arc::clone(&nested_call_count),
-    );
+    let broker = ToolInvocationBroker {
+        catalog: agent.tools.clone(),
+        interception: agent.interception.clone(),
+        runtime: agent.runtime.tools.clone(),
+        metadata: metadata.clone(),
+        nested_call_count: nested_call_count.clone(),
+    };
 
     let finish_goal_index = tool_use_blocks
         .iter()
@@ -117,7 +165,7 @@ pub(super) async fn run_tools_parallel_pinned(
                     run_single_tool(&agent.interception, request).await
                 };
                 super::tool_output::release_unpersisted_artifact_publications(
-                    agent,
+                    &agent.runtime.tools,
                     &nested_artifacts.take(),
                 )
                 .await;
@@ -159,90 +207,99 @@ pub(super) async fn run_tools_parallel(
         .0
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "this boundary consumes an owned request or service snapshot even when the current implementation only inspects or clones its contents"
-)]
-fn tool_invocation_broker(
-    catalog: mimir_tools::ToolCatalogView,
-    interception: crate::AgentInterception,
-    runtime: Arc<crate::RuntimeSettings>,
-    metadata: ToolBatchMetadata,
-    nested_call_count: Arc<AtomicUsize>,
-) -> crate::ToolInvocationBroker {
-    let snapshot_catalog = catalog.clone();
-    crate::ToolInvocationBroker::new(snapshot_catalog, move |tool, input, context| {
-        let interception = interception.clone();
-        let runtime = Arc::clone(&runtime);
-        let metadata = metadata.clone();
-        let nested_call_count = Arc::clone(&nested_call_count);
+impl ToolInvocationBroker {
+    #[must_use]
+    pub fn snapshot(&self) -> mimir_tools::ToolCatalogSnapshot {
+        self.catalog.snapshot()
+    }
+
+    /// Invokes an exact generation through the shared production execution path.
+    pub async fn invoke(
+        &self,
+        tool: mimir_tools::PinnedTool,
+        input: serde_json::Value,
+        context: ToolContext,
+    ) -> ToolResult {
+        let runtime = &self.runtime;
+        let metadata = &self.metadata;
         let events = context.extensions.get::<crate::SessionEventEmitter>();
         let nested_artifacts = context.extensions.get::<NestedArtifactPublications>();
-        async move {
-            let name = tool.name().to_string();
-            let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());
-            let mut context = context;
-            context.extensions = context.extensions.fork();
-            context.tool_call_id = Some(tool_id.clone());
-            let request = ToolRunRequest {
-                presentation: tool.tool().presentation(&input),
-                tool: Some(tool),
-                tool_id,
-                tool_name: name,
-                tool_input: input,
-                tool_ctx: context,
-                turn: metadata.turn,
-                message_count: metadata.message_count,
-                origin: ToolInvocationOrigin::Plugin,
-                mode_selection: metadata.mode_selection,
-            };
-            let execution = if request.tool_name == mimir_tools::tool_names::FINISH_GOAL
-                || runtime.terminal_tool_names.contains(&request.tool_name)
-            {
-                let input = request.tool_input.clone();
-                finish_tool_execution_observed(
-                    request,
-                    input,
-                    ToolResult::error("Terminal tools cannot be invoked through another tool")
-                        .with_retry_policy(ToolRetryPolicy::ContractRejected),
-                    Instant::now(),
-                )
-            } else {
-                run_single_tool(&interception, request).await
-            };
-            nested_call_count.fetch_add(1, Ordering::Relaxed);
-            if let Some(events) = &events {
-                events.emit(crate::events::SessionEvent::Tool(
-                    crate::events::ToolEvent::CompletionStatus {
-                        id: execution.tool_id.clone(),
-                        is_error: execution.result.is_error,
-                    },
-                ));
-            }
-            let result = finalize_nested_tool(
-                execution,
-                &runtime,
-                events.as_deref(),
-                metadata.message_count,
+        let _call = tokio::select! {
+            biased;
+            () = runtime.cancellation.cancelled() => return ToolResult::error("tool session is retiring"),
+            call = runtime.calls.read() => call,
+        };
+        let name = tool.name().to_string();
+        let tool_id = format!("plugin-{}", uuid::Uuid::new_v4());
+        let mut context = context;
+        context.extensions = context.extensions.fork();
+        context.cancel_token = context.cancel_token.child_token();
+        let cancel = context.cancel_token.clone();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        context.tool_call_id = Some(tool_id.clone());
+        let request = ToolRunRequest {
+            presentation: tool.tool().presentation(&input),
+            tool: Some(tool),
+            tool_id,
+            tool_name: name,
+            tool_input: input,
+            tool_ctx: context,
+            turn: metadata.turn,
+            message_count: metadata.message_count,
+            origin: ToolInvocationOrigin::Plugin,
+            mode_selection: metadata.mode_selection,
+        };
+        let execution = if request.tool_name == mimir_tools::tool_names::FINISH_GOAL
+            || runtime.terminal_tool_names.contains(&request.tool_name)
+        {
+            let input = request.tool_input.clone();
+            finish_tool_execution_observed(
+                request,
+                input,
+                ToolResult::error("Terminal tools cannot be invoked through another tool")
+                    .with_retry_policy(ToolRetryPolicy::ContractRejected),
+                Instant::now(),
             )
-            .await;
-            if let Some(publications) = nested_artifacts {
-                publications.record(
-                    super::tool_output::ToolOutputProjection::from_details(
-                        &result.details(),
-                        &result.content,
-                    )
-                    .and_then(|projection| projection.raw_artifact),
-                );
+        } else {
+            let execution = run_single_tool(&self.interception, request);
+            tokio::pin!(execution);
+            tokio::select! {
+                result = &mut execution => result,
+                () = runtime.cancellation.cancelled() => { cancel.cancel(); execution.await }
             }
-            result
+        };
+        self.nested_call_count.fetch_add(1, Ordering::Relaxed);
+        if let Some(events) = &events {
+            events.emit(crate::events::SessionEvent::Tool(
+                crate::events::ToolEvent::CompletionStatus {
+                    id: execution.tool_id.clone(),
+                    is_error: execution.result.is_error,
+                },
+            ));
         }
-    })
+        let result = finalize_nested_tool(
+            execution,
+            runtime,
+            events.as_deref(),
+            metadata.message_count,
+        )
+        .await;
+        if let Some(publications) = nested_artifacts {
+            publications.record(
+                super::tool_output::ToolOutputProjection::from_details(
+                    &result.details(),
+                    &result.content,
+                )
+                .and_then(|projection| projection.raw_artifact),
+            );
+        }
+        result
+    }
 }
 
 async fn finalize_nested_tool(
     execution: ToolExecutionResult,
-    runtime: &crate::RuntimeSettings,
+    runtime: &crate::ToolExecutionRuntime,
     events: Option<&crate::SessionEventEmitter>,
     message_count: usize,
 ) -> ToolResult {
@@ -356,13 +413,12 @@ async fn run_single_tool(
         .extensions
         .get::<ToolInvocationLineage>()
         .map_or_else(Vec::new, |lineage| lineage.0.clone());
-    if lineage
-        .iter()
-        .any(|(generation, _)| *generation == pinned.generation())
-    {
+    if lineage.iter().any(|(session, generation, _)| {
+        session == &request.tool_ctx.session_id && *generation == pinned.generation()
+    }) {
         let path = lineage
             .iter()
-            .map(|(_, name)| name.as_str())
+            .map(|(_, _, name)| name.as_str())
             .chain(std::iter::once(request.tool_name.as_str()))
             .collect::<Vec<_>>()
             .join(" -> ");
@@ -370,7 +426,11 @@ async fn run_single_tool(
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
         return finish_tool_execution_observed(request, executed_input, result, start);
     }
-    lineage.push((pinned.generation(), request.tool_name.clone()));
+    lineage.push((
+        request.tool_ctx.session_id.clone(),
+        pinned.generation(),
+        request.tool_name.clone(),
+    ));
     request.tool_ctx.extensions = request.tool_ctx.extensions.fork();
     request
         .tool_ctx
@@ -438,7 +498,7 @@ async fn run_single_tool(
     let approved_input = pre.approved.then(|| pre.input.clone());
     request.presentation = tool.presentation(&executed_input);
     let execution = crate::ToolExecution::new(
-        request.tool_id.clone(),
+        request.tool_ctx.clone(),
         request.tool_name.clone(),
         pre.input,
     );

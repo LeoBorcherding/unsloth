@@ -70,6 +70,7 @@ pub use commands::{
     HUMAN_COMMANDS_SERVICE, HumanCommandArgument, HumanCommandDescriptor, HumanCommandRegistration,
     HumanCommandsService,
 };
+mod tool_invocation;
 mod tools;
 pub use tools::{
     TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration,
@@ -636,10 +637,13 @@ struct GuestRecoveryEntry {
 }
 
 impl GuestRecoveryEntry {
-    async fn recover(self) -> Result<(), String> {
-        (self.recover)()
-            .await
-            .map_err(|error| format!("cannot recover {}: {error}", self.description))
+    fn recover(self) -> impl Future<Output = Result<(), String>> + Send {
+        let recovery = (self.recover)();
+        async move {
+            recovery
+                .await
+                .map_err(|error| format!("cannot recover {}: {error}", self.description))
+        }
     }
 }
 
@@ -671,11 +675,6 @@ impl GuestRecoveryLedger {
     }
 }
 
-struct GuestRegistration {
-    generation: u64,
-    recovery_id: u64,
-}
-
 const MAX_OWNED_PROCESSES: usize = 64;
 fn guest_skill_loader(
     callback: GuestLazySkillCallback,
@@ -690,87 +689,6 @@ fn guest_skill_loader(
         };
         Box::pin(async move { guest.load_lazy_skill(callback, request, context).await })
     })
-}
-
-struct TrackedPromptContribution {
-    contribution: mimir_tools::prompt_context::PromptContribution,
-    recovery_id: u64,
-}
-
-#[derive(Default)]
-struct GuestPromptContributions {
-    active: HashMap<u64, TrackedPromptContribution>,
-}
-
-impl GuestPromptContributions {
-    fn expected(&self, generation: u64) -> Result<&TrackedPromptContribution, String> {
-        self.active
-            .get(&generation)
-            .ok_or_else(|| format!("prompt generation {generation} is not active"))
-    }
-
-    fn add(
-        &mut self,
-        generation: u64,
-        contribution: mimir_tools::prompt_context::PromptContribution,
-        recovery_id: u64,
-    ) {
-        self.active.insert(
-            generation,
-            TrackedPromptContribution {
-                contribution,
-                recovery_id,
-            },
-        );
-    }
-
-    fn replace(
-        &mut self,
-        expected: u64,
-        generation: u64,
-        contribution: mimir_tools::prompt_context::PromptContribution,
-        recovery_id: u64,
-    ) {
-        self.active
-            .remove(&expected)
-            .expect("replacement was checked while holding the contribution lock");
-        self.add(generation, contribution, recovery_id);
-    }
-
-    fn remove(&mut self, generation: u64) -> Option<TrackedPromptContribution> {
-        self.active.remove(&generation)
-    }
-}
-
-fn track_prompt_recovery(
-    activation: &GuestActivation,
-    contribution: &mimir_tools::prompt_context::PromptContribution,
-    replaced_recovery: Option<u64>,
-) -> Result<u64, String> {
-    let registry = activation
-        .prompt_context
-        .as_ref()
-        .expect("declared prompt context service is available")
-        .clone();
-    let contribution = contribution.clone();
-    let generation = contribution.generation().get();
-    let mut ledger = activation
-        .recovery_ledger
-        .lock()
-        .map_err(|_| "guest recovery ledger is unavailable".to_string())?;
-    if let Some(replaced_recovery) = replaced_recovery {
-        ledger
-            .remove(replaced_recovery)
-            .ok_or_else(|| "prompt generation replacement has no recovery".to_string())?;
-    }
-    Ok(ledger.push(
-        format!("guest prompt generation {generation}"),
-        move || async move {
-            registry
-                .withdraw(&contribution)
-                .map_err(|error| error.to_string())
-        },
-    ))
 }
 
 /// Optional typed export domains loaded from the Activation's sole instance.
@@ -1023,3 +941,5 @@ mod model_runtime_guest_contract_tests;
 
 #[cfg(all(test, unix))]
 mod host_process_tests;
+
+pub use tool_invocation::{ToolCallContext, ToolInvocation};

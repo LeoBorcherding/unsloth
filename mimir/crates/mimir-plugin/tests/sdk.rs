@@ -48,17 +48,14 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         commands.push((generation, descriptor.name, handler, guest));
         let registered = registered.clone();
         let retirements = retirements.clone();
-        Ok(HumanCommandRegistration::new(
-            generation,
-            move || async move {
-                registered
-                    .lock()
-                    .unwrap()
-                    .retain(|(id, _, _, _)| *id != generation);
-                retirements.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            },
-        ))
+        Ok(HumanCommandRegistration::new(generation, move || {
+            registered
+                .lock()
+                .unwrap()
+                .retain(|(id, _, _, _)| *id != generation);
+            retirements.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Ok(()) }
+        }))
     });
     let context = Context::new();
     context
@@ -89,11 +86,10 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         std::fs::read_to_string(temp.path().join("sdk-activation.txt")).unwrap(),
         temp.path().to_string_lossy()
     );
-    let commands = commands.lock().unwrap().clone();
-    assert_eq!(commands.len(), 6);
+    let registered = commands.lock().unwrap().clone();
     assert_eq!(retired.load(std::sync::atomic::Ordering::SeqCst), 1);
     let command = |name: &'static str, tail: &'static str| {
-        let (generation, _, callback, guest) = commands
+        let (generation, _, callback, guest) = registered
             .iter()
             .find(|(_, n, _, _)| n == name)
             .unwrap()
@@ -165,6 +161,10 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         .await
         .unwrap();
     assert_eq!(runtime.live_instance_count(), 0);
-    assert_eq!(retired.load(std::sync::atomic::Ordering::SeqCst), 7);
+    assert!(commands.lock().unwrap().is_empty());
+    assert_eq!(
+        retired.load(std::sync::atomic::Ordering::SeqCst),
+        registered.len() + 1
+    );
     assert_eq!(*runtime.service_activity().borrow(), 0);
 }

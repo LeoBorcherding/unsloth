@@ -94,14 +94,14 @@ impl Driver {
             let operations = store.take_mcp_operations();
             let runs = store.take_agent_runs();
             let processes = store.take_processes();
-            let mut sessions = std::mem::take(&mut store.dropped_sessions);
+            let mut sessions = std::mem::take(&mut store.retirements);
             for (_, attachment) in store.mcp_attachments.drain() {
                 sessions.spawn(async move { attachment.close().await });
             }
             for (_, session) in store.session_handles.drain() {
                 sessions.spawn(session.release());
             }
-            let mut errors = std::mem::take(&mut store.session_cleanup_errors);
+            let mut errors = std::mem::take(&mut store.cleanup_errors);
             for process in &processes {
                 if let Err(error) = process.cancel() {
                     errors.push(format!("process cancellation failed: {error:?}"));
@@ -133,7 +133,7 @@ impl Driver {
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => errors.push(error),
-                    Err(error) => errors.push(format!("session cleanup failed: {error}")),
+                    Err(error) => errors.push(format!("plugin cleanup failed: {error}")),
                 }
             }
             errors

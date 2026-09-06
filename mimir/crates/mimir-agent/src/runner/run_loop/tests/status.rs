@@ -62,7 +62,7 @@ fn terminal_status_boundary_preserves_snapshot_until_routing() {
     };
 
     agent
-        .runtime
+        .runtime.tools
         .tool_runtime
         .set_status_update(terminal.clone());
     assert!(!status_boundary_for_run(
@@ -78,7 +78,7 @@ fn terminal_status_boundary_preserves_snapshot_until_routing() {
         &RunInput::new("Start the next task")
     ));
     assert_eq!(
-        agent.runtime.tool_runtime.get_status_update(),
+        agent.runtime.tools.tool_runtime.get_status_update(),
         Some(terminal)
     );
 }
@@ -124,7 +124,7 @@ async fn non_empty_build_run_clears_terminal_status_restored_from_cold_history()
         .await
         .expect("new build run should complete");
 
-    assert!(agent.runtime.tool_runtime.get_status_update().is_none());
+    assert!(agent.runtime.tools.tool_runtime.get_status_update().is_none());
 
     let restored_history = memory
         .load("cold-terminal-status")
@@ -137,7 +137,7 @@ async fn non_empty_build_run_clears_terminal_status_restored_from_cold_history()
     restored_agent.restore_status_state(&restored_history);
     assert!(
         restored_agent
-            .runtime
+            .runtime.tools
             .tool_runtime
             .get_status_update()
             .is_none()
@@ -183,7 +183,7 @@ fn goal_status_boundary_clears_only_new_goals() {
     let agent = goal_agent(GoalScriptProvider::new([]));
     for status in [StatusItemStatus::InProgress, StatusItemStatus::Completed] {
         agent
-            .runtime
+            .runtime.tools
             .tool_runtime
             .set_status_update(StatusSnapshot {
                 items: vec![StatusItem {

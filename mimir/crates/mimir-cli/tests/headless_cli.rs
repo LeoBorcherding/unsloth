@@ -240,3 +240,63 @@ fn ctrl_c_stops_runtime_services_without_repolling_the_interrupt() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn plugin_command_tool_events_do_not_require_model_completion() {
+    let output = run_mimir_with_setup(
+        &[
+            "run",
+            "--output",
+            "jsonl",
+            "/session-probe {\"action\":\"tools\",\"name\":null,\"tool\":\"read_file\",\"input\":{\"paths\":[\"note.txt\"]}}",
+        ],
+        None,
+        |root, agent_dir| {
+            let package = agent_dir.join("plugins/example.tools");
+            fs::create_dir_all(&package).unwrap();
+            fs::write(root.join("note.txt"), "native tool result").unwrap();
+            fs::write(
+                agent_dir.join("settings.json"),
+                r#"{"defaultProvider":"offline","defaultModel":"offline"}"#,
+            )
+            .unwrap();
+            fs::write(agent_dir.join("models.json"), serde_json::json!({"providers":{"offline":{
+                "name":"Offline", "baseUrl":"http://127.0.0.1:1/v1", "api":"openai-chat-completions", "auth":"none",
+                "models":{"offline":{"name":"Offline", "input":["text"],"limit":{"context":8192}}}
+            }}}).to_string()).unwrap();
+            fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"example.tools\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\nlifetime = \"runtime\"\n").unwrap();
+            fs::write(
+                package.join("plugin.wasm"),
+                include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
+            )
+            .unwrap();
+        },
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        records
+            .iter()
+            .any(|record| record["event"] == "tool_end" && record["is_error"] == false)
+    );
+    assert!(records.iter().any(|record| {
+        record["outcome"] == "display"
+            && record["message"]
+                .as_str()
+                .unwrap()
+                .contains("native tool result")
+    }));
+    assert!(
+        records
+            .iter()
+            .all(|record| record["event"] != "run_start" && record["event"] != "run_finished")
+    );
+}

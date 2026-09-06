@@ -5,7 +5,9 @@ use mimir_plugin_sdk::{
 };
 use serde::Deserialize;
 
-struct Probe;
+struct Probe {
+    _command: human_commands::Registration,
+}
 
 #[derive(Deserialize)]
 struct Attach {
@@ -15,14 +17,14 @@ struct Attach {
 
 impl Plugin for Probe {
     async fn activate(_: &Context) -> Result<Self, String> {
-        human_commands::add(&human_commands::Descriptor {
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "session-mcp".into(),
             description: "Exercise MCP admission ownership".into(),
             aliases: vec![],
             argument: human_commands::Argument::Optional("JSON action".into()),
             order: 0,
         })?;
-        Ok(Self)
+        Ok(Self { _command: command })
     }
 }
 

@@ -221,13 +221,14 @@ impl wit::Host for GuestStore {
         Ok(self.tui_handles(registrations))
     }
 
-    fn refresh(
-        &mut self,
-        refreshes: Vec<wit::SceneRefresh>,
-    ) -> Result<Vec<Resource<wit::SurfaceHandle>>, String> {
+    fn refresh(&mut self, refreshes: Vec<wit::SceneRefresh>) -> Result<(), String> {
         if !self.activation().publication.load(Ordering::Acquire) {
             return Err("TUI refresh is only available after Activation".to_string());
         }
+        let handles = refreshes
+            .iter()
+            .map(|refresh| refresh.surface.rep())
+            .collect::<Vec<_>>();
         let refreshes = refreshes
             .into_iter()
             .map(|refresh| {
@@ -247,21 +248,12 @@ impl wit::Host for GuestStore {
             .tui_service()?
             .refresh(self.tui_owner(), refreshes)
             .map_err(|error| error.to_string())?;
-        Ok(self.tui_handles(registrations))
-    }
-
-    fn invalidate(&mut self, surface: Resource<wit::SurfaceHandle>) -> Result<(), String> {
-        let generation = self.tui_surface(&surface)?;
-        self.tui_service()?
-            .invalidate(&self.tui_owner(), generation)
-            .map_err(|error| error.to_string())
-    }
-
-    fn activate_view(&mut self, surface: Resource<wit::SurfaceHandle>) -> Result<(), String> {
-        let generation = self.tui_surface(&surface)?;
-        self.tui_service()?
-            .activate_view(&self.tui_owner(), generation)
-            .map_err(|error| error.to_string())
+        for (handle, registration) in handles.into_iter().zip(registrations) {
+            self.tui_resources
+                .surfaces
+                .insert(handle, registration.generation());
+        }
+        Ok(())
     }
 
     fn focus(

@@ -93,12 +93,12 @@ interface tui-broker {
     /// Atomically publish activation-owned surfaces from activation or any admitted callback.
     commit: func(contributions: list<contribution>) -> result<list<surface-handle>, string>;
 
-    /// Atomically replace current generations during an admitted post-activation call.
-    refresh: func(refreshes: list<scene-refresh>) -> result<list<surface-handle>, string>;
-    invalidate: func(surface: borrow<surface-handle>) -> result<_, string>;
-    activate-view: func(surface: borrow<surface-handle>) -> result<_, string>;
+    /// Atomically update surfaces after activation, preserving their owned handles.
+    /// Failure leaves every surface unchanged. Drop a handle to withdraw its surface.
+    refresh: func(refreshes: list<scene-refresh>) -> result<_, string>;
     variant focus-target { handler(borrow<input-handler>), control(string) }
     focus: func(surface: borrow<surface-handle>, target: focus-target) -> result<_, string>;
+    /// Open a view or restore a dismissed overlay.
     present: func(surface: borrow<surface-handle>) -> result<_, string>;
     dismiss: func(surface: borrow<surface-handle>) -> result<_, string>;
 }

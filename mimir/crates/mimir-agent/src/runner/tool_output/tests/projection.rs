@@ -503,7 +503,7 @@ async fn large_anchored_read_jsonl_has_one_canonical_copy_and_restores_exactly()
     ];
     let compaction = project_largest_file_read_for_pressure(
         &mut request_messages,
-        agent.runtime.artifact_filesystem.as_ref(),
+        agent.runtime.tools.artifact_filesystem.as_ref(),
         30_000,
     )
     .expect("verified artifact should allow request-only projection")

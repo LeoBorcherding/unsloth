@@ -20,7 +20,10 @@ fn session_catalog_matches_picker_availability_without_exposing_credentials() {
     if std::env::var_os(CHILD).is_none() {
         // Keep HOME, auth, models and ambient keys isolated without mutating the
         // parallel test process, or rebuilding/replacing the CLI executable.
-        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .canonicalize()
+            .unwrap();
         let temp = tempfile::tempdir_in(target).unwrap();
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -47,15 +50,32 @@ fn session_catalog_matches_picker_availability_without_exposing_credentials() {
         );
         return;
     }
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(async { exercise() });
+    tokio::runtime::Runtime::new().unwrap().block_on(exercise());
 }
 
-fn exercise() {
+async fn exercise() {
     let root = std::env::current_dir().unwrap();
     let store = ConfigStore::from_agent_dir(root.join("agent"));
     std::fs::create_dir_all(root.join("agent")).unwrap();
+    // An unconfigured installation can still open tool-only plugin sessions.
+    let runtime = RuntimeHost::new(store.clone(), SessionFrontend::Headless);
+    let session = runtime
+        .create(
+            root.display().to_string(),
+            mimir_plugin::session_control::ConfigurationChange {
+                provider: None,
+                model: None,
+                reasoning: None,
+                mode: None,
+            },
+        )
+        .await
+        .unwrap();
+    let snapshot = session.snapshot().await.unwrap();
+    assert!(snapshot.configuration.provider.is_none());
+    assert!(snapshot.configuration.model.is_none());
+    session.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
     // The native picker probes no-auth providers with a bounded TCP connect.
     // Keeping this listener open makes the custom local provider usable.
     let local = TcpListener::bind("127.0.0.1:0").unwrap();

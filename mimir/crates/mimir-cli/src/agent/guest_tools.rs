@@ -36,16 +36,55 @@ pub(crate) fn service(catalog: ToolCatalog) -> ToolCatalogService {
             )?);
             Ok((tool, predecessor))
         },
-        move |tool: PinnedTool, input, context| async move {
-            let input = json_from_wit(input)?;
-            let broker = context
-                .extensions
-                .get::<ToolInvocationBroker>()
-                .ok_or_else(|| "tool invocation broker is unavailable".to_string())?;
-            let result = broker.invoke(tool, input, context).await;
-            tool_result_to_wit(&result)
-        },
     )
+}
+
+pub(crate) fn callback_context(context: &ToolContext) -> Result<ToolContext, String> {
+    let mut context = context.clone();
+    context.extensions = context.extensions.fork();
+    let invocation = invocation(context.clone(), None)?;
+    context.extensions.insert(invocation);
+    Ok(context)
+}
+
+/// Pins the caller's catalog and retains its execution owner for this callback.
+pub(crate) fn invocation(
+    context: ToolContext,
+    owner: Option<Arc<dyn mimir_plugin::session_control::PluginSession>>,
+) -> Result<mimir_plugin::ToolInvocation, String> {
+    let broker = context
+        .extensions
+        .get::<ToolInvocationBroker>()
+        .ok_or("tool invocation broker is unavailable")?;
+    let snapshot = broker.snapshot();
+    let definitions = snapshot
+        .definitions()
+        .into_iter()
+        .map(|definition| {
+            Ok(wit::ToolDefinition {
+                name: definition.name,
+                description: definition.description,
+                input_schema: json_to_wit(&definition.input_schema)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut context = context;
+    context.extensions = context.extensions.fork();
+    context.extensions.remove::<mimir_plugin::ToolInvocation>();
+    Ok(mimir_plugin::ToolInvocation::new(
+        snapshot,
+        definitions,
+        context,
+        move |tool, input, context| {
+            let broker = broker.clone();
+            let owner = owner.clone();
+            async move {
+                let _owner = owner;
+                let result = Box::pin(broker.invoke(tool, json_from_wit(input)?, context)).await;
+                tool_result_to_wit(&result)
+            }
+        },
+    ))
 }
 
 struct GuestTool {
@@ -166,6 +205,10 @@ impl Tool for GuestTool {
         callback_context.extensions = callback_context.extensions.fork();
         if let Some(predecessor) = predecessor {
             callback_context.extensions.insert(predecessor);
+        }
+        match invocation(callback_context.clone(), None) {
+            Ok(invocation) => callback_context.extensions.insert(invocation),
+            Err(error) => return ToolResult::error(error),
         }
         let invocation =
             self.guest

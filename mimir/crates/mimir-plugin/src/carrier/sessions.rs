@@ -145,16 +145,7 @@ impl wit::HostSession for GuestStore {
             .session_handles
             .remove(&handle.rep())
             .ok_or_else(|| wasmtime::Error::msg("session attachment has been released"))?;
-        while let Some(result) = self.dropped_sessions.try_join_next() {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => self.session_cleanup_errors.push(error),
-                Err(error) => self
-                    .session_cleanup_errors
-                    .push(format!("session cleanup failed: {error}")),
-            }
-        }
-        self.dropped_sessions.spawn(session.release());
+        self.track_retirement(session.release());
         Ok(())
     }
 }
@@ -176,7 +167,7 @@ impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
             let (claimed, claim) = tokio::sync::oneshot::channel();
             // Register ownership before admission can spawn work. Driver retirement
             // drains this same JoinSet after dropping guest callbacks/their replies.
-            store.dropped_sessions.spawn(async move {
+            store.track_retirement(async move {
                 let admission = session.attach_mcp(servers, cancel.clone());
                 tokio::pin!(admission);
                 let result = tokio::select! {
@@ -292,7 +283,7 @@ impl wit::HostMcpAttachment for GuestStore {
             .mcp_attachments
             .remove(&handle.rep())
             .ok_or_else(|| wasmtime::Error::msg("MCP attachment has been released"))?;
-        self.dropped_sessions
+        self.retirements
             .spawn(async move { attachment.close().await });
         Ok(())
     }

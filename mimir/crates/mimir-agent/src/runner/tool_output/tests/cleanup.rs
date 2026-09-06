@@ -93,7 +93,7 @@ async fn repeated_compaction_and_reopen_keep_referenced_raw_artifacts() {
         .await
         .unwrap();
 
-    agent.runtime.in_flight_artifacts.lock().clear();
+    agent.runtime.tools.in_flight_artifacts.lock().clear();
     let orphan = write_content_addressed_artifact(root.path(), &"orphan\n".repeat(4_000))
         .await
         .unwrap()
@@ -264,7 +264,7 @@ async fn release_drops_publications_without_deleting_files_it_does_not_own() {
     let second = write_raw_output_artifact(&agent, &second_raw)
         .await
         .unwrap();
-    assert_eq!(agent.runtime.in_flight_artifacts.lock().len(), 2);
+    assert_eq!(agent.runtime.tools.in_flight_artifacts.lock().len(), 2);
 
     release_unpersisted_artifacts(
         &agent,
@@ -275,7 +275,7 @@ async fn release_drops_publications_without_deleting_files_it_does_not_own() {
     )
     .await;
 
-    assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+    assert!(agent.runtime.tools.in_flight_artifacts.lock().is_empty());
     let first_path = root.path().join(&first.path);
     let second_path = root.path().join(&second.path);
     assert_eq!(first.path, first_existing.path);
@@ -307,7 +307,7 @@ async fn release_owned_publication_completes_and_removes_unpersisted_bytes() {
             result.unwrap();
             true
         } else {
-            agent.runtime.in_flight_artifacts.lock().clear();
+            agent.runtime.tools.in_flight_artifacts.lock().clear();
             release.await.unwrap();
             false
         };
@@ -316,7 +316,7 @@ async fn release_owned_publication_completes_and_removes_unpersisted_bytes() {
         completed_promptly,
         "artifact release must not wait on its own publication lock"
     );
-    assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+    assert!(agent.runtime.tools.in_flight_artifacts.lock().is_empty());
     assert!(!artifact_path.exists());
 }
 
@@ -388,7 +388,7 @@ async fn jsonl_cleanup_and_session_delete_use_all_entries_and_exact_subtree() {
         )
         .await
         .unwrap();
-    agent.runtime.in_flight_artifacts.lock().clear();
+    agent.runtime.tools.in_flight_artifacts.lock().clear();
     let orphan = write_content_addressed_artifact(&root, &"jsonl orphan\n".repeat(3_000))
         .await
         .unwrap()
@@ -427,9 +427,10 @@ async fn failed_artifact_delete_is_retried_after_authoritative_transcript_delete
         )
         .await
         .unwrap();
-    agent.runtime.in_flight_artifacts.lock().clear();
+    agent.runtime.tools.in_flight_artifacts.lock().clear();
     agent
         .runtime
+        .tools
         .artifact_fault_once
         .store(ARTIFACT_FAULT_REMOVE, std::sync::atomic::Ordering::SeqCst);
 
@@ -497,6 +498,7 @@ async fn cleanup_remove_failure_preserves_orphan_for_retry() {
         .artifact;
     agent
         .runtime
+        .tools
         .artifact_fault_once
         .store(ARTIFACT_FAULT_REMOVE, std::sync::atomic::Ordering::SeqCst);
 
@@ -533,9 +535,10 @@ async fn fresh_runtime_recovers_tombstone_after_transcript_delete() {
         )
         .await
         .unwrap();
-    agent.runtime.in_flight_artifacts.lock().clear();
+    agent.runtime.tools.in_flight_artifacts.lock().clear();
     agent
         .runtime
+        .tools
         .artifact_fault_once
         .store(ARTIFACT_FAULT_REMOVE, std::sync::atomic::Ordering::SeqCst);
     assert!(agent.delete_session().await.is_err());

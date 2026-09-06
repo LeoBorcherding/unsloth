@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{TOOL_OUTPUT_PROJECTION_DETAILS_KEY, usize_to_u64};
 
-use crate::{Agent, ArtifactFilesystem, RuntimeSettings};
+use crate::{Agent, ArtifactFilesystem, ToolExecutionRuntime};
 
 pub(super) const ARTIFACT_ROOT: &str = "artifacts/tool-output";
 
@@ -235,11 +235,11 @@ pub(super) async fn write_raw_output_artifact(
     agent: &Agent,
     raw_output: &str,
 ) -> Option<RawOutputArtifact> {
-    write_raw_output_artifact_with_runtime(&agent.runtime, raw_output).await
+    write_raw_output_artifact_with_runtime(&agent.runtime.tools, raw_output).await
 }
 
 pub(super) async fn write_raw_output_artifact_with_runtime(
-    runtime: &RuntimeSettings,
+    runtime: &ToolExecutionRuntime,
     raw_output: &str,
 ) -> Option<RawOutputArtifact> {
     let filesystem = runtime.artifact_filesystem.as_ref()?;
@@ -469,9 +469,10 @@ pub(crate) async fn mark_artifacts_durable(agent: &Agent, messages: &[mimir_type
     if referenced.is_empty() {
         return;
     }
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
+    let _lifecycle = agent.runtime.tools.artifact_lifecycle.lock().await;
     agent
         .runtime
+        .tools
         .in_flight_artifacts
         .lock()
         .retain(|path, _lock| !referenced.contains(path));
@@ -480,11 +481,15 @@ pub(crate) async fn release_unpersisted_artifacts(
     agent: &Agent,
     messages: &[mimir_types::Message],
 ) {
-    release_artifact_publications(agent, artifact_publications_from_messages(messages)).await;
+    release_artifact_publications(
+        &agent.runtime.tools,
+        artifact_publications_from_messages(messages),
+    )
+    .await;
 }
 
 pub(in crate::runner) async fn release_unpersisted_artifact_publications(
-    agent: &Agent,
+    runtime: &ToolExecutionRuntime,
     artifacts: &[RawOutputArtifact],
 ) {
     let publications = artifacts
@@ -494,20 +499,38 @@ pub(in crate::runner) async fn release_unpersisted_artifact_publications(
                 .map(|path| (path.to_path_buf(), artifact.publication_id.clone()))
         })
         .collect();
-    release_artifact_publications(agent, publications).await;
+    release_artifact_publications(runtime, publications).await;
 }
 
-async fn release_artifact_publications(agent: &Agent, publications: HashSet<(PathBuf, String)>) {
+pub(crate) async fn release_session_artifact_publications(runtime: &ToolExecutionRuntime) {
+    let publications = runtime
+        .in_flight_artifacts
+        .lock()
+        .iter()
+        .flat_map(|(path, artifact)| {
+            artifact
+                .publications
+                .iter()
+                .map(|id| (path.clone(), id.clone()))
+        })
+        .collect();
+    release_artifact_publications(runtime, publications).await;
+}
+
+async fn release_artifact_publications(
+    runtime: &ToolExecutionRuntime,
+    publications: HashSet<(PathBuf, String)>,
+) {
     if publications.is_empty() {
         return;
     }
-    let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() else {
+    let Some(filesystem) = runtime.artifact_filesystem.as_ref() else {
         return;
     };
     let mut released = HashSet::new();
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
+    let _lifecycle = runtime.artifact_lifecycle.lock().await;
     {
-        let mut in_flight = agent.runtime.in_flight_artifacts.lock();
+        let mut in_flight = runtime.in_flight_artifacts.lock();
         for (path, publication_id) in publications {
             let Some(publication) = in_flight.get_mut(&path) else {
                 continue;
@@ -526,13 +549,13 @@ async fn release_artifact_publications(agent: &Agent, publications: HashSet<(Pat
     }
 
     let result: mimir_types::Result<()> = async {
-        let memory = agent.integrations.memory.as_ref().ok_or_else(|| {
+        let memory = runtime.memory.as_ref().ok_or_else(|| {
             mimir_types::MimirError::Config(
                 "Artifact release requires an ordered session store".to_string(),
             )
         })?;
         let _cross_process = lock_artifact_lifecycle(filesystem, true).await?;
-        let entries = memory.session_entries(agent.session_id()).await?;
+        let entries = memory.session_entries(&runtime.session_id).await?;
         let durable = entries
             .iter()
             .filter_map(mimir_memory::SessionEntry::message)
@@ -554,7 +577,7 @@ async fn release_artifact_publications(agent: &Agent, publications: HashSet<(Pat
 }
 
 pub(crate) async fn recover_pending_artifact_deletion(agent: &Agent) -> mimir_types::Result<bool> {
-    let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() else {
+    let Some(filesystem) = agent.runtime.tools.artifact_filesystem.as_ref() else {
         return Ok(false);
     };
     if filesystem.root.metadata(".delete-pending")?.is_none() {
@@ -564,8 +587,8 @@ pub(crate) async fn recover_pending_artifact_deletion(agent: &Agent) -> mimir_ty
         return Ok(false);
     };
 
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
-    if !agent.runtime.in_flight_artifacts.lock().is_empty() {
+    let _lifecycle = agent.runtime.tools.artifact_lifecycle.lock().await;
+    if !agent.runtime.tools.in_flight_artifacts.lock().is_empty() {
         return Ok(false);
     }
     let cross_process = lock_artifact_lifecycle(filesystem, true).await?;
@@ -584,8 +607,8 @@ pub(crate) async fn recover_pending_artifact_deletion(agent: &Agent) -> mimir_ty
 pub(crate) async fn cleanup_artifacts(
     agent: &Agent,
 ) -> mimir_types::Result<ArtifactCleanupOutcome> {
-    let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() else {
-        if agent.runtime.tool_output_artifact_dir.is_some() {
+    let Some(filesystem) = agent.runtime.tools.artifact_filesystem.as_ref() else {
+        if agent.runtime.tools.tool_output_artifact_dir.is_some() {
             return Err(mimir_types::MimirError::Config(
                 "Artifact root is not a safe real directory".to_string(),
             ));
@@ -596,8 +619,8 @@ pub(crate) async fn cleanup_artifacts(
         return Ok(ArtifactCleanupOutcome::default());
     };
 
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
-    if !agent.runtime.in_flight_artifacts.lock().is_empty() {
+    let _lifecycle = agent.runtime.tools.artifact_lifecycle.lock().await;
+    if !agent.runtime.tools.in_flight_artifacts.lock().is_empty() {
         return Ok(ArtifactCleanupOutcome::default());
     }
     let _cross_process = lock_artifact_lifecycle(filesystem, true).await?;
@@ -619,34 +642,34 @@ pub(crate) async fn delete_session(agent: &Agent) -> mimir_types::Result<()> {
             "Session deletion requires an ordered session store".to_string(),
         )
     })?;
-    let _lifecycle = agent.runtime.artifact_lifecycle.lock().await;
+    let _lifecycle = agent.runtime.tools.artifact_lifecycle.lock().await;
     validate_artifact_deletion(agent)?;
-    let cross_process = if let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() {
+    let cross_process = if let Some(filesystem) = agent.runtime.tools.artifact_filesystem.as_ref() {
         Some(lock_artifact_lifecycle(filesystem, true).await?)
     } else {
         None
     };
-    if let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() {
+    if let Some(filesystem) = agent.runtime.tools.artifact_filesystem.as_ref() {
         create_delete_tombstone(&filesystem.root)?;
     }
     memory.delete_session(agent.session_id()).await?;
     inject_artifact_fault(agent, ARTIFACT_FAULT_REMOVE)?;
     drop(cross_process);
-    if let Some(filesystem) = agent.runtime.artifact_filesystem.as_ref() {
+    if let Some(filesystem) = agent.runtime.tools.artifact_filesystem.as_ref() {
         remove_root_if_present(&filesystem.root)?;
     }
     Ok(())
 }
 
 fn validate_artifact_deletion(agent: &Agent) -> mimir_types::Result<()> {
-    if agent.runtime.tool_output_artifact_dir.is_some()
-        && agent.runtime.artifact_filesystem.is_none()
+    if agent.runtime.tools.tool_output_artifact_dir.is_some()
+        && agent.runtime.tools.artifact_filesystem.is_none()
     {
         return Err(mimir_types::MimirError::Config(
             "Artifact root is not a safe real directory".to_string(),
         ));
     }
-    if !agent.runtime.in_flight_artifacts.lock().is_empty() {
+    if !agent.runtime.tools.in_flight_artifacts.lock().is_empty() {
         return Err(mimir_types::MimirError::AlreadyRunning);
     }
     Ok(())
@@ -666,7 +689,7 @@ fn create_delete_tombstone(root: &ContainedDir) -> mimir_types::Result<()> {
 }
 
 fn inject_artifact_fault(agent: &Agent, expected: u8) -> std::io::Result<()> {
-    inject_artifact_fault_runtime(&agent.runtime, expected)
+    inject_artifact_fault_runtime(&agent.runtime.tools, expected)
 }
 
 #[cfg_attr(
@@ -676,7 +699,10 @@ fn inject_artifact_fault(agent: &Agent, expected: u8) -> std::io::Result<()> {
         reason = "test builds inject filesystem errors through this same fallible call boundary"
     )
 )]
-fn inject_artifact_fault_runtime(runtime: &RuntimeSettings, expected: u8) -> std::io::Result<()> {
+fn inject_artifact_fault_runtime(
+    runtime: &ToolExecutionRuntime,
+    expected: u8,
+) -> std::io::Result<()> {
     #[cfg(test)]
     if runtime
         .artifact_fault_once

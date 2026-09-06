@@ -36,6 +36,7 @@ pub struct AgentBuilder {
 }
 
 struct BuilderRuntimeSettings {
+    tools: Option<Arc<crate::ToolExecutionRuntime>>,
     working_dir: Option<PathBuf>,
     tool_output_artifact_dir: Option<PathBuf>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
@@ -87,6 +88,7 @@ impl Default for AgentBuilder {
             },
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
+                tools: None,
                 working_dir: None,
                 tool_output_artifact_dir: None,
                 cancel_token: None,
@@ -401,6 +403,13 @@ impl AgentBuilder {
         self
     }
 
+    /// Shares the owning session's tool state with this agent.
+    #[must_use]
+    pub fn tool_runtime(mut self, runtime: Arc<crate::ToolExecutionRuntime>) -> Self {
+        self.runtime.tools = Some(runtime);
+        self
+    }
+
     /// Builds an agent from this configuration.
     ///
     /// # Errors
@@ -432,8 +441,6 @@ impl AgentBuilder {
             .runtime
             .working_dir
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-
-        let is_git_worktree = mimir_tools::tool_primitives::git::is_git_worktree(&working_dir);
 
         let session_id = self
             .conversation
@@ -467,12 +474,19 @@ impl AgentBuilder {
         let router = self
             .router
             .map(|router| router.with_cache_identity(cache_scope_id.clone(), session_id.clone()));
-        let artifact_filesystem = self
-            .runtime
-            .tool_output_artifact_dir
-            .as_ref()
-            .map(|path| crate::runner::tool_output::open_artifact_filesystem(path, &session_id))
-            .transpose()?;
+        let tools = match self.runtime.tools {
+            Some(tools) => tools,
+            None => {
+                let mut tools = crate::ToolExecutionRuntime::new(
+                    working_dir,
+                    &session_id,
+                    self.runtime.tool_output_artifact_dir,
+                    self.integrations.memory.clone(),
+                )?;
+                tools.terminal_tool_names = self.runtime.terminal_tool_names;
+                Arc::new(tools)
+            }
+        };
 
         let observation_agent_id = self
             .observation_agent_id
@@ -495,18 +509,9 @@ impl AgentBuilder {
             model: self.model,
             prompts: self.prompts,
             runtime: Arc::new(RuntimeSettings {
-                working_dir,
-                is_git_worktree,
-                tool_output_artifact_dir: self.runtime.tool_output_artifact_dir,
-                artifact_filesystem,
-                #[cfg(test)]
-                artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
-                tool_runtime: mimir_tools::ToolRuntimeState::new(),
+                tools,
 
                 tool_extensions: self.runtime.tool_extensions,
-
-                artifact_lifecycle: tokio::sync::Mutex::new(()),
-                in_flight_artifacts: parking_lot::Mutex::new(std::collections::HashMap::new()),
 
                 image_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
                 history_compression: crate::history_compression::HistoryProcessor::new(),
@@ -515,14 +520,11 @@ impl AgentBuilder {
                 active_run_cancel: Arc::new(parking_lot::Mutex::new(None)),
                 active_run_idle: tokio::sync::Notify::new(),
                 active_run_tasks: parking_lot::Mutex::new(Vec::new()),
-                selected_mode: parking_lot::Mutex::new(None),
                 build_brainstorm_enabled: self.runtime.build_brainstorm_enabled,
                 latest_plan_lifecycle: parking_lot::Mutex::new(None),
                 subagent_report_sink: self.runtime.subagent_report_sink,
 
                 subagent_report_role: self.runtime.subagent_report_role,
-
-                terminal_tool_names: self.runtime.terminal_tool_names,
             }),
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,

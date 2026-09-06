@@ -65,62 +65,7 @@ pub use runner::tool_output::{
     ToolOutputProjection, ToolRetentionFacts,
 };
 
-type ToolInvoker = dyn Fn(
-        mimir_tools::PinnedTool,
-        serde_json::Value,
-        mimir_tools::ToolContext,
-    ) -> std::pin::Pin<Box<dyn Future<Output = mimir_tools::ToolResult> + Send + 'static>>
-    + Send
-    + Sync;
-
-/// Invocation-local entry point used by owner-scoped runtime capabilities.
-///
-/// The broker is installed by the agent on each accepted tool call. It enters
-/// the same catalog, policy, interception, observation, cancellation, and
-/// deadline path as native callers rather than exposing a second dispatcher.
-#[derive(Clone)]
-pub struct ToolInvocationBroker {
-    catalog: mimir_tools::ToolCatalogView,
-    invoke: Arc<ToolInvoker>,
-}
-
-impl std::fmt::Debug for ToolInvocationBroker {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ToolInvocationBroker(..)")
-    }
-}
-
-impl ToolInvocationBroker {
-    pub(crate) fn new<F, Fut>(catalog: mimir_tools::ToolCatalogView, invoke: F) -> Self
-    where
-        F: Fn(mimir_tools::PinnedTool, serde_json::Value, mimir_tools::ToolContext) -> Fut
-            + Send
-            + Sync
-            + 'static,
-        Fut: Future<Output = mimir_tools::ToolResult> + Send + 'static,
-    {
-        Self {
-            catalog,
-            invoke: Arc::new(move |tool, input, context| Box::pin(invoke(tool, input, context))),
-        }
-    }
-
-    /// Acquires one operation-scoped snapshot of all currently effective tools.
-    #[must_use]
-    pub fn snapshot(&self) -> mimir_tools::ToolCatalogSnapshot {
-        self.catalog.snapshot()
-    }
-
-    /// Invokes one exact pinned generation through the agent-owned production path.
-    pub async fn invoke(
-        &self,
-        tool: mimir_tools::PinnedTool,
-        input: serde_json::Value,
-        context: mimir_tools::ToolContext,
-    ) -> mimir_tools::ToolResult {
-        (self.invoke)(tool, input, context).await
-    }
-}
+pub use runner::ToolInvocationBroker;
 
 use mimir_memory::{
     JsonlSessionStore, SessionAppendItem, SessionAppendOutcome, SessionAppendParent,
@@ -365,13 +310,6 @@ pub struct Agent {
     conversation: ConversationState,
 }
 
-impl Drop for Agent {
-    fn drop(&mut self) {
-        self.runtime.tool_runtime.clear_shell_state();
-        self.runtime.tool_runtime.clear_runtime_observations();
-    }
-}
-
 struct ModelSettings {
     model: Option<String>,
     max_tokens: u32,
@@ -391,7 +329,13 @@ struct ArtifactFilesystem {
     root: mimir_memory::contained_fs::ContainedDir,
 }
 
-struct RuntimeSettings {
+/// Session-owned tool state and output storage, shared by model and plugin calls.
+pub struct ToolExecutionRuntime {
+    cancellation: tokio_util::sync::CancellationToken,
+    calls: tokio::sync::RwLock<()>,
+    selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
+    session_id: String,
+    memory: Option<Arc<JsonlSessionStore>>,
     working_dir: PathBuf,
     is_git_worktree: bool,
     tool_output_artifact_dir: Option<PathBuf>,
@@ -399,12 +343,102 @@ struct RuntimeSettings {
     #[cfg(test)]
     artifact_fault_once: std::sync::atomic::AtomicU8,
     tool_runtime: mimir_tools::ToolRuntimeState,
-
-    tool_extensions: mimir_tools::Extensions,
-
     artifact_lifecycle: tokio::sync::Mutex<()>,
     in_flight_artifacts:
         parking_lot::Mutex<HashMap<PathBuf, runner::tool_output::InFlightArtifact>>,
+    terminal_tool_names: std::collections::BTreeSet<String>,
+}
+
+impl ToolExecutionRuntime {
+    /// Creates tool execution state without requiring a model provider.
+    pub fn new(
+        working_dir: PathBuf,
+        session_id: &str,
+        artifact_dir: Option<PathBuf>,
+        memory: Option<Arc<JsonlSessionStore>>,
+    ) -> mimir_types::Result<Self> {
+        let artifact_filesystem = artifact_dir
+            .as_ref()
+            .map(|path| runner::tool_output::open_artifact_filesystem(path, session_id))
+            .transpose()?;
+        Ok(Self {
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            calls: tokio::sync::RwLock::new(()),
+            selected_mode: parking_lot::Mutex::new(None),
+            session_id: session_id.to_string(),
+            memory,
+            is_git_worktree: mimir_tools::tool_primitives::git::is_git_worktree(&working_dir),
+            working_dir,
+            tool_output_artifact_dir: artifact_dir,
+            artifact_filesystem,
+            #[cfg(test)]
+            artifact_fault_once: std::sync::atomic::AtomicU8::new(0),
+            tool_runtime: mimir_tools::ToolRuntimeState::new(),
+            artifact_lifecycle: tokio::sync::Mutex::new(()),
+            in_flight_artifacts: parking_lot::Mutex::new(HashMap::new()),
+            terminal_tool_names: [
+                mimir_tools::tool_names::SUBMIT.to_string(),
+                mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string(),
+            ]
+            .into_iter()
+            .collect(),
+        })
+    }
+
+    /// The latest selected mode, including routing within an active turn.
+    #[must_use]
+    pub fn selected_mode(&self) -> Option<SelectedMode> {
+        *self.selected_mode.lock()
+    }
+
+    /// Creates a call context using the owning conversation's mutable tool state.
+    #[must_use]
+    pub fn context(
+        &self,
+        cancel_token: tokio_util::sync::CancellationToken,
+        extensions: mimir_tools::Extensions,
+    ) -> mimir_tools::ToolContext {
+        mimir_tools::ToolContext {
+            working_dir: self.working_dir.clone(),
+            session_id: self.session_id.clone(),
+            cancel_token,
+            tool_call_id: None,
+            invocation_deadline: None,
+            session_mode: SessionMode::Build,
+            tool_runtime: self.tool_runtime.clone(),
+            extensions,
+        }
+    }
+
+    pub async fn shutdown(&self, extensions: &mimir_tools::Extensions) {
+        self.cancellation.cancel();
+        let _calls = self.calls.write().await;
+        runner::tool_output::release_session_artifact_publications(self).await;
+        self.tool_runtime
+            .terminate_shell_processes(extensions)
+            .await;
+        self.tool_runtime.clear_shell_state();
+        self.tool_runtime.clear_runtime_observations();
+    }
+
+    #[must_use]
+    pub fn state(&self) -> mimir_tools::ToolRuntimeState {
+        self.tool_runtime.clone()
+    }
+}
+
+impl Drop for ToolExecutionRuntime {
+    fn drop(&mut self) {
+        self.tool_runtime.clear_shell_state();
+        self.tool_runtime.clear_runtime_observations();
+    }
+}
+
+struct RuntimeSettings {
+    tools: Arc<ToolExecutionRuntime>,
+
+    tool_extensions: mimir_tools::Extensions,
+
     image_cache:
         parking_lot::Mutex<HashMap<crate::images::ImageCacheKey, crate::images::PreparedImage>>,
     history_compression: history_compression::HistoryProcessor,
@@ -413,14 +447,12 @@ struct RuntimeSettings {
     active_run_cancel: Arc<parking_lot::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     active_run_idle: tokio::sync::Notify,
     active_run_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    selected_mode: parking_lot::Mutex<Option<SelectedMode>>,
     build_brainstorm_enabled: bool,
     latest_plan_lifecycle: parking_lot::Mutex<Option<SessionPlanLifecycle>>,
 
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
 
     subagent_report_role: Option<mimir_types::SubagentRole>,
-    terminal_tool_names: std::collections::BTreeSet<String>,
 }
 
 struct AgentIntegrations {
@@ -536,15 +568,15 @@ impl Agent {
     }
 
     fn selected_mode(&self) -> Option<SelectedMode> {
-        *self.runtime.selected_mode.lock()
+        *self.runtime.tools.selected_mode.lock()
     }
 
     fn remember_selected_mode(&self, selected: SelectedMode) {
-        *self.runtime.selected_mode.lock() = Some(selected);
+        *self.runtime.tools.selected_mode.lock() = Some(selected);
     }
 
     fn clear_selected_mode(&self) {
-        *self.runtime.selected_mode.lock() = None;
+        *self.runtime.tools.selected_mode.lock() = None;
     }
 
     fn build_brainstorm_enabled(&self) -> bool {
@@ -555,6 +587,7 @@ impl Agent {
     #[must_use]
     pub fn status_items(&self) -> Vec<StatusItem> {
         self.runtime
+            .tools
             .tool_runtime
             .get_status_update()
             .map(|snapshot| snapshot.items)
@@ -563,26 +596,26 @@ impl Agent {
 
     /// Record the saved plan artifact currently owned by this session.
     pub fn set_plan_file_artifact(&self, artifact: mimir_tools::PlanFileArtifact) {
-        self.runtime.tool_runtime.set_plan_file(artifact);
+        self.runtime.tools.tool_runtime.set_plan_file(artifact);
     }
 
     /// Return the saved plan artifact currently owned by this session.
     #[must_use]
     pub fn plan_file_artifact(&self) -> Option<mimir_tools::PlanFileArtifact> {
-        self.runtime.tool_runtime.plan_file()
+        self.runtime.tools.tool_runtime.plan_file()
     }
 
     /// Clear the saved plan artifact currently owned by this session.
     pub fn clear_plan_file_artifact(&self) {
-        self.runtime.tool_runtime.clear_plan_file();
+        self.runtime.tools.tool_runtime.clear_plan_file();
     }
 
     /// Restore `update_status` state from persisted session messages.
     pub fn restore_status_state(&self, messages: &[Message]) {
         if let Some(snapshot) = mimir_tools::status_update::latest_status_from_messages(messages) {
-            self.runtime.tool_runtime.set_status_update(snapshot);
+            self.runtime.tools.tool_runtime.set_status_update(snapshot);
         } else {
-            self.runtime.tool_runtime.clear_status_update();
+            self.runtime.tools.tool_runtime.clear_status_update();
         }
     }
 
@@ -596,6 +629,7 @@ impl Agent {
         response: mimir_tools::ask_user::AskUserResponse,
     ) -> bool {
         self.runtime
+            .tools
             .tool_runtime
             .answer_ask_user(request_id, response)
     }
@@ -603,7 +637,7 @@ impl Agent {
     /// Returns shared question state for input adapters without borrowing an active run.
     #[must_use]
     pub fn user_request_state(&self) -> mimir_tools::ToolRuntimeState {
-        self.runtime.tool_runtime.clone()
+        self.runtime.tools.tool_runtime.clone()
     }
 
     /// Toggle plan mode for this agent session.
@@ -769,6 +803,7 @@ impl Agent {
         self.restore_status_state(&projection.model_messages);
         self.restore_plan_lifecycle(projection);
         self.runtime
+            .tools
             .tool_runtime
             .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
     }
@@ -989,6 +1024,23 @@ impl Agent {
     /// Timed-out cleanup remains retryable: tracked run tasks stay registered and
     /// no shell state is cleared until all active runs have quiesced.
     pub async fn shutdown_for_host(&self, timeout: std::time::Duration) -> HostShutdownOutcome {
+        let started = std::time::Instant::now();
+        let mut outcome = self.quiesce_for_host(timeout).await;
+        if outcome.cleanup_completed()
+            && tokio::time::timeout(
+                timeout.saturating_sub(started.elapsed()),
+                self.runtime.tools.shutdown(&self.runtime.tool_extensions),
+            )
+            .await
+            .is_err()
+        {
+            outcome.cleanup = HostCleanupStatus::TimedOut;
+        }
+        outcome
+    }
+
+    /// Retires model work while retaining session-owned tool state.
+    pub async fn quiesce_for_host(&self, timeout: std::time::Duration) -> HostShutdownOutcome {
         let active_run_cancel_requested = self
             .runtime
             .active_run_cancel
@@ -1001,12 +1053,6 @@ impl Agent {
         let cleanup = async {
             let run_result = self.wait_for_active_run_tasks().await;
             self.wait_for_active_run_idle().await;
-            self.runtime
-                .tool_runtime
-                .terminate_shell_processes(&self.runtime.tool_extensions)
-                .await;
-            self.runtime.tool_runtime.clear_shell_state();
-            self.runtime.tool_runtime.clear_runtime_observations();
             run_result
         };
         let cleanup = match tokio::time::timeout(timeout, cleanup).await {

@@ -30,7 +30,7 @@ pub(super) async fn run_tool_pre_execution(
     request: &ToolRunRequest,
 ) -> Result<EffectiveToolPreExecution, FailedToolPreExecution> {
     let candidate = ToolPreExecution::new(
-        request.tool_id.clone(),
+        request.tool_ctx.clone(),
         request.tool_name.clone(),
         request.tool_input.clone(),
         request.turn,
@@ -242,7 +242,7 @@ pub(super) async fn run_tool_post_execution(
     context: Vec<String>,
 ) -> (serde_json::Value, ToolResult) {
     let candidate = ToolPostExecution::new(
-        request.tool_id.clone(),
+        request.tool_ctx.clone(),
         request.tool_name.clone(),
         input.clone(),
         result,

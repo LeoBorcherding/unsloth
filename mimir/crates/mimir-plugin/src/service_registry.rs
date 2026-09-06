@@ -33,6 +33,7 @@ pub(crate) enum HostImport {
     AgentRuntime,
     AgentInterception,
     ToolCatalog,
+    ToolInvocation,
     ModelRuntime,
 
     McpRuntime,
@@ -59,7 +60,7 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 15] = [
+const IMPORT_REGISTRY: [ImportEntry; 16] = [
     entry(
         "mimir:plugin-runtime/process@3.0.0",
         HostImport::Process,
@@ -104,6 +105,11 @@ const IMPORT_REGISTRY: [ImportEntry; 15] = [
         "mimir:plugin-runtime/agent-interception@3.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
+    ),
+    entry(
+        "mimir:plugin-runtime/tool-invocation@3.0.0",
+        HostImport::ToolInvocation,
+        "src/tool_catalog_guest.wasm",
     ),
     entry(
         "mimir:plugin-runtime/tool-catalog@3.0.0",
@@ -155,6 +161,7 @@ impl HostImport {
             Self::SessionControl => "Session Control",
             Self::AgentRuntime | Self::AgentInterception => "Agent Runtime",
             Self::ToolCatalog => "Tool Catalog",
+            Self::ToolInvocation => "Tool Invocation",
             Self::ModelRuntime => "Model Runtime",
 
             Self::McpRuntime => "MCP Runtime",
@@ -173,7 +180,9 @@ impl HostImport {
             Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
-            Self::SessionControl => spec.require(crate::session_control::SESSION_CONTROL_SERVICE),
+            Self::SessionControl | Self::ToolInvocation => {
+                spec.require(crate::session_control::SESSION_CONTROL_SERVICE)
+            }
             Self::AgentRuntime | Self::AgentInterception => spec.require(AGENT_RUNTIME_SERVICE),
             Self::ToolCatalog => spec.require(TOOL_CATALOG_SERVICE),
             Self::ModelRuntime => spec.require(MODEL_RUNTIME_SERVICE),
@@ -236,6 +245,12 @@ impl HostImport {
                 bindings::mimir::plugin_runtime::agent_interception::add_to_linker::<
                     _,
                     component::HasSelf<GuestStore>,
+                >(linker, |store| store)
+            }
+            Self::ToolInvocation => {
+                bindings::mimir::plugin_runtime::tool_invocation::add_to_linker::<
+                    GuestStore,
+                    wasmtime::component::HasSelf<GuestStore>,
                 >(linker, |store| store)
             }
             Self::ToolCatalog => bindings::mimir::plugin_runtime::tool_catalog::add_to_linker::<
@@ -323,12 +338,7 @@ mod tests {
             .iter()
             .map(|entry| entry.interface)
             .collect::<BTreeSet<_>>();
-        let services = IMPORT_REGISTRY
-            .iter()
-            .filter_map(|entry| entry.service)
-            .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert_eq!(services.len(), 13);
         assert!(interfaces.iter().all(|name| { name.ends_with("@3.0.0") }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);

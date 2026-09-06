@@ -1,20 +1,35 @@
 use super::{
     AgentInterceptionService, AgentRuntimeService, AtomicBool, AtomicU64, DiagnosticsService,
-    GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestPromptContributions,
-    GuestRecoveryLedger, GuestToolExecutionNext, HumanCommandsService, McpRuntimeService,
-    ModelRuntimeService, MountFailure, MountRevision, OwnedProcess, PluginStateService,
-    StateCursor, StoreLimits, ToolCatalogService, TuiBrokerService,
+    GuestInterceptor, GuestLazySkillCallback, GuestModelStreamNext, GuestRecoveryLedger,
+    GuestToolExecutionNext, HumanCommandsService, McpRuntimeService, ModelRuntimeService,
+    MountFailure, MountRevision, OwnedProcess, PluginStateService, StateCursor, StoreLimits,
+    ToolCatalogService, TuiBrokerService,
 };
 use super::{
-    AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, GuestRegistration,
-    HashMap, HashSet, HostSystemService, HostSystemState, MAX_CORE_INSTANCES,
-    MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES, MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation,
-    ModelInference, Mutex, OperationContext, OptionalExports, Ordering, Resource,
-    StoreLimitsBuilder, ToolCatalogMutation, agent_types, bindings, human_commands, tool_catalog,
-    tui,
+    AgentRun, Arc, GuestAgentInterceptorCallback, GuestHumanCommandCallback, HashMap, HashSet,
+    HostSystemService, HostSystemState, MAX_CORE_INSTANCES, MAX_LINEAR_MEMORY_BYTES, MAX_MEMORIES,
+    MAX_TABLE_ELEMENTS, MAX_TABLES, McpOperation, ModelInference, Mutex, OperationContext,
+    OptionalExports, Ordering, Resource, StoreLimitsBuilder, ToolCatalogMutation, agent_types,
+    bindings, tool_catalog, tui,
 };
 
 impl GuestStore {
+    pub(super) fn track_retirement(
+        &mut self,
+        cleanup: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) {
+        while let Some(result) = self.retirements.try_join_next() {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => self.cleanup_errors.push(error),
+                Err(error) => self
+                    .cleanup_errors
+                    .push(format!("plugin cleanup failed: {error}")),
+            }
+        }
+        self.retirements.spawn(cleanup);
+    }
+
     pub(super) fn begin_call(
         &mut self,
         operation: OperationContext,
@@ -40,7 +55,7 @@ impl GuestStore {
 
     pub(super) fn finish_call(&mut self, rep: u32) {
         self.call_contexts.remove(&rep);
-        self.tool_snapshots.retain(|_, (owner, _, _)| *owner != rep);
+        self.tool_snapshots.retain(|_, (owner, _)| *owner != rep);
         self.tool_predecessors
             .retain(|_, (owner, _, _)| *owner != rep);
     }
@@ -52,63 +67,6 @@ impl GuestStore {
         self.call_contexts
             .get(&context.rep())
             .ok_or_else(|| "call context has expired".into())
-    }
-
-    pub(super) fn register_command(
-        &mut self,
-        callback_resource: GuestHumanCommandCallback,
-        descriptor: human_commands::Descriptor,
-        expected_generation: Option<u64>,
-    ) -> Result<u64, String> {
-        let activation = self.activation().clone();
-        if expected_generation.is_some_and(|expected| {
-            activation
-                .command_registrations
-                .lock()
-                .map_or(true, |registrations| {
-                    !registrations
-                        .iter()
-                        .any(|entry| entry.generation == expected)
-                })
-        }) {
-            return Err(
-                "guest command replacement does not own the expected generation".to_string(),
-            );
-        }
-        let service = activation
-            .human_commands
-            .as_ref()
-            .ok_or_else(|| "human-commands capability is unavailable".to_string())?
-            .clone();
-        let callback = activation.interceptor();
-        let registration = (service.register)(
-            self.plugin_id.clone(),
-            activation.activation_id.clone(),
-            callback_resource,
-            descriptor,
-            expected_generation,
-            callback,
-            activation.gate.clone(),
-            Arc::clone(&activation.publication),
-        )?;
-        let generation = registration.generation();
-        let recovery_id = activation
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-            .push(
-                format!("guest command generation {generation}"),
-                move || async move { registration.retire().await },
-            );
-        activation
-            .command_registrations
-            .lock()
-            .map_err(|_| "guest command registrations are unavailable".to_string())?
-            .push(GuestRegistration {
-                generation,
-                recovery_id,
-            });
-        Ok(generation)
     }
 
     pub(super) fn stage_tool(
@@ -169,8 +127,8 @@ impl GuestStore {
             next_session_rep: 0,
             session_handles: HashMap::new(),
             mcp_attachments: HashMap::new(),
-            dropped_sessions: tokio::task::JoinSet::new(),
-            session_cleanup_errors: Vec::new(),
+            retirements: tokio::task::JoinSet::new(),
+            cleanup_errors: Vec::new(),
             next_service_rep: 0,
             services: HashMap::new(),
             dropped_services: Vec::new(),
@@ -179,6 +137,8 @@ impl GuestStore {
             dropped_processes: Vec::new(),
             next_callback_rep: 0,
             human_callbacks: HashSet::new(),
+            prompts: HashMap::new(),
+            commands: HashMap::new(),
             tui_resources: tui::Resources::default(),
             lazy_skill_callbacks: HashSet::new(),
             agent_callbacks: HashMap::new(),
@@ -312,8 +272,8 @@ pub(crate) struct GuestStore {
     pub(super) next_session_rep: u32,
     pub(super) session_handles: HashMap<u32, Arc<dyn crate::session_control::PluginSession>>,
     pub(super) mcp_attachments: HashMap<u32, Arc<dyn crate::session_control::PluginMcpAttachment>>,
-    pub(super) dropped_sessions: tokio::task::JoinSet<Result<(), String>>,
-    pub(super) session_cleanup_errors: Vec<String>,
+    pub(super) retirements: tokio::task::JoinSet<Result<(), String>>,
+    pub(super) cleanup_errors: Vec<String>,
     pub(super) next_service_rep: u32,
     pub(super) services: HashMap<u32, super::runtime::OwnedService>,
     pub(super) dropped_services: Vec<super::runtime::OwnedService>,
@@ -323,6 +283,8 @@ pub(crate) struct GuestStore {
     pub(super) dropped_processes: Vec<OwnedProcess>,
     pub(super) next_callback_rep: u32,
     pub(super) human_callbacks: HashSet<u32>,
+    pub(super) prompts: HashMap<u32, super::prompt::RegisteredPrompt>,
+    pub(super) commands: HashMap<u32, super::commands::RegisteredCommand>,
     pub(super) tui_resources: tui::Resources,
     pub(super) lazy_skill_callbacks: HashSet<u32>,
     pub(super) agent_callbacks: HashMap<u32, String>,
@@ -345,17 +307,10 @@ pub(crate) struct GuestStore {
     pub(super) state_cursors: HashMap<u32, StateCursor>,
 
     pub(super) next_tool_snapshot_rep: u32,
-    pub(super) tool_snapshots: HashMap<
-        u32,
-        (
-            u32,
-            mimir_tools::ToolCatalogSnapshot,
-            mimir_tools::ToolContext,
-        ),
-    >,
+    pub(super) tool_snapshots: HashMap<u32, (u32, crate::ToolInvocation)>,
     pub(super) next_tool_predecessor_rep: u32,
     pub(super) tool_predecessors:
-        HashMap<u32, (u32, mimir_tools::PinnedTool, mimir_tools::ToolContext)>,
+        HashMap<u32, (u32, mimir_tools::PinnedTool, crate::ToolInvocation)>,
     pub(super) limits: StoreLimits,
     pub(super) plugin_id: String,
     pub(super) configuration: String,
@@ -395,7 +350,6 @@ pub(super) struct GuestActivation {
 
     pub(super) plugin_state: Option<PluginStateService>,
     pub(super) prompt_context: Option<mimir_tools::prompt_context::PromptContextRegistry>,
-    pub(super) prompt_contributions: Arc<Mutex<GuestPromptContributions>>,
 
     pub(super) contribution_handlers: Arc<Mutex<GuestContributionHandlers>>,
 
@@ -411,7 +365,6 @@ pub(super) struct GuestActivation {
     pub(super) registered_interception_handlers: Arc<Mutex<HashSet<GuestAgentInterceptorCallback>>>,
 
     pub(super) human_commands: Option<HumanCommandsService>,
-    pub(super) command_registrations: Arc<Mutex<Vec<GuestRegistration>>>,
 
     pub(super) tool_catalog: Option<ToolCatalogService>,
     pub(super) tool_mutations: Arc<Mutex<Vec<ToolCatalogMutation>>>,

@@ -1,213 +1,216 @@
-use super::{GuestStore, bindings, guest_skill_loader, track_prompt_recovery};
+use mimir_tools::prompt_context::{
+    PromptContribution, PromptLayer, PromptSectionSpec, PromptStability, SkillDescriptor,
+};
 
-fn wit_prompt_stability(
-    stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
-) -> mimir_tools::prompt_context::PromptStability {
-    match stability {
-        bindings::mimir::plugin_runtime::prompt_context::SectionStability::Stable => {
-            mimir_tools::prompt_context::PromptStability::Stable
-        }
-        bindings::mimir::plugin_runtime::prompt_context::SectionStability::RequestLocal => {
-            mimir_tools::prompt_context::PromptStability::RequestLocal
-        }
-    }
+use super::{
+    GuestStore, Resource, bindings::mimir::plugin_runtime::prompt_context as wit,
+    guest_skill_loader,
+};
+
+pub(super) struct RegisteredPrompt {
+    name: String,
+    contribution: PromptContribution,
+    recovery_id: u64,
 }
 
-fn guest_section(
+fn section(
     name: String,
     content: String,
-    stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
+    stability: wit::SectionStability,
     order: i32,
-) -> mimir_tools::prompt_context::PromptSectionSpec {
-    mimir_tools::prompt_context::PromptSectionSpec {
+) -> PromptSectionSpec {
+    PromptSectionSpec {
         local_name: name,
         content,
-        stability: wit_prompt_stability(stability),
-        layer: mimir_tools::prompt_context::PromptLayer::Plugin,
+        stability: match stability {
+            wit::SectionStability::Stable => PromptStability::Stable,
+            wit::SectionStability::RequestLocal => PromptStability::RequestLocal,
+        },
+        layer: PromptLayer::Plugin,
         order,
     }
 }
 
-fn guest_skill(
-    name: String,
-    description: String,
-    order: i32,
-) -> mimir_tools::prompt_context::SkillDescriptor {
-    mimir_tools::prompt_context::SkillDescriptor {
+fn skill(name: String, description: String, order: i32) -> SkillDescriptor {
+    SkillDescriptor {
         local_name: name,
         description,
         source_path: None,
         bundled: false,
-        layer: mimir_tools::prompt_context::PromptLayer::Plugin,
+        layer: PromptLayer::Plugin,
         order,
     }
 }
 
-impl bindings::mimir::plugin_runtime::prompt_context::Host for GuestStore {
+impl GuestStore {
+    fn prompt_registry(&self) -> &mimir_tools::prompt_context::PromptContextRegistry {
+        self.activation()
+            .prompt_context
+            .as_ref()
+            .expect("declared prompt context service is available")
+    }
+
+    fn retain_prompt(
+        &mut self,
+        rep: u32,
+        name: String,
+        contribution: PromptContribution,
+    ) -> Result<(), String> {
+        let registry = self.prompt_registry().clone();
+        let recovery = contribution.clone();
+        let recovery_id = {
+            let mut ledger = self
+                .activation()
+                .recovery_ledger
+                .lock()
+                .map_err(|_| "guest recovery ledger is unavailable")?;
+            if let Some(previous) = self.prompts.get(&rep) {
+                ledger
+                    .remove(previous.recovery_id)
+                    .ok_or("prompt registration has no recovery")?;
+            }
+            ledger.push(format!("guest prompt {name}"), move || async move {
+                registry
+                    .withdraw(&recovery)
+                    .map_err(|error| error.to_string())
+            })
+        };
+        self.prompts.insert(
+            rep,
+            RegisteredPrompt {
+                name,
+                contribution,
+                recovery_id,
+            },
+        );
+        Ok(())
+    }
+
+    fn withdraw_prompt(&mut self, rep: u32) -> wasmtime::Result<()> {
+        let registration = self
+            .prompts
+            .get(&rep)
+            .ok_or_else(|| wasmtime::format_err!("unknown prompt registration"))?;
+        self.prompt_registry()
+            .withdraw(&registration.contribution)?;
+        self.activation()
+            .recovery_ledger
+            .lock()
+            .map_err(|_| wasmtime::format_err!("guest recovery ledger is unavailable"))?
+            .remove(registration.recovery_id);
+        self.prompts.remove(&rep);
+        Ok(())
+    }
+}
+
+impl wit::Host for GuestStore {
     fn add_section(
         &mut self,
         name: String,
         content: String,
-        stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
+        stability: wit::SectionStability,
         order: i32,
-    ) -> Result<u64, String> {
-        let owner = self.activation().prompt_owner.clone();
-        let activation = self.activation();
-        let mut tracked = activation
-            .prompt_contributions
-            .lock()
-            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        let contribution = activation
-            .prompt_context
-            .as_ref()
-            .expect("declared prompt context service is available")
-            .add_section(owner, guest_section(name, content, stability, order))
-            .map_err(|error| error.to_string())?;
-        let generation = contribution.generation().get();
-        let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
-        tracked.add(generation, contribution, recovery_id);
-        Ok(generation)
-    }
-
-    fn replace_section(
-        &mut self,
-        expected_generation: u64,
-        name: String,
-        content: String,
-        stability: bindings::mimir::plugin_runtime::prompt_context::SectionStability,
-        order: i32,
-    ) -> Result<u64, String> {
-        let owner = self.activation().prompt_owner.clone();
-        let activation = self.activation();
-        let mut tracked = activation
-            .prompt_contributions
-            .lock()
-            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.expected(expected_generation)?;
-        let expected = tracked
-            .active
-            .get(&expected_generation)
-            .expect("replacement was checked while holding the contribution lock");
-        let expected_contribution = expected.contribution.generation();
-        let replaced_recovery = expected.recovery_id;
-        let contribution = activation
-            .prompt_context
-            .as_ref()
-            .expect("declared prompt context service is available")
-            .replace_section(
-                owner,
-                expected_contribution,
-                guest_section(name, content, stability, order),
+    ) -> Result<Resource<wit::Section>, String> {
+        let contribution = self
+            .prompt_registry()
+            .add_section(
+                self.activation().prompt_owner.clone(),
+                section(name.clone(), content, stability, order),
             )
             .map_err(|error| error.to_string())?;
-        let generation = contribution.generation().get();
-        let recovery_id =
-            track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
-        tracked.replace(expected_generation, generation, contribution, recovery_id);
-        Ok(generation)
+        let rep = self.next_callback_rep();
+        self.retain_prompt(rep, name, contribution)?;
+        Ok(Resource::new_own(rep))
     }
 
-    fn add_skill(&mut self, name: String, description: String, order: i32) -> Result<u64, String> {
-        let callback = self
-            .activation()
-            .contribution_handlers
-            .lock()
-            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
-            .lazy_skill
-            .ok_or_else(|| "guest did not export a lazy-skill handler".to_string())?;
-        let owner = self.activation().prompt_owner.clone();
-        let guest = self.activation().interceptor();
-        let activation = self.activation();
-        let mut tracked = activation
-            .prompt_contributions
-            .lock()
-            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        let contribution = activation
-            .prompt_context
-            .as_ref()
-            .expect("declared prompt context service is available")
-            .add_skill(
-                owner,
-                guest_skill(name.clone(), description, order),
-                guest_skill_loader(callback, name, guest),
-            )
-            .map_err(|error| error.to_string())?;
-        let generation = contribution.generation().get();
-        let recovery_id = track_prompt_recovery(activation, &contribution, None)?;
-        tracked.add(generation, contribution, recovery_id);
-        Ok(generation)
-    }
-
-    fn replace_skill(
+    fn add_skill(
         &mut self,
-        expected_generation: u64,
         name: String,
         description: String,
         order: i32,
-    ) -> Result<u64, String> {
+    ) -> Result<Resource<wit::Skill>, String> {
         let callback = self
             .activation()
             .contribution_handlers
             .lock()
-            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .map_err(|_| "guest contribution handlers are unavailable")?
             .lazy_skill
-            .ok_or_else(|| "guest did not export a lazy-skill handler".to_string())?;
-        let owner = self.activation().prompt_owner.clone();
-        let guest = self.activation().interceptor();
-        let activation = self.activation();
-        let mut tracked = activation
-            .prompt_contributions
-            .lock()
-            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        tracked.expected(expected_generation)?;
-        let expected = tracked
-            .active
-            .get(&expected_generation)
-            .expect("replacement was checked while holding the contribution lock");
-        let expected_contribution = expected.contribution.generation();
-        let replaced_recovery = expected.recovery_id;
-        let contribution = activation
-            .prompt_context
-            .as_ref()
-            .expect("declared prompt context service is available")
-            .replace_skill(
-                owner,
-                expected_contribution,
-                guest_skill(name.clone(), description, order),
-                guest_skill_loader(callback, name, guest),
+            .ok_or("guest did not export a lazy-skill handler")?;
+        let contribution = self
+            .prompt_registry()
+            .add_skill(
+                self.activation().prompt_owner.clone(),
+                skill(name.clone(), description, order),
+                guest_skill_loader(callback, name.clone(), self.activation().interceptor()),
             )
             .map_err(|error| error.to_string())?;
-        let generation = contribution.generation().get();
-        let recovery_id =
-            track_prompt_recovery(activation, &contribution, Some(replaced_recovery))?;
-        tracked.replace(expected_generation, generation, contribution, recovery_id);
-        Ok(generation)
+        let rep = self.next_callback_rep();
+        self.retain_prompt(rep, name, contribution)?;
+        Ok(Resource::new_own(rep))
+    }
+}
+
+impl wit::HostSection for GuestStore {
+    fn update(
+        &mut self,
+        handle: Resource<wit::Section>,
+        content: String,
+        stability: wit::SectionStability,
+        order: i32,
+    ) -> Result<(), String> {
+        let registration = self
+            .prompts
+            .get(&handle.rep())
+            .ok_or("unknown prompt section")?;
+        let name = registration.name.clone();
+        let contribution = self
+            .prompt_registry()
+            .replace_section(
+                self.activation().prompt_owner.clone(),
+                registration.contribution.generation(),
+                section(name.clone(), content, stability, order),
+            )
+            .map_err(|error| error.to_string())?;
+        self.retain_prompt(handle.rep(), name, contribution)
     }
 
-    fn withdraw(&mut self, generation: u64) -> Result<(), String> {
-        let activation = self.activation();
-        let mut tracked = activation
-            .prompt_contributions
+    fn drop(&mut self, handle: Resource<wit::Section>) -> wasmtime::Result<()> {
+        self.withdraw_prompt(handle.rep())
+    }
+}
+
+impl wit::HostSkill for GuestStore {
+    fn update(
+        &mut self,
+        handle: Resource<wit::Skill>,
+        description: String,
+        order: i32,
+    ) -> Result<(), String> {
+        let registration = self
+            .prompts
+            .get(&handle.rep())
+            .ok_or("unknown prompt skill")?;
+        let name = registration.name.clone();
+        let callback = self
+            .activation()
+            .contribution_handlers
             .lock()
-            .map_err(|_| "prompt contribution state is unavailable".to_string())?;
-        let contribution = tracked
-            .active
-            .get(&generation)
-            .ok_or_else(|| format!("prompt generation {generation} is not active"))?;
-        let recovery_id = contribution.recovery_id;
-        activation
-            .prompt_context
-            .as_ref()
-            .expect("declared prompt context service is available")
-            .withdraw(&contribution.contribution)
+            .map_err(|_| "guest contribution handlers are unavailable")?
+            .lazy_skill
+            .ok_or("guest did not export a lazy-skill handler")?;
+        let contribution = self
+            .prompt_registry()
+            .replace_skill(
+                self.activation().prompt_owner.clone(),
+                registration.contribution.generation(),
+                skill(name.clone(), description, order),
+                guest_skill_loader(callback, name.clone(), self.activation().interceptor()),
+            )
             .map_err(|error| error.to_string())?;
-        activation
-            .recovery_ledger
-            .lock()
-            .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-            .remove(recovery_id)
-            .ok_or_else(|| format!("prompt generation {generation} has no recovery"))?;
-        tracked.remove(generation);
-        Ok(())
+        self.retain_prompt(handle.rep(), name, contribution)
+    }
+
+    fn drop(&mut self, handle: Resource<wit::Skill>) -> wasmtime::Result<()> {
+        self.withdraw_prompt(handle.rep())
     }
 }

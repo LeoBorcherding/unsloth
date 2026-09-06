@@ -104,13 +104,14 @@ async fn publication_lock_and_open_failures_fall_back_without_tracking_artifacts
         let agent = test_agent(root.path());
         agent
             .runtime
+            .tools
             .artifact_fault_once
             .store(fault, std::sync::atomic::Ordering::SeqCst);
 
         let artifact = write_raw_output_artifact(&agent, &"large output\n".repeat(2_000)).await;
 
         assert!(artifact.is_none());
-        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+        assert!(agent.runtime.tools.in_flight_artifacts.lock().is_empty());
     }
 }
 

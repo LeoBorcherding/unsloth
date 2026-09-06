@@ -296,12 +296,13 @@ impl GuestInterceptor {
         &self,
         callback: GuestAgentInterceptorCallback,
         input: agent_types::ToolPreExecution,
+        context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolPreExecutionOutcome, String> {
         self.invoke_async(
             "tool-pre-execution",
             None,
             None,
-            None,
+            Some(context),
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -328,12 +329,13 @@ impl GuestInterceptor {
         callback: GuestAgentInterceptorCallback,
         input: agent_types::ToolExecution,
         next: GuestToolExecutionNext,
+        context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolResult, String> {
         self.invoke_async(
             "tool-execution",
             None,
             Some(next),
-            None,
+            Some(context),
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest
@@ -393,12 +395,13 @@ impl GuestInterceptor {
         &self,
         callback: GuestAgentInterceptorCallback,
         input: agent_types::ToolPostExecution,
+        context: mimir_tools::ToolContext,
     ) -> Result<agent_types::ToolPostExecution, String> {
         self.invoke_async(
             "tool-post-execution",
             None,
             None,
-            None,
+            Some(context),
             move |guest, store, call_context| {
                 Box::pin(async move {
                     guest

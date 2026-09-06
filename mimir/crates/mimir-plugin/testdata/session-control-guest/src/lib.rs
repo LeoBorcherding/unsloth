@@ -3,18 +3,24 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use mimir_plugin_sdk::{
     Commands, Context, Plugin,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
-    raw::{human_commands, session_control as api},
+    raw::{human_commands, session_control as api, tool_invocation},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 struct Probe {
+    _command: human_commands::Registration,
     sessions: RefCell<HashMap<String, Rc<api::Session>>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
+    Tools {
+        name: Option<String>,
+        tool: Option<String>,
+        input: Value,
+    },
     Catalog,
     List {
         cwd: Option<String>,
@@ -68,7 +74,7 @@ enum Action {
 
 impl Plugin for Probe {
     async fn activate(_: &Context) -> Result<Self, String> {
-        human_commands::add(&human_commands::Descriptor {
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "session-probe".into(),
             description: "Exercise owned session controls".into(),
             aliases: Vec::new(),
@@ -76,6 +82,7 @@ impl Plugin for Probe {
             order: 0,
         })?;
         Ok(Self {
+            _command: command,
             sessions: RefCell::new(HashMap::new()),
         })
     }
@@ -114,6 +121,18 @@ impl Commands for Probe {
     ) -> Result<CommandOutcome, String> {
         let action = serde_json::from_str(&request.tail).map_err(|error| error.to_string())?;
         let result = match action {
+            Action::Tools { name, tool, input } => {
+                let target = name.as_deref().map(|name| self.session(name)).transpose()?;
+                let snapshot = tool_invocation::acquire(context, target.as_deref()).await?;
+                if let Some(tool) = tool {
+                    let result = snapshot
+                        .invoke(tool, mimir_plugin_sdk::json::to_wire(&input)?)
+                        .await?;
+                    json!({"content": result.content, "is_error": result.is_error})
+                } else {
+                    json!(snapshot.list())
+                }
+            }
             Action::Catalog => json!(api::catalog()),
             Action::List { cwd, cursor } => json!(api::list(context, cwd, cursor).await?),
             Action::Create {

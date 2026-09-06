@@ -27,6 +27,7 @@ world component {
     import agent-interception;
 
     import tool-catalog;
+    import tool-invocation;
 
     import model-runtime;
 
@@ -40,16 +41,6 @@ world component {
 world component-observer {
     include component;
     export session-observer;
-}
-
-world component-commands {
-    include component;
-    export human-command-handler;
-}
-
-world component-tools {
-    include component;
-    export tool-execution-handler;
 }
 
 /// Convenience world for plugins implementing all callback domains. Every

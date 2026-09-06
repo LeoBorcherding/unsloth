@@ -2103,6 +2103,24 @@ async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_in
     let dispatch = |snapshot: crate::commands::CommandSnapshot, text: &str| {
         snapshot.accept(text).unwrap().unwrap()
     };
+    for (command, description) in [
+        ("/replace", "replacement identity"),
+        ("/replace restore", "identity"),
+    ] {
+        dispatch(first.command_snapshot(), command)
+            .dispatch()
+            .await
+            .unwrap();
+        assert_eq!(
+            first
+                .command_snapshot()
+                .descriptors()
+                .find(|command| command.name == "identity")
+                .unwrap()
+                .description,
+            description
+        );
+    }
     dispatch(first.command_snapshot(), "/example.runtime:wait")
         .dispatch()
         .await

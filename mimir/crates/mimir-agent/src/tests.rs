@@ -316,14 +316,13 @@ async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
         .provider(NoopProvider)
         .build()
         .expect("agent should build");
-    agent
-        .runtime
-        .tool_runtime
-        .record_runtime_observation(mimir_tools::RuntimeObservation::new(
+    agent.runtime.tools.tool_runtime.record_runtime_observation(
+        mimir_tools::RuntimeObservation::new(
             mimir_tools::RuntimeObservationKind::Tool,
             "test",
             "must survive timeout",
-        ));
+        ),
+    );
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
     let task_release = std::sync::Arc::clone(&release);
     agent
@@ -335,7 +334,15 @@ async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
     let timed_out = agent.shutdown_for_host(std::time::Duration::ZERO).await;
     assert_eq!(timed_out.cleanup, crate::HostCleanupStatus::TimedOut);
     assert_eq!(agent.runtime.active_run_tasks.lock().len(), 1);
-    assert_eq!(agent.runtime.tool_runtime.runtime_observations(8).len(), 1);
+    assert_eq!(
+        agent
+            .runtime
+            .tools
+            .tool_runtime
+            .runtime_observations(8)
+            .len(),
+        1
+    );
 
     release.notify_one();
     let retried = agent
@@ -346,6 +353,7 @@ async fn timed_out_host_shutdown_keeps_tracked_task_retryable() {
     assert!(
         agent
             .runtime
+            .tools
             .tool_runtime
             .runtime_observations(8)
             .is_empty()

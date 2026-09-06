@@ -59,7 +59,6 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
         tui_broker: None,
         plugin_state: None,
         prompt_context: None,
-        prompt_contributions: Arc::new(Mutex::new(GuestPromptContributions::default())),
 
         contribution_handlers: Arc::new(Mutex::new(GuestContributionHandlers::default())),
         agent_runtime: None,
@@ -71,7 +70,6 @@ pub(crate) async fn store() -> (GuestStore, mimir_runtime::Context) {
         recovery_ledger: Arc::new(Mutex::new(GuestRecoveryLedger::default())),
         registered_interception_handlers: Arc::new(Mutex::new(HashSet::new())),
         human_commands: None,
-        command_registrations: Arc::new(Mutex::new(Vec::new())),
         tool_catalog: None,
         tool_mutations: Arc::new(Mutex::new(Vec::new())),
 

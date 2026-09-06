@@ -5,11 +5,15 @@ interface prompt-context {
         request-local,
     }
 
-    add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
-    replace-section: func(expected-generation: u64, name: string, content: string, stability: section-stability, order: s32) -> result<u64, string>;
-    add-skill: func(name: string, description: string, order: s32) -> result<u64, string>;
-    replace-skill: func(expected-generation: u64, name: string, description: string, order: s32) -> result<u64, string>;
-    withdraw: func(generation: u64) -> result<_, string>;
+    /// Retain the resource to keep its contribution. Drop withdraws it.
+    resource section {
+        update: func(content: string, stability: section-stability, order: s32) -> result<_, string>;
+    }
+    resource skill {
+        update: func(description: string, order: s32) -> result<_, string>;
+    }
+    add-section: func(name: string, content: string, stability: section-stability, order: s32) -> result<section, string>;
+    add-skill: func(name: string, description: string, order: s32) -> result<skill, string>;
 }
 
 /// Owner-scoped access to the session's sole live Human Command Registry.
@@ -32,10 +36,17 @@ interface human-commands {
         order: s32,
     }
 
-    add: func(descriptor: descriptor) -> result<u64, string>;
-    replace: func(expected-generation: u64, descriptor: descriptor) -> result<u64, string>;
-    /// Waits for accepted invocations to finish. A command cannot withdraw its own generation.
-    withdraw: async func(context: borrow<call-context>, generation: u64) -> result<_, string>;
+    /// Retain each registration while it should remain available. Drop stops
+    /// admission immediately and lets accepted calls finish in the background.
+    resource registration {
+        /// Overrides this registration. Releasing the replacement restores this
+        /// registration if it is still retained. Preserve its name and aliases.
+        replace: func(descriptor: descriptor) -> result<registration, string>;
+        /// Removes this registration and awaits accepted calls. Cancelling the
+        /// wait leaves cleanup running. A command cannot await its own closure.
+        close: async func(context: borrow<call-context>) -> result<_, string>;
+    }
+    add: func(descriptor: descriptor) -> result<registration, string>;
 }
 
 /// Optional lazy-skill callback exported by one Activation.
@@ -70,8 +81,7 @@ interface human-command-handler {
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
-    use plugin-runtime.{call-context};
-    use agent-types.{json-value, tool-result};
+    use agent-types.{json-value};
     use callback-handlers.{agent-interceptor};
 
     enum permission-level { none, read-only, write, execute }
@@ -95,14 +105,6 @@ interface tool-catalog {
         generation: u64,
     }
 
-    resource snapshot {
-        invoke: async func(name: string, input: json-value) -> result<tool-result, string>;
-    }
-
-    resource predecessor {
-        invoke: async func(input: json-value) -> result<tool-result, string>;
-    }
-
     inspect: func(name: string) -> option<inspection>;
     add: func(callback: agent-interceptor, descriptor: descriptor) -> result<_, string>;
     takeover: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor, pin-predecessor: bool) -> result<_, string>;
@@ -112,8 +114,26 @@ interface tool-catalog {
     /// revision removes this owner's suppression and preserves other owners.
     suppress: func(name: string) -> result<_, string>;
 
-    /// Operation-scoped capabilities. Handles are invalidated when their
-    /// admitted callback returns and never resolve live names on invocation.
-    snapshot-current: func(context: borrow<call-context>) -> result<snapshot, string>;
+}
+
+/// Invoke the tools of an owned conversation through its normal execution path.
+interface tool-invocation {
+    use plugin-runtime.{call-context};
+    use session-control.{session};
+    use agent-types.{json-value, tool-result, tool-definition};
+
+    resource snapshot {
+        %list: func() -> list<tool-definition>;
+        invoke: async func(name: string, input: json-value) -> result<tool-result, string>;
+    }
+
+    resource predecessor {
+        invoke: async func(input: json-value) -> result<tool-result, string>;
+    }
+
+    /// Pins the effective catalog for this callback. Omit the session to use
+    /// the callback's conversation; runtime services must supply a session.
+    /// Resources expire when the admitting callback returns.
+    acquire: async func(context: borrow<call-context>, target: option<borrow<session>>) -> result<snapshot, string>;
     pinned-predecessor: func(context: borrow<call-context>) -> result<option<predecessor>, string>;
 }

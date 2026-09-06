@@ -42,7 +42,7 @@ pub(super) async fn emit_model_request_start(
     acceptance_pack_ids: Vec<String>,
     request: &CompletionRequest,
 ) {
-    let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+    let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
     let current_validation_count = workspace
         .validations
         .iter()

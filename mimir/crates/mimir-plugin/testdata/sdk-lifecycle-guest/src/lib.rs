@@ -10,7 +10,8 @@ use std::{
 struct Probe {
     activation_session: Option<String>,
     done: Cell<u32>,
-    start_generation: u64,
+    commands: Vec<human_commands::Registration>,
+    replacement: RefCell<Option<human_commands::Registration>>,
     tasks: RefCell<Vec<Rc<plugin_runtime::Service>>>,
     status: futures::lock::Mutex<()>,
 }
@@ -19,18 +20,18 @@ impl Plugin for Probe {
         let directory = std::env::current_dir().map_err(|error| error.to_string())?;
         std::fs::write("sdk-activation.txt", directory.to_string_lossy().as_bytes())
             .map_err(|error| error.to_string())?;
-        let mut start_generation = 0;
-        for name in ["start", "wait", "stop", "status", "drop", "identity"] {
-            let generation = human_commands::add(&human_commands::Descriptor {
+        let mut commands = Vec::new();
+        for name in [
+            "start", "wait", "stop", "status", "drop", "identity", "replace",
+        ] {
+            let registration = human_commands::add(&human_commands::Descriptor {
                 name: name.into(),
                 description: name.into(),
                 aliases: vec![],
                 argument: human_commands::Argument::Optional("kind".into()),
                 order: 0,
             })?;
-            if name == "start" {
-                start_generation = generation;
-            }
+            commands.push(registration);
         }
         let temporary = human_commands::add(&human_commands::Descriptor {
             name: "temporary".into(),
@@ -39,7 +40,7 @@ impl Plugin for Probe {
             argument: human_commands::Argument::None,
             order: 0,
         })?;
-        human_commands::withdraw(context, temporary).await?;
+        temporary.close(context).await?;
         let startup = plugin_runtime::start_service(
             "startup",
             &mimir_plugin_sdk::json::to_wire(&()).unwrap(),
@@ -47,7 +48,8 @@ impl Plugin for Probe {
         Ok(Self {
             activation_session: context.snapshot()?.session_id,
             done: Cell::new(0),
-            start_generation,
+            commands,
+            replacement: RefCell::new(None),
             tasks: RefCell::new(vec![Rc::new(startup)]),
             status: futures::lock::Mutex::new(()),
         })
@@ -82,6 +84,21 @@ impl Commands for Probe {
         context: &Context,
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
+        if request.name == "replace" {
+            if request.tail == "restore" {
+                self.replacement.borrow_mut().take();
+            } else {
+                let registration = self.commands[5].replace(&human_commands::Descriptor {
+                    name: "identity".into(),
+                    description: "replacement identity".into(),
+                    aliases: vec![],
+                    argument: human_commands::Argument::Optional("kind".into()),
+                    order: 0,
+                })?;
+                *self.replacement.borrow_mut() = Some(registration);
+            }
+            return Ok(CommandOutcome::Display("registration changed".into()));
+        }
         if request.name == "identity" {
             return Ok(CommandOutcome::Display(format!(
                 "activation={:?} invoking={:?} done={}",
@@ -92,10 +109,11 @@ impl Commands for Probe {
         }
         if request.name == "start" {
             assert!(
-                human_commands::withdraw(context, self.start_generation)
+                self.commands[0]
+                    .close(context)
                     .await
                     .unwrap_err()
-                    .contains("its own withdrawal")
+                    .contains("its own closure")
             );
         }
         let task = self.tasks.borrow().last().cloned();

@@ -85,7 +85,7 @@ pub(super) async fn record_tool_results(
             record_runtime_observation(agent, &tool_name, &tool_input, &result, duration);
         let mut details = result.details();
 
-        if !result.is_error && agent.runtime.terminal_tool_names.contains(&tool_name) {
+        if !result.is_error && agent.runtime.tools.terminal_tool_names.contains(&tool_name) {
             state.terminal_tool_seen = true;
         }
         projection.write_to_details(&mut details);
@@ -207,7 +207,7 @@ pub(super) fn record_runtime_observation(
     duration: Duration,
 ) -> Option<mimir_tools::WorkspaceRuntimeState> {
     record_runtime_observation_with(
-        &agent.runtime.tool_runtime,
+        &agent.runtime.tools.tool_runtime,
         tool_name,
         tool_input,
         result,
@@ -491,7 +491,7 @@ mod tests {
             &result,
             Duration::from_millis(1),
         );
-        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(workspace.validations.len(), 1);
         assert_eq!(workspace.validations[0].command, "cargo test -p demo");
         assert!(workspace.validations[0].succeeded);
@@ -507,7 +507,7 @@ mod tests {
             &terminated,
             Duration::from_millis(1),
         );
-        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(workspace.validations.len(), 2);
         assert!(!workspace.validations[1].succeeded);
     }
@@ -620,7 +620,7 @@ mod tests {
             Duration::from_millis(1),
         );
 
-        let snapshot = agent.runtime.tool_runtime.workspace_runtime_state();
+        let snapshot = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(snapshot.revision, 1);
         assert_eq!(snapshot.mutations[0].paths, ["src/lib.rs"]);
         assert_eq!(snapshot.validations.len(), 2);
@@ -653,10 +653,11 @@ mod tests {
             Duration::from_millis(1),
         );
 
-        assert_eq!(agent.runtime.tool_runtime.workspace_revision(), 0);
+        assert_eq!(agent.runtime.tools.tool_runtime.workspace_revision(), 0);
         assert!(
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .workspace_runtime_state()
                 .mutations

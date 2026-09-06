@@ -19,6 +19,7 @@ mod stop;
 mod tool_events;
 mod tool_interception;
 mod tool_invocation;
+pub use tool_invocation::ToolInvocationBroker;
 pub(crate) mod tool_output;
 mod tool_pipeline;
 mod tool_plan_events;

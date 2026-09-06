@@ -210,7 +210,7 @@ fn resolve_local_path(agent: &Agent, source: &ImageSource) -> Result<PathBuf> {
     if path.is_absolute() {
         Ok(path)
     } else {
-        Ok(agent.runtime.working_dir.join(path))
+        Ok(agent.runtime.tools.working_dir.join(path))
     }
 }
 fn read_session_artifact(agent: &Agent, source: &ImageSource) -> Result<SourceBytes> {
@@ -223,9 +223,14 @@ fn read_session_artifact(agent: &Agent, source: &ImageSource) -> Result<SourceBy
             "session image artifact path must be relative".to_string(),
         ));
     }
-    let filesystem = agent.runtime.artifact_filesystem.as_ref().ok_or_else(|| {
-        MimirError::Config("session image artifacts are unavailable for this agent".to_string())
-    })?;
+    let filesystem = agent
+        .runtime
+        .tools
+        .artifact_filesystem
+        .as_ref()
+        .ok_or_else(|| {
+            MimirError::Config("session image artifacts are unavailable for this agent".to_string())
+        })?;
     let bytes = filesystem.root.read(&path).map_err(|error| {
         MimirError::Io(std::io::Error::new(
             error.kind(),

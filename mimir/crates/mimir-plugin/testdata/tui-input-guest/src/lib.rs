@@ -108,16 +108,11 @@ impl tui_input_handler::Guest for GuestUi {
                 tui::InputEvent::Dismiss => return Ok(tui::Disposition::Consumed),
                 _ => {}
             }
-            let updated = tui::refresh(&[tui::SceneRefresh {
+            tui::refresh(&[tui::SceneRefresh {
                 surface,
                 contribution: scene(&state.handler, state.calls),
-            }])?
-            .remove(0);
-            assert!(
-                tui::invalidate(surface).is_err(),
-                "old surface resource must be stale after refresh"
-            );
-            state.surface = updated;
+            }])?;
+            tui::focus(&state.surface, &tui::FocusTarget::Handler(&state.handler))?;
             Ok(tui::Disposition::Consumed)
         })
     }

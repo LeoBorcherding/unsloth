@@ -530,11 +530,23 @@ impl HumanCommandRegistry {
         )
     }
 
-    pub(crate) async fn withdraw(
+    pub(crate) fn withdraw(
         &self,
         owner: &CommandOwner,
         generation: CommandGeneration,
-    ) -> Result<(), CommandRegistryError> {
+    ) -> impl Future<Output = Result<(), CommandRegistryError>> + Send + use<> {
+        let retired = self.retire_generation(owner, generation);
+        async move {
+            retired?.gate.drain().await;
+            Ok(())
+        }
+    }
+
+    fn retire_generation(
+        &self,
+        owner: &CommandOwner,
+        generation: CommandGeneration,
+    ) -> Result<Arc<CommandEntry>, CommandRegistryError> {
         let entry = {
             let mut state = self.inner.state.lock();
             let entry = state
@@ -582,8 +594,7 @@ impl HumanCommandRegistry {
             entry
         };
         self.notify_changed();
-        entry.gate.drain().await;
-        Ok(())
+        Ok(entry)
     }
 }
 
@@ -1141,18 +1152,10 @@ mod tests {
             })
             .unwrap();
         let accepted = registry.snapshot().accept("/pinned").unwrap().unwrap();
-        let retiring = {
-            let registry = registry.clone();
-            let owner = owner.clone();
-            tokio::spawn(async move {
-                registry
-                    .withdraw(&owner, contribution.generation())
-                    .await
-                    .unwrap();
-            })
-        };
-        tokio::task::yield_now().await;
+        let retiring = registry.withdraw(&owner, contribution.generation());
         assert!(registry.snapshot().accept("/pinned").is_none());
+        tokio::pin!(retiring);
+        assert!(futures::poll!(&mut retiring).is_pending());
         assert_eq!(
             accepted.dispatch().await.unwrap(),
             CommandOutcome::Display("old".to_string())

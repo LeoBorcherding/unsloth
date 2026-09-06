@@ -240,17 +240,68 @@ fn catalog_owner(name: &str) -> mimir_tools::ToolOwner {
     mimir_tools::ToolOwner::new(format!("test.{name}"))
 }
 
+// Carrier fixtures inherit a tool context. Session selection is exercised by
+// the CLI's real session-controller tests.
+fn tool_callback_context() -> mimir_tools::ToolContext {
+    mimir_tools::ToolContext {
+        working_dir: std::path::PathBuf::from("."),
+        session_id: "carrier-session".into(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
+        tool_call_id: Some("call-1".into()),
+        invocation_deadline: None,
+        session_mode: Default::default(),
+        tool_runtime: mimir_tools::ToolRuntimeState::new(),
+        extensions: mimir_tools::Extensions::default(),
+    }
+}
+
+struct InheritedToolsOnly;
+#[async_trait]
+impl crate::session_control::SessionControl for InheritedToolsOnly {
+    fn catalog(&self) -> Vec<crate::session_control::ProviderChoice> {
+        Vec::new()
+    }
+    async fn list(
+        &self,
+        _: Option<String>,
+        _: Option<String>,
+    ) -> Result<crate::session_control::SessionPage, String> {
+        unreachable!("inherited tool callback")
+    }
+    async fn create(
+        &self,
+        _: String,
+        _: crate::session_control::ConfigurationChange,
+    ) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+        unreachable!("inherited tool callback")
+    }
+    async fn open(
+        &self,
+        _: String,
+    ) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+        unreachable!("inherited tool callback")
+    }
+}
+
 struct ToolCatalogAttachment(crate::ToolCatalogService);
 
 #[async_trait]
 impl Component for ToolCatalogAttachment {
     fn spec(&self) -> ComponentSpec {
-        ComponentSpec::new().provide(crate::TOOL_CATALOG_SERVICE)
+        ComponentSpec::new()
+            .provide(crate::TOOL_CATALOG_SERVICE)
+            .provide(crate::session_control::SESSION_CONTROL_SERVICE)
     }
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         scope
             .provide(crate::TOOL_CATALOG_SERVICE, self.0.clone())
+            .await?;
+        scope
+            .provide(
+                crate::session_control::SESSION_CONTROL_SERVICE,
+                crate::session_control::SessionControlService(Arc::new(InheritedToolsOnly)),
+            )
             .await?;
         Ok(())
     }
@@ -1459,10 +1510,12 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                             Box::new(|_| {
                                 Box::pin(async { panic!("the fixture replaces tool execution") })
                             }),
+                            tool_callback_context(),
                         )
                         .await
                 })
             }),
+            tool_callback_context(),
         ),
     )
     .await
@@ -1561,7 +1614,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     message_count: 3,
                 };
                 let asked = interceptor
-                    .intercept_tool_pre_execution(handler_id, pre_input("ask"))
+                    .intercept_tool_pre_execution(
+                        handler_id,
+                        pre_input("ask"),
+                        tool_callback_context(),
+                    )
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -1572,7 +1629,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     }) if context == ["before", "guest-ask-context"] && reason == "guest asks"
                 ));
                 let denied = interceptor
-                    .intercept_tool_pre_execution(handler_id, pre_input("deny"))
+                    .intercept_tool_pre_execution(
+                        handler_id,
+                        pre_input("deny"),
+                        tool_callback_context(),
+                    )
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -1583,7 +1644,11 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                     }) if context == ["before", "guest-deny-context"] && reason == "guest denies"
                 ));
                 let outcome = interceptor
-                    .intercept_tool_pre_execution(handler_id, pre_input("read_file"))
+                    .intercept_tool_pre_execution(
+                        handler_id,
+                        pre_input("read_file"),
+                        tool_callback_context(),
+                    )
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -1606,6 +1671,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                         Box::new(|_| {
                             Box::pin(async { panic!("the fixture replaces tool execution") })
                         }),
+                        tool_callback_context(),
                     )
                     .await
                     .unwrap();
@@ -1634,6 +1700,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
                             turn: 2,
                             message_count: 3,
                         },
+                        tool_callback_context(),
                     )
                     .await
                     .unwrap();
@@ -1971,41 +2038,6 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
             ));
             Ok((Arc::new(tool), predecessor))
         },
-        move |tool, _input, _context| {
-            let invoked = Arc::clone(&invoked);
-            let block_started = Arc::clone(&block_started_by_host);
-            let release_block = Arc::clone(&release_block_from_host);
-            async move {
-                match tool.name() {
-                    "HostTarget" | "GuestEcho" => {
-                        invoked.fetch_add(1, Ordering::SeqCst);
-                    }
-                    "HostBlock" => {
-                        block_started.notify_one();
-                        release_block.notified().await;
-                    }
-                    other => panic!("unexpected host tool invocation `{other}`"),
-                }
-                Ok(ai::ToolResult {
-                    content: "host-target".to_string(),
-                    model_content: Some(vec![ai::ContentBlock::Text(ai::TextBlock {
-                        text: "host structured block".to_string(),
-                        provider_metadata: ai::ProviderMetadata {
-                            openai_responses: None,
-                        },
-                    })]),
-                    is_error: false,
-                    metadata: None,
-                    output_profile: ai::JsonValue {
-                        root: 0,
-                        nodes: vec![ai::JsonNode::Object(Vec::new())],
-                    },
-                    presentation: None,
-                    retry_policy: ai::ToolRetryPolicy::Retryable,
-                    model_guidance: None,
-                })
-            }
-        },
     );
 
     let context = Context::new();
@@ -2083,6 +2115,49 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         tool_runtime: mimir_tools::ToolRuntimeState::default(),
         extensions: mimir_tools::Extensions::default(),
     };
+
+    let mut invocation_context = tool_context.clone();
+    invocation_context.extensions = tool_context.extensions.fork();
+    tool_context.extensions.insert(crate::ToolInvocation::new(
+        catalog.view().snapshot(),
+        Vec::new(),
+        invocation_context,
+        move |tool, _input, _context| {
+            let invoked = Arc::clone(&invoked);
+            let block_started = Arc::clone(&block_started_by_host);
+            let release_block = Arc::clone(&release_block_from_host);
+            async move {
+                match tool.name() {
+                    "HostTarget" | "GuestEcho" => {
+                        invoked.fetch_add(1, Ordering::SeqCst);
+                    }
+                    "HostBlock" => {
+                        block_started.notify_one();
+                        release_block.notified().await;
+                    }
+                    other => panic!("unexpected host tool invocation `{other}`"),
+                }
+                Ok(ai::ToolResult {
+                    content: "host-target".to_string(),
+                    model_content: Some(vec![ai::ContentBlock::Text(ai::TextBlock {
+                        text: "host structured block".to_string(),
+                        provider_metadata: ai::ProviderMetadata {
+                            openai_responses: None,
+                        },
+                    })]),
+                    is_error: false,
+                    metadata: None,
+                    output_profile: ai::JsonValue {
+                        root: 0,
+                        nodes: vec![ai::JsonNode::Object(Vec::new())],
+                    },
+                    presentation: None,
+                    retry_policy: ai::ToolRetryPolicy::Retryable,
+                    model_guidance: None,
+                })
+            }
+        },
+    ));
 
     tool_context.extensions.insert(
         registrations[0]
@@ -2207,22 +2282,18 @@ async fn activation_trap_publishes_no_staged_tool_mutations() {
     let retired = Arc::new(AtomicUsize::new(0));
     let captured_retired = Arc::clone(&retired);
     let catalog = mimir_tools::ToolCatalog::new();
-    let service = crate::ToolCatalogService::new(
-        catalog,
-        move |mutation, _, _, _| {
-            captured_accepted.fetch_add(1, Ordering::SeqCst);
-            let predecessor = Arc::clone(&mutation.predecessor);
-            let retired = Arc::clone(&captured_retired);
-            let tool = CarrierCatalogTool::from_descriptor(
-                &mutation.descriptor,
-                Some(Arc::new(move || {
-                    retired.fetch_add(1, Ordering::SeqCst);
-                })),
-            );
-            Ok((Arc::new(tool), predecessor))
-        },
-        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
-    );
+    let service = crate::ToolCatalogService::new(catalog, move |mutation, _, _, _| {
+        captured_accepted.fetch_add(1, Ordering::SeqCst);
+        let predecessor = Arc::clone(&mutation.predecessor);
+        let retired = Arc::clone(&captured_retired);
+        let tool = CarrierCatalogTool::from_descriptor(
+            &mutation.descriptor,
+            Some(Arc::new(move || {
+                retired.fetch_add(1, Ordering::SeqCst);
+            })),
+        );
+        Ok((Arc::new(tool), predecessor))
+    });
 
     let context = Context::new();
     context
@@ -2280,25 +2351,21 @@ async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     let retirement_order = Arc::new(Mutex::new(Vec::new()));
     let captured_order = Arc::clone(&retirement_order);
     let catalog = mimir_tools::ToolCatalog::new();
-    let tool_service = crate::ToolCatalogService::new(
-        catalog,
-        move |mutation, _, _, _| {
-            let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
-            let predecessor = Arc::clone(&mutation.predecessor);
-            let retirement_order = Arc::clone(&captured_order);
-            let tool = CarrierCatalogTool::from_descriptor(
-                &mutation.descriptor,
-                Some(Arc::new(move || {
-                    retirement_order
-                        .lock()
-                        .unwrap()
-                        .push(format!("tool:{generation}"));
-                })),
-            );
-            Ok((Arc::new(tool), predecessor))
-        },
-        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
-    );
+    let tool_service = crate::ToolCatalogService::new(catalog, move |mutation, _, _, _| {
+        let generation = generations.fetch_add(1, Ordering::SeqCst) as u64;
+        let predecessor = Arc::clone(&mutation.predecessor);
+        let retirement_order = Arc::clone(&captured_order);
+        let tool = CarrierCatalogTool::from_descriptor(
+            &mutation.descriptor,
+            Some(Arc::new(move || {
+                retirement_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("tool:{generation}"));
+            })),
+        );
+        Ok((Arc::new(tool), predecessor))
+    });
 
     let interception_order = Arc::clone(&retirement_order);
     let interception_service = crate::AgentInterceptionService::new(move |_, _, _, _, _, _| {
@@ -2375,20 +2442,16 @@ async fn tool_mutations_after_activation_are_rejected() {
         .unwrap();
 
     let catalog = mimir_tools::ToolCatalog::new();
-    let tool_service = crate::ToolCatalogService::new(
-        catalog.clone(),
-        |mutation, _, _, _| {
-            let predecessor = Arc::clone(&mutation.predecessor);
-            Ok((
-                Arc::new(CarrierCatalogTool::from_descriptor(
-                    &mutation.descriptor,
-                    None,
-                )),
-                predecessor,
-            ))
-        },
-        |_, _, _| async { Err("tool invocation is not expected".to_string()) },
-    );
+    let tool_service = crate::ToolCatalogService::new(catalog.clone(), |mutation, _, _, _| {
+        let predecessor = Arc::clone(&mutation.predecessor);
+        Ok((
+            Arc::new(CarrierCatalogTool::from_descriptor(
+                &mutation.descriptor,
+                None,
+            )),
+            predecessor,
+        ))
+    });
     let interceptor = Arc::new(Mutex::new(None));
     let captured_interceptor = Arc::clone(&interceptor);
     let interception_service =

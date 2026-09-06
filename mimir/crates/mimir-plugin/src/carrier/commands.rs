@@ -1,62 +1,156 @@
-//! Commands host interface.
+//! Owned Human Command registrations.
 
 use super::{
     Arc, AtomicBool, Future, GuestHumanCommandCallback, GuestInterceptor, GuestStore, Pin,
-    ServiceKey, bindings, human_commands,
+    Resource, ServiceKey, human_commands,
+};
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
 };
 
-impl bindings::mimir::plugin_runtime::human_commands::Host for GuestStore {
-    fn add(&mut self, descriptor: human_commands::Descriptor) -> Result<u64, String> {
-        let callback = self
-            .activation()
+type Completion = Shared<BoxFuture<'static, Result<(), String>>>;
+
+pub(super) struct RegisteredCommand {
+    generation: u64,
+    recovery_id: u64,
+    closing: Option<Completion>,
+}
+
+impl GuestStore {
+    fn register_command(
+        &mut self,
+        descriptor: human_commands::Descriptor,
+        expected: Option<u64>,
+    ) -> Result<Resource<human_commands::Registration>, String> {
+        let activation = self.activation().clone();
+        let handler = activation
             .contribution_handlers
             .lock()
-            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
+            .map_err(|_| "guest contribution handlers are unavailable")?
             .human_command
-            .ok_or_else(|| "guest did not export a Human Command handler".to_string())?;
-        self.register_command(callback, descriptor, None)
+            .ok_or("guest did not export a Human Command handler")?;
+        let service = activation
+            .human_commands
+            .as_ref()
+            .ok_or("Human Commands service is unavailable")?;
+        let registration = (service.register)(
+            self.plugin_id.clone(),
+            activation.activation_id.clone(),
+            handler,
+            descriptor,
+            expected,
+            activation.interceptor(),
+            activation.gate.clone(),
+            Arc::clone(&activation.publication),
+        )?;
+        let generation = registration.generation();
+        let recovery_id = activation
+            .recovery_ledger
+            .lock()
+            .map_err(|_| "guest recovery ledger is unavailable")?
+            .push(
+                format!("guest command generation {generation}"),
+                move || registration.retire(),
+            );
+        let rep = self.next_callback_rep();
+        self.commands.insert(
+            rep,
+            RegisteredCommand {
+                generation,
+                recovery_id,
+                closing: None,
+            },
+        );
+        Ok(Resource::new_own(rep))
     }
 
-    fn replace(
-        &mut self,
-        expected_generation: u64,
-        descriptor: human_commands::Descriptor,
-    ) -> Result<u64, String> {
-        let callback = self
+    fn close_command(&mut self, rep: u32) -> Result<Completion, String> {
+        let registration = self
+            .commands
+            .get(&rep)
+            .ok_or("unknown command registration")?;
+        if let Some(completion) = &registration.closing {
+            return Ok(completion.clone());
+        }
+        let recovery = self
             .activation()
-            .contribution_handlers
+            .recovery_ledger
             .lock()
-            .map_err(|_| "guest contribution handlers are unavailable".to_string())?
-            .human_command
-            .ok_or_else(|| "guest did not export a Human Command handler".to_string())?;
-        self.register_command(callback, descriptor, Some(expected_generation))
+            .map_err(|_| "guest recovery ledger is unavailable")?
+            .remove(registration.recovery_id)
+            .ok_or("command registration has no recovery")?;
+        // Starting recovery removes admission synchronously. The owned task
+        // drives its drain even if the guest cancels a close wait or drops it.
+        let completion = recovery.recover().boxed().shared();
+        self.track_retirement(completion.clone());
+        self.commands
+            .get_mut(&rep)
+            .expect("checked command registration")
+            .closing = Some(completion.clone());
+        Ok(completion)
     }
 }
 
-impl human_commands::HostWithStore<GuestStore> for wasmtime::component::HasSelf<GuestStore> {
-    async fn withdraw(
+impl human_commands::Host for GuestStore {
+    fn add(
+        &mut self,
+        descriptor: human_commands::Descriptor,
+    ) -> Result<Resource<human_commands::Registration>, String> {
+        self.register_command(descriptor, None)
+    }
+}
+
+impl human_commands::HostRegistration for GuestStore {
+    fn replace(
+        &mut self,
+        handle: Resource<human_commands::Registration>,
+        descriptor: human_commands::Descriptor,
+    ) -> Result<Resource<human_commands::Registration>, String> {
+        let registration = self
+            .commands
+            .get(&handle.rep())
+            .ok_or("unknown command registration")?;
+        if registration.closing.is_some() {
+            return Err("command registration is closed".into());
+        }
+        self.register_command(descriptor, Some(registration.generation))
+    }
+
+    fn drop(&mut self, handle: Resource<human_commands::Registration>) -> wasmtime::Result<()> {
+        drop(
+            self.close_command(handle.rep())
+                .map_err(wasmtime::Error::msg)?,
+        );
+        self.commands.remove(&handle.rep());
+        Ok(())
+    }
+}
+
+impl human_commands::HostRegistrationWithStore<GuestStore>
+    for wasmtime::component::HasSelf<GuestStore>
+{
+    async fn close(
         accessor: &wasmtime::component::Accessor<GuestStore>,
+        handle: Resource<human_commands::Registration>,
         context: super::CallContext,
-        generation: u64,
     ) -> Result<(), String> {
-        let recovery = accessor.with(|mut access| {
+        let (completion, operation) = accessor.with(|mut access| {
             let store = access.get();
-            if store.call_context(&context)?.command_generation == Some(generation) {
-                return Err("a command cannot wait for its own withdrawal; withdraw it from another callback or service".to_string());
+            let registration = store
+                .commands
+                .get(&handle.rep())
+                .ok_or("unknown command registration")?;
+            if store.call_context(&context)?.command_generation == Some(registration.generation) {
+                return Err(
+                    "a command cannot await its own closure; drop its registration instead"
+                        .to_string(),
+                );
             }
-            let activation = store.activation();
-            let mut registrations = activation.command_registrations.lock()
-                .map_err(|_| "guest command registrations are unavailable".to_string())?;
-            let index = registrations.iter().position(|entry| entry.generation == generation)
-                .ok_or_else(|| format!("unknown guest command generation {generation}"))?;
-            let recovery = activation.recovery_ledger.lock()
-                .map_err(|_| "guest recovery ledger is unavailable".to_string())?
-                .remove(registrations[index].recovery_id)
-                .ok_or_else(|| format!("guest command generation {generation} has no recovery"))?;
-            registrations.remove(index);
-            Ok(recovery)
+            let operation = store.call_context(&context)?.operation.clone();
+            Ok::<_, String>((store.close_command(handle.rep())?, operation))
         })?;
-        recovery.recover().await
+        tokio::select! { result = completion => result, () = operation.cancelled() => Err("command close wait cancelled".into()) }
     }
 }
 
@@ -142,7 +236,7 @@ impl HumanCommandRegistration {
         self.generation
     }
 
-    pub(super) async fn retire(self) -> Result<(), String> {
-        (self.retire)().await
+    pub(super) fn retire(self) -> CommandRetirement {
+        (self.retire)()
     }
 }

@@ -56,6 +56,7 @@ pub(crate) struct MimirAgentBuilder {
     interception: mimir_agent::AgentInterception,
 
     tool_extensions: mimir_tools::Extensions,
+    tool_runtime: Option<Arc<mimir_agent::ToolExecutionRuntime>>,
     #[cfg(test)]
     provider_overrides: std::collections::HashMap<String, Arc<dyn mimir_provider::Provider>>,
 }
@@ -100,6 +101,7 @@ impl MimirAgentBuilder {
             observation_broker: mimir_agent::SessionObservationBroker::new(),
             interception: mimir_agent::AgentInterception::default(),
             tool_extensions: mimir_tools::Extensions::default(),
+            tool_runtime: None,
             #[cfg(test)]
             provider_overrides: std::collections::HashMap::new(),
         }
@@ -114,6 +116,14 @@ impl MimirAgentBuilder {
         let runs = SubagentRuns::new(session.id.clone(), session.subagents.max_concurrent, |_| {});
         let tools = session_tool_catalog(&session, runs, mcp.clone());
         Self::new_with_catalog(session, mcp, tools.catalog, prompt_context)
+    }
+
+    pub(crate) fn with_tool_runtime(
+        mut self,
+        runtime: Arc<mimir_agent::ToolExecutionRuntime>,
+    ) -> Self {
+        self.tool_runtime = Some(runtime);
+        self
     }
 
     pub(crate) fn with_tool_extensions(mut self, extensions: mimir_tools::Extensions) -> Self {
@@ -443,7 +453,7 @@ impl MimirAgentBuilder {
             .brainstorm_mode_enabled(brainstorm_mode_enabled)
             .tool_output_artifact_dir(artifact_dir)
             .cache_scope_id(cache_scope_id)
-            .session_id(session_id)
+            .session_id(session_id.clone())
             .observation_broker(
                 self.observation_broker.clone(),
                 observation_agent_id.clone(),
@@ -451,6 +461,11 @@ impl MimirAgentBuilder {
             )
             .agent_interception(self.interception.clone());
 
+        if session_id == self.session.id
+            && let Some(runtime) = &self.tool_runtime
+        {
+            builder = builder.tool_runtime(runtime.clone());
+        }
         let tool_extensions = self.agent_tool_extensions();
         if let Some(access) = mcp_access {
             tool_extensions.insert(access);

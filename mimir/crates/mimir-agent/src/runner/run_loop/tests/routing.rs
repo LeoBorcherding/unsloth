@@ -534,7 +534,7 @@ async fn failed_test_fix_continuation_reroutes_to_code_with_edit_tools() {
             .build()
             .expect("agent should build"),
     );
-    agent.runtime.tool_runtime.record_runtime_observation(
+    agent.runtime.tools.tool_runtime.record_runtime_observation(
         mimir_tools::RuntimeObservation::new(
             mimir_tools::RuntimeObservationKind::Shell,
             "shell",
@@ -624,7 +624,7 @@ async fn explanation_only_ask_follow_up_can_route_to_investigate() {
             .build()
             .expect("agent should build"),
     );
-    agent.runtime.tool_runtime.record_runtime_observation(
+    agent.runtime.tools.tool_runtime.record_runtime_observation(
         mimir_tools::RuntimeObservation::new(
             mimir_tools::RuntimeObservationKind::Shell,
             "shell",
@@ -1324,7 +1324,7 @@ fn finish_goal_allows_the_root_closing_turn() {
         .expect("goal agent should build");
 
     assert!(!agent
-        .runtime
+        .runtime.tools
         .terminal_tool_names
         .contains(mimir_tools::tool_names::FINISH_GOAL));
 }

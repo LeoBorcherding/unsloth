@@ -342,7 +342,7 @@ fn resolve_references_for_agent(
     agent: &crate::Agent,
     references: &[RunReference],
 ) -> Result<String> {
-    resolve_references_with_observer(&agent.runtime.working_dir, references, |path| {
+    resolve_references_with_observer(&agent.runtime.tools.working_dir, references, |path| {
         record_file_reference_context(agent, path);
     })
 }
@@ -505,11 +505,15 @@ fn record_file_reference_context(agent: &crate::Agent, path: &Path) {
     let Ok(content) = fs::read(path) else {
         return;
     };
-    agent.runtime.tool_runtime.record_file_context_fingerprint(
-        path,
-        mimir_tools::file_context::sha256_hex(&content),
-        mimir_tools::FileContextSource::FileMentioned,
-    );
+    agent
+        .runtime
+        .tools
+        .tool_runtime
+        .record_file_context_fingerprint(
+            path,
+            mimir_tools::file_context::sha256_hex(&content),
+            mimir_tools::FileContextSource::FileMentioned,
+        );
 }
 
 fn reference_error(reference: &RunReference, message: &str) -> String {

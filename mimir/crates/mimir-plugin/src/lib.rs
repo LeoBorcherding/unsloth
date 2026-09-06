@@ -83,3 +83,5 @@ pub use package::{
     CatalogScan, Diagnostic, DiagnosticStage, Frontend, MANIFEST_FILE_NAME, Package,
     PluginLifetime, SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
 };
+
+pub use carrier::{ToolCallContext, ToolInvocation};

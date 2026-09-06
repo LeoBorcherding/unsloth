@@ -19,7 +19,7 @@ pub(super) struct ToolExecutionState {
 
 impl ToolExecutionState {
     pub(super) fn new(agent: &Agent, cancel_token: CancellationToken) -> Self {
-        let working_dir = agent.runtime.working_dir.clone();
+        let working_dir = agent.runtime.tools.working_dir.clone();
         let messages = agent.conversation.messages.lock();
         let context_ledger = ContextLedger::from_messages(&messages, &working_dir);
         drop(messages);
@@ -39,21 +39,7 @@ impl ToolExecutionState {
                         extensions.insert(mimir_tools::subagent_report::SubagentReportRole(role));
                     }
                 }
-                ToolContext {
-                    working_dir,
-                    session_id: agent
-                        .conversation
-                        .session_id
-                        .clone()
-                        .expect("agent session id is assigned during build"),
-                    cancel_token,
-                    tool_call_id: None,
-
-                    invocation_deadline: None,
-                    session_mode: mimir_types::SessionMode::Build,
-                    tool_runtime: agent.runtime.tool_runtime.clone(),
-                    extensions,
-                }
+                agent.runtime.tools.context(cancel_token, extensions)
             },
             context_ledger,
 

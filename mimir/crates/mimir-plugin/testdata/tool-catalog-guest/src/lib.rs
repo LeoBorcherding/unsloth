@@ -15,6 +15,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
+use mimir::plugin_runtime::tool_invocation;
 use std::cell::RefCell;
 
 use mimir::plugin_runtime::agent_types as ai;
@@ -25,7 +26,7 @@ use mimir::plugin_runtime::{
 struct ToolCatalogGuest;
 
 thread_local! {
-    static ESCAPED_SNAPSHOT: RefCell<Option<tool_catalog::Snapshot>> = const { RefCell::new(None) };
+    static ESCAPED_SNAPSHOT: RefCell<Option<tool_invocation::Snapshot>> = const { RefCell::new(None) };
 }
 
 fn exported_generic_profile() -> ai::JsonValue {
@@ -221,7 +222,7 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatal
                 )
             };
         if handler_id == "sender" {
-            let snapshot = tool_catalog::snapshot_current(context)?;
+            let snapshot = tool_invocation::acquire(context, None).await?;
             if has_value("pause") {
                 snapshot
                     .invoke("HostPause".into(), object(vec![], vec![]))
@@ -235,18 +236,19 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatal
                 .unwrap_or_else(|error| tool_result(error, true)));
         }
         if handler_id == "receiver" && has_value("block") {
-            return tool_catalog::snapshot_current(context)?
+            return tool_invocation::acquire(context, None)
+                .await?
                 .invoke("HostBlock".into(), object(vec![], vec![]))
                 .await;
         }
 
         if handler_id == "echo"
-            && let Some(predecessor) = tool_catalog::pinned_predecessor(context)?
+            && let Some(predecessor) = tool_invocation::pinned_predecessor(context)?
         {
             return predecessor.invoke(object(vec![], vec![])).await;
         }
         if handler_id == "retain-snapshot" {
-            let snapshot = tool_catalog::snapshot_current(context)?;
+            let snapshot = tool_invocation::acquire(context, None).await?;
             ESCAPED_SNAPSHOT.with(|escaped| *escaped.borrow_mut() = Some(snapshot));
         }
         if handler_id == "use-retained-snapshot" {
@@ -258,20 +260,20 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for ToolCatal
                 .await;
         }
         if handler_id == "self-withdraw" {
-            let snapshot = tool_catalog::snapshot_current(context)?;
+            let snapshot = tool_invocation::acquire(context, None).await?;
             snapshot
                 .invoke("HostBlock".into(), object(vec![], vec![]))
                 .await?;
         }
         if handler_id == "blocking" {
-            let snapshot = tool_catalog::snapshot_current(context)?;
+            let snapshot = tool_invocation::acquire(context, None).await?;
             let result = snapshot
                 .invoke("HostBlock".into(), object(vec![], vec![]))
                 .await?;
             return Ok(result);
         }
         if handler_id == "nested" {
-            let snapshot = tool_catalog::snapshot_current(context)?;
+            let snapshot = tool_invocation::acquire(context, None).await?;
             let result = snapshot
                 .invoke("HostTarget".into(), object(vec![], vec![]))
                 .await?;

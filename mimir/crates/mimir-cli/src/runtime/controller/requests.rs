@@ -418,11 +418,17 @@ impl PromptLease {
                 Ok(()) => outcome,
                 Err(error) => Err(PromptError::Failed(error)),
             };
-            let _ = completed.send(PromptCompletion {
-                lease: self,
-                outcome,
-                terminal_update: None,
-            });
+            // Deliver accepted tool observations before the request's completion.
+            self.actor
+                .observation_broker
+                .clone()
+                .enqueue_after_drain(move || {
+                    let _ = completed.send(PromptCompletion {
+                        lease: self,
+                        outcome,
+                        terminal_update: None,
+                    });
+                });
         });
         receiver
     }

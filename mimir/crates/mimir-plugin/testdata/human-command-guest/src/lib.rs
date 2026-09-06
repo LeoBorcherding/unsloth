@@ -20,12 +20,13 @@ use exports::mimir::plugin_runtime::human_command_handler;
 use mimir::plugin_runtime::{callback_handlers, human_commands, plugin_runtime as runtime};
 
 struct HumanCommandGuest;
+thread_local! { static COMMANDS: std::cell::RefCell<Vec<human_commands::Registration>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 static COMMAND_TRAPPED: AtomicBool = AtomicBool::new(false);
 
 impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
     async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
-        human_commands::add(&human_commands::Descriptor {
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "echo".into(),
             description: "Display guest command input".into(),
             aliases: vec!["say".into()],
@@ -33,7 +34,8 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
             order: 20,
         })
         .expect("display command should register");
-        human_commands::add(&human_commands::Descriptor {
+        COMMANDS.with(|commands| commands.borrow_mut().push(command));
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "ask".into(),
             description: "Submit guest command input as a prompt".into(),
             aliases: Vec::new(),
@@ -41,7 +43,8 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
             order: 21,
         })
         .expect("prompt command should register");
-        human_commands::add(&human_commands::Descriptor {
+        COMMANDS.with(|commands| commands.borrow_mut().push(command));
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "context".into(),
             description: "Display the mediated operation frontend".into(),
             aliases: Vec::new(),
@@ -49,8 +52,9 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
             order: 22,
         })
         .expect("context command should register");
+        COMMANDS.with(|commands| commands.borrow_mut().push(command));
 
-        human_commands::add(&human_commands::Descriptor {
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "operation".into(),
             description: "Display mediated command operation context".into(),
             aliases: Vec::new(),
@@ -58,6 +62,7 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
             order: 23,
         })
         .expect("operation command should register");
+        COMMANDS.with(|commands| commands.borrow_mut().push(command));
     }
 }
 

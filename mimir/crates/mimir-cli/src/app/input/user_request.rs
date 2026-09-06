@@ -148,10 +148,8 @@ impl App {
             return;
         };
         if self
-            .session
-            .runtime_state
-            .as_ref()
-            .is_some_and(|state| state.answer_ask_user(request_id, response.clone()))
+            .controller()
+            .answer_user_request(request_id, response.clone())
         {
             self.state
                 .transcript

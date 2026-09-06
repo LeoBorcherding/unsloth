@@ -853,7 +853,7 @@ async fn callback_and_inactive_view_refresh_keep_the_exact_control_focus() {
     let contribution = controls_view();
     *handler.refresh.lock().unwrap() = Some((broker.clone(), owner.clone(), contribution.clone()));
     let first = add(&broker, &owner, contribution.clone());
-    broker.activate_view(&owner, first).unwrap();
+    broker.present(&owner, first).unwrap();
     broker
         .focus(&owner, first, &SurfaceFocus::Control("query".into()))
         .unwrap();

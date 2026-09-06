@@ -777,6 +777,7 @@ mod tests {
         let agent = build_agent(memory.clone(), SummaryProvider::new("unused"));
         agent
             .runtime
+            .tools
             .tool_runtime
             .restore_file_contexts([mimir_tools::FileContextRecord {
                 path: "abandoned.rs".into(),
@@ -809,6 +810,7 @@ mod tests {
         assert!(
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .file_context_snapshot()
                 .is_empty()

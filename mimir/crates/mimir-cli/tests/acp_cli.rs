@@ -1528,6 +1528,25 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &json!({"action":"open", "name":"second", "id":child}),
     );
     assert_eq!(duplicate["info"]["id"], child);
+    fs::write(parent_cwd.join("invocation.txt"), "parent conversation").unwrap();
+    fs::write(child_cwd.join("invocation.txt"), "owned conversation").unwrap();
+    for (id, name, expected) in [
+        (40, Value::Null, "parent conversation"),
+        (41, json!("work"), "owned conversation"),
+    ] {
+        let result = session_probe(
+            &mut acp,
+            id,
+            &parent,
+            &json!({"action":"tools", "name":name, "tool":"read_file", "input":{"paths":["invocation.txt"]}}),
+        );
+        assert_eq!(result["is_error"], false, "{result}");
+        assert!(
+            result["content"].as_str().unwrap().contains(expected),
+            "{result}"
+        );
+    }
+    provider.assert_no_request();
     let first = session_probe(
         &mut acp,
         5,
@@ -1536,6 +1555,18 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     );
     let first_id = first["accepted"].as_str().unwrap();
     let first_request = provider.request();
+    // The model request holds the session host; tools must remain usable.
+    let during_stream = session_probe(
+        &mut acp,
+        42,
+        &parent,
+        &json!({"action":"tools", "name":"work", "tool":"create", "input":{"path":"plugin-evidence.txt", "content":"plugin during model request"}}),
+    );
+    assert_eq!(during_stream["is_error"], false, "{during_stream}");
+    assert_eq!(
+        fs::read_to_string(child_cwd.join("plugin-evidence.txt")).unwrap(),
+        "plugin during model request"
+    );
     send_prompt(
         &mut acp,
         6,
@@ -1613,6 +1644,14 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
             .contains("evidence review complete")
     );
 
+    let denied = session_probe(
+        &mut acp,
+        43,
+        &parent,
+        &json!({"action":"tools", "name":"work", "tool":"create", "input":{"path":"denied.txt", "content":"outside the plan"}}),
+    );
+    assert_eq!(denied["is_error"], true, "{denied}");
+    assert!(!child_cwd.join("denied.txt").exists());
     // A frontend and two plugin resources attach to the same controller.
     acp.send(11, "session/resume", lifecycle_params(&child, &child_cwd));
     assert!(acp.response(11).get("result").is_some());

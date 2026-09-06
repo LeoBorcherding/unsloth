@@ -114,9 +114,10 @@ async fn activate_request_frame(
         .tool_snapshot
         .reconcile_definitions(&advertised_tools, &request_bundle.request.tools)
         .map_err(MimirError::Provider)?;
-    context_outcome
-        .ledger
-        .replace_from_messages(&request_bundle.request.messages, &agent.runtime.working_dir);
+    context_outcome.ledger.replace_from_messages(
+        &request_bundle.request.messages,
+        &agent.runtime.tools.working_dir,
+    );
     *analysis = super::context_events::request_context_analysis(&request_bundle.request);
 
     let context_window = agent.provider.context_window(&request_bundle.model);
@@ -365,7 +366,7 @@ async fn fit_assembled_request(
         if fit_request_output_budget(request_bundle, input_tokens, context_window) {
             context_outcome.ledger.replace_from_messages(
                 &request_bundle.request.messages,
-                &agent.runtime.working_dir,
+                &agent.runtime.tools.working_dir,
             );
             return Ok(());
         }
@@ -379,7 +380,7 @@ async fn fit_assembled_request(
             .saturating_add(16);
         match tool_output::project_largest_file_read_for_pressure(
             &mut request_bundle.request.messages,
-            agent.runtime.artifact_filesystem.as_ref(),
+            agent.runtime.tools.artifact_filesystem.as_ref(),
             required_chars,
         ) {
             Ok(Some(compaction)) => {

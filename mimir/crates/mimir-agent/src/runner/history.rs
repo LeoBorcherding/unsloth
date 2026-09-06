@@ -83,7 +83,7 @@ fn restore_read_file_hashes(agent: &Agent, messages: &[Message]) {
             if file.requested_start_line.is_some() || file.requested_end_line.is_some() {
                 continue;
             }
-            agent.runtime.tool_runtime.record_read_file_hash(
+            agent.runtime.tools.tool_runtime.record_read_file_hash(
                 Path::new(&file.path),
                 file.include_anchors,
                 file.file_hash,
@@ -223,7 +223,11 @@ async fn persist_messages_with_file_contexts(
     };
 
     let records = if persist_file_contexts {
-        agent.runtime.tool_runtime.drain_file_context_records()
+        agent
+            .runtime
+            .tools
+            .tool_runtime
+            .drain_file_context_records()
     } else {
         Vec::new()
     };
@@ -255,6 +259,7 @@ async fn persist_messages_with_file_contexts(
                 .min(records.len());
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .requeue_file_context_records(records[suffix_start..].to_vec());
             Err(MessageAppendFailure {
@@ -298,11 +303,21 @@ pub(crate) async fn restore_session_projection(
         .map(runtime_file_context_record);
     agent
         .runtime
+        .tools
         .tool_runtime
         .restore_workspace_runtime_state(projection.workspace_runtime_state.clone());
-    agent.runtime.tool_runtime.restore_file_contexts(records);
-    for path in agent.runtime.tool_runtime.refresh_file_context_staleness() {
-        agent.runtime.tool_runtime.record_workspace_mutation(
+    agent
+        .runtime
+        .tools
+        .tool_runtime
+        .restore_file_contexts(records);
+    for path in agent
+        .runtime
+        .tools
+        .tool_runtime
+        .refresh_file_context_staleness()
+    {
+        agent.runtime.tools.tool_runtime.record_workspace_mutation(
             "external_change",
             [path.to_string_lossy().replace('\\', "/")],
         );
@@ -556,7 +571,7 @@ mod tests {
             .expect("agent should build");
         agent.restore_session_projection(&projection);
         assert_eq!(
-            agent.runtime.tool_runtime.workspace_runtime_state(),
+            agent.runtime.tools.tool_runtime.workspace_runtime_state(),
             expected
         );
     }
@@ -604,7 +619,7 @@ mod tests {
             .expect("session should reload");
 
         assert_eq!(
-            agent.runtime.tool_runtime.workspace_runtime_state(),
+            agent.runtime.tools.tool_runtime.workspace_runtime_state(),
             expected
         );
     }

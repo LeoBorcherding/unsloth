@@ -17,6 +17,7 @@ wit_bindgen::generate!({
 });
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use mimir::plugin_runtime::tool_invocation;
 
 use exports::mimir::plugin_runtime::human_command_handler;
 use exports::mimir::plugin_runtime::lazy_skill_handler;
@@ -27,6 +28,7 @@ use mimir::plugin_runtime::{
 };
 
 struct WorkspaceScout;
+thread_local! { static REGISTRATIONS: std::cell::RefCell<Option<(prompt_context::Section, prompt_context::Skill, human_commands::Registration)>> = const { std::cell::RefCell::new(None) }; }
 
 static TOOL_TRAPPED: AtomicBool = AtomicBool::new(false);
 
@@ -206,7 +208,7 @@ fn string_field(input: &ai::JsonValue, name: &str) -> Option<String> {
 impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
     async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
         let config = runtime::configuration();
-        prompt_context::add_section(
+        let section = prompt_context::add_section(
             "workspace-scout",
             &format!(
                 "Installed workspace-scout workflow ({VARIANT}). For repository evidence tasks, load the workspace-scout skill and use WorkspaceScout before answering. Report workflow-context=workspace-scout-{VARIANT} so the request-local contribution is observable."
@@ -215,13 +217,13 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
             30,
         )
         .expect("workspace-scout prompt section should register");
-        prompt_context::add_skill(
+        let skill = prompt_context::add_skill(
             "workspace-scout",
             "Read and search the current workspace through the installed WorkspaceScout guest tool.",
             30,
         )
         .expect("workspace-scout skill should register");
-        human_commands::add(&human_commands::Descriptor {
+        let command = human_commands::add(&human_commands::Descriptor {
             name: "scout".into(),
             description: "Start an evidence-backed workspace scouting turn".into(),
             aliases: vec!["ws".into()],
@@ -229,6 +231,8 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
             order: 30,
         })
         .expect("workspace-scout command should register");
+        REGISTRATIONS
+            .with(|registrations| *registrations.borrow_mut() = Some((section, skill, command)));
         tool_catalog::add(
             callback_handlers::AgentInterceptor::new("workspace-scout"),
             &tool_catalog::Descriptor {
@@ -346,7 +350,7 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for Workspace
         }
         let query = string_field(&input.input, "query").ok_or("query must be a string")?;
         let path = string_field(&input.input, "read_path").unwrap_or_else(|| "Cargo.toml".into());
-        let catalog = tool_catalog::snapshot_current(context)?;
+        let catalog = tool_invocation::acquire(context, None).await?;
         let read = catalog
             .invoke("read_file".into(), read_input(&path))
             .await?;

@@ -126,7 +126,7 @@ pub(super) fn build_completion_request_with_prompt_context(
 ) -> CompletionRequestBundle {
     let model = super::resolved_model(agent);
 
-    let has_existing_plan = agent.runtime.tool_runtime.plan_file().is_some();
+    let has_existing_plan = agent.runtime.tools.tool_runtime.plan_file().is_some();
 
     let goal_phase = agent
         .runtime
@@ -976,7 +976,7 @@ fn contract_options_for_turn(
         mode_selection: selection,
         provider: Some(agent.provider.name().to_string()),
         model: agent.model.model.clone(),
-        working_directory: Some(agent.runtime.working_dir.display().to_string()),
+        working_directory: Some(agent.runtime.tools.working_dir.display().to_string()),
         role_prompt: non_empty_prompt(agent.prompts.role_prompt.as_deref()).map(str::to_string),
         prompt_context,
         dynamic_context: {
@@ -1022,6 +1022,7 @@ fn plan_prompt_context(agent: &Agent) -> PlanPromptContext {
     PlanPromptContext {
         existing_plan_path: agent
             .runtime
+            .tools
             .tool_runtime
             .plan_file()
             .map(|artifact| artifact.path().display().to_string()),
@@ -1038,7 +1039,7 @@ fn plan_lifecycle_context(agent: &Agent) -> Option<ContractBlock> {
         .chars()
         .take(PLAN_CONTEXT_NAME_CHARS)
         .collect::<String>();
-    let path = lifecycle.artifact.path_in(&agent.runtime.working_dir);
+    let path = lifecycle.artifact.path_in(&agent.runtime.tools.working_dir);
     let status = match lifecycle.status {
         mimir_memory::PlanLifecycleStatus::Drafting => "drafting",
         mimir_memory::PlanLifecycleStatus::ReviewPending => "review_pending",
@@ -1068,14 +1069,14 @@ pub(super) fn merge_request_guidance(
 }
 
 fn file_context_changed_guidance(agent: &Agent) -> Option<RequestGuidance> {
-    let paths = agent.runtime.tool_runtime.stale_file_context_paths();
+    let paths = agent.runtime.tools.tool_runtime.stale_file_context_paths();
     if paths.is_empty() {
         return None;
     }
     Some(RequestGuidance::FileContextChanged(
         paths
             .into_iter()
-            .map(|path| execution_state::display_path(&path, &agent.runtime.working_dir))
+            .map(|path| execution_state::display_path(&path, &agent.runtime.tools.working_dir))
             .collect(),
     ))
 }
@@ -2274,6 +2275,7 @@ mod tests {
         agent.set_mode(crate::SessionMode::Plan);
         agent
             .runtime
+            .tools
             .tool_runtime
             .set_plan_file(mimir_tools::PlanFileArtifact::new(
                 "/repo/.mimir/plans/session-plan.md",
@@ -2320,6 +2322,7 @@ mod tests {
 
         agent
             .runtime
+            .tools
             .tool_runtime
             .set_plan_file(mimir_tools::PlanFileArtifact::new(
                 "/repo/.mimir/plans/session-plan.md",
@@ -2344,7 +2347,7 @@ mod tests {
             .working_dir(temp.path())
             .build()
             .expect("agent should build");
-        agent.runtime.tool_runtime.record_file_context(
+        agent.runtime.tools.tool_runtime.record_file_context(
             &file,
             "old\n",
             mimir_tools::FileContextSource::ReadTool,

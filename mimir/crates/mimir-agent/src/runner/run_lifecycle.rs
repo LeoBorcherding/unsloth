@@ -312,7 +312,7 @@ pub(super) async fn prepare_plan_input_for_run(
     if !lifecycle.status.is_active() {
         return Ok(input);
     }
-    let path = lifecycle.artifact.path_in(&agent.runtime.working_dir);
+    let path = lifecycle.artifact.path_in(&agent.runtime.tools.working_dir);
     let markdown = match tokio::fs::read_to_string(&path).await {
         Ok(markdown) => markdown,
         Err(error) => {
@@ -362,9 +362,10 @@ pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
         TaskIntent::PlanRefine { artifact, .. } | TaskIntent::PlanImplement { artifact, .. } => {
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .set_plan_file(mimir_tools::PlanFileArtifact::new(
-                    artifact.path_in(&agent.runtime.working_dir),
+                    artifact.path_in(&agent.runtime.tools.working_dir),
                     Some(artifact.display_name.clone()),
                 ));
         }
@@ -373,7 +374,7 @@ pub(super) fn configure_plan_artifact_for_run(agent: &Agent, input: &RunInput) {
         | TaskIntent::Goal { .. }
         | TaskIntent::Mode { .. }
         | TaskIntent::PlanDraft => {
-            agent.runtime.tool_runtime.clear_plan_file();
+            agent.runtime.tools.tool_runtime.clear_plan_file();
         }
     }
 }

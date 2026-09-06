@@ -106,6 +106,16 @@ pub struct ToolContext {
     pub extensions: Extensions,
 }
 
+impl std::fmt::Debug for ToolContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolContext")
+            .field("session_id", &self.session_id)
+            .field("tool_call_id", &self.tool_call_id)
+            .field("session_mode", &self.session_mode)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Type-map for injecting custom data into the tool context.
 #[derive(Clone, Default)]
 pub struct Extensions {

@@ -38,11 +38,11 @@ impl<'a> ContextManager<'a> {
     ) -> Result<ContextRequestFrame> {
         let transcript_messages = self.agent.conversation.messages.lock().clone();
         let (mut messages, outcome) =
-            Self::frame_messages(transcript_messages, &self.agent.runtime.working_dir);
+            Self::frame_messages(transcript_messages, &self.agent.runtime.tools.working_dir);
 
         tool_output::hydrate_artifact_recovery_paths_from_filesystem(
             &mut messages,
-            self.agent.runtime.artifact_filesystem.as_ref(),
+            self.agent.runtime.tools.artifact_filesystem.as_ref(),
         );
         crate::images::prepare_message_images(self.agent, &mut messages)?;
         let request_bundle = request::build_completion_request_with_prompt_context(

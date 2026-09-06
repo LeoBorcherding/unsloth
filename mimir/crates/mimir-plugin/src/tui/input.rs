@@ -605,20 +605,6 @@ impl TuiBrokerService {
         self.withdraw(owner, generation)
     }
 
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if this owner no longer owns the surface generation or broker state is unavailable.
-    pub fn invalidate(
-        &self,
-        owner: &TuiOwner,
-        generation: ContributionGeneration,
-    ) -> Result<(), TuiBrokerError> {
-        self.check_current(owner, generation)?;
-        self.inner.changes.send_replace(self.revision());
-        Ok(())
-    }
-
     pub(crate) fn dismiss_from_source(
         &self,
         owner: &TuiOwner,
@@ -745,28 +731,6 @@ impl TuiBrokerService {
     ///
     /// # Errors
     ///
-    /// Returns an error if the generation is not a current view owned by this caller or broker state is unavailable.
-    pub fn activate_view(
-        &self,
-        owner: &TuiOwner,
-        generation: ContributionGeneration,
-    ) -> Result<(), TuiBrokerError> {
-        {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .map_err(|_| TuiBrokerError::Unavailable)?;
-            if !state.current_surface(owner, generation) {
-                return Err(TuiBrokerError::StaleGeneration(generation.get()));
-            }
-        }
-        self.select_view(Some(generation))
-    }
-
-    ///
-    /// # Errors
-    ///
     /// Returns an error if the surface is stale, unpublished, or unavailable.
     pub fn present(
         &self,
@@ -783,7 +747,10 @@ impl TuiBrokerService {
             .get(&generation)
             .ok_or(TuiBrokerError::StaleGeneration(generation.get()))?;
         if &stored.owner != owner
-            || !matches!(stored.contribution.kind, SurfaceKind::Overlay { .. })
+            || !matches!(
+                stored.contribution.kind,
+                SurfaceKind::Overlay { .. } | SurfaceKind::View { .. }
+            )
             || !stored.publication.load(Ordering::Acquire)
             || state
                 .input
@@ -793,8 +760,14 @@ impl TuiBrokerService {
         {
             return Err(TuiBrokerError::StaleGeneration(generation.get()));
         }
-        let key = (owner.clone(), stored.contribution.stable_id.clone());
-        state.input.dismissed.remove(&key);
+        match stored.contribution.kind {
+            SurfaceKind::View { .. } => state.selected_view = Some(generation),
+            SurfaceKind::Overlay { .. } => {
+                let key = (owner.clone(), stored.contribution.stable_id.clone());
+                state.input.dismissed.remove(&key);
+            }
+            _ => unreachable!("presentation accepts only views and overlays"),
+        }
         let revision = bump_revision(&mut state);
         drop(state);
         self.inner.changes.send_replace(revision);

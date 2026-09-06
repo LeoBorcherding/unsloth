@@ -1,11 +1,10 @@
 use super::{
     AGENT_RUNTIME_SERVICE, ActivationScope, AppliedEffect, Arc, AtomicBool, AtomicU64, BoxError,
     Component, ComponentResult, Effect, GuestActivation, GuestComponent, GuestContributionHandlers,
-    GuestLease, GuestPromptContributions, GuestRecoveryLedger, GuestRegistration,
-    HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet, HostImport, MCP_RUNTIME_SERVICE,
-    MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering, PLUGIN_RUNTIME_SERVICE,
-    PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE, TUI_BROKER_SERVICE,
-    ToolCatalogMutation, async_trait, requirements,
+    GuestLease, GuestRecoveryLedger, HOST_SYSTEM_SERVICE, HUMAN_COMMANDS_SERVICE, HashSet,
+    HostImport, MCP_RUNTIME_SERVICE, MODEL_RUNTIME_SERVICE, Mutex, OperationContext, Ordering,
+    PLUGIN_RUNTIME_SERVICE, PLUGIN_STATE_SERVICE, PROMPT_CONTEXT_SERVICE, TOOL_CATALOG_SERVICE,
+    TUI_BROKER_SERVICE, ToolCatalogMutation, async_trait, requirements,
 };
 
 #[expect(
@@ -120,16 +119,17 @@ impl Component for GuestComponent {
         } else {
             None
         };
-        let session_control = if imported(HostImport::SessionControl) {
-            Some(
-                (*scope
-                    .require(crate::session_control::SESSION_CONTROL_SERVICE)
-                    .await?)
-                    .clone(),
-            )
-        } else {
-            None
-        };
+        let session_control =
+            if imported(HostImport::SessionControl) || imported(HostImport::ToolInvocation) {
+                Some(
+                    (*scope
+                        .require(crate::session_control::SESSION_CONTROL_SERVICE)
+                        .await?)
+                        .clone(),
+                )
+            } else {
+                None
+            };
         let model_runtime = if imported(HostImport::ModelRuntime) {
             Some((*scope.require(MODEL_RUNTIME_SERVICE).await?).clone())
         } else {
@@ -155,8 +155,6 @@ impl Component for GuestComponent {
         if let Some(registry) = &prompt_context {
             registry.begin_activation(prompt_owner.clone(), Arc::clone(&publication));
         }
-        let prompt_contributions = Arc::new(Mutex::new(GuestPromptContributions::default()));
-        let command_registrations = Arc::new(Mutex::new(Vec::<GuestRegistration>::new()));
         let tool_mutations = Arc::new(Mutex::new(Vec::<ToolCatalogMutation>::new()));
 
         let tool_checks = Arc::new(Mutex::new(Vec::new()));
@@ -187,7 +185,6 @@ impl Component for GuestComponent {
 
             tui_broker,
             prompt_context: prompt_context.clone(),
-            prompt_contributions,
 
             agent_runtime,
 
@@ -203,7 +200,6 @@ impl Component for GuestComponent {
             human_commands,
 
             contribution_handlers: Arc::new(Mutex::new(GuestContributionHandlers::default())),
-            command_registrations: Arc::clone(&command_registrations),
 
             tool_catalog,
             tool_mutations: Arc::clone(&tool_mutations),

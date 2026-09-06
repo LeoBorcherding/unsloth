@@ -147,6 +147,10 @@ pub(crate) struct SessionController {
     stream_control: StdMutex<Option<mimir_agent::AgentStreamControl>>,
     user_requests: StdMutex<Option<mimir_tools::ToolRuntimeState>>,
     commands: crate::commands::HumanCommandRegistry,
+    tool_runtime: Arc<mimir_agent::ToolExecutionRuntime>,
+    tool_catalog: mimir_tools::ToolCatalog,
+    tool_interception: mimir_agent::AgentInterception,
+    observation_broker: mimir_agent::SessionObservationBroker,
     pub(crate) tool_extensions: mimir_tools::Extensions,
     pub(crate) mcp: crate::mcp::McpRuntime,
     pub(crate) follow_ups: crate::session::FollowUpQueue,
@@ -202,10 +206,7 @@ impl SessionController {
                 .as_ref()
                 .map_or(0, crate::llm::connection::Connection::context_window),
         );
-        let user_requests = host
-            .session()
-            .agent()
-            .map(|agent| agent.user_request_state());
+        let user_requests = Some(host.tool_runtime.state());
 
         let mut presentation = SessionPresentation::from_host(&host);
         presentation.mode = config.selected.mode;
@@ -214,9 +215,25 @@ impl SessionController {
         let (api_updates, _) = tokio::sync::broadcast::channel(256);
         let api_observations = {
             let updates = api_updates.clone();
+            let frontend_updates = host.updates.clone();
             host.observation_broker().observe(
                 mimir_agent::ObservationOwner::native("session-control"),
                 move |observation| {
+                    // Model and worker drivers forward their own events. Independent
+                    // tool activities enter through the same broker and frontend stream.
+                    if observation.source.parent_agent_id.is_none()
+                        && observation.source.agent_id != observation.source.session_id
+                        && matches!(observation.event, SessionEvent::Tool(_))
+                    {
+                        let _ = frontend_updates.send((
+                            None,
+                            SessionUpdate::Event {
+                                event: Arc::new(observation.event.clone()),
+                                kind: crate::session::ActiveStreamKind::AgentTurn,
+                                plan: None,
+                            },
+                        ));
+                    }
                     if updates.receiver_count() != 0 {
                         let _ = updates.send(mimir_plugin::session_control::Event::Observation(
                             crate::runtime::host::observation::guest_observation(&observation),
@@ -228,6 +245,10 @@ impl SessionController {
         };
         Self {
             runtime,
+            tool_runtime: host.tool_runtime.clone(),
+            tool_catalog: host.tool_catalog.clone(),
+            tool_interception: host.agent_interception.clone(),
+            observation_broker: host.observation_broker.clone(),
             host: Mutex::new(Some(host)),
             lifecycle: StdMutex::new(ControllerLifecycle::default()),
             idle: tokio::sync::Notify::new(),
@@ -303,6 +324,18 @@ impl SessionController {
             self.supports_images
                 .load(std::sync::atomic::Ordering::Acquire),
         ))
+    }
+
+    pub(crate) fn answer_user_request(
+        &self,
+        id: &str,
+        response: mimir_tools::ask_user::AskUserResponse,
+    ) -> bool {
+        self.user_requests
+            .lock()
+            .expect("session question state mutex poisoned")
+            .as_ref()
+            .is_some_and(|state| state.answer_ask_user(id, response))
     }
 
     pub(crate) fn context_window(&self) -> u64 {
@@ -490,7 +523,8 @@ impl SessionController {
             .expect("session question state mutex poisoned") = host
             .session()
             .agent()
-            .map(|agent| agent.user_request_state());
+            .map(|agent| agent.user_request_state())
+            .or_else(|| Some(host.tool_runtime.state()));
         let context_window = host
             .connected_provider
             .as_ref()

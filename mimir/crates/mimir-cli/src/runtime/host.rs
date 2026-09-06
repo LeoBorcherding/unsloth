@@ -237,16 +237,17 @@ pub(crate) struct SessionHost {
     event_persistence: Arc<tokio::sync::Mutex<SessionEventPersistence>>,
 
     persistence_context: Arc<RwLock<SessionPersistenceContext>>,
-    observation_broker: mimir_agent::SessionObservationBroker,
+    pub(super) observation_broker: mimir_agent::SessionObservationBroker,
     observation_registrations: Vec<mimir_agent::ObservationRegistration>,
 
-    agent_interception: mimir_agent::AgentInterception,
+    pub(super) agent_interception: mimir_agent::AgentInterception,
     command_interception_registrations:
         std::sync::Mutex<Vec<mimir_agent::InterceptionRegistration>>,
     pub(crate) subagents: SubagentRuns,
     pub(crate) mcp: McpRuntime,
 
     pub(crate) tool_catalog: mimir_tools::ToolCatalog,
+    pub(super) tool_runtime: Arc<mimir_agent::ToolExecutionRuntime>,
 
     prompt_context: mimir_tools::prompt_context::PromptContextRegistry,
 
@@ -490,6 +491,12 @@ impl SessionHost {
             &request.session_config.cwd,
         ));
 
+        let tool_runtime = Arc::new(mimir_agent::ToolExecutionRuntime::new(
+            request.session_config.cwd.clone(),
+            &request.session_config.id,
+            Some(request.session_config.tool_output_artifact_dir()?),
+            Some(memory.clone()),
+        )?);
         let plan_store = PlanStore::for_cwd(&request.session_config.cwd);
         let event_persistence =
             Arc::new(tokio::sync::Mutex::new(SessionEventPersistence::default()));
@@ -662,7 +669,8 @@ impl SessionHost {
             let builder = builder
                 .with_observation_broker(observation_broker.clone())
                 .with_agent_interception(agent_interception.clone())
-                .with_tool_extensions(request.tool_extensions.clone());
+                .with_tool_extensions(request.tool_extensions.clone())
+                .with_tool_runtime(tool_runtime.clone());
             if let Some(warning) = summary_warning {
                 warnings.push(warning);
             }
@@ -727,6 +735,7 @@ impl SessionHost {
                 mcp,
 
                 tool_catalog: session_tools.catalog,
+                tool_runtime,
 
                 prompt_context,
 
@@ -785,6 +794,15 @@ impl SessionHost {
             session_config.dir.clone(),
             &session_config.cwd,
         ));
+        let tool_runtime = Arc::new(
+            mimir_agent::ToolExecutionRuntime::new(
+                session_config.cwd.clone(),
+                &session_config.id,
+                None,
+                Some(memory.clone()),
+            )
+            .expect("test tool runtime"),
+        );
         let plan_store = PlanStore::for_cwd(&session_config.cwd);
         let persistence_context = Arc::new(RwLock::new(SessionPersistenceContext {
             mode: SessionMode::Build,
@@ -831,6 +849,7 @@ impl SessionHost {
             subagents,
             mcp,
             tool_catalog: session_tools.catalog,
+            tool_runtime,
 
             prompt_context,
 
@@ -947,7 +966,7 @@ impl SessionHost {
         let outcomes = futures::future::join_all(
             self.retired_agent_generations
                 .iter()
-                .map(|agent| agent.shutdown_for_host(timeout)),
+                .map(|agent| agent.quiesce_for_host(timeout)),
         )
         .await;
         let mut outcomes = outcomes.into_iter();
@@ -1077,7 +1096,8 @@ impl SessionHost {
         let builder = builder
             .with_observation_broker(self.observation_broker.clone())
             .with_agent_interception(self.agent_interception.clone())
-            .with_tool_extensions(self.tool_extensions.clone());
+            .with_tool_extensions(self.tool_extensions.clone())
+            .with_tool_runtime(self.tool_runtime.clone());
         if let Some(warning) = summary_warning {
             warnings.push(warning);
         }
@@ -1212,9 +1232,9 @@ impl SessionHost {
         &mut self,
     ) -> (mimir_agent::HostCleanupStatus, bool, bool) {
         self.session.hard_cancel();
-        let parent = if let Some(agent) = self.session.agent() {
+        let mut parent = if let Some(agent) = self.session.agent() {
             agent
-                .shutdown_for_host(std::time::Duration::from_secs(5))
+                .quiesce_for_host(std::time::Duration::from_secs(5))
                 .await
                 .cleanup
         } else {
@@ -1233,6 +1253,18 @@ impl SessionHost {
             tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_subagents)
                 .await
                 .is_ok();
+        if matches!(parent, mimir_agent::HostCleanupStatus::Completed)
+            && subagents_settled
+            && retired_settled
+            && tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.tool_runtime.shutdown(&self.tool_extensions),
+            )
+            .await
+            .is_err()
+        {
+            parent = mimir_agent::HostCleanupStatus::TimedOut;
+        }
         (parent, subagents_settled, retired_settled)
     }
 

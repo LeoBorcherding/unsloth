@@ -199,6 +199,18 @@ impl OperationContext {
         self
     }
 
+    pub(crate) fn tool_call(
+        &self,
+        parent: Option<mimir_tools::ToolContext>,
+    ) -> crate::ToolCallContext {
+        crate::ToolCallContext {
+            plugin_id: self.plugin_id.to_string(),
+            cancellation: self.cancelled.clone().unwrap_or_default(),
+            deadline: self.deadline,
+            parent,
+        }
+    }
+
     pub(crate) fn model_call(
         &self,
         activation_id: &str,

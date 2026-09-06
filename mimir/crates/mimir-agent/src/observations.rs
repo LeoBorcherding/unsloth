@@ -813,6 +813,40 @@ pub struct SessionEventEmitter {
 }
 
 impl SessionEventEmitter {
+    /// Publishes an isolated non-model activity on the existing session broker.
+    #[must_use]
+    pub fn activity(broker: SessionObservationBroker, session_id: String, owner: String) -> Self {
+        Self::new(ObservationPublisher::new(
+            broker,
+            session_id,
+            owner,
+            None::<String>,
+        ))
+        .new_activity()
+    }
+
+    /// Installs the standard tool event publishers for this activity.
+    pub fn attach(&self, context: &mimir_tools::ToolContext) {
+        context.extensions.insert(self.clone());
+        let events = self.clone();
+        context
+            .extensions
+            .insert(mimir_tools::ask_user::RequestPublisher(Arc::new(
+                move |tool_call_id, request| {
+                    events.emit(SessionEvent::Tool(crate::ToolEvent::UserRequestReady {
+                        tool_call_id,
+                        request,
+                    }));
+                },
+            )));
+        let events = self.clone();
+        context
+            .extensions
+            .insert(mimir_tools::ShellOutputEmitter::new(move |delta| {
+                events.emit(SessionEvent::Tool(crate::ToolEvent::OutputDelta(delta)));
+            }));
+    }
+
     pub(crate) fn new(publisher: ObservationPublisher) -> Self {
         Self { publisher }
     }

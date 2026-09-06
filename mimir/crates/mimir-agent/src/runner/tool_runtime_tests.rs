@@ -1311,7 +1311,7 @@ mod tests {
             .expect("explicit tool should execute");
 
         assert!(!record.is_error);
-        let workspace = agent.runtime.tool_runtime.workspace_runtime_state();
+        let workspace = agent.runtime.tools.tool_runtime.workspace_runtime_state();
         assert_eq!(workspace.revision, 1);
         assert_eq!(workspace.mutations[0].paths, ["src/lib.rs"]);
         assert_eq!(workspace.validations.len(), 1);
@@ -2752,11 +2752,16 @@ mod tests {
         let interception = crate::AgentInterception::default();
         let intercepted = Arc::new(AtomicUsize::new(0));
         let captured = Arc::clone(&intercepted);
+        let last_read_context = Arc::new(parking_lot::Mutex::new(None));
+        let observed_context = last_read_context.clone();
         let _registration = interception.intercept_tool_pre_execution(
             crate::InterceptionOwner::native("nested-invocation-test"),
             crate::InterceptionPlacement::Normal,
             move |input| {
                 captured.fetch_add(1, Ordering::SeqCst);
+                if input.tool_name() == "TestRead" {
+                    *observed_context.lock() = Some(input.execution_context().clone());
+                }
                 async move { Ok(crate::ToolPreExecutionOutcome::Continue(input)) }
             },
         );
@@ -2790,6 +2795,131 @@ mod tests {
         let cycle = agent.execute_tool_once("CycleA", json!({})).await.unwrap();
         assert!(cycle.is_error);
         assert!(cycle.result.contains("CycleA -> CycleB -> CycleA"));
+
+        // Generation identities are local to their catalog. Carrying ancestry
+        // into a different conversation must not reject its first generation.
+        let other_catalog = mimir_tools::ToolCatalog::new();
+        other_catalog
+            .add(
+                mimir_tools::ToolOwner::new("other.tools"),
+                Arc::new(TestReadTool),
+            )
+            .unwrap();
+        let other = Arc::new(
+            crate::ToolExecutionRuntime::new(
+                std::path::PathBuf::from("."),
+                "other-conversation",
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let context = other.context(CancellationToken::new(), mimir_tools::Extensions::default());
+        crate::ToolInvocationBroker::inherit_lineage(
+            last_read_context.lock().as_ref().unwrap(),
+            &context,
+        );
+        let broker = crate::ToolInvocationBroker::for_session(
+            other_catalog.view(),
+            Default::default(),
+            other,
+            crate::SelectedMode::new(
+                crate::TurnMode::Build(crate::BuildSubmode::Code),
+                crate::ModeSelectionOrigin::Requested,
+            ),
+        );
+        let tool = broker.snapshot().get("TestRead").unwrap().clone();
+        assert_eq!(
+            tool.generation(),
+            agent.tools.snapshot().get("TestRead").unwrap().generation()
+        );
+        let cross_session = broker
+            .invoke(tool, json!({"value":"other conversation"}), context)
+            .await;
+        assert!(!cross_session.is_error, "{}", cross_session.content);
+        assert_eq!(cross_session.content, "other conversation");
+    }
+
+    #[tokio::test]
+    async fn providerless_tool_runtime_keeps_outputs_until_session_shutdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("artifacts-session");
+        let memory = Arc::new(mimir_memory::JsonlSessionStore::new(
+            temp.path().join("sessions"),
+        ));
+        let runtime = Arc::new(
+            crate::ToolExecutionRuntime::new(
+                temp.path().to_path_buf(),
+                "standalone-tools",
+                Some(root.clone()),
+                Some(memory.clone()),
+            )
+            .unwrap(),
+        );
+        let catalog = mimir_tools::ToolCatalog::new();
+        catalog
+            .add(
+                mimir_tools::ToolOwner::new("test.tools"),
+                Arc::new(StructuredLargeTool),
+            )
+            .unwrap();
+        let context = runtime.context(Default::default(), Default::default());
+        let broker = crate::ToolInvocationBroker::for_session(
+            catalog.view(),
+            Default::default(),
+            runtime.clone(),
+            crate::SelectedMode::new(
+                crate::TurnMode::Build(crate::BuildSubmode::Code),
+                crate::ModeSelectionOrigin::Requested,
+            ),
+        );
+        context.extensions.insert(broker.clone());
+        let result = broker
+            .invoke(
+                broker.snapshot().get("StructuredLarge").unwrap().clone(),
+                json!({}),
+                context.clone(),
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let projection =
+            crate::ToolOutputProjection::from_details(&result.details(), &result.content).unwrap();
+        let artifact = projection.raw_artifact.as_ref().unwrap();
+        assert!(root.join(&artifact.path).exists());
+        assert_eq!(
+            projection.restored_display_text(Some(&root)).text,
+            "structured-large-output\n".repeat(2_000)
+        );
+        assert!(
+            memory.load("standalone-tools").await.unwrap().is_empty(),
+            "standalone calls do not fabricate model messages"
+        );
+        // Replacing a model generation must leave the owning session usable.
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool_runtime(runtime.clone())
+            .session_id("standalone-tools")
+            .build()
+            .unwrap();
+        assert!(
+            agent
+                .quiesce_for_host(std::time::Duration::from_secs(1))
+                .await
+                .cleanup_completed()
+        );
+        drop(agent);
+        assert!(root.join(&artifact.path).exists());
+        runtime.shutdown(&context.extensions).await;
+        assert!(!root.join(&artifact.path).exists());
+        assert!(runtime.in_flight_artifacts.lock().is_empty());
+        let rejected = broker
+            .invoke(
+                broker.snapshot().get("StructuredLarge").unwrap().clone(),
+                json!({}),
+                context,
+            )
+            .await;
+        assert!(rejected.is_error && rejected.content.contains("retiring"));
     }
 
     #[tokio::test]
@@ -2878,7 +3008,7 @@ mod tests {
             restored.source,
             crate::runner::tool_output::RestoredToolDisplaySource::RawArtifact
         );
-        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+        assert!(agent.runtime.tools.in_flight_artifacts.lock().is_empty());
     }
 
     #[tokio::test]
@@ -2920,7 +3050,7 @@ mod tests {
             .clone()
             .expect("nested projection should publish a raw artifact");
         assert!(!root.join(artifact.path).exists());
-        assert!(agent.runtime.in_flight_artifacts.lock().is_empty());
+        assert!(agent.runtime.tools.in_flight_artifacts.lock().is_empty());
         crate::runner::tool_output::cleanup_artifacts(&agent)
             .await
             .expect("released nested publication must not block cleanup");
@@ -3040,6 +3170,7 @@ mod tests {
         assert_eq!(
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .retained_terminal_snapshots(usize::MAX)
                 .len(),
@@ -3054,6 +3185,7 @@ mod tests {
         assert!(
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .retained_terminal_snapshots(usize::MAX)
                 .is_empty()

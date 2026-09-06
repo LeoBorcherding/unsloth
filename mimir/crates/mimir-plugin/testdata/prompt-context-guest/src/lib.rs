@@ -18,6 +18,7 @@ use exports::mimir::plugin_runtime::lazy_skill_handler;
 use mimir::plugin_runtime::{callback_handlers, prompt_context};
 
 struct PromptContextGuest;
+thread_local! { static REGISTRATIONS: std::cell::RefCell<Option<(prompt_context::Section, prompt_context::Skill)>> = const { std::cell::RefCell::new(None) }; }
 
 impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
     async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
@@ -28,14 +29,13 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
             7,
         )
         .unwrap();
-        prompt_context::replace_section(
-            original,
-            "rules",
-            "guest rules replaced",
-            prompt_context::SectionStability::RequestLocal,
-            7,
-        )
-        .unwrap();
+        original
+            .update(
+                "guest rules replaced",
+                prompt_context::SectionStability::RequestLocal,
+                7,
+            )
+            .unwrap();
         let temporary = prompt_context::add_section(
             "temporary",
             "drop me",
@@ -43,10 +43,11 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
             99,
         )
         .unwrap();
-        prompt_context::withdraw(temporary).unwrap();
+        drop(temporary);
 
         let skill = prompt_context::add_skill("deploy", "guest deploy", 9).unwrap();
-        prompt_context::replace_skill(skill, "deploy", "guest deploy replaced", 9).unwrap();
+        skill.update("guest deploy replaced", 9).unwrap();
+        REGISTRATIONS.with(|registrations| *registrations.borrow_mut() = Some((original, skill)));
     }
 }
 

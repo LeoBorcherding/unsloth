@@ -321,7 +321,7 @@ fn framing_does_not_rewrite_persisted_tool_messages() {
     *agent.conversation.messages.lock() = messages.clone();
 
     let (framed, _outcome) =
-        ContextManager::frame_messages(messages.clone(), &agent.runtime.working_dir);
+        ContextManager::frame_messages(messages.clone(), &agent.runtime.tools.working_dir);
 
     let framed_result = find_tool_result(&framed, "read-1");
     assert_eq!(framed_result.display_content_text(), content);

@@ -152,7 +152,11 @@ fn register(
                 let callback = callback;
                 async move {
                     match guest
-                        .intercept_tool_pre_execution(callback, tool_pre_to_wit(&input)?)
+                        .intercept_tool_pre_execution(
+                            callback,
+                            tool_pre_to_wit(&input)?,
+                            super::guest_tools::callback_context(input.execution_context())?,
+                        )
                         .await?
                     {
                         wit::ToolPreExecutionOutcome::Continue(effective) => Ok(
@@ -203,7 +207,13 @@ fn register(
                         })
                     });
                     let effective = match guest
-                        .intercept_tool_execution(callback, projected, next)
+                        .intercept_tool_execution(
+                            callback,
+                            projected,
+                            next,
+                            super::guest_tools::callback_context(input.execution_context())
+                                .map_err(ToolExecutionError::Listener)?,
+                        )
                         .await
                     {
                         Ok(effective) => effective,
@@ -248,7 +258,11 @@ fn register(
                 let callback = callback;
                 async move {
                     let effective = guest
-                        .intercept_tool_post_execution(callback, tool_post_to_wit(&input)?)
+                        .intercept_tool_post_execution(
+                            callback,
+                            tool_post_to_wit(&input)?,
+                            super::guest_tools::callback_context(input.execution_context())?,
+                        )
                         .await?;
                     tool_post_from_wit(effective, input)
                 }

@@ -321,7 +321,7 @@ async fn run_streaming_turns(
         result => result?,
     };
     if status_boundary {
-        agent.runtime.tool_runtime.clear_status_update();
+        agent.runtime.tools.tool_runtime.clear_status_update();
     }
     let state = StreamingRunState::new(
         agent,
@@ -833,6 +833,7 @@ async fn finish_streaming_run(
     if matches!(&result, Err(MimirError::Cancelled)) {
         agent
             .runtime
+            .tools
             .tool_runtime
             .terminate_shell_processes(&agent.runtime.tool_extensions)
             .await;
@@ -947,7 +948,7 @@ impl StreamingRunState {
     ) -> Self {
         configure_plan_artifact_for_run(agent, input);
         let mut guidance = GuidanceQueue::new();
-        guidance.push_plan_intent(input, &agent.runtime.working_dir);
+        guidance.push_plan_intent(input, &agent.runtime.tools.working_dir);
 
         if selection.session_mode() == SessionMode::Build {
             guidance.push_acceptance_packs(input, &router_history_messages(agent, input));
@@ -1041,7 +1042,7 @@ enum StatusSnapshotKind {
 }
 
 fn status_snapshot_kind(agent: &Agent) -> StatusSnapshotKind {
-    let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
+    let Some(snapshot) = agent.runtime.tools.tool_runtime.get_status_update() else {
         return StatusSnapshotKind::Absent;
     };
     if snapshot.items.iter().all(|item| item.status.is_terminal()) {
@@ -1191,7 +1192,7 @@ async fn route_build_request(
         .selected_mode()
         .filter(|selection| selection.compatible_with_session_mode(SessionMode::Build));
     let context = crate::turn_mode::router::RoutingContext::assemble(
-        &agent.runtime.tool_runtime,
+        &agent.runtime.tools.tool_runtime,
         active_selection.as_ref(),
     );
     let selected = match classify_mode(
@@ -1388,7 +1389,7 @@ async fn resolve_mode_candidates(
             input,
             &messages,
             &crate::turn_mode::router::RoutingContext::assemble(
-                &agent.runtime.tool_runtime,
+                &agent.runtime.tools.tool_runtime,
                 active_selection.as_ref(),
             ),
             agent.build_brainstorm_enabled(),
@@ -1575,6 +1576,7 @@ async fn prepare_next_turn(
         Some(cancel::CancellationKind::Graceful) => {
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .terminate_shell_processes(&agent.runtime.tool_extensions)
                 .await;
@@ -1586,6 +1588,7 @@ async fn prepare_next_turn(
         Some(cancel::CancellationKind::Hard) => {
             agent
                 .runtime
+                .tools
                 .tool_runtime
                 .terminate_shell_processes(&agent.runtime.tool_extensions)
                 .await;
@@ -1596,6 +1599,7 @@ async fn prepare_next_turn(
     if agent.runtime.cancel_token.is_cancelled() {
         agent
             .runtime
+            .tools
             .tool_runtime
             .terminate_shell_processes(&agent.runtime.tool_extensions)
             .await;

@@ -64,7 +64,7 @@ pub(super) fn assemble(
         );
     }
 
-    if !agent.runtime.is_git_worktree {
+    if !agent.runtime.tools.is_git_worktree {
         text.push_str("- Git: working directory is not in a Git worktree\n");
     }
     append_status_fact(&mut text, agent);
@@ -77,7 +77,7 @@ pub(super) fn assemble(
 }
 
 fn append_status_fact(text: &mut String, agent: &Agent) {
-    let Some(snapshot) = agent.runtime.tool_runtime.get_status_update() else {
+    let Some(snapshot) = agent.runtime.tools.tool_runtime.get_status_update() else {
         return;
     };
     let count = |status| {
@@ -323,11 +323,11 @@ fn append_context_fact(text: &mut String, agent: &Agent, messages: &[Message]) {
 }
 
 fn append_shell_facts(text: &mut String, agent: &Agent) {
-    let shell = agent.runtime.tool_runtime.shell_state_snapshot();
+    let shell = agent.runtime.tools.tool_runtime.shell_state_snapshot();
     let cwd = shell
         .cwd
         .as_deref()
-        .map(|cwd| display_path(cwd, &agent.runtime.working_dir));
+        .map(|cwd| display_path(cwd, &agent.runtime.tools.working_dir));
     if cwd.is_some() || !shell.env_vars.is_empty() || !shell.removed_env_vars.is_empty() {
         let _ = writeln!(
             text,
@@ -340,6 +340,7 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
 
     let terminals = agent
         .runtime
+        .tools
         .tool_runtime
         .retained_terminal_snapshots(RETAINED_TERMINAL_LIMIT);
     if !terminals.is_empty() {
@@ -352,7 +353,7 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
                 terminal.status.as_str(),
                 terminal.has_unread_output,
                 terminal.duration_ms,
-                bounded_runtime_path(Path::new(&terminal.cwd), &agent.runtime.working_dir),
+                bounded_runtime_path(Path::new(&terminal.cwd), &agent.runtime.tools.working_dir),
                 bounded_runtime_text(&terminal.command),
             );
             if let Some(exit_code) = terminal.exit_code {
@@ -370,7 +371,7 @@ fn append_shell_facts(text: &mut String, agent: &Agent) {
     reason = "these names distinguish established domain concepts whose spelling is naturally similar"
 )]
 fn append_workspace_facts(text: &mut String, agent: &Agent) {
-    let state = agent.runtime.tool_runtime.workspace_runtime_state();
+    let state = agent.runtime.tools.tool_runtime.workspace_runtime_state();
     if state.revision == 0 && state.mutations.is_empty() && state.validations.is_empty() {
         return;
     }
@@ -389,7 +390,7 @@ fn append_workspace_facts(text: &mut String, agent: &Agent) {
                 .paths
                 .iter()
                 .take(WORKSPACE_PATH_LIMIT)
-                .map(|path| bounded_runtime_path(Path::new(path), &agent.runtime.working_dir))
+                .map(|path| bounded_runtime_path(Path::new(path), &agent.runtime.tools.working_dir))
                 .collect::<Vec<_>>();
             let hidden = mutation.paths.len().saturating_sub(shown.len());
             let _ = write!(
@@ -445,6 +446,7 @@ fn append_workspace_facts(text: &mut String, agent: &Agent) {
 fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) {
     let observations = agent
         .runtime
+        .tools
         .tool_runtime
         .runtime_observations(RECENT_OBSERVATION_LIMIT);
     if observations.is_empty() {
@@ -472,7 +474,7 @@ fn append_observations(text: &mut String, agent: &Agent, _messages: &[Message]) 
         let paths = observation
             .paths
             .into_iter()
-            .map(|path| display_path(Path::new(&path), &agent.runtime.working_dir))
+            .map(|path| display_path(Path::new(&path), &agent.runtime.tools.working_dir))
             .collect::<Vec<_>>();
         if !paths.is_empty() {
             let _ = write!(text, " paths: {}", paths.join(", "));
@@ -607,6 +609,7 @@ mod tests {
         let agent = agent();
         agent
             .runtime
+            .tools
             .tool_runtime
             .set_status_update(StatusSnapshot {
                 analysis: Some("internal detail omitted from execution facts".to_string()),
@@ -737,21 +740,24 @@ mod tests {
     fn execution_state_bounds_mutations_and_marks_validation_freshness() {
         let agent = agent();
         for index in 0..8 {
-            agent.runtime.tool_runtime.record_workspace_mutation(
+            agent.runtime.tools.tool_runtime.record_workspace_mutation(
                 "edit_file",
                 (0..6).map(|path| format!("src/{index}-{path}.rs")),
             );
         }
         agent
             .runtime
+            .tools
             .tool_runtime
             .record_validation("cargo test before-edit", true);
         agent
             .runtime
+            .tools
             .tool_runtime
             .record_workspace_mutation("edit_file", ["src/latest.rs".to_string()]);
         agent
             .runtime
+            .tools
             .tool_runtime
             .record_validation("cargo test after-edit", false);
 

@@ -773,7 +773,7 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         .build()
         .expect("agent should build");
     agent
-        .runtime
+        .runtime.tools
         .tool_runtime
         .set_status_update(snapshot.clone());
     let event_tx = agent.event_emitter();
@@ -809,11 +809,11 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         .unwrap();
     reopened.restore_session_projection(&projection);
     assert_eq!(
-        reopened.runtime.tool_runtime.get_status_update(),
+        reopened.runtime.tools.tool_runtime.get_status_update(),
         Some(snapshot.clone())
     );
     assert_eq!(
-        agent.runtime.tool_runtime.get_status_update(),
+        agent.runtime.tools.tool_runtime.get_status_update(),
         Some(snapshot)
     );
 }
@@ -879,14 +879,14 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         .expect("later tool rounds should persist");
 
     agent
-        .runtime
+        .runtime.tools
         .tool_runtime
         .record_runtime_observation(mimir_tools::RuntimeObservation::new(
             mimir_tools::RuntimeObservationKind::Tool,
             "shell",
             "represented before checkpoint",
         ));
-    assert_eq!(agent.runtime.tool_runtime.runtime_observations(8).len(), 1);
+    assert_eq!(agent.runtime.tools.tool_runtime.runtime_observations(8).len(), 1);
     let outcome = agent
         .runtime
         .history_compression
@@ -909,7 +909,7 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
 
     assert!(
         agent
-            .runtime
+            .runtime.tools
             .tool_runtime
             .runtime_observations(8)
             .is_empty(),
