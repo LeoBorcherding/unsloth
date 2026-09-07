@@ -219,9 +219,12 @@ fn try_wsl_clipboard_image(error: &ImageReadError) -> Result<ClipboardImage, Ima
 
     let script = r"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $img = Get-Clipboard -Format Image; if ($null -eq $img) { exit 1 }; $path = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), 'png'); $img.Save($path, [System.Drawing.Imaging.ImageFormat]::Png); Write-Output $path";
     for program in ["powershell.exe", "pwsh", "powershell"] {
-        let output = Command::new(program)
-            .args(["-NoProfile", "-Command", script])
-            .output();
+        let mut command = Command::new(program);
+        if program != "pwsh" {
+            // Windows PowerShell must not inherit PowerShell 7's module paths.
+            command.env_remove("PSModulePath");
+        }
+        let output = command.args(["-NoProfile", "-Command", script]).output();
         let Ok(output) = output else {
             continue;
         };

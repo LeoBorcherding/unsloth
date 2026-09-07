@@ -214,7 +214,7 @@ impl PreparedShellCommand {
 
         let shell = default_shell();
         let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
-        let (cwd, mut env, env_remove) = shell_state_snapshot(&shell_state, ctx);
+        let (cwd, mut env, env_remove) = shell_state_snapshot(&shell, &shell_state, ctx);
         let state_path = retained_log_path(&ctx.session_id, session_id).with_extension("state");
         create_private_state_file(&state_path).map_err(|error| {
             ToolResult::error(format!(
@@ -548,7 +548,7 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     } else {
         let shell = default_shell();
         let (state_sequence, shell_state) = ctx.tool_runtime.begin_shell_execution();
-        let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell_state, ctx);
+        let (cwd, env_vars, env_remove) = shell_state_snapshot(&shell, &shell_state, ctx);
         match start_retained_command(
             input,
             ctx,
@@ -1257,11 +1257,26 @@ where
 }
 
 fn shell_state_snapshot(
+    shell: &DetectedShell,
     shell_state: &ShellState,
     ctx: &ToolContext,
 ) -> (PathBuf, HashMap<String, String>, Vec<String>) {
     let mut env_vars = shell_state.env_vars.clone();
     apply_non_interactive_env(&mut env_vars);
+    if cfg!(windows)
+        && shell.kind == ShellKind::PowerShell
+        && shell
+            .path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("powershell"))
+        && lookup_env_value(&env_vars, "PSModulePath", true).is_none()
+    {
+        // An intermediate process inherits PS7's module paths without its PS5 isolation.
+        // Empty resets PS5's startup defaults, including through ACP's env-only interface.
+        // Explicit session overrides remain authoritative.
+        env_vars.insert("PSModulePath".to_string(), String::new());
+    }
     let removed_env_vars = shell_state
         .removed_env_vars
         .iter()
@@ -1543,13 +1558,104 @@ mod tests {
         assert!(!args[3].contains("Write-Output ready"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_module_path_isolation() {
+        let ctx = test_ctx("windows-powershell-modules");
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let state = ShellState::default();
+        let (_, env, _) = shell_state_snapshot(&shell, &state, &ctx);
+        assert_eq!(env.get("PSModulePath").map(String::as_str), Some(""));
+        for shell in [
+            DetectedShell::new(ShellKind::PowerShell, "pwsh.exe"),
+            DetectedShell::new(ShellKind::Cmd, "cmd.exe"),
+        ] {
+            let (_, env, _) = shell_state_snapshot(&shell, &state, &ctx);
+            assert!(!env.contains_key("PSModulePath"));
+        }
+        let mut state = state;
+        state
+            .env_vars
+            .insert("psmodulepath".into(), r"C:\Custom modules".into());
+        let (_, env, _) = shell_state_snapshot(&shell, &state, &ctx);
+        assert_eq!(env.get("psmodulepath"), state.env_vars.get("psmodulepath"));
+        assert!(!env.contains_key("PSModulePath"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_cmdlets_work_through_intermediate_process() {
+        // Capture PS7's environment as a Rust/ACP parent would inherit it.
+        let Ok(inherited) = std::process::Command::new("pwsh")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Write($env:PSModulePath)",
+            ])
+            .output()
+        else {
+            return; // PowerShell 7 is optional locally; release CI runs this from pwsh.
+        };
+        assert!(inherited.status.success());
+        let inherited = String::from_utf8(inherited.stdout).unwrap();
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let script = "$ErrorActionPreference = 'Stop'; Get-Acl -LiteralPath $env:TEMP | Out-Null; Write-Output 'acl-ok'";
+        let broken = std::process::Command::new(&shell.path)
+            .args(shell.command_args(script))
+            .env("PSModulePath", &inherited)
+            .output()
+            .unwrap();
+        assert!(
+            !broken.status.success(),
+            "unisolated PS7 module path should reproduce the cmdlet failure"
+        );
+
+        let ctx = test_ctx("windows-powershell-parent");
+        let (_, env, _) = shell_state_snapshot(&shell, &ShellState::default(), &ctx);
+        for frontend in [false, true] {
+            let state_file = tempfile::NamedTempFile::new().unwrap();
+            let wrapped = wrap_state_command(shell.kind, script);
+            let (program, args) = if frontend {
+                disconnected_frontend_command(&shell, &wrapped)
+            } else {
+                (shell.path_display(), shell.command_args(&wrapped))
+            };
+            let output = std::process::Command::new(program)
+                .args(args)
+                .env("PSModulePath", &inherited)
+                .envs(&env)
+                .env(STATE_FILE_ENV, state_file.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("acl-ok"));
+            let payload =
+                parse_state_payload(&std::fs::read_to_string(state_file.path()).unwrap()).unwrap();
+            assert_eq!(payload.exit_code, 0);
+            assert!(
+                !payload
+                    .env
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("PSModulePath"))
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
+        }
+    }
+
     #[test]
     fn non_interactive_environment_is_transient_and_platform_aware() {
         let ctx = test_ctx("non-interactive-env-policy");
         let mut state = ShellState::default();
         state.env_vars.insert("CI".to_string(), "0".to_string());
         state.removed_env_vars.insert("TERM".to_string());
-        let (_, env, removed) = shell_state_snapshot(&state, &ctx);
+        let (_, env, removed) = shell_state_snapshot(&default_shell(), &state, &ctx);
 
         for &(key, value) in NON_INTERACTIVE_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
