@@ -1421,6 +1421,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_key_survives_equivalent_registration_updates_and_restart() {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, PromptSectionSpec, PromptStability,
+        };
+
+        let registry = PromptContextRegistry::new();
+        let owner = PromptOwner::native("mimir.test");
+        let stable_spec = PromptSectionSpec {
+            local_name: "guidelines".to_string(),
+            content: "Reusable instructions".to_string(),
+            stability: PromptStability::Stable,
+            layer: PromptLayer::Project,
+            order: 0,
+        };
+        let stable = registry
+            .add_section(owner.clone(), stable_spec.clone())
+            .unwrap();
+        let agent_for = |registry: PromptContextRegistry| {
+            Agent::builder()
+                .provider(CacheProvider("cache-a"))
+                .working_dir("/repo")
+                .session_id("cache-session")
+                .prompt_context_registry(registry)
+                .build()
+                .unwrap()
+        };
+        let agent = agent_for(registry.clone());
+        let request_for = |agent: &Agent| {
+            build_completion_request(
+                agent,
+                0,
+                Vec::new(),
+                &mut GuidanceQueue::new(),
+                selection_for(TurnMode::Build(BuildSubmode::Code)),
+            )
+            .request
+        };
+        let initial = request_for(&agent);
+        registry
+            .replace_section(owner.clone(), stable.generation(), stable_spec.clone())
+            .unwrap();
+        let replaced = request_for(&agent);
+        assert_eq!(initial.instructions.stable, replaced.instructions.stable);
+        assert_eq!(
+            initial.options.cache_affinity.prompt_cache_key,
+            replaced.options.cache_affinity.prompt_cache_key
+        );
+
+        registry
+            .add_section(
+                owner.clone(),
+                PromptSectionSpec {
+                    local_name: "progress".to_string(),
+                    content: "Current progress has changed".to_string(),
+                    stability: PromptStability::RequestLocal,
+                    layer: PromptLayer::Project,
+                    order: 1,
+                },
+            )
+            .unwrap();
+        let updated = request_for(&agent);
+        assert_ne!(
+            initial.instructions.request_local,
+            updated.instructions.request_local
+        );
+        assert_eq!(initial.instructions.stable, updated.instructions.stable);
+        assert_eq!(
+            initial.options.cache_affinity.prompt_cache_key,
+            updated.options.cache_affinity.prompt_cache_key
+        );
+
+        let restarted_registry = PromptContextRegistry::new();
+        restarted_registry.add_section(owner, stable_spec).unwrap();
+        let restarted = request_for(&agent_for(restarted_registry));
+        assert_eq!(updated.instructions.stable, restarted.instructions.stable);
+        assert_eq!(updated.tools, restarted.tools);
+        assert_eq!(
+            updated.options.cache_affinity.prompt_cache_key,
+            restarted.options.cache_affinity.prompt_cache_key
+        );
+    }
+
+    #[tokio::test]
     #[expect(
         clippy::too_many_lines,
         reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"

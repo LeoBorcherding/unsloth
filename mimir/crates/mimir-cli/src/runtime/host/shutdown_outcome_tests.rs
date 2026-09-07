@@ -537,7 +537,9 @@ impl Component for StuckModelRuntimeConsumer {
     }
 }
 
-struct PromptContextConsumer(Arc<std::sync::Mutex<Option<String>>>);
+struct PromptContextConsumer(
+    Arc<std::sync::Mutex<Option<mimir_tools::prompt_context::PromptContextSnapshot>>>,
+);
 
 #[async_trait]
 impl Component for PromptContextConsumer {
@@ -547,8 +549,7 @@ impl Component for PromptContextConsumer {
 
     async fn activate(&self, scope: ActivationScope) -> ComponentResult {
         let registry = scope.require(mimir_plugin::PROMPT_CONTEXT_SERVICE).await?;
-        *self.0.lock().expect("prompt context observation poisoned") =
-            Some(registry.snapshot().cache_identity().clone());
+        *self.0.lock().expect("prompt context observation poisoned") = Some(registry.snapshot());
         Ok(())
     }
 }
@@ -2603,7 +2604,6 @@ async fn failed_context_preserving_replacement_leaves_native_generations_retryab
     );
     let mut current = open_connected_test_host(&runtime, tempdir.path(), "registry-retry").await;
     let before = current.prompt_context_snapshot();
-    let before_identity = before.cache_identity();
     let before_guideline = before
         .sections(PromptStability::Stable)
         .find(|section| section.owner().id() == "mimir.instructions")
@@ -2632,7 +2632,6 @@ async fn failed_context_preserving_replacement_leaves_native_generations_retryab
     assert!(error.to_string().contains("cancelled before applying"));
 
     let after_rejection = current.prompt_context_snapshot();
-    assert_eq!(after_rejection.cache_identity(), before_identity);
     let after_rejection_guideline = after_rejection
         .sections(PromptStability::Stable)
         .find(|section| section.owner().id() == "mimir.instructions")
@@ -2687,7 +2686,6 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
             },
         )
         .expect("test prompt contribution should register");
-    let expected_identity = current.prompt_context_snapshot().cache_identity().clone();
     configure_test_host(&runtime, &mut current, Some("host-replacement-model"))
         .await
         .unwrap();
@@ -2697,14 +2695,12 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
         .find(|section| section.content() == "preserved registry marker")
         .expect("host should retain the preserved registry contribution");
     assert_eq!(preserved.generation(), contribution.generation());
-    assert_eq!(host_snapshot.cache_identity(), expected_identity);
 
     let agent_snapshot = current
         .session
         .agent()
         .expect("replacement agent should remain attached")
         .prompt_context_snapshot();
-    assert_eq!(agent_snapshot.cache_identity(), expected_identity);
     assert_eq!(
         agent_snapshot
             .sections(PromptStability::Stable)
@@ -2713,20 +2709,24 @@ async fn context_preserving_replacement_keeps_one_prompt_registry() {
         Some(contribution.generation())
     );
 
-    let context_identity = Arc::new(std::sync::Mutex::new(None));
+    let context_snapshot = Arc::new(std::sync::Mutex::new(None));
     current
         .context()
         .mount(Arc::new(PromptContextConsumer(Arc::clone(
-            &context_identity,
+            &context_snapshot,
         ))))
         .await
         .expect("preserved Context should expose prompt context service");
     assert_eq!(
-        context_identity
+        context_snapshot
             .lock()
             .expect("prompt context observation poisoned")
-            .as_deref(),
-        Some(expected_identity.as_str())
+            .as_ref()
+            .expect("service should expose the registry")
+            .sections(PromptStability::Stable)
+            .find(|section| section.content() == "preserved registry marker")
+            .map(|section| section.generation()),
+        Some(contribution.generation())
     );
     assert!(runtime.close_session(&mut current).await.completed());
 }

@@ -193,11 +193,7 @@ pub fn render_agent_contract(
         request_local_instructions: rendered.request_local,
         tools,
         request_shape: ContractRequestShape {
-            stable_prompt_hash: stable_hash(&format!(
-                "{}\0{}",
-                rendered.stable,
-                opts.prompt_context.cache_identity()
-            )),
+            stable_prompt_hash: stable_hash(&rendered.stable),
             tool_schema_hash: stable_hash(&tool_json),
         },
     }

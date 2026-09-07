@@ -752,7 +752,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
         "{cancellation_error}"
     );
     assert!(mount.failure().await.is_none());
-    assert_eq!(actual.cache_identity(), expected.cache_identity());
+    assert_eq!(actual_skill.generation(), expected_skill.generation());
 
     let trap_error = actual_skill
         .load_document(

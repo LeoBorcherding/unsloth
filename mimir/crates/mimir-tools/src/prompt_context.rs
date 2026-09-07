@@ -12,10 +12,6 @@ use std::{
 
 const MAX_RETIRED_GENERATIONS_PER_KIND: usize = 1024;
 
-const CACHE_IDENTITY_HEX: &[u8; 16] = b"0123456789abcdef";
-
-use sha2::{Digest, Sha256};
-
 /// Never-reused identity for one prompt or skill contribution.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PromptGeneration(u64);
@@ -761,29 +757,6 @@ impl PromptContextSnapshot {
             })
         })
     }
-
-    /// Generation identity folded into request-cache identity without changing prompt text.
-    #[must_use]
-    pub fn cache_identity(&self) -> String {
-        let mut hasher = Sha256::new();
-        for section in &self.sections {
-            hasher.update(b"section\0");
-            hasher.update(section.generation.get().to_le_bytes());
-            hasher.update(section.effective_name.as_bytes());
-        }
-        for skill in &self.skills {
-            hasher.update(b"skill\0");
-            hasher.update(skill.generation.get().to_le_bytes());
-            hasher.update(skill.effective_name.as_bytes());
-        }
-        let digest = hasher.finalize();
-        let mut identity = String::with_capacity(32);
-        for byte in &digest[..16] {
-            identity.push(char::from(CACHE_IDENTITY_HEX[(byte >> 4) as usize]));
-            identity.push(char::from(CACHE_IDENTITY_HEX[(byte & 0x0f) as usize]));
-        }
-        identity
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1099,13 +1072,13 @@ mod tests {
     }
 
     #[test]
-    fn generation_changes_cache_identity_even_for_equal_content() {
+    fn replacement_advances_generation_even_for_equal_content() {
         let registry = PromptContextRegistry::new();
         let owner = PromptOwner::native("mimir.native");
         let first = registry
             .add_section(owner.clone(), section("same", "same", PromptLayer::Base))
             .unwrap();
-        let before = registry.snapshot().cache_identity();
+        let before = registry.snapshot();
         registry
             .replace_section(
                 owner,
@@ -1113,6 +1086,11 @@ mod tests {
                 section("same", "same", PromptLayer::Base),
             )
             .unwrap();
-        assert_ne!(before, registry.snapshot().cache_identity());
+        let after = registry.snapshot();
+        let before = before.sections(PromptStability::Stable).next().unwrap();
+        let after = after.sections(PromptStability::Stable).next().unwrap();
+        assert_eq!(before.generation(), first.generation());
+        assert_ne!(before.generation(), after.generation());
+        assert_eq!(before.content(), after.content());
     }
 }
