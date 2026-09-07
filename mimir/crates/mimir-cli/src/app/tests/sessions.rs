@@ -100,7 +100,8 @@ async fn stale_mcp_completion_does_not_update_a_new_session() {
     else {
         panic!("expected MCP completion event");
     };
-    app.start_new_session().await.unwrap();
+    app.start_new_session();
+    finish_loading(&mut app).await;
     let status = app.state.view.status.clone();
 
     app.handle_app_event(completion).await.unwrap();
@@ -165,9 +166,8 @@ async fn new_session_invalidates_pending_clipboard_completion() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.pending_clipboard_paste = Some(7);
 
-    app.start_new_session()
-        .await
-        .expect("new session should start");
+    app.start_new_session();
+    finish_loading(&mut app).await;
     let status = app.state.view.status.clone();
     app.handle_clipboard_paste_finished(7, Err("no image on clipboard".to_string()));
 
@@ -191,9 +191,8 @@ async fn new_session_surfaces_plugin_diagnostics_in_the_transcript() {
     )
     .expect("invalid manifest should be written");
 
-    app.start_new_session()
-        .await
-        .expect("new session should start");
+    app.start_new_session();
+    finish_loading(&mut app).await;
 
     assert!(app.state.transcript.turns.iter().any(|turn| {
         let text = turn.text_content();
@@ -277,7 +276,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .await
         .unwrap();
-    assert_eq!(app.state.view.status, "Resuming session...");
+    assert_eq!(app.state.view.status, "Loading session…");
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
         .expect("resume event should arrive")
@@ -295,7 +294,7 @@ async fn enter_on_session_resumes_active_branch_projection() {
         .collect::<Vec<_>>();
     assert_eq!(contents, ["root prompt", "new answer"]);
     assert_eq!(app.state.plan.session_id(), Some("session-a"));
-    assert_eq!(app.state.view.status, "Session selected · connect a model");
+    assert_eq!(app.state.view.status, "Session resumed · connect a model");
 }
 
 #[tokio::test]
@@ -515,6 +514,7 @@ async fn fork_tree_session_retains_selected_assistant() {
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
         .await
         .expect("fork should create a new session");
+    finish_loading(&mut app).await;
 
     assert_ne!(app.session.config.id, "source-session");
     assert_eq!(
@@ -569,6 +569,7 @@ async fn fork_tree_session_rewinds_selected_user_and_preserves_exact_text() {
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
         .await
         .expect("fork should create a new session");
+    finish_loading(&mut app).await;
 
     let contents = app
         .state
@@ -612,6 +613,7 @@ async fn fork_tree_session_retains_selected_tool_result() {
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
         .await
         .expect("fork should create a new session");
+    finish_loading(&mut app).await;
 
     let messages = memory
         .load(&app.session.config.id)

@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 authors = ["Wasim Said"]
 license = "MIT"
@@ -90,7 +90,7 @@ crossbeam-channel = "0.5.15"
 base64 = "0.22"
 sha2 = "0.11"
 
-wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
+wasmtime = { version = "48.0.1", default-features = false, features = ["anyhow", "cache", "component-model", "component-model-async", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { version = "48.0.1", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-http = { version = "48.0.1", default-features = false, features = ["default-send-request", "p3"] }
 wat = "1"
@@ -118,14 +118,14 @@ nix = { version = "0.31", features = ["process", "signal"] }
 
 
 # Workspace crates
-mimir-runtime = { path = "crates/mimir-runtime", version = "0.2.3" }
-mimir-plugin = { path = "crates/mimir-plugin", version = "0.2.3" }
-mimir-types = { path = "crates/mimir-types", version = "0.2.3" }
-mimir-provider = { path = "crates/mimir-provider", version = "0.2.3" }
-mimir-tools = { path = "crates/mimir-tools", version = "0.2.3" }
-mimir-agent = { path = "crates/mimir-agent", version = "0.2.3" }
-mimir-memory = { path = "crates/mimir-memory", version = "0.2.3" }
-mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.3" }
+mimir-runtime = { path = "crates/mimir-runtime", version = "0.2.4" }
+mimir-plugin = { path = "crates/mimir-plugin", version = "0.2.4" }
+mimir-types = { path = "crates/mimir-types", version = "0.2.4" }
+mimir-provider = { path = "crates/mimir-provider", version = "0.2.4" }
+mimir-tools = { path = "crates/mimir-tools", version = "0.2.4" }
+mimir-agent = { path = "crates/mimir-agent", version = "0.2.4" }
+mimir-memory = { path = "crates/mimir-memory", version = "0.2.4" }
+mimir-hooks = { path = "crates/mimir-hooks", version = "0.2.4" }
 
 [profile.release]
 strip = true

@@ -162,11 +162,11 @@ impl AgentBuilder {
     #[must_use]
     pub fn mode_router(
         mut self,
-        provider: impl Provider + 'static,
+        provider: Arc<dyn Provider>,
         model: impl Into<String>,
         options: mimir_provider::ProviderOptions,
     ) -> Self {
-        self.router = Some(ModeRouter::new(Arc::new(provider), model, options));
+        self.router = Some(ModeRouter::new(provider, model, options));
         self
     }
 

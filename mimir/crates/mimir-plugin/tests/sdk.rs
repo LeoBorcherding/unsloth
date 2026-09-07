@@ -36,7 +36,7 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         package_path: temp.path().into(),
         manifest_path: temp.path().join("plugin.json"),
     };
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest = Arc::new(runtime.compile(&package).unwrap().instantiate().unwrap());
     let commands = Arc::new(Mutex::new(Vec::new()));
     let registered = commands.clone();

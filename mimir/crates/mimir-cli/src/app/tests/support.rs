@@ -692,3 +692,14 @@ pub(super) fn write_test_png(path: &std::path::Path) {
         .save_with_format(path, image::ImageFormat::Png)
         .expect("test image should be written");
 }
+
+pub(super) async fn finish_loading(app: &mut App) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while app.pending_transition.is_some() {
+            let event = app.events.next().await.unwrap();
+            app.handle_event(event).await.unwrap();
+        }
+    })
+    .await
+    .expect("loading task should finish");
+}

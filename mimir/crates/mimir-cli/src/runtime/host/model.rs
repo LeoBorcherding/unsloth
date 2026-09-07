@@ -6,7 +6,7 @@ pub(super) fn model_runtime_service(
 ) -> mimir_plugin::ModelRuntimeService {
     let catalog = connection
         .map(|connection| {
-            let provider = connection.build_provider();
+            let provider = connection.provider();
             let capabilities = provider.capabilities(connection.model());
             vec![mimir_plugin::ModelDescriptor {
                 id: connection.model().to_string(),
@@ -46,7 +46,7 @@ pub(super) fn model_runtime_service(
                 );
             }
             let stream = connection
-                .build_provider()
+                .provider()
                 .complete(request)
                 .await
                 .map_err(model_runtime_provider_error)?;

@@ -59,8 +59,8 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         .expect("configured Exa generation should be advertised");
     let old_generation = old.generation();
 
-    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave)
-        .await;
+    app.set_web_search_provider(mimir_tools::web_search::WebSearchProvider::Brave);
+    finish_loading(&mut app).await;
 
     let fresh_snapshot = app
         .controller()
@@ -110,6 +110,7 @@ async fn slash_effort_cycles_thinking_effort_with_transcript_feedback() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     app.submit_prompt(prompt_submission("/effort")).await;
+    finish_loading(&mut app).await;
 
     assert_eq!(
         app.session.config.thinking_effort,
@@ -130,6 +131,7 @@ async fn slash_effort_sets_explicit_thinking_effort() {
     let mut app = App::new_with_session_config(EventHandler::new_for_test(), session_config);
 
     app.submit_prompt(prompt_submission("/effort max")).await;
+    finish_loading(&mut app).await;
 
     assert_eq!(
         app.session.config.thinking_effort,
@@ -149,6 +151,7 @@ async fn slash_effort_maps_explicit_value_to_current_model_capability() {
     app.session.supports_thinking = true;
 
     app.submit_prompt(prompt_submission("/effort low")).await;
+    finish_loading(&mut app).await;
 
     assert_eq!(
         app.session.config.thinking_effort,
@@ -384,7 +387,8 @@ async fn model_selector_uses_models_json_and_persists_default() {
         choice.clone()
     };
 
-    app.connect_model_choice(choice).await.unwrap();
+    app.connect_model_choice(&choice);
+    finish_loading(&mut app).await;
 
     let (settings, warnings) = app
         .config_store()
@@ -540,7 +544,8 @@ async fn custom_provider_selection_persists_split_config() {
     login.show_models(vec!["model-a".to_string(), "model-b".to_string()]);
     app.state.view.overlay = Overlay::Login(Box::new(login));
 
-    app.connect_model("model-a").await.unwrap();
+    app.connect_model("model-a").unwrap();
+    finish_loading(&mut app).await;
 
     let (settings, warnings) = app
         .config_store()
@@ -715,14 +720,11 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
     app.state.view.overlay = Overlay::Commands(Box::new(crate::commands::CommandPalette::dialog(
         crate::commands::test_command_snapshot(),
     )));
-    app.pending_session_resume = Some(PendingSessionResume {
-        request_id: 7,
-        target_session_id: "stale-session".to_string(),
-    });
 
     app.handle_event(Event::App(AppEvent::NewSession))
         .await
         .unwrap();
+    finish_loading(&mut app).await;
 
     assert_ne!(app.session.config.id, old_id);
     assert_eq!(app.session.config.cwd, old_cwd);
@@ -735,9 +737,9 @@ async fn new_session_event_resets_ui_state_and_preserves_model_config() {
         Some("gpt-test")
     );
     assert!(app.state.transcript.turns.is_empty());
-    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.prompt.text(), "draft prompt");
     assert!(matches!(app.state.view.overlay, Overlay::None));
-    assert!(app.pending_session_resume.is_none());
+    assert!(app.pending_transition.is_none());
     assert_eq!(app.state.view.status, "New session · connect a model");
 }
 
@@ -752,10 +754,11 @@ async fn new_session_with_saved_provider_replaces_host_with_attached_model() {
     app.handle_event(Event::App(AppEvent::NewSession))
         .await
         .unwrap();
+    finish_loading(&mut app).await;
 
     assert_ne!(app.session.config.id, old_id);
     assert!(app.state.transcript.turns.is_empty());
-    assert!(app.state.prompt.is_empty());
+    assert_eq!(app.state.prompt.text(), "draft prompt");
     assert!(app.controller().host_for_test().session.has_agent());
     assert_eq!(app.state.view.status, "New session");
 }
@@ -779,6 +782,7 @@ async fn inline_effort_command_preserves_argument() {
         .await
         .unwrap();
 
+    finish_loading(&mut app).await;
     assert!(matches!(app.state.view.overlay, Overlay::None));
     assert_eq!(
         app.session.config.thinking_effort,
@@ -910,12 +914,8 @@ async fn effort_changed_during_streaming_survives_state_updates_and_cancellation
     attach_pending_agent_with_memory(&mut app, memory);
     app.submit_prompt(prompt_submission("keep working")).await;
     wait_for_active_session_entry(&mut app).await;
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        app.set_thinking_effort(ThinkingEffort::High),
-    )
-    .await
-    .expect("settings acceptance should not wait for the model");
+    app.set_thinking_effort(ThinkingEffort::High, None);
+    finish_loading(&mut app).await;
     assert!(app.controller().is_busy());
     assert_eq!(
         app.controller().configuration().selected.reasoning,
@@ -983,11 +983,12 @@ async fn tui_settings_preserve_a_plugins_pending_model_and_subagent_preferences(
         })
         .await
         .unwrap();
-    app.set_thinking_effort(ThinkingEffort::High).await;
+    app.set_thinking_effort(ThinkingEffort::High, None);
+    finish_loading(&mut app).await;
     let mut subagents = app.session.config.subagents.clone();
     subagents.max_concurrent = 2;
-    app.set_subagent_settings(subagents, crate::state::SubagentSetting::MaxConcurrent)
-        .await;
+    app.set_subagent_settings(subagents, crate::state::SubagentSetting::MaxConcurrent);
+    finish_loading(&mut app).await;
     let selection = app.controller().configuration();
     assert_eq!(selection.selected.model.as_deref(), Some(pending.model()));
     assert_eq!(selection.selected.reasoning, ThinkingEffort::High);
@@ -1017,4 +1018,30 @@ async fn tui_settings_preserve_a_plugins_pending_model_and_subagent_preferences(
             .max_concurrent,
         2
     );
+}
+
+#[tokio::test]
+async fn loading_keeps_input_live_and_preserves_draft_on_failure() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let old_id = app.session.config.id.clone();
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    app.start_transition("Updating settings…", async move {
+        wait.await.unwrap();
+        Err("deliberately delayed failure".into())
+    });
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "x");
+    assert!(!app.controller().is_busy());
+    app.start_new_session();
+    assert_eq!(app.session.config.id, old_id);
+    finish.send(()).unwrap();
+    finish_loading(&mut app).await;
+    assert_eq!(app.state.prompt.text(), "x");
+    assert_eq!(app.session.config.id, old_id);
+    assert!(app.state.view.status.contains("draft retained"));
 }

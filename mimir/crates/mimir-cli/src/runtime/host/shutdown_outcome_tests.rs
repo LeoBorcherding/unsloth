@@ -2343,6 +2343,23 @@ async fn configuration_updates_model_runtime_without_reactivating_consumers() {
     );
     let mut current =
         open_connected_test_host(&runtime, tempdir.path(), "model-runtime-replacement").await;
+    let provider = current.connected_provider.as_ref().unwrap().provider();
+    let mut effective =
+        crate::runtime::config::SessionConfiguration::from_host(&current, current.mode).effective();
+    effective.reasoning = crate::session::ThinkingEffort::High;
+    let mut settings = current.config().clone();
+    let configured = test_provider("host-replacement-model");
+    settings
+        .custom_providers
+        .insert(configured.id.clone(), configured);
+    current
+        .apply_configuration(&runtime, &effective, &settings, true, None)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &provider,
+        &current.connected_provider.as_ref().unwrap().provider()
+    ));
     let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
     current
         .context()
@@ -2354,6 +2371,10 @@ async fn configuration_updates_model_runtime_without_reactivating_consumers() {
     configure_test_host(&runtime, &mut current, Some("replacement-model"))
         .await
         .unwrap();
+    assert!(!Arc::ptr_eq(
+        &provider,
+        &current.connected_provider.as_ref().unwrap().provider()
+    ));
     assert_eq!(retained_service.catalog()[0].id, "replacement-model");
     assert_eq!(
         *observed

@@ -151,7 +151,7 @@ fn configured_custom_model_context_window_comes_from_connection() {
     let connection = connection_for_saved_model("custom-qwen", "qwen3.7-max", &session, &auth)
         .expect("configured model should resolve");
 
-    let provider = connection.build_provider();
+    let provider = connection.provider();
 
     assert_eq!(provider.context_window("qwen3.7-max"), 1_000_000);
 }

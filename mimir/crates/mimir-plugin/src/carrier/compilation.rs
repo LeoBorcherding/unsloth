@@ -1,9 +1,9 @@
 #[cfg(test)]
-use super::AtomicUsize;
+use super::{AtomicUsize, Duration};
 
 use super::{
-    Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Duration,
-    Engine, GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
+    Arc, CarrierDiagnostic, CarrierStage, Config, DEFAULT_ACTIVATION_TIMEOUT, Digest, Engine,
+    GuestActivation, GuestBindings, GuestComponent, GuestInstance, GuestObserver, GuestPre,
     GuestStore, HashMap, InstanceFactory, MountFailure, MountRevision, Mutex, OptionalExports,
     Ordering, Package, Path, PluginRuntime, RuntimeCounters, Sha256, Store, component, fmt, fs,
     inspect_imports, tui, validate_exports,
@@ -184,24 +184,45 @@ impl PluginRuntime {
     /// # Errors
     ///
     /// Returns an error if the Wasmtime engine cannot be configured or initialized.
-    pub fn new() -> Result<Self, String> {
-        Self::with_activation_timeout(DEFAULT_ACTIVATION_TIMEOUT)
-    }
-
-    pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
+    pub fn new(cache_dir: Option<&Path>) -> Result<Self, String> {
         let mut config = Config::new();
         config
             .wasm_component_model(true)
             .wasm_component_model_async(true)
             .concurrency_support(true)
             .consume_fuel(true);
+        let mut cache_warning = None;
+        if let Some(directory) = cache_dir {
+            let mut settings = wasmtime::CacheConfig::new();
+            settings.with_directory(directory);
+            match wasmtime::Cache::new(settings) {
+                Ok(cache) => {
+                    config.cache(Some(cache));
+                }
+                Err(error) => {
+                    cache_warning = Some(format!("Plugin compilation cache unavailable: {error}"));
+                }
+            }
+        }
         let engine = Engine::new(&config).map_err(|error| error.to_string())?;
         Ok(Self {
+            cache_warning,
             engine,
             cache: Mutex::new(HashMap::new()),
             counters: Arc::new(RuntimeCounters::default()),
-            activation_timeout: Some(activation_timeout),
+            activation_timeout: Some(DEFAULT_ACTIVATION_TIMEOUT),
         })
+    }
+
+    pub fn cache_warning(&self) -> Option<&str> {
+        self.cache_warning.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_activation_timeout(activation_timeout: Duration) -> Result<Self, String> {
+        let mut runtime = Self::new(None)?;
+        runtime.activation_timeout = Some(activation_timeout);
+        Ok(runtime)
     }
 
     /// Validates and compiles exactly the bytes selected by the package plan.
@@ -286,4 +307,37 @@ impl PluginRuntime {
     pub fn delivered_observation_count(&self) -> usize {
         self.counters.delivered_observations.load(Ordering::SeqCst)
     }
+}
+
+#[test]
+fn persistent_compilation_cache_survives_runtime_recreation_and_unwritable_storage() {
+    use crate::carrier_tests::{VALID_COMPONENT, component, package};
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("cache with spaces");
+    let guest = package(
+        temp.path(),
+        "com.example.persisted",
+        &component(VALID_COMPONENT),
+    );
+    PluginRuntime::new(Some(&directory))
+        .unwrap()
+        .compile(&guest)
+        .unwrap();
+
+    // Observe Wasmtime's actual hits, rather than infer reuse from elapsed time.
+    let mut settings = wasmtime::CacheConfig::new();
+    settings.with_directory(&directory);
+    let cache = wasmtime::Cache::new(settings).unwrap();
+    let mut runtime = PluginRuntime::new(Some(&directory)).unwrap();
+    let mut config = runtime.engine.config().clone();
+    config.cache(Some(cache.clone()));
+    runtime.engine = wasmtime::Engine::new(&config).unwrap();
+    runtime.compile(&guest).unwrap();
+    assert!(cache.cache_hits() > 0);
+    assert_eq!(cache.cache_misses(), 0);
+
+    let invalid_directory = temp.path().join("regular-file");
+    std::fs::write(&invalid_directory, "not a directory").unwrap();
+    let fallback = PluginRuntime::new(Some(&invalid_directory)).unwrap();
+    fallback.compile(&guest).unwrap();
 }

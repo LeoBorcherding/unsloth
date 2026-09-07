@@ -2013,6 +2013,7 @@ async fn fork_flow_reowns_saved_plan_artifact() {
     app.fork_tree_session(crate::state::TreeActionTarget { selected_entry_id })
         .await
         .expect("fork should preserve the active plan");
+    finish_loading(&mut app).await;
 
     let target_session_id = app.session.config.id.clone();
     let projection = memory

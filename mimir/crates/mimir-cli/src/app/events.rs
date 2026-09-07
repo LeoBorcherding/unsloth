@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::mpsc;
 
 use crate::oauth::chatgpt::DeviceCodeInfo;
-use crate::session::{SessionListItem, SessionListResult};
+use crate::session::SessionListResult;
 use crate::ui::clipboard::ClipboardImage;
 
 use crate::state::SubmittedPrompt;
@@ -63,11 +63,11 @@ pub enum AppEvent {
         result: Result<Vec<mimir_memory::UsageRecord>, String>,
     },
 
-    SessionResumed {
-        request_id: u64,
-        session: SessionListItem,
-        result: Box<Result<Arc<mimir_memory::SessionProjectionSnapshot>, String>>,
+    TransitionFinished {
+        id: u64,
+        result: Box<Result<super::transition::TransitionResult, String>>,
     },
+    SessionCleanupFailed(String),
     LoginModelsFetched {
         request_id: u64,
         result: Result<crate::llm::connection::FetchedModels, String>,
@@ -124,7 +124,6 @@ pub enum AppEvent {
 #[derive(Debug)]
 pub struct TreeForkResult {
     pub target_session_id: String,
-    pub projection: Arc<mimir_memory::SessionProjectionSnapshot>,
     pub editor_text: Option<String>,
     pub copied_plan_path: Option<PathBuf>,
 }

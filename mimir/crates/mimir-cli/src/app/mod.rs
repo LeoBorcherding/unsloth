@@ -9,6 +9,7 @@ mod plan_watcher;
 mod prompt_flow;
 mod session_events;
 mod session_flow;
+mod transition;
 
 mod shell_flow;
 mod stats_flow;
@@ -231,7 +232,7 @@ pub(crate) struct App {
     pending_sessions_request: Option<u64>,
 
     pending_stats_request: Option<u64>,
-    pending_session_resume: Option<PendingSessionResume>,
+    pending_transition: Option<transition::PendingTransition>,
     pending_shell_command: Option<PendingShellCommand>,
     pending_mcp_command: Option<PendingMcpCommand>,
 
@@ -271,12 +272,6 @@ struct PendingCompression {
     session_id: String,
     cancellation: CancellationToken,
     started_at: Instant,
-}
-
-#[derive(Debug)]
-struct PendingSessionResume {
-    request_id: u64,
-    target_session_id: String,
 }
 
 #[derive(Debug)]
@@ -469,7 +464,7 @@ impl App {
             next_background_request_id: 0,
             pending_sessions_request: None,
             pending_stats_request: None,
-            pending_session_resume: None,
+            pending_transition: None,
             pending_shell_command: None,
             pending_mcp_command: None,
             pending_compression: None,
@@ -807,10 +802,13 @@ impl App {
             biased;
             signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
             result = async {
-                self.attach_saved_default_model().await;
+                self.connect_in_background(None, false);
                 self.run_loop(terminal).await
             } => result,
         };
+        if let Some(pending) = self.pending_transition.take() {
+            let _ = pending.task.await;
+        }
         if let Some(task) = self.catalog_refresh.take() {
             task.cancellation.cancel();
             let _ = task.handle.await;
@@ -932,6 +930,11 @@ impl App {
     )]
     async fn handle_app_event(&mut self, app_event: AppEvent) -> color_eyre::Result<()> {
         match app_event {
+            AppEvent::TransitionFinished { id, result } => self.finish_transition(id, *result),
+            AppEvent::SessionCleanupFailed(error) => self
+                .state
+                .push_system(format!("Session cleanup failed: {error}")),
+
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
                 self.submit_prompt(prompt).await;
@@ -975,15 +978,6 @@ impl App {
             AppEvent::StatsLoaded { request_id, result } => {
                 self.handle_stats_loaded(request_id, result);
             }
-            AppEvent::SessionResumed {
-                request_id,
-                session,
-                result,
-            } => {
-                self.handle_session_resumed(request_id, &session, *result)
-                    .await?;
-            }
-
             AppEvent::ChatGptOAuthDeviceCodeStarted { request_id, info } => {
                 self.handle_chatgpt_oauth_device_code_started(request_id, info);
             }
@@ -1044,7 +1038,7 @@ impl App {
             }
             AppEvent::NewSession => {
                 self.disarm_quit();
-                self.start_new_session().await?;
+                self.start_new_session();
             }
             AppEvent::OpenTree => {
                 self.disarm_quit();

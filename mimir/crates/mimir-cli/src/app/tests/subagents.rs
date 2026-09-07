@@ -9,11 +9,20 @@ async fn new_session_ignores_old_controller_updates() {
     attach_pending_agent_with_memory(&mut app, memory);
     let old_id = app.session.config.id.clone();
     let old_controller = app.controller().clone();
+    let mut retired_updates = old_controller.subscribe();
     app.submit_prompt(prompt_submission("old work")).await;
     app.enqueue_realtime_follow_up(prompt_submission("steer this"))
         .await;
-    app.start_new_session().await.unwrap();
+    app.start_new_session();
+    finish_loading(&mut app).await;
     assert_ne!(app.session.config.id, old_id);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while old_controller.is_busy() {
+            let _ = retired_updates.recv().await;
+        }
+    })
+    .await
+    .expect("previous session should retire in the background");
     assert!(!old_controller.is_busy());
     assert!(app.state.transcript.turns.is_empty());
     assert!(app.state.transcript.optimistic_user_turns().is_empty());
@@ -456,10 +465,10 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let request_id = 41;
-    let target_session_id = "unavailable-session".to_string();
-    app.pending_session_resume = Some(PendingSessionResume {
-        request_id,
-        target_session_id: target_session_id.clone(),
+    app.pending_transition = Some(transition::PendingTransition {
+        id: request_id,
+        label: "Loading session…",
+        task: tokio::spawn(async {}),
     });
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
@@ -469,22 +478,7 @@ async fn failed_session_resume_preserves_the_current_worker_result() {
     app.handle_subagent_completed("agent-during-resume");
     assert!(!app.controller().is_busy());
 
-    app.handle_session_resumed(
-        request_id,
-        &mimir_types::SessionInfo {
-            id: target_session_id,
-            path: None,
-            cwd: Some(app.session.config.cwd.clone()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            title: "Unavailable".to_string(),
-            message_count: 0,
-            model: None,
-        },
-        Err("session unavailable".to_string()),
-    )
-    .await
-    .unwrap();
+    app.finish_transition(request_id, Err("session unavailable".to_string()));
 
     assert!(app.subagents.completion_is_pending("agent-during-resume"));
     assert!(!app.controller().is_busy());
@@ -766,9 +760,10 @@ async fn session_picker_does_not_own_accepted_follow_up_execution() {
     let occupied = app.controller().acquire_prompt().unwrap();
     app.enqueue_realtime_follow_up(prompt_submission("continue"))
         .await;
-    app.pending_session_resume = Some(PendingSessionResume {
-        request_id: 1,
-        target_session_id: "next-session".into(),
+    app.pending_transition = Some(transition::PendingTransition {
+        id: 1,
+        label: "Loading session…",
+        task: tokio::spawn(async {}),
     });
     drop(occupied);
     drain_until_idle(&mut app).await;
@@ -1093,7 +1088,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
         .await
         .unwrap();
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert_eq!(app.state.view.status, "Resuming session...");
+    assert_eq!(app.state.view.status, "Loading session…");
 
     let event = tokio::time::timeout(Duration::from_secs(1), app.events.next())
         .await
@@ -1105,7 +1100,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
     assert_eq!(app.state.plan.session_id(), Some("current-session"));
     assert!(app.state.plan.document().is_some());
     assert_eq!(app.state.prompt.text(), "keep this draft");
-    assert_eq!(app.state.view.status, "Session resume failed");
+    assert_eq!(app.state.view.status, "Loading failed · draft retained");
 }
 
 #[tokio::test]

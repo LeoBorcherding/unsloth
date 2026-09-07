@@ -43,8 +43,7 @@ impl App {
                 .set_status("Plan finalization is finishing; draft retained");
             return;
         }
-        if self.pending_session_resume.is_some() {
-            self.state.set_status("Resuming session...");
+        if self.transition_pending() {
             return;
         }
         if self.pending_shell_command.is_some() {

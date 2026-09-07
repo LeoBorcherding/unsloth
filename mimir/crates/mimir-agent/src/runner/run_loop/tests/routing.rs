@@ -108,7 +108,7 @@ async fn normal_prompt_routes_after_loading_persisted_mode_selection() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -208,7 +208,7 @@ async fn hidden_subagent_completion_reuses_enabled_brainstorm_without_side_effec
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router,
+                Arc::new(router),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -271,7 +271,7 @@ async fn visible_continue_still_reroutes_an_active_mode() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router,
+                Arc::new(router),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -318,7 +318,7 @@ async fn hidden_subagent_completion_reroutes_when_brainstorm_is_disabled() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router,
+                Arc::new(router),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -358,7 +358,7 @@ async fn mode_router_obeys_hard_deadline_and_counts_admitted_call() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router,
+                Arc::new(router),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -403,7 +403,7 @@ async fn classifier_deadline_preserves_observed_usage_once() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router,
+                Arc::new(router),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -524,7 +524,7 @@ async fn failed_test_fix_continuation_reroutes_to_code_with_edit_tools() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -578,7 +578,7 @@ async fn realtime_follow_up_is_routed_from_the_latest_request() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -617,7 +617,7 @@ async fn explanation_only_ask_follow_up_can_route_to_investigate() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )
@@ -742,7 +742,7 @@ async fn routed_run_verify_keeps_write_tools_visible_and_invocable() {
     let agent = Agent::builder()
         .provider(provider)
         .mode_router(
-            StaticTextProvider::new("MODE: [RUN_VERIFY]"),
+                Arc::new(StaticTextProvider::new("MODE: [RUN_VERIFY]")),
             "router-model",
             mimir_provider::ProviderOptions::default(),
         )
@@ -787,7 +787,7 @@ async fn routed_code_candidates_keep_write_tools_visible() {
     let agent = Agent::builder()
         .provider(provider)
         .mode_router(
-            StaticTextProvider::new("MODE: [CODE]"),
+                Arc::new(StaticTextProvider::new("MODE: [CODE]")),
             "router-model",
             mimir_provider::ProviderOptions::default(),
         )
@@ -829,7 +829,7 @@ async fn router_selects_code_task_tools_for_fresh_build_request() {
             .provider(provider)
             .tool(mimir_tools::status_update::StatusUpdateTool)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions {
                     thinking_budget: Some(1_234),
@@ -894,7 +894,7 @@ async fn router_failure_records_observed_usage_before_defaulting() {
         Agent::builder()
             .provider(provider)
             .mode_router(
-                router_provider,
+                Arc::new(router_provider),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )

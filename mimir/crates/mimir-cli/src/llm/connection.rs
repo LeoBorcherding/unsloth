@@ -1,4 +1,9 @@
-use std::{collections::HashMap, hash::BuildHasher, time::Duration};
+use std::{
+    collections::HashMap,
+    hash::BuildHasher,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use mimir_provider::{
     Provider,
@@ -26,9 +31,24 @@ pub struct FetchedModels {
     pub live: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct Connection {
     resolved: ResolvedModel,
+    provider: Arc<OnceLock<Arc<dyn Provider>>>,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("resolved", &self.resolved)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Connection {
+    fn eq(&self, other: &Self) -> bool {
+        self.resolved == other.resolved
+    }
 }
 
 impl ConnectionDraft {
@@ -67,7 +87,10 @@ impl ConnectionDraft {
         let resolved = registry
             .resolve_model(&self.provider.id, &model, &self.auth)
             .map_err(|error| error.to_string())?;
-        Ok(Connection { resolved })
+        Ok(Connection {
+            resolved,
+            provider: Arc::default(),
+        })
     }
 
     pub fn status_label(&self) -> String {
@@ -108,8 +131,11 @@ impl Connection {
         format!("{}/{}", self.provider_id(), self.model())
     }
 
-    pub fn build_provider(&self) -> Box<dyn Provider> {
-        ProviderRegistry::build_provider(&self.resolved)
+    pub fn provider(&self) -> Arc<dyn Provider> {
+        Arc::clone(
+            self.provider
+                .get_or_init(|| Arc::from(ProviderRegistry::build_provider(&self.resolved))),
+        )
     }
 
     pub fn model_supports_thinking(&self) -> bool {
@@ -172,7 +198,10 @@ fn environment_default_connection_with_auth(
     let resolved = registry
         .resolve_model(&entry.id, &model, auth)
         .map_err(|error| error.to_string())?;
-    Ok(Connection { resolved })
+    Ok(Connection {
+        resolved,
+        provider: Arc::default(),
+    })
 }
 
 pub fn saved_default_connection<S: BuildHasher>(
@@ -253,7 +282,10 @@ pub fn first_available_connection<S: BuildHasher>(
             continue;
         }
         if let Ok(resolved) = registry.resolve_model(&row.provider_id, &row.model_id, &auth) {
-            return Some(Connection { resolved });
+            return Some(Connection {
+                resolved,
+                provider: Arc::default(),
+            });
         }
     }
     None
@@ -270,7 +302,10 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
     let resolved = registry
         .resolve_model(provider_id, model, &auth)
         .map_err(|error| error.to_string())?;
-    Ok(Connection { resolved })
+    Ok(Connection {
+        resolved,
+        provider: Arc::default(),
+    })
 }
 
 pub fn selectable_model_rows<SAuth: BuildHasher>(

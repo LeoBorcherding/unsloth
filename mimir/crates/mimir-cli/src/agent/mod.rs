@@ -42,8 +42,6 @@ pub(crate) struct MimirAgentBuilder {
 
     explicit_summary_connection: Option<Connection>,
 
-    summary_provider: Arc<std::sync::OnceLock<Arc<dyn mimir_provider::Provider>>>,
-
     usage_journal: Arc<UsageJournal>,
     mcp: McpRuntime,
 
@@ -91,7 +89,6 @@ impl MimirAgentBuilder {
         Self {
             session,
             explicit_summary_connection: None,
-            summary_provider: Arc::new(std::sync::OnceLock::new()),
             usage_journal,
             mcp,
             tool_catalog,
@@ -324,18 +321,6 @@ struct AgentBuild<'a> {
 }
 
 impl MimirAgentBuilder {
-    fn shared_summary_provider(
-        &self,
-        connection: &Connection,
-    ) -> Arc<dyn mimir_provider::Provider> {
-        if let Some(provider) = self.summary_provider.get() {
-            return Arc::clone(provider);
-        }
-        let built = Arc::from(connection.build_provider());
-        let _ = self.summary_provider.set(Arc::clone(&built));
-        self.summary_provider.get().map_or(built, Arc::clone)
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "one composition root keeps provider, tools, cache, and hooks auditable"
@@ -370,9 +355,9 @@ impl MimirAgentBuilder {
             .provider_overrides
             .get(connection.provider_id())
             .cloned()
-            .unwrap_or_else(|| Arc::from(connection.build_provider()));
+            .unwrap_or_else(|| connection.provider());
         #[cfg(not(test))]
-        let provider: Arc<dyn mimir_provider::Provider> = Arc::from(connection.build_provider());
+        let provider: Arc<dyn mimir_provider::Provider> = connection.provider();
         let summary_connection = self
             .explicit_summary_connection
             .as_ref()
@@ -385,10 +370,10 @@ impl MimirAgentBuilder {
             {
                 Arc::clone(provider)
             } else {
-                self.shared_summary_provider(summary_connection)
+                summary_connection.provider()
             }
             #[cfg(not(test))]
-            self.shared_summary_provider(summary_connection)
+            summary_connection.provider()
         } else {
             Arc::clone(&provider)
         };
@@ -404,7 +389,7 @@ impl MimirAgentBuilder {
         );
 
         let classifier_router = classifier_connection.map(|connection| {
-            let provider = connection.build_provider();
+            let provider = connection.provider();
             let options = reasoning_options_for_connection(
                 connection,
                 provider.capabilities(connection.model()),

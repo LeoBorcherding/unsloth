@@ -1,7 +1,7 @@
 use color_eyre::eyre::{Result, eyre};
 
 use futures::StreamExt;
-use mimir_provider::registry::{AuthStore, OAuthCredential, ProviderCredential};
+use mimir_provider::registry::{AuthStore, ProviderCredential};
 use std::process::{Command, Stdio};
 
 use crate::llm::connection::{self, Connection};
@@ -139,55 +139,6 @@ impl App {
         self.state.request_redraw();
     }
 
-    pub(crate) async fn attach_saved_default_model(&mut self) {
-        let cancellation = CancellationToken::new();
-        let resolved = connection::saved_default_connection_with_discovery(
-            self.config_store.config_store(),
-            &mut self.session.config,
-            &self.provider_credentials,
-            &cancellation,
-        )
-        .await;
-        let connection = match resolved {
-            Ok((Some(connection), warnings)) => {
-                if let Some(warning) = warnings.first() {
-                    self.state
-                        .set_status(format!("Model catalog warning: {warning}"));
-                }
-                Some(connection)
-            }
-            Ok((None, _)) => connection::first_available_connection(
-                &self.session.config,
-                &self.provider_credentials,
-            ),
-            Err(error) => {
-                self.state
-                    .set_status(format!("Saved model unavailable: {error}"));
-                return;
-            }
-        };
-
-        let Some(connection) = connection else {
-            return;
-        };
-        let connection = match self.refreshed_connection_for_attach(connection).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.state
-                    .set_status(format!("Saved model unavailable: {error}"));
-                return;
-            }
-        };
-
-        match self.attach_connection(connection).await {
-            Ok(()) => {
-                self.state.set_status("Ready");
-            }
-            Err(error) => self
-                .state
-                .set_status(format!("Saved model unavailable: {error}")),
-        }
-    }
     pub(super) fn open_model_settings(&mut self) {
         let warnings = self.reload_model_config();
         let choices = self.selectable_model_choices();
@@ -341,33 +292,18 @@ impl App {
         self.state.request_redraw();
     }
 
-    pub(super) async fn connect_model_choice(
-        &mut self,
-        choice: ModelChoice,
-    ) -> color_eyre::Result<()> {
-        let connection = match self.connection_for_choice(&choice) {
+    pub(super) fn connect_model_choice(&mut self, choice: &ModelChoice) {
+        if self.transition_pending() {
+            return;
+        }
+        let connection = match self.connection_for_choice(choice) {
             Ok(connection) => connection,
             Err(error) => {
                 self.show_model_connection_error(error);
-                return Ok(());
+                return;
             }
         };
-        let connection = match self.refreshed_connection_for_attach(connection).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                self.show_model_connection_error(error.to_string());
-                return Ok(());
-            }
-        };
-
-        if let Err(error) = self.attach_connection(connection).await {
-            self.show_model_connection_error(error.to_string());
-            return Ok(());
-        }
-        self.state.view.overlay = Overlay::None;
-        self.save_default_choice(&choice);
-
-        Ok(())
+        self.connect_in_background(Some(connection), true);
     }
     fn reload_model_config(&mut self) -> Vec<String> {
         let (settings, mut warnings) = self.config_store.config_store().load_settings_with_project(
@@ -414,24 +350,6 @@ impl App {
             model.add_error(error.into());
         }
         self.state.set_status("Model unavailable");
-    }
-
-    fn save_default_choice(&mut self, choice: &ModelChoice) {
-        self.session.config.default_provider = Some(choice.provider_id.clone());
-        self.session.config.default_model = Some(choice.model.clone());
-        let save_result = self
-            .config_store
-            .config_store()
-            .save_global_default_model(&choice.provider_id, &choice.model);
-        if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Model saved with error: {error}"));
-        } else if self.trusted_project_overrides_default_model(&choice.provider_id, &choice.model) {
-            self.state
-                .set_status("Project settings override saved default model");
-        } else {
-            self.state.set_status("Ready");
-        }
     }
 
     pub(super) fn open_provider_connector(&mut self) {
@@ -654,56 +572,6 @@ impl App {
                 }
                 self.state.set_status("Model visibility error");
             }
-        }
-    }
-
-    pub(super) async fn refreshed_connection_for_attach(
-        &mut self,
-        connection: Connection,
-    ) -> color_eyre::Result<Connection> {
-        self.refresh_oauth_for_provider_if_needed(connection.provider_id())
-            .await
-            .map_err(|error| eyre!(error))?;
-        connection::connection_for_saved_model(
-            connection.provider_id(),
-            connection.model(),
-            &self.session.config,
-            &self.provider_credentials,
-        )
-        .map_err(|error| eyre!(error))
-    }
-
-    async fn refresh_oauth_for_provider_if_needed(
-        &mut self,
-        provider_id: &str,
-    ) -> std::result::Result<(), String> {
-        match provider_id {
-            CHATGPT_PROVIDER_ID => self.refresh_chatgpt_oauth_if_needed().await,
-            _ => Ok(()),
-        }
-    }
-
-    async fn refresh_chatgpt_oauth_if_needed(&mut self) -> std::result::Result<(), String> {
-        let Some(oauth) = self.chatgpt_oauth_credential() else {
-            return Ok(());
-        };
-        if oauth.expires() > now_unix_millis().saturating_add(OAUTH_REFRESH_SKEW_MILLIS) {
-            return Ok(());
-        }
-        let client = reqwest::Client::new();
-        let refreshed = crate::oauth::chatgpt::refresh_token(&client, oauth.refresh()).await?;
-        self.config_store
-            .config_store()
-            .save_provider_credential(CHATGPT_PROVIDER_ID, &refreshed)
-            .map_err(|error| error.to_string())?;
-        self.provider_credentials
-            .insert(CHATGPT_PROVIDER_ID.to_string(), refreshed);
-        Ok(())
-    }
-    fn chatgpt_oauth_credential(&self) -> Option<OAuthCredential> {
-        match self.provider_credentials.get(CHATGPT_PROVIDER_ID)? {
-            ProviderCredential::OAuth(oauth) => Some(oauth.clone()),
-            ProviderCredential::ApiKey(_) => None,
         }
     }
 
@@ -1016,4 +884,28 @@ impl App {
         self.reload_saved_connection_settings();
         Ok(Some(provider_id))
     }
+}
+
+/// Refresh saved credentials before configuring a selected model.
+pub(super) async fn refresh_connection_credentials(
+    store: &crate::config::ConfigStore,
+    provider_id: &str,
+    credentials: &mut std::collections::HashMap<String, ProviderCredential>,
+) -> Result<(), String> {
+    if provider_id != CHATGPT_PROVIDER_ID {
+        return Ok(());
+    }
+    let Some(ProviderCredential::OAuth(oauth)) = credentials.get(provider_id) else {
+        return Ok(());
+    };
+    if oauth.expires() > now_unix_millis().saturating_add(OAUTH_REFRESH_SKEW_MILLIS) {
+        return Ok(());
+    }
+    let refreshed =
+        crate::oauth::chatgpt::refresh_token(&reqwest::Client::new(), oauth.refresh()).await?;
+    store
+        .save_provider_credential(provider_id, &refreshed)
+        .map_err(|error| error.to_string())?;
+    credentials.insert(provider_id.into(), refreshed);
+    Ok(())
 }

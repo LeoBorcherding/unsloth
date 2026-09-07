@@ -259,7 +259,7 @@ async fn stream_cancel_during_mode_router_preserves_observed_usage_once() {
         Agent::builder()
             .provider(CapturingProvider::new([StopReason::EndTurn]))
             .mode_router(
-                router_provider.clone(),
+                Arc::new(router_provider.clone()),
                 "router-model",
                 mimir_provider::ProviderOptions::default(),
             )

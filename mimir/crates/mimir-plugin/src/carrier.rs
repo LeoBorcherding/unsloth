@@ -231,6 +231,7 @@ impl Default for RuntimeCounters {
 /// The cache key is the artifact content fingerprint. Stores, bindings,
 /// activation scopes, and instances are never inserted into it.
 pub struct PluginRuntime {
+    cache_warning: Option<String>,
     engine: Engine,
     cache: Mutex<HashMap<[u8; 32], Arc<component::Component>>>,
     counters: Arc<RuntimeCounters>,

@@ -233,9 +233,8 @@ async fn new_session_cancels_manual_compression_and_ignores_late_completion() {
         started_at: Instant::now(),
     });
 
-    app.start_new_session()
-        .await
-        .expect("new session should start");
+    app.start_new_session();
+    finish_loading(&mut app).await;
 
     assert!(cancellation.is_cancelled());
     let new_session_id = app.session.config.id.clone();

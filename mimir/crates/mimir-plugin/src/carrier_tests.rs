@@ -22,7 +22,7 @@ use crate::{
     SessionObservationRegistration, SessionObservationService,
 };
 
-const VALID_COMPONENT: &str = include_str!("carrier_tests/testdata/valid_component.wat");
+pub(crate) const VALID_COMPONENT: &str = include_str!("carrier_tests/testdata/valid_component.wat");
 
 const SPINNING_ACTIVATION: &str = include_str!("carrier_tests/testdata/spinning_activation.wat");
 
@@ -307,7 +307,7 @@ impl Component for ToolCatalogAttachment {
     }
 }
 
-fn package(root: &Path, id: &str, source: &[u8]) -> Package {
+pub(crate) fn package(root: &Path, id: &str, source: &[u8]) -> Package {
     let package_path = root.join(id);
     fs::create_dir_all(&package_path).unwrap();
     let artifact = package_path.join("plugin.wasm");
@@ -331,7 +331,7 @@ const TOOL_CATALOG_GUEST: &[u8] = include_bytes!("tool_catalog_guest.wasm");
 
 const HUMAN_COMMAND_GUEST: &[u8] = include_bytes!("human_command_guest.wasm");
 
-fn component(source: &str) -> Vec<u8> {
+pub(crate) fn component(source: &str) -> Vec<u8> {
     wat::parse_str(source).unwrap()
 }
 
@@ -341,7 +341,7 @@ fn cache_shares_only_content_fingerprinted_compiled_artifacts() {
     let bytes = component(VALID_COMPONENT);
     let first = package(temp.path(), "com.example.first", &bytes);
     let second = package(temp.path(), "com.example.second", &bytes);
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
 
     let first = runtime.compile(&first).unwrap();
     let second = runtime.compile(&second).unwrap();
@@ -360,7 +360,7 @@ fn cache_shares_only_content_fingerprinted_compiled_artifacts() {
 #[test]
 fn compilation_and_linking_failures_are_distinct() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
 
     let malformed = package(temp.path(), "com.example.compile", b"not wasm");
     let error = runtime.compile(&malformed).unwrap_err();
@@ -385,7 +385,7 @@ fn compilation_and_linking_failures_are_distinct() {
 #[test]
 fn required_exports_are_linked_before_guest_initialization_runs() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let missing = package(
         temp.path(),
         "com.example.missing-export",
@@ -402,7 +402,7 @@ fn required_exports_are_linked_before_guest_initialization_runs() {
 #[tokio::test]
 async fn activation_only_component_needs_no_inert_callback_exports() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let package = package(
         temp.path(),
         "com.example.activation-only",
@@ -430,7 +430,7 @@ async fn activation_only_component_needs_no_inert_callback_exports() {
 #[test]
 fn malformed_optional_exports_reject_before_trapping_initializers_run() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let mut cases = Vec::new();
     for (interface, function) in [
         ("human-command-handler", "get-handler"),
@@ -486,7 +486,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
 #[tokio::test]
 async fn foundation_import_is_the_only_service_declaration_and_waits_for_host_scope() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let bytes = component(OPERATION_CONTEXT_COMPONENT);
 
     let declared = package(temp.path(), "com.example.declared", &bytes);
@@ -528,7 +528,7 @@ async fn foundation_import_is_the_only_service_declaration_and_waits_for_host_sc
 #[tokio::test]
 async fn guest_initializers_cannot_forge_an_invocation_context() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let package = package(
         temp.path(),
         "com.example.initializer",
@@ -572,7 +572,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
     };
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let package = package(
         temp.path(),
         "com.example.prompt-context",
@@ -778,7 +778,7 @@ async fn prompt_context_wit_adapter_matches_native_registry_semantics() {
 #[tokio::test]
 async fn activation_trap_is_sticky_and_does_not_disturb_a_sibling() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let trapping = package(
         temp.path(),
         "com.example.trap",
@@ -869,7 +869,7 @@ async fn nonterminating_activation_deadline_is_sibling_isolated() {
 #[tokio::test]
 async fn dropping_spinning_observation_interrupts_the_actor_and_allows_recovery() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let package = package(
         temp.path(),
         "com.example.spinning-observer",
@@ -987,7 +987,7 @@ async fn scoped_guest_initialization_obeys_deadline_and_recovers_effect() {
 #[tokio::test]
 async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let growing = package(
         temp.path(),
         "com.example.growing-memory",
@@ -1028,7 +1028,7 @@ async fn activation_memory_limit_is_diagnostic_and_sibling_isolated() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let spinning = package(
         temp.path(),
         "com.example.cancelled",
@@ -1069,7 +1069,7 @@ async fn retirement_interrupts_an_inflight_guest_call_and_reaches_quiescence() {
 )]
 async fn poisoned_human_command_instance_withdraws_only_its_mount() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let failed_package = package(
         temp.path(),
         "com.example.failed-command",
@@ -1302,7 +1302,7 @@ async fn carrier_fatal_loss_withdraws_only_that_mount_before_teardown() {
     use mimir_tools::prompt_context::{PromptContextRegistry, PromptStability};
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let bytes = PROMPT_CONTEXT_COMPONENT;
     let failed_package = package(temp.path(), "com.example.failed", bytes);
     let sibling_package = package(temp.path(), "com.example.sibling", bytes);
@@ -1409,7 +1409,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor",
@@ -1826,7 +1826,7 @@ async fn same_activation_model_continuations_compose_without_blocking() {
     use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-failure",
@@ -1912,7 +1912,7 @@ async fn reused_continuation_is_rejected_without_consuming_another_call() {
     use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.agent-interceptor-reused-next",
@@ -1987,7 +1987,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(temp.path(), "com.example.tool-catalog", TOOL_CATALOG_GUEST);
     let guest = runtime
         .compile(&guest_package)
@@ -2265,7 +2265,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
 #[tokio::test]
 async fn activation_trap_publishes_no_staged_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-trap",
@@ -2334,7 +2334,7 @@ async fn activation_trap_publishes_no_staged_tool_mutations() {
 #[tokio::test]
 async fn activation_recovery_excludes_uncommitted_tool_mutations() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.tool-catalog-recovery",
@@ -2429,7 +2429,7 @@ async fn tool_mutations_after_activation_are_rejected() {
     use crate::agent_types as ai;
 
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let guest_package = package(
         temp.path(),
         "com.example.late-interceptor",

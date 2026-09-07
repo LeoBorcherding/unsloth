@@ -92,7 +92,7 @@ pub(super) async fn instantiate(
     component::Instance,
     mimir_runtime::Context,
 ) {
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let engine = &runtime.engine;
     let component = component::Component::new(engine, bytes).unwrap();
     let mut linker = component::Linker::<GuestStore>::new(engine);

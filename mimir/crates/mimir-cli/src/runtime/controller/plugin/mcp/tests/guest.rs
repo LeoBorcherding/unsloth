@@ -60,7 +60,7 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
     });
     let temp = tempfile::tempdir().unwrap();
     let package = package(temp.path());
-    let engine = PluginRuntime::new().unwrap();
+    let engine = PluginRuntime::new(None).unwrap();
     let guest = Arc::new(engine.compile(&package).unwrap().instantiate().unwrap());
     let command = Arc::new(Mutex::new(None));
     let registered = command.clone();

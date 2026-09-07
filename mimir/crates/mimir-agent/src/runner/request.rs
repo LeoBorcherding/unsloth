@@ -1608,6 +1608,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn effort_changes_preserve_request_prefix_and_cache_identity() {
+        let mut agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
+        let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
+        let execution = ExecutionController::new(None);
+        let request = |agent: &Agent| {
+            build_completion_request_with_guidance(
+                agent,
+                vec![Message::user("continue the same task")],
+                Vec::new(),
+                selection,
+                &execution,
+            )
+            .request
+        };
+        agent.model.reasoning_effort = Some(mimir_provider::registry::ReasoningEffort::Medium);
+        let before = request(&agent);
+        agent.model.reasoning_effort = Some(mimir_provider::registry::ReasoningEffort::High);
+        let after = request(&agent);
+        assert_eq!(before.instructions, after.instructions);
+        assert_eq!(before.messages, after.messages);
+        assert_eq!(before.tools, after.tools);
+        assert_eq!(before.options.cache_affinity, after.options.cache_affinity);
+        assert_ne!(
+            before.options.reasoning_effort,
+            after.options.reasoning_effort
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn timing_changes_only_request_local_execution_state() {
         let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());

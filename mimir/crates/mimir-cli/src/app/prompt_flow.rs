@@ -17,9 +17,9 @@ impl App {
             return;
         }
 
-        if self.pending_session_resume.is_some() {
+        if self.pending_transition.is_some() {
             self.state.restore_prompt_submission(&prompt);
-            self.state.set_status("Resuming session...");
+            self.transition_pending();
             return;
         }
         if !self.prompt_images_supported(&prompt) {
@@ -170,7 +170,7 @@ impl App {
             && self.session.stream_kind.is_none()
             && self.controller().is_busy()
             && self.session.runtime_state.is_some()
-            && self.pending_session_resume.is_none()
+            && self.pending_transition.is_none()
             && self.pending_compression.is_none()
             && !self.stream_control_blocks_idle_work()
             && !self.controller().has_queued_inputs()
@@ -405,8 +405,7 @@ impl App {
             TuiCommand::Stats => self.open_stats(),
             TuiCommand::Mcp(command) => self.run_mcp_command(command),
             TuiCommand::Effort(effort) => {
-                self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default())
-                    .await;
+                self.handle_thinking_effort_command(effort.as_deref().unwrap_or_default());
             }
             TuiCommand::Quit => self.events.send(AppEvent::Quit),
         }
@@ -583,10 +582,10 @@ impl App {
         }
     }
 
-    async fn handle_thinking_effort_command(&mut self, effort: &str) {
+    fn handle_thinking_effort_command(&mut self, effort: &str) {
         let effort = effort.trim();
         if effort.is_empty() {
-            self.cycle_thinking_effort_from_command().await;
+            self.cycle_thinking_effort_from_command();
             return;
         }
 
@@ -598,22 +597,18 @@ impl App {
             return;
         };
 
-        self.set_thinking_effort_from_command(requested).await;
+        self.set_thinking_effort_from_command(requested);
     }
 
-    async fn cycle_thinking_effort_from_command(&mut self) {
+    fn cycle_thinking_effort_from_command(&mut self) {
         let effort = self.next_thinking_effort_for_current_model();
-        self.set_thinking_effort_from_command(effort).await;
+        self.set_thinking_effort_from_command(effort);
     }
 
-    async fn set_thinking_effort_from_command(&mut self, requested: ThinkingEffort) {
+    fn set_thinking_effort_from_command(&mut self, requested: ThinkingEffort) {
         let effort = self.clamp_thinking_effort_for_current_model(requested);
-        self.set_thinking_effort(effort).await;
         let message = thinking_effort_command_message(requested, effort);
-        self.state.push_system(message.clone());
-        if !self.state.view.status.contains("save error") {
-            self.state.set_status(message);
-        }
+        self.set_thinking_effort(effort, Some(message));
     }
 
     fn next_thinking_effort_for_current_model(&self) -> ThinkingEffort {

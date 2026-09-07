@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use mimir_agent::{TreeNavigationRequest, TreeNavigationTarget};
-use mimir_memory::{SessionLeafTarget, SessionProjectionSnapshot};
+use mimir_memory::SessionProjectionSnapshot;
 use mimir_tools::web_search::WebSearchProvider;
 
+#[cfg(test)]
 use crate::llm::connection::Connection;
 use crate::runtime::config::SessionConfigChange;
-use crate::session::{
-    SessionConfig, SessionListItem, SessionListResult, ThinkingEffort, load_sessions,
-};
+use crate::session::{SessionListItem, SessionListResult, ThinkingEffort, load_sessions};
 use crate::ui::theme;
 
 use crate::state::{
@@ -17,7 +16,7 @@ use crate::state::{
 };
 
 use super::{
-    App, PendingSessionResume, QUIT_CONFIRM_STATUS,
+    App, QUIT_CONFIRM_STATUS,
     events::{AppEvent, TreeForkResult},
 };
 
@@ -116,49 +115,33 @@ impl App {
         self.state.set_status("Agents");
     }
 
-    pub(super) async fn set_subagent_settings(
+    pub(super) fn set_subagent_settings(
         &mut self,
         settings: crate::config::SubagentSettings,
-        changed: SubagentSetting,
+        _changed: SubagentSetting,
     ) {
-        self.session.config.subagents = settings;
-        let save_result = self
+        if self.transition_pending() {
+            return;
+        }
+        if let Err(error) = self
             .config_store
             .config_store()
-            .save_global_subagent_settings(&self.session.config.subagents);
-        if let Err(error) = save_result {
+            .save_global_subagent_settings(&settings)
+        {
             self.state
                 .set_status(format!("Agents · save error: {error}"));
             return;
         }
-
         let mut config = self.controller().configuration().settings;
-        config.subagents = self.session.config.subagents.clone();
-        if let Err(error) = self
-            .apply_settings(SessionConfigChange {
+        config.subagents = settings;
+        self.configure_in_background(
+            SessionConfigChange {
                 settings: Some(config),
                 ..Default::default()
-            })
-            .await
-        {
-            self.state.set_status(format!("Agents · {error}"));
-            return;
-        }
-        match changed {
-            SubagentSetting::Widget => self.state.set_status(format!(
-                "Agents · widget {}",
-                self.session.config.subagents.widget_mode.as_str()
-            )),
-            SubagentSetting::MaxConcurrent => {
-                let limit = self.session.config.subagents.max_concurrent;
-                match self.subagents.set_max_concurrent(limit) {
-                    Ok(()) => self
-                        .state
-                        .set_status(format!("Agents · concurrency {limit}")),
-                    Err(error) => self.state.set_status(format!("Agents · {error}")),
-                }
-            }
-        }
+            },
+            "Agents · settings updated".into(),
+            false,
+        );
     }
 
     pub(super) fn stop_subagent(&mut self, run_id: &str) {
@@ -179,16 +162,16 @@ impl App {
         self.refresh_agents_overlay();
     }
 
-    pub(super) async fn refresh_subagents(&mut self) {
+    pub(super) fn refresh_subagents(&mut self) {
         if self.session.connection.is_none() {
             self.state.set_status("Agents · connect a model to refresh");
             return;
         }
-        if let Err(error) = self.apply_settings(SessionConfigChange::default()).await {
-            self.state.set_status(format!("Settings · {error}"));
-            return;
-        }
-        self.state.set_status("Agents · refreshed");
+        self.configure_in_background(
+            SessionConfigChange::default(),
+            "Agents · refreshed".into(),
+            false,
+        );
     }
 
     pub(super) fn refresh_agents_overlay(&mut self) {
@@ -205,185 +188,93 @@ impl App {
         }
     }
 
-    pub(super) async fn set_theme(&mut self, theme_name: &str) {
-        match theme::set_active_theme(theme_name) {
-            Ok(()) => {
-                self.session.config.theme_name = theme::active_theme_name();
-                let save_result = self
-                    .config_store
-                    .config_store()
-                    .save_global_theme(&self.session.config.theme_name);
-                let mut config = self.controller().configuration().settings;
-                config
-                    .theme_name
-                    .clone_from(&self.session.config.theme_name);
-                if let Err(error) = self
-                    .apply_settings(SessionConfigChange {
-                        settings: Some(config),
-                        ..Default::default()
-                    })
-                    .await
-                {
-                    self.state.set_status(format!("Settings · {error}"));
-                    return;
-                }
-                if let Err(error) = save_result {
-                    self.state
-                        .set_status(format!("Settings · save error: {error}"));
-                } else {
-                    self.state.set_status(format!(
-                        "Settings · theme {}",
-                        self.session.config.theme_name
-                    ));
-                }
-            }
-            Err(error) => self.state.set_status(format!("Settings · {error}")),
+    pub(super) fn set_theme(&mut self, theme_name: &str) {
+        if self.transition_pending() {
+            return;
         }
-    }
-
-    pub(super) async fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
-        self.session.config.web_search_provider = provider;
-        let save_result = self
+        if let Err(error) = theme::set_active_theme(theme_name) {
+            self.state.set_status(format!("Settings · {error}"));
+            return;
+        }
+        let mut config = self.controller().configuration().settings;
+        config.theme_name = theme::active_theme_name();
+        let message = match self
             .config_store
             .config_store()
-            .save_global_web_search_provider(provider);
-        let mut config = self.controller().configuration().settings;
-        config.web_search_provider = provider;
-        if let Err(error) = self
-            .apply_settings(SessionConfigChange {
+            .save_global_theme(&config.theme_name)
+        {
+            Ok(()) => format!("Settings · theme {}", config.theme_name),
+            Err(error) => format!("Settings · save error: {error}"),
+        };
+        self.configure_in_background(
+            SessionConfigChange {
                 settings: Some(config),
                 ..Default::default()
-            })
-            .await
-        {
-            self.state.set_status(format!("Settings · {error}"));
-            return;
-        }
-        if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Settings · save error: {error}"));
-        } else {
-            self.state
-                .set_status(format!("Settings · web search {provider}"));
-        }
+            },
+            message,
+            false,
+        );
     }
 
-    pub(super) async fn set_thinking_effort(&mut self, effort: ThinkingEffort) {
-        self.session.config.thinking_effort = effort;
-        let save_result = self
+    pub(super) fn set_web_search_provider(&mut self, provider: WebSearchProvider) {
+        if self.transition_pending() {
+            return;
+        }
+        let mut config = self.controller().configuration().settings;
+        config.web_search_provider = provider;
+        let message = match self
             .config_store
             .config_store()
-            .save_global_thinking_effort(effort);
-        if let Err(error) = self
-            .apply_settings(SessionConfigChange {
-                reasoning: Some(effort),
-                ..Default::default()
-            })
-            .await
+            .save_global_web_search_provider(provider)
         {
-            self.state.set_status(format!("Settings · {error}"));
+            Ok(()) => format!("Settings · web search {provider}"),
+            Err(error) => format!("Settings · save error: {error}"),
+        };
+        self.configure_in_background(
+            SessionConfigChange {
+                settings: Some(config),
+                ..Default::default()
+            },
+            message,
+            false,
+        );
+    }
+
+    pub(super) fn set_thinking_effort(&mut self, effort: ThinkingEffort, feedback: Option<String>) {
+        if self.transition_pending() {
             return;
         }
-        if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Settings · save error: {error}"));
-        } else {
-            self.state
-                .set_status(format!("Thinking effort switched to {}", effort.as_str()));
-        }
-    }
-
-    async fn apply_settings(&mut self, change: SessionConfigChange) -> Result<(), String> {
-        self.controller().configure(change).await?;
-        self.session = self.controller().presentation().as_ref().clone();
-        self.refresh_agents_overlay();
-        Ok(())
-    }
-
-    async fn persist_restored_goal(&self) -> color_eyre::Result<()> {
-        if let Some(context) = self.session.goal.clone() {
-            crate::goal::persist_changes(&self.memory, &self.session.config.id, &context).await?;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn start_new_session(&mut self) -> color_eyre::Result<()> {
-        self.cancel_pending_tree_fork_for_transition();
-        self.clear_stream_control();
-        self.pending_session_resume = None;
-        self.pending_mcp_command = None;
-        self.pending_clipboard_paste = None;
-        self.cancel_pending_compression();
-
-        let mut next_config = self.session.config.clone();
-        next_config.id = mimir_memory::new_session_id();
-        let connected = self.session.connection.clone();
-        let warnings = self
-            .replace_tui_session(next_config, connected, None)
-            .await?;
-
-        self.subagent_wait_eligible = false;
-        self.state = crate::state::AppState::for_session(&self.session.config.id);
-        self.state.view.overlay = Overlay::None;
-        self.state.set_status(if self.session.connection.is_some() {
-            "New session"
-        } else {
-            "New session · connect a model"
-        });
-
-        self.show_startup_warnings(warnings);
-        Ok(())
-    }
-
-    async fn replace_tui_session(
-        &mut self,
-        session_config: SessionConfig,
-        connection: Option<Connection>,
-        projection: Option<&SessionProjectionSnapshot>,
-    ) -> color_eyre::Result<Vec<String>> {
-        if session_config.id == self.session.config.id {
-            return Ok(Vec::new());
-        }
-        let (next, warnings) = self
+        let report = feedback.is_some();
+        let message = match self
             .config_store
-            .open_controller(
-                crate::runtime::SessionHostOpen {
-                    session_config,
-                    mode: self.session_mode(),
-                    frontend: crate::runtime::SessionFrontend::Tui,
-                    interactive: true,
-                    connection,
-                    resolve_default: false,
-                    mcp_servers: Vec::new(),
-                    require_trace: false,
-                    tool_extensions: mimir_tools::Extensions::default(),
-                },
-                projection.is_some(),
-            )
-            .await
-            .map_err(color_eyre::eyre::Error::msg)?;
-        let broker = next
-            .controller
-            .attach_tui()
-            .await
-            .map_err(color_eyre::eyre::Error::msg)?;
-        self.controller().detach_tui().await;
-        self.pending_shell_command = None;
-        self.pending_turn_input_echo = None;
-        self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
-        let previous = std::mem::replace(&mut self.attachment, next);
-        self.updates = self.controller().subscribe();
-        self.session = self.controller().presentation().as_ref().clone();
-        self.memory = self.controller().memory().clone();
-        self.subagents = self.controller().subagents();
-        self.tui_broker = broker;
-        self.plan_store = crate::plan::PlanStore::for_cwd(&self.session.config.cwd);
-        previous
-            .release()
-            .await
-            .map_err(color_eyre::eyre::Error::msg)?;
-        Ok(warnings)
+            .config_store()
+            .save_global_thinking_effort(effort)
+        {
+            Ok(()) => feedback
+                .unwrap_or_else(|| format!("Thinking effort switched to {}", effort.as_str())),
+            Err(error) => format!("Settings · save error: {error}"),
+        };
+        self.configure_in_background(
+            SessionConfigChange {
+                reasoning: Some(effort),
+                ..Default::default()
+            },
+            message,
+            report,
+        );
     }
+
+    pub(super) fn start_new_session(&mut self) {
+        if self.transition_pending() {
+            return;
+        }
+        self.cancel_pending_tree_fork_for_transition();
+        self.cancel_pending_compression();
+        let mut config = self.session.config.clone();
+        config.id = mimir_memory::new_session_id();
+        self.open_session_in_background(config, false, "New session", None);
+    }
+
     pub(super) fn arm_quit(&mut self) {
         if self.quit_armed {
             self.events.send(AppEvent::Quit);
@@ -415,7 +306,10 @@ impl App {
         self.fetch_login_models();
     }
 
-    pub(super) async fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
+    pub(super) fn connect_model(&mut self, model: &str) -> color_eyre::Result<()> {
+        if self.transition_pending() {
+            return Ok(());
+        }
         let custom_provider_id = match self.save_custom_provider_from_login(model) {
             Ok(provider_id) => provider_id,
             Err(error) => {
@@ -444,31 +338,7 @@ impl App {
             }
         };
 
-        let connection = self.refreshed_connection_for_attach(connection).await?;
-        self.attach_connection(connection.clone()).await?;
-        self.state.view.overlay = Overlay::None;
-        self.set_default_connection(&connection, custom_provider_id.as_deref());
-
-        Ok(())
-    }
-
-    pub(super) async fn attach_connection(
-        &mut self,
-        connection: Connection,
-    ) -> color_eyre::Result<()> {
-        let change = crate::runtime::config::SessionConfigChange {
-            provider: Some(connection.provider_id().to_string()),
-            model: Some(connection.model().to_string()),
-            reasoning: None,
-            settings: Some(self.session.config.clone()),
-            ..Default::default()
-        };
-        self.controller()
-            .configure(change)
-            .await
-            .map_err(color_eyre::eyre::Error::msg)?;
-        self.session = self.controller().presentation().as_ref().clone();
-        self.sync_runtime_plan_artifact();
+        self.connect_in_background(Some(connection), true);
         Ok(())
     }
 
@@ -483,30 +353,6 @@ impl App {
         self.session.supports_thinking = supports_thinking;
     }
 
-    pub(super) fn set_default_connection(
-        &mut self,
-        connection: &Connection,
-        custom_provider_id: Option<&str>,
-    ) {
-        let provider_id = custom_provider_id.unwrap_or_else(|| connection.provider_id());
-        self.session.config.default_provider = Some(provider_id.to_string());
-        self.session.config.default_model = Some(connection.model().to_string());
-        let save_result = self
-            .config_store
-            .config_store()
-            .save_global_default_model(provider_id, connection.model());
-
-        if let Err(error) = save_result {
-            self.state
-                .set_status(format!("Model saved with error: {error}"));
-        } else if self.trusted_project_overrides_default_model(provider_id, connection.model()) {
-            self.state
-                .set_status("Project settings override saved default model");
-        } else {
-            self.state.set_status("Ready");
-        }
-    }
-
     pub(super) fn reload_saved_connection_settings(&mut self) {
         let (settings, _) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
@@ -516,100 +362,14 @@ impl App {
     }
 
     pub(super) fn resume_session(&mut self, session: SessionListItem) {
-        self.cancel_pending_tree_fork_for_transition();
-
-        self.clear_stream_control();
-
-        self.state.end_parent_agent_execution();
-        self.pending_mcp_command = None;
-        self.pending_clipboard_paste = None;
-
-        self.cancel_pending_compression();
-
-        let request_id = self.next_background_request_id();
-        self.pending_session_resume = Some(PendingSessionResume {
-            request_id,
-            target_session_id: session.id.clone(),
-        });
-        let mut session_config = self.session.config.clone();
-        session_config.id.clone_from(&session.id);
-        self.state.view.overlay = Overlay::None;
-        self.state.set_status("Resuming session...");
-
-        let memory = self.memory.clone();
-        let sender = self.events.sender();
-        tokio::spawn(async move {
-            let result = async {
-                let active_leaf = memory.active_leaf_target(&session_config.id).await?;
-                memory
-                    .project_session(&session_config.id, active_leaf)
-                    .await
-            }
-            .await
-            .map_err(|error| error.to_string());
-            let _ = sender.send(crate::app::events::Event::App(AppEvent::SessionResumed {
-                request_id,
-                session,
-                result: Box::new(result),
-            }));
-        });
-    }
-
-    pub(super) async fn handle_session_resumed(
-        &mut self,
-        request_id: u64,
-        session: &SessionListItem,
-        result: Result<Arc<SessionProjectionSnapshot>, String>,
-    ) -> color_eyre::Result<()> {
-        if !matches!(
-            self.pending_session_resume.as_ref(),
-            Some(pending)
-                if pending.request_id == request_id && pending.target_session_id == session.id
-        ) {
-            return Ok(());
+        if self.transition_pending() || session.id == self.session.config.id {
+            return;
         }
-
-        let projection = match result {
-            Ok(projection) => projection,
-            Err(error) => {
-                self.pending_session_resume = None;
-                self.state
-                    .push_system(format!("Error resuming session: {error}"));
-                self.state.set_status("Session resume failed");
-
-                return Ok(());
-            }
-        };
-
-        self.pending_session_resume = None;
-
+        self.cancel_pending_tree_fork_for_transition();
         self.cancel_pending_compression();
-        let mut next_config = self.session.config.clone();
-        next_config.id.clone_from(&session.id);
-        let connection = self.session.connection.clone();
-        let warnings = self
-            .replace_tui_session(next_config, connection, Some(&projection))
-            .await?;
-
-        self.subagent_wait_eligible = false;
-        let session_id = self.session.config.id.clone();
-        self.state.plan.start_session(&session_id);
-        let projection = self
-            .controller()
-            .projection()
-            .await
-            .map_err(color_eyre::eyre::Error::msg)?;
-        self.apply_session_projection(&projection);
-        self.persist_restored_goal().await?;
-
-        self.state.set_status(if self.session.connection.is_some() {
-            "Session resumed"
-        } else {
-            "Session selected · connect a model"
-        });
-
-        self.show_startup_warnings(warnings);
-        Ok(())
+        let mut config = self.session.config.clone();
+        config.id = session.id;
+        self.open_session_in_background(config, true, "Session resumed", None);
     }
 
     pub(super) fn open_tree(&mut self) {
@@ -794,7 +554,10 @@ impl App {
             return Ok(());
         }
         match result {
-            Ok(result) => self.apply_tree_fork_result(result).await,
+            Ok(result) => {
+                self.apply_tree_fork_result(result);
+                Ok(())
+            }
             Err(error) => {
                 self.restore_tree_overlay_after_operation(&error);
                 self.state.set_status("Tree fork failed");
@@ -817,39 +580,17 @@ impl App {
             &cancellation,
         )
         .await?;
-        self.apply_tree_fork_result(result).await
+        self.apply_tree_fork_result(result);
+        Ok(())
     }
 
-    async fn apply_tree_fork_result(&mut self, result: TreeForkResult) -> color_eyre::Result<()> {
-        let mut next_config = self.session.config.clone();
-        next_config.id.clone_from(&result.target_session_id);
-        let connection = self.session.connection.clone();
-        let warnings = self
-            .replace_tui_session(next_config, connection, Some(&result.projection))
-            .await?;
-
-        self.subagent_wait_eligible = false;
-        let session_id = self.session.config.id.clone();
-        self.state.plan.start_session(&session_id);
-        self.apply_session_projection(&result.projection);
-        self.persist_restored_goal().await?;
-
-        let status = if self.session.connection.is_some() {
-            "Forked session"
-        } else {
-            "Forked session · connect a model"
-        };
-
-        self.state.view.overlay = Overlay::None;
-        if self.state.input_is_empty()
-            && let Some(prompt) = result.editor_text
-        {
-            self.state.restore_prompt_text(&prompt);
+    fn apply_tree_fork_result(&mut self, result: TreeForkResult) {
+        if self.transition_pending() {
+            return;
         }
-        self.state.set_status(status);
-
-        self.show_startup_warnings(warnings);
-        Ok(())
+        let mut config = self.session.config.clone();
+        config.id = result.target_session_id;
+        self.open_session_in_background(config, true, "Forked session", result.editor_text);
     }
 
     pub(super) fn apply_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
@@ -977,12 +718,8 @@ async fn create_tree_fork(
                 .await?;
         }
         color_eyre::eyre::ensure!(!cancellation.is_cancelled(), "Tree fork cancelled");
-        let projection = memory
-            .project_session(&target_session_id, SessionLeafTarget::Default)
-            .await?;
         Ok::<_, color_eyre::Report>(TreeForkResult {
             target_session_id: target_session_id.clone(),
-            projection,
             editor_text: resolved.editor_text,
             copied_plan_path: copied_plan_path.clone(),
         })

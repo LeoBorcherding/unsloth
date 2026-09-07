@@ -23,6 +23,11 @@ impl RuntimeHost {
     }
 
     pub(crate) fn new(config_store: ConfigStore, frontend: super::SessionFrontend) -> Self {
+        let cache_dir =
+            std::path::absolute(config_store.agent_dir().join("cache").join("wasmtime")).ok();
+        let plugin_runtime = PluginRuntime::new(cache_dir.as_deref())
+            .map(Arc::new)
+            .map_err(Arc::<str>::from);
         Self {
             config_store: Arc::new(config_store),
             frontend,
@@ -30,7 +35,7 @@ impl RuntimeHost {
             commands: crate::commands::HumanCommandRegistry::new(),
             process_plugins: Arc::new(tokio::sync::Mutex::new(None)),
 
-            plugin_runtime: PluginRuntime::new().map(Arc::new).map_err(Arc::<str>::from),
+            plugin_runtime,
         }
     }
 
@@ -50,6 +55,11 @@ impl RuntimeHost {
             mimir_plugin::PluginLifetime::Runtime,
         );
         let mut warnings = selection.diagnostics().to_vec();
+        if let Ok(runtime) = &self.plugin_runtime
+            && let Some(warning) = runtime.cache_warning()
+        {
+            warnings.push(warning.to_string());
+        }
         // Publish ownership before mounting: cancelled startup still has a
         // process-owned Context to drain during shutdown.
         let plugins = state.insert(RuntimePlugins {

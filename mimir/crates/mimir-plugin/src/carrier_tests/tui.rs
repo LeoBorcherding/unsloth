@@ -25,7 +25,7 @@ fn key(character: char) -> TuiInput {
 #[tokio::test]
 async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generations() {
     let temp = tempfile::tempdir().unwrap();
-    let runtime = PluginRuntime::new().unwrap();
+    let runtime = PluginRuntime::new(None).unwrap();
     let package = package(
         temp.path(),
         "com.example.tui-input",
@@ -88,7 +88,7 @@ async fn typed_tui_callback_uses_activation_instance_and_exact_surface_generatio
 async fn tui_callback_trap_and_cancelled_spin_fail_stop_without_replay() {
     for character in ['t', 's'] {
         let temp = tempfile::tempdir().unwrap();
-        let runtime = PluginRuntime::new().unwrap();
+        let runtime = PluginRuntime::new(None).unwrap();
         let package = package(
             temp.path(),
             "com.example.tui-failure",

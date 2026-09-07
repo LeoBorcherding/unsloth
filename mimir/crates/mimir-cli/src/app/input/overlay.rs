@@ -49,23 +49,23 @@ impl App {
             OverlayEffect::RefreshProviderModels => self.force_refresh_provider_models(),
             OverlayEffect::OpenProviderConnector => self.open_provider_connector(),
             OverlayEffect::ConnectModelChoice(choice) => {
-                self.connect_model_choice(choice).await?;
+                self.connect_model_choice(&choice);
             }
             OverlayEffect::ToggleModelVisibility(choice) => self.toggle_model_visibility(&choice),
             OverlayEffect::SetWebSearchProvider(provider) => {
-                self.set_web_search_provider(provider).await;
+                self.set_web_search_provider(provider);
             }
             OverlayEffect::SetTheme(theme_name) => {
-                self.set_theme(&theme_name).await;
+                self.set_theme(&theme_name);
             }
             OverlayEffect::SetSubagentSettings { settings, changed } => {
-                self.set_subagent_settings(settings, changed).await;
+                self.set_subagent_settings(settings, changed);
             }
             OverlayEffect::StopSubagent(run_id) => self.stop_subagent(&run_id),
             OverlayEffect::SteerSubagent { run_id, message } => {
                 self.steer_subagent(&run_id, message);
             }
-            OverlayEffect::RefreshSubagents => self.refresh_subagents().await,
+            OverlayEffect::RefreshSubagents => self.refresh_subagents(),
             OverlayEffect::ExecuteCommand(command) => {
                 let command_palette_return = self.current_command_palette_return();
                 self.state.view.overlay = Overlay::None;
@@ -129,7 +129,7 @@ impl App {
             } => {
                 self.submit_chatgpt_browser_oauth_login(input, verifier, expected_state);
             }
-            OverlayEffect::ConnectModel(model) => self.connect_model(&model).await?,
+            OverlayEffect::ConnectModel(model) => self.connect_model(&model)?,
             OverlayEffect::ResumeSession(session) => self.resume_session(session),
         }
         Ok(())

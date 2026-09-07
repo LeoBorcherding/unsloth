@@ -781,7 +781,7 @@ mod tests {
         install(&initial_root, id, &manifest(id), "plugin.wasm");
         fs::write(initial_root.join(id).join("plugin.wasm"), COMPONENT).unwrap();
 
-        let runtime = PluginRuntime::new().unwrap();
+        let runtime = PluginRuntime::new(None).unwrap();
         let installed = runtime
             .install_or_update(&initial_root.join(id), &catalog)
             .unwrap();

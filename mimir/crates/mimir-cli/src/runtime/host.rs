@@ -97,10 +97,16 @@ async fn mount_selected_plugins(
                 continue;
             }
         };
-        let factory = match plugin_runtime.compile(package) {
-            Ok(factory) => factory,
-            Err(diagnostic) => {
+        let engine = Arc::clone(plugin_runtime);
+        let compiling = package.clone();
+        let factory = match tokio::task::spawn_blocking(move || engine.compile(&compiling)).await {
+            Ok(Ok(factory)) => factory,
+            Ok(Err(diagnostic)) => {
                 warnings.push(diagnostic.attributed(frontend));
+                continue;
+            }
+            Err(error) => {
+                warnings.push(format!("plugin={} stage=compilation: {error}", package.id));
                 continue;
             }
         };
@@ -1042,6 +1048,12 @@ impl SessionHost {
             resolve_default_connection(runtime.config_store(), &mut session_config, &credentials)
                 .await?;
         warnings.extend(connection_warnings);
+        let connection = self
+            .connected_provider
+            .as_ref()
+            .filter(|current| **current == connection)
+            .cloned()
+            .unwrap_or(connection);
         let staged_subagents = SubagentRuns::with_profiles(
             session_config.id.clone(),
             session_config.subagents.max_concurrent,
