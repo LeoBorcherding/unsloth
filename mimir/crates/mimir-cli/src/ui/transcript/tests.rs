@@ -404,7 +404,7 @@ fn continued_assignment_keeps_history_and_uses_one_pending_header() {
     assert_eq!(rendered_text(&historical.lines), "✓ Inspect auth");
     assert!(historical.pending_headers.is_empty());
     assert_eq!(continuation.pending_headers.as_slice(), &[0]);
-    assert!(rendered_text(&continuation.lines).starts_with("◆ Waiting · Verify auth"));
+    assert!(rendered_text(&continuation.lines).starts_with("⠋ Waiting · Verify auth"));
     assert!(!rendered_text(&continuation.lines).contains("continued"));
 }
 
@@ -689,7 +689,7 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
 }
 
 #[tokio::test]
-async fn pending_headers_pulse_without_changing_text_or_cached_live_segments() {
+async fn inline_subagent_spinners_animate_without_rebuilding_cached_live_segments() {
     let mut app = App::new();
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "agent-call",
@@ -717,14 +717,14 @@ async fn pending_headers_pulse_without_changing_text_or_cached_live_segments() {
     assert!(update.matched && update.changed);
 
     let mut cache = TranscriptRenderCache::default();
-    let first_viewport = prepare_transcript_viewport(&app, 80, &mut cache, 0, u16::MAX);
+    let first_viewport = cache.viewport(&app, 80, 0, u16::MAX);
     assert!(!first_viewport.pending_headers.is_empty());
     let first = first_viewport.visible_lines;
     let live_renders = cache.progressing_segment_render_count();
-    let second = all_viewport_lines(&app, 80, &mut cache);
+    let second = cache.viewport(&app, 80, 0, u16::MAX).visible_lines;
     assert_eq!(cache.progressing_segment_render_count(), live_renders);
     assert_eq!(rendered_text(&first), rendered_text(&second));
-    assert!(rendered_text(&first).contains('◆'));
+    assert!(rendered_text(&first).contains('⠋'));
     let mut dim = cache.viewport(&app, 80, 0, u16::MAX);
     let mut bright = dim.clone();
     pulse_pending_headers(&mut dim.visible_lines, &dim.pending_headers, Duration::ZERO);
@@ -733,7 +733,7 @@ async fn pending_headers_pulse_without_changing_text_or_cached_live_segments() {
         &bright.pending_headers,
         Duration::from_millis(800),
     );
-    assert_eq!(
+    assert_ne!(
         rendered_text(&dim.visible_lines),
         rendered_text(&bright.visible_lines)
     );
@@ -2945,12 +2945,14 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
     ] {
         let mut run = SubagentRunPresentation::new(id, "general-purpose", id, status);
         run.background = true;
-        parts.push(TurnPart::Tool(ToolCall::running(
+        let mut tool = ToolCall::running(
             id,
             "get_subagent_result",
             &serde_json::json!({"agent_id":id,"wait":true}),
             ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
-        )));
+        );
+        tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget);
+        parts.push(TurnPart::Tool(tool));
     }
     let (segments, _) = render_live_parts_segments_with_cache(
         &parts,
@@ -2974,6 +2976,17 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         .join("\n");
     assert!(waiting.contains("Waiting · 2 assignments"));
     assert!(!waiting.contains("General-purpose"));
+    assert!(!waiting.contains("working"));
+    let running = match &parts[1] {
+        TurnPart::Tool(tool) => tool,
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        rendered_text(
+            &tool::grouped_subagent_lines(&[running], 100, ToolOutputMode::Preview).lines
+        ),
+        "◆ Waiting · running"
+    );
     let TurnPart::Tool(completed) = &mut parts[0] else {
         unreachable!()
     };

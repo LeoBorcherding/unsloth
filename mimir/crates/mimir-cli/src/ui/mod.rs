@@ -262,11 +262,7 @@ fn render_app(
             .unwrap_or_default();
         for (_, marker) in &prepared.widget_markers {
             let area = scenes::absolute_rect(*marker, prepared.areas.root);
-            let bright = buf[(area.x, area.y)].fg;
-            buf.set_style(
-                area,
-                Style::default().fg(theme::pending_tool_marker_color(bright, elapsed)),
-            );
+            buf[(area.x, area.y)].set_char(subagents::spinner_frame(elapsed));
         }
     }
 }

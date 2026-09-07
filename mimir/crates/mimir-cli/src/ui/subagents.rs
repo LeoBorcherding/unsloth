@@ -275,8 +275,15 @@ pub(crate) fn widget_surface_available(app: &App, terminal: Rect) -> bool {
         && !app.state.view.overlay.is_open()
 }
 
+pub(crate) fn spinner_frame(elapsed: std::time::Duration) -> char {
+    const FRAMES: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
+    let frame =
+        (elapsed.as_nanos() / crate::app::VISUAL_FRAME_INTERVAL.as_nanos()) % FRAMES.len() as u128;
+    FRAMES[frame as usize]
+}
+
 fn run_summary_line(snapshot: &SubagentSnapshot, connector: &str, width: usize) -> Line<'static> {
-    let prefix = format!("{connector} ◆︎ ");
+    let prefix = format!("{connector} ⠋ ");
     let prefix_width = usize::from(prefix.as_str().cell_width());
     if prefix_width >= width {
         return Line::from(Span::styled(
@@ -745,7 +752,7 @@ mod tests {
                 120,
                 vec![
                     "● Agents",
-                    "└─ ◆︎ Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
+                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k token (8% · ⇊2)",
                 ],
             ),
             (
@@ -753,7 +760,7 @@ mod tests {
                 80,
                 vec![
                     "● Agents",
-                    "└─ ◆︎ Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
+                    "└─ ⠋ Find auth files · 15m00s left · 5 tools · 12.4k · 8% · ⇊2",
                 ],
             ),
         ];

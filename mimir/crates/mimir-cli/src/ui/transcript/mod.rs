@@ -87,6 +87,11 @@ fn pulse_pending_headers(
 ) {
     for &row in headers {
         if let Some(marker) = lines.get_mut(row).and_then(|line| line.spans.first_mut()) {
+            if marker.content.starts_with('⠋') {
+                marker.content =
+                    format!("{} ", crate::ui::subagents::spinner_frame(elapsed)).into();
+                continue;
+            }
             let bright = marker
                 .style
                 .fg

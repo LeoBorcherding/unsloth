@@ -818,7 +818,7 @@ impl SubagentRuns {
             .expect("subagent builder lock poisoned")
             .clone()
             .ok_or_else(|| "No subagent runtime is connected".to_string())?;
-        let run_id = format!("agent-{}", mimir_memory::new_session_id());
+        let run_id = format!("agent-{:016x}", rand::random::<u64>());
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (start_tx, start_rx) = oneshot::channel();
         let cancel = CancellationToken::new();

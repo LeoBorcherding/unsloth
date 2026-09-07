@@ -49,6 +49,18 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
     } else {
         group_header(&runs)
     };
+    let marker = if runs.iter().any(|entry| {
+        inline_running(*entry)
+            && !pending_wait(*entry)
+            && matches!(
+                entry.tool.input.subagent,
+                Some(SubagentToolInput::Launch { .. })
+            )
+    }) {
+        '⠋'
+    } else {
+        marker
+    };
     let mut lines = vec![root_line(marker, &title, width, style)];
     for (index, entry) in runs.iter().copied().enumerate() {
         let last = index + 1 == runs.len();
@@ -216,7 +228,10 @@ fn detail_sections(entry: AgentRun<'_>, mode: ToolOutputMode) -> Vec<DetailSecti
             ));
         }
     }
-    if !historical_delegation(entry) && run.status == SubagentRunStatus::Running {
+    if !historical_delegation(entry)
+        && run.status == SubagentRunStatus::Running
+        && entry.tool.subagent_animation_owner() != SubagentAnimationOwner::Widget
+    {
         sections.push(DetailSection::Text(activity(entry.tool)));
     } else if mode == ToolOutputMode::Preview
         && run.status.is_terminal()
