@@ -253,6 +253,34 @@ fn inline_agent_tool(
 }
 
 #[test]
+fn goal_check_preview_hides_internal_instruction_but_keeps_errors_visible() {
+    use mimir_tools::Tool;
+    let input = serde_json::json!({});
+    let presentation = mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()).presentation(&input);
+    for is_error in [false, true] {
+        let mut tool = ToolCall::running("goal-check", "finish_goal", &input, presentation.clone());
+        tool.finish(&finished_tool_for_test(
+            "goal-check",
+            "finish_goal",
+            "[GOAL_CHECKING] internal instruction",
+            is_error,
+            ToolOutputProfile::default(),
+            presentation.clone(),
+            None,
+        ));
+        let turn = Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Tool(tool)],
+        };
+        let preview = rendered_text(&turn_lines(&turn, 120));
+        assert_eq!(preview.contains("internal instruction"), is_error);
+        if !is_error {
+            assert!(preview.contains("Checking goal completion"));
+        }
+    }
+}
+
+#[test]
 fn subagent_rows_keep_assignments_outcomes_and_expanded_evidence() {
     let mut parts = Vec::new();
     for (index, status) in [
@@ -2329,6 +2357,15 @@ async fn optimistic_user_turn_renders_after_live_progress() {
     assert!(before < tool);
     assert!(tool < steering);
     assert_eq!(rendered[steering - 1], "");
+    assert!(rendered.iter().any(|line| line.contains("↳ queued")));
+    app.state.transcript.commit_assistant();
+    app.state.promote_optimistic_user("prompt-1");
+    let rendered = all_viewport_lines(&app, 80, &mut cache);
+    assert!(
+        !rendered
+            .iter()
+            .any(|line| line_text(line).contains("↳ queued"))
+    );
 }
 
 #[tokio::test]

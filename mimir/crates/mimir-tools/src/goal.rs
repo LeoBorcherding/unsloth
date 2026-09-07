@@ -163,11 +163,13 @@ impl Tool for FinishGoalTool {
     }
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Checking goal completion")
-                .error("Goal completion proposal rejected"),
-        )
+        ToolPresentation::new(self.display_kind())
+            .with_preview(crate::ToolPreviewPolicy::Compact)
+            .with_labels(
+                ToolDisplayLabels::new()
+                    .success("Checking goal completion")
+                    .error("Goal completion proposal rejected"),
+            )
     }
 
     fn permission_level(&self) -> PermissionLevel {

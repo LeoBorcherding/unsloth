@@ -246,6 +246,13 @@ fn turn_event_payload(event: &TurnEvent) -> (&'static str, Value) {
         TurnEvent::InputAccepted { visible_text } => {
             ("turn_input_accepted", json!({ "text": visible_text }))
         }
+        TurnEvent::SteeringApplied {
+            command_id,
+            visible_text,
+        } => (
+            "steering_applied",
+            json!({"command_id": command_id, "text": visible_text}),
+        ),
         TurnEvent::Started { turn } => ("turn_start", json!({ "turn": turn })),
         TurnEvent::Completed {
             turn,

@@ -898,6 +898,7 @@ impl Provider for ControlledToolThenCaptureProvider {
     fn capabilities(&self, _: &str) -> ProviderCapabilities {
         ProviderCapabilities {
             streaming: true,
+            vision: true,
             tool_use: true,
             ..Default::default()
         }

@@ -77,7 +77,9 @@ impl App {
             self.mark_agent_turn_cancelled();
         } else {
             self.clear_stream_control();
-            if output.stop_reason == mimir_types::StopReason::Deadline {
+            if output.goal_completion.is_some() {
+                self.state.set_status("Goal completed");
+            } else if output.stop_reason == mimir_types::StopReason::Deadline {
                 self.state.set_status("Deadline reached");
             }
         }

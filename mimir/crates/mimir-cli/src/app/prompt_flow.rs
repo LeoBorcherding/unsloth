@@ -145,8 +145,11 @@ impl App {
             input.selected_mention_ranges().cloned(),
         );
         if steered {
-            self.state.push_user(text);
-            self.state.set_status("Goal steering queued");
+            let id = input.prompt_command_id().expect("accepted input has an id");
+            if !self.applied_steering_before_receipt.remove(id) {
+                self.state.push_optimistic_user(id, text);
+                self.state.set_status("Goal steering queued");
+            }
         } else {
             if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn) {
                 self.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
@@ -162,6 +165,21 @@ impl App {
             );
             self.state.set_status("Updating request");
         }
+    }
+
+    pub(super) fn handle_steering_applied(&mut self, command_id: Option<&str>, visible_text: &str) {
+        let Some(id) = command_id else {
+            return;
+        };
+        // This event follows the preceding model/tool work and durable history insertion.
+        if self.state.transcript.commit_assistant() {
+            self.state.stats.record_assistant_turn();
+        }
+        if !self.state.promote_optimistic_user(id) {
+            self.state.push_user(visible_text);
+            self.applied_steering_before_receipt.insert(id.to_string());
+        }
+        self.state.set_status("Guidance applied");
     }
 
     pub(super) async fn cancel_pending_follow_ups(&mut self) {

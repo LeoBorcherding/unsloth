@@ -641,6 +641,9 @@ impl TranscriptRenderCache {
                 self.cached_segment(key, || render_turn(optimistic.turn(), width, output_mode));
             if !lines.lines.is_empty() {
                 segments.push(lines);
+                segments.push(
+                    vec![Line::from(Span::styled("  ↳ queued", theme::muted_style()))].into(),
+                );
             }
             if index + 1 < turns.len() {
                 segments.push(self.blank_segment(1));

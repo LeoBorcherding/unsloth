@@ -141,6 +141,10 @@ impl App {
                         .replace_last_user_text(original.content(), visible_text);
                 }
             }
+            EventOutcome::SteeringApplied {
+                command_id,
+                visible_text,
+            } => self.handle_steering_applied(command_id, visible_text),
             EventOutcome::TurnCompleted { usage, .. } => self.handle_turn_completed(usage),
             EventOutcome::ContextSnapshot(snapshot) => self.handle_context_snapshot(snapshot),
             EventOutcome::HistoryCheckpoint(checkpoint) => {
@@ -221,6 +225,39 @@ mod tests {
         }
     }
     use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
+
+    #[tokio::test]
+    async fn goal_steering_commits_at_application_boundary_in_either_receipt_order() {
+        for receipt_first in [true, false] {
+            let mut app = app();
+            app.state.push_user("original goal");
+            app.state.begin_stream();
+            app.apply_text_delta(0, "work before guidance");
+            let input =
+                mimir_agent::RunInput::new("correct the scope").with_prompt_command_id("steer-1");
+            if receipt_first {
+                app.handle_follow_up_accepted(&input, true);
+                assert_eq!(app.state.transcript.turns.len(), 1);
+                assert_eq!(app.state.transcript.optimistic_user_turns().len(), 1);
+            }
+            app.handle_steering_applied(Some("steer-1"), input.visible_text());
+            if !receipt_first {
+                app.handle_follow_up_accepted(&input, true);
+            }
+            assert_eq!(app.state.transcript.turns.len(), 3);
+            assert_eq!(
+                app.state.transcript.turns[1].text_content(),
+                "work before guidance"
+            );
+            assert_eq!(
+                app.state.transcript.turns[2].text_content(),
+                "correct the scope"
+            );
+            assert!(app.state.transcript.optimistic_user_turns().is_empty());
+            assert!(app.applied_steering_before_receipt.is_empty());
+            assert!(app.state.view.is_streaming);
+        }
+    }
 
     #[tokio::test]
     async fn live_steering_keeps_working_indicator_timer_and_cache_until_next_request() {
@@ -376,6 +413,7 @@ mod tests {
 
         app.handle_run_complete(None, &output);
 
+        assert_eq!(app.state.view.status, "Goal completed");
         assert_eq!(
             app.state.transcript.turns.last().unwrap().text_content(),
             fallback

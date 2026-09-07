@@ -80,10 +80,10 @@ impl MimirSession {
             if preempts_root {
                 self.hard_cancel_active_stream();
             } else if edits_root {
-                self.steer_active(format!(
+                self.steer_active(mimir_agent::RunInput::new(format!(
                     "The user explicitly edited this Goal. Continue only with the new objective: {}",
                     record.objective
-                ));
+                )));
             }
         }
         Ok(action)
@@ -180,7 +180,7 @@ impl MimirSession {
         self.stream_control.clone()
     }
 
-    pub(crate) fn steer_active(&self, message: impl Into<String>) -> bool {
+    pub(crate) fn steer_active(&self, message: mimir_agent::RunInput) -> bool {
         self.stream_control
             .as_ref()
             .is_some_and(|control| control.steer(message))

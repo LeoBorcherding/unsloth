@@ -307,7 +307,7 @@ impl PluginSession for SessionAttachment {
             .lock()
             .expect("session stream control mutex poisoned")
             .as_ref()
-            .is_some_and(|control| control.steer(text))
+            .is_some_and(|control| control.steer(mimir_agent::RunInput::new(text)))
             .then_some(())
             .ok_or_else(|| "session has no run accepting steering".into())
     }

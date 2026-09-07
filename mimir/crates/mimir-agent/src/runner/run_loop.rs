@@ -44,7 +44,7 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
 
     let steering_gate = crate::events::SteeringGate::default();
     let graceful_cancel = CancellationToken::new();
-    let result = run_agent_streaming(
+    let result = Box::pin(run_agent_streaming(
         agent,
         input,
         event_tx.clone(),
@@ -52,7 +52,7 @@ pub async fn run_agent(agent: &Agent, input: RunInput) -> Result<AgentOutput> {
         steering_rx,
         steering_gate,
         graceful_cancel,
-    )
+    ))
     .await;
 
     match result {
@@ -101,7 +101,7 @@ pub async fn run_agent_streaming(
     input: RunInput,
     event_tx: crate::SessionEventEmitter,
     mut control_rx: mpsc::Receiver<AgentControl>,
-    mut steering_rx: mpsc::UnboundedReceiver<String>,
+    mut steering_rx: mpsc::UnboundedReceiver<RunInput>,
 
     steering_gate: crate::events::SteeringGate,
     graceful_cancel: CancellationToken,
@@ -280,7 +280,7 @@ async fn run_streaming_turns(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
 
     steering_gate: crate::events::SteeringGate,
     run_cancel: &CancellationToken,
@@ -356,7 +356,7 @@ async fn run_turn_loop(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     control_rx: &mut mpsc::Receiver<AgentControl>,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     mut state: StreamingRunState,
@@ -516,7 +516,7 @@ async fn run_turn_loop(
 async fn settle_pending_goal_check(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
     run_cancel: &CancellationToken,
     graceful_cancel: &CancellationToken,
     state: &mut StreamingRunState,
@@ -703,10 +703,10 @@ fn goal_check_is_current(
 async fn preempt_goal_check_with_steering(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
     goal: &mimir_types::GoalContext,
     checked: &mimir_types::GoalRecord,
-    first: String,
+    first: RunInput,
 ) -> Result<bool> {
     let mut messages = vec![first];
     while let Ok(message) = steering_rx.try_recv() {
@@ -714,8 +714,7 @@ async fn preempt_goal_check_with_steering(
     }
     let messages = messages
         .into_iter()
-        .map(|message| message.trim().to_string())
-        .filter(|message| !message.is_empty())
+        .filter(|message| !message.visible_text().trim().is_empty() || !message.images().is_empty())
         .collect::<Vec<_>>();
     if messages.is_empty() {
         return Ok(false);
@@ -735,7 +734,7 @@ async fn preempt_goal_check_with_steering(
         Err(_) if !goal_check_is_current(goal, checked) => {}
         Err(error) => return Err(MimirError::Config(error)),
     }
-    apply_pending_steering_from(agent, event_tx, steering_rx, Some(messages.join("\n\n"))).await?;
+    apply_pending_steering_from(agent, event_tx, steering_rx, messages).await?;
     emit_status(agent, event_tx, "completion check preempted by guidance").await;
     Ok(true)
 }
@@ -883,36 +882,50 @@ async fn emit_execution_error(
 async fn apply_pending_steering(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
 ) -> Result<bool> {
-    apply_pending_steering_from(agent, event_tx, steering_rx, None).await
+    apply_pending_steering_from(agent, event_tx, steering_rx, Vec::new()).await
 }
 
 async fn apply_pending_steering_from(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
-    steering_rx: &mut mpsc::UnboundedReceiver<String>,
-    initial: Option<String>,
+    steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
+    mut inputs: Vec<RunInput>,
 ) -> Result<bool> {
-    let mut messages = initial.into_iter().collect::<Vec<_>>();
-    while let Ok(message) = steering_rx.try_recv() {
-        messages.push(message);
+    while let Ok(input) = steering_rx.try_recv() {
+        inputs.push(input);
     }
-    let messages = messages
-        .into_iter()
-        .map(|message| message.trim().to_string())
-        .filter(|message| !message.is_empty())
-        .collect::<Vec<_>>();
-    if messages.is_empty() {
+    if inputs.is_empty() {
         return Ok(false);
     }
-
     agent.flush_goal_changes().await?;
-
     emit_status(agent, event_tx, "applying guidance").await;
-    let input = RunInput::new(messages.join("\n\n")).realtime_follow_up();
-    let message = reference_context::user_message_with_model_context(agent, &input, "")?;
-    history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
+    for input in inputs {
+        let input = input.realtime_follow_up();
+        let message = reference_context::user_message_for_input_with_prompt_context(
+            agent,
+            &input,
+            &agent.prompt_context.snapshot(),
+            mimir_tools::prompt_context::SkillLoadContext::new(
+                agent.runtime.cancel_token.clone(),
+                input
+                    .execution_window()
+                    .map(crate::ExecutionWindow::deadline),
+            ),
+        )
+        .await?;
+        history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
+        emit_agent_event(
+            agent,
+            event_tx,
+            SessionEvent::Turn(crate::TurnEvent::SteeringApplied {
+                command_id: input.prompt_command_id().map(str::to_string),
+                visible_text: input.visible_text().to_string(),
+            }),
+        )
+        .await;
+    }
     Ok(true)
 }
 

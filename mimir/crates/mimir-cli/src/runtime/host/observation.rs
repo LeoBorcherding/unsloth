@@ -189,7 +189,8 @@ pub(super) fn guest_observation_event(
                 previous: previous_mode.map(|mode| mode.as_str().to_string()),
             }),
 
-            TurnEvent::InputAccepted { visible_text } => {
+            TurnEvent::InputAccepted { visible_text }
+            | TurnEvent::SteeringApplied { visible_text, .. } => {
                 guest::Event::InputAccepted(guest::InputAccepted {
                     text: visible_text.clone(),
                 })

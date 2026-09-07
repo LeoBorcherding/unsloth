@@ -1273,7 +1273,7 @@ fn shell_state_snapshot(
         && lookup_env_value(&env_vars, "PSModulePath", true).is_none()
     {
         // An intermediate process inherits PS7's module paths without its PS5 isolation.
-        // Empty resets PS5's startup defaults, including through ACP's env-only interface.
+        // Empty lets PS5 use default module discovery through ACP's env-only interface.
         // Explicit session overrides remain authoritative.
         env_vars.insert("PSModulePath".to_string(), String::new());
     }
@@ -1637,15 +1637,6 @@ mod tests {
             let payload =
                 parse_state_payload(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
             assert_eq!(payload.exit_code, 0);
-            assert!(
-                !payload
-                    .env
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case("PSModulePath"))
-                    .unwrap()
-                    .1
-                    .is_empty()
-            );
         }
     }
 

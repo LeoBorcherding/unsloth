@@ -208,6 +208,12 @@ fn lifecycle_spans(app: &App) -> Vec<Span<'static>> {
             Style::default().fg(accent_color()).bg(app_bg()),
         )];
     }
+    if app.state.view.status == "Goal completed" {
+        return vec![Span::styled(
+            "✓ Goal completed",
+            Style::default().fg(success_color()).bg(app_bg()),
+        )];
+    }
     if app.state.view.status == "Ready" {
         return vec![
             Span::styled("· ", Style::default().fg(success_color()).bg(app_bg())),

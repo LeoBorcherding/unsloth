@@ -535,9 +535,16 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
     })
     .await;
-    assert!(control.steer(guidance));
+    let image_dir = tempfile::tempdir().unwrap();
+    let image_path = image_dir.path().join("guidance.png");
+    image::RgbaImage::new(2, 2).save(&image_path).unwrap();
+    assert!(control.steer(crate::RunInput::new(guidance)
+        .with_prompt_command_id("steer-1")
+        .with_images([crate::RunImage::new("[Image #1]", mimir_types::ImageSource::local_path(image_path.to_string_lossy(), None))])));
     tool.release.notify_one();
 
+    let applied = wait_for_stream_event(&mut stream, "guidance applied", |event| matches!(event, SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. }))).await;
+    assert!(matches!(applied, SessionEvent::Turn(crate::TurnEvent::SteeringApplied { command_id: Some(id), visible_text }) if id == "steer-1" && visible_text == guidance));
     let output = wait_for_stream_completion(&mut stream, "steered completion").await;
     assert_eq!(output.text(), "followed guidance");
     assert_eq!(output.turns, 2);
@@ -561,6 +568,7 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
             })
             .expect("steering should reach the next request and persisted history");
         assert_eq!(steering.display_text(), guidance);
+        assert!(steering.content_blocks().iter().any(|block| matches!(block, mimir_types::ContentBlock::Image { .. })));
         assert_eq!(
             steering.model_text(),
             RunInput::new(guidance).realtime_follow_up().model_text()
@@ -581,7 +589,7 @@ async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
         )
     }));
 
-    assert!(!control.steer("late guidance must not enter another run"));
+    assert!(!control.steer(crate::RunInput::new("late guidance must not enter another run")));
     let next = agent.run_stream(RunInput::new("continue in a separate run"));
     control.cancel();
     let output = next

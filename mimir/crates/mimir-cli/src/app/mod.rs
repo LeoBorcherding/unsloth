@@ -217,6 +217,7 @@ pub(crate) struct App {
     active_agent_turn_interruption: AgentTurnInterruption,
 
     pending_turn_input_echo: Option<crate::state::TextPart>,
+    applied_steering_before_receipt: std::collections::HashSet<String>,
     subagent_wait_eligible: bool,
     subagent_animation_active: bool,
 
@@ -453,6 +454,7 @@ impl App {
             active_agent_turn_interruption: AgentTurnInterruption::None,
 
             pending_turn_input_echo: None,
+            applied_steering_before_receipt: std::collections::HashSet::new(),
             subagent_wait_eligible: false,
             subagent_animation_active: false,
             goal_view: None,

@@ -80,7 +80,7 @@ impl SessionController {
                 if delivery == InputDelivery::Realtime {
                     if let Some(host) = realtime_host.as_ref().and_then(|host| host.as_ref())
                         && host.session().has_active_goal()
-                        && host.session().steer_active(input.visible_text())
+                        && host.session().steer_active(input.clone())
                     {
                         input = host.session().preserve_active_goal(input);
                         steered = true;

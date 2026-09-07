@@ -80,6 +80,10 @@ pub(crate) enum EventOutcome<'a> {
     InputAccepted {
         visible_text: &'a str,
     },
+    SteeringApplied {
+        command_id: Option<&'a str>,
+        visible_text: &'a str,
+    },
     TurnStarted {
         turn: u32,
     },
@@ -260,6 +264,13 @@ impl<'a> EventOutcome<'a> {
             },
 
             TurnEvent::InputAccepted { visible_text } => Self::InputAccepted { visible_text },
+            TurnEvent::SteeringApplied {
+                command_id,
+                visible_text,
+            } => Self::SteeringApplied {
+                command_id: command_id.as_deref(),
+                visible_text,
+            },
             TurnEvent::Started { turn } => Self::TurnStarted { turn: *turn },
             TurnEvent::Completed {
                 turn,
@@ -402,6 +413,7 @@ impl<'a> EventOutcome<'a> {
             | Self::PlanUpdated(_)
             | Self::ModeSelected { .. }
             | Self::InputAccepted { .. }
+            | Self::SteeringApplied { .. }
             | Self::HistoryCheckpoint(_)
             | Self::HistoryCheckpointMeasurement(_)
             | Self::ContextProjection { .. }
@@ -585,6 +597,7 @@ impl EventRunState {
             | EventOutcome::PlanSubmitted(_)
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::InputAccepted { .. }
+            | EventOutcome::SteeringApplied { .. }
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::ModelRequestStarted(_)
             | EventOutcome::ContextSnapshot(_)
@@ -801,6 +814,7 @@ impl EventRunStats {
             | EventOutcome::PlanUpdated(_)
             | EventOutcome::ModeSelected { .. }
             | EventOutcome::InputAccepted { .. }
+            | EventOutcome::SteeringApplied { .. }
             | EventOutcome::TurnStarted { .. }
             | EventOutcome::TurnCompleted { .. }
             | EventOutcome::ModelResponseStarted { .. }

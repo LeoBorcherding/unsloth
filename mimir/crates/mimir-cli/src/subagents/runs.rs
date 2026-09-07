@@ -1995,7 +1995,7 @@ impl SubagentRuns {
                         accepted_at,
                     }) = command
                     {
-                        let _accepted = stream.control().steer(message);
+                        let _accepted = stream.control().steer(mimir_agent::RunInput::new(message));
                         self.update(run_id, |record| {
                             record.snapshot.activity = "guidance queued".to_string();
                         });

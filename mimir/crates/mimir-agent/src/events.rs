@@ -209,6 +209,10 @@ pub enum TurnEvent {
     InputAccepted {
         visible_text: String,
     },
+    SteeringApplied {
+        command_id: Option<String>,
+        visible_text: String,
+    },
     Started {
         turn: u32,
     },
@@ -251,6 +255,7 @@ impl TurnEvent {
             Self::ModeSelected { .. } => "mode_selected",
 
             Self::InputAccepted { .. } => "turn_input_accepted",
+            Self::SteeringApplied { .. } => "steering_applied",
             Self::Started { .. } => "turn_started",
             Self::Completed { .. } => "turn_completed",
             Self::ModelRequestStarted { .. } => "model_request_started",
@@ -573,7 +578,11 @@ impl SteeringGate {
         *self.0.lock() = true;
     }
 
-    fn send(&self, sender: &mpsc::UnboundedSender<String>, message: String) -> bool {
+    fn send(
+        &self,
+        sender: &mpsc::UnboundedSender<crate::RunInput>,
+        message: crate::RunInput,
+    ) -> bool {
         let open = self.0.lock();
         *open && sender.send(message).is_ok()
     }
@@ -584,7 +593,7 @@ impl SteeringGate {
 #[derive(Clone)]
 pub struct AgentStreamControl {
     control_tx: mpsc::Sender<AgentControl>,
-    steering_tx: Option<mpsc::UnboundedSender<String>>,
+    steering_tx: Option<mpsc::UnboundedSender<crate::RunInput>>,
     steering_gate: SteeringGate,
     graceful_cancel: CancellationToken,
 }
@@ -597,14 +606,13 @@ impl AgentStreamControl {
     }
 
     /// Queue guidance for the next model boundary without cancelling active
-    /// model streaming or tool execution.
+    /// model streaming or tool execution. Preserves input attachments and references.
     ///
     /// Returns `false` when this stream does not support steering, has already
     /// finished, or `message` is empty.
     #[must_use]
-    pub fn steer(&self, message: impl Into<String>) -> bool {
-        let message = message.into();
-        if message.trim().is_empty() {
+    pub fn steer(&self, message: crate::RunInput) -> bool {
+        if message.visible_text().trim().is_empty() && message.images().is_empty() {
             return false;
         }
         self.steering_tx
@@ -624,7 +632,7 @@ impl AgentStream {
     pub(crate) fn new(
         rx: mpsc::UnboundedReceiver<SessionEvent>,
         control_tx: mpsc::Sender<AgentControl>,
-        steering_tx: Option<mpsc::UnboundedSender<String>>,
+        steering_tx: Option<mpsc::UnboundedSender<crate::RunInput>>,
 
         observation: Option<crate::ObservationRegistration>,
 
