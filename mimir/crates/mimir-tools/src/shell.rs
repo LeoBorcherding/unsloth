@@ -1621,8 +1621,15 @@ mod tests {
             } else {
                 (shell.path_display(), shell.command_args(&wrapped))
             };
-            let output = std::process::Command::new(program)
-                .args(args)
+            let mut command = std::process::Command::new(program);
+            if frontend {
+                use std::os::windows::process::CommandExt;
+                // cmd /C parses shell syntax, not C-runtime escaped arguments.
+                command.args(&args[..3]).raw_arg(format!("\"{}\"", args[3]));
+            } else {
+                command.args(args);
+            }
+            let output = command
                 .env("PSModulePath", &inherited)
                 .envs(&env)
                 .env(STATE_FILE_ENV, &state_file)
