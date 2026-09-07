@@ -75,6 +75,16 @@ async fn exercise() {
     assert!(snapshot.configuration.provider.is_none());
     assert!(snapshot.configuration.model.is_none());
     session.release().await.unwrap();
+    let listed = runtime
+        .list(Some(root.join(".").display().to_string()), None)
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .sessions
+            .iter()
+            .any(|info| info.id == snapshot.info.id)
+    );
     runtime.shutdown().await.unwrap();
     // The native picker probes no-auth providers with a bounded TCP connect.
     // Keeping this listener open makes the custom local provider usable.

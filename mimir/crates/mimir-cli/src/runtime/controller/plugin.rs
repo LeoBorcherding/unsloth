@@ -437,10 +437,21 @@ impl SessionControl for RuntimeHost {
         cwd: Option<String>,
         cursor: Option<String>,
     ) -> Result<api::SessionPage, String> {
+        let cwd = match cwd {
+            Some(cwd) => {
+                // Match session creation while retaining listings for removed workspaces.
+                Some(
+                    tokio::fs::canonicalize(&cwd)
+                        .await
+                        .unwrap_or_else(|_| cwd.into()),
+                )
+            }
+            None => None,
+        };
         let listing = JsonlSessionStore::discover_sessions(
             mimir_memory::sessions_root(),
             mimir_memory::SessionListRequest {
-                cwd: cwd.map(PathBuf::from),
+                cwd,
                 cursor,
                 ..Default::default()
             },
