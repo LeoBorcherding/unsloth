@@ -91,6 +91,13 @@ async fn shift_tab_toggles_chat_and_plan_modes() {
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
+    app.handle_key_events(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(app.state.prompt.text(), "x");
+    assert!(app.pending_transition.is_some());
+    finish_loading(&mut app).await;
+    assert_eq!(app.state.prompt.text(), "x");
 
     app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
         .await
@@ -105,6 +112,7 @@ async fn slash_plan_toggles_plan_mode() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.submit_prompt(prompt_submission("/plan")).await;
+    finish_loading(&mut app).await;
 
     assert_eq!(app.state.input_mode(), crate::state::InputMode::Plan);
     assert!(!app.state.plan.is_view_open());
@@ -1953,6 +1961,7 @@ async fn plan_prompt_without_agent_does_not_mark_submit_pending() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
 
     app.submit_prompt(prompt_submission("/plan")).await;
+    finish_loading(&mut app).await;
     app.submit_prompt(prompt_submission("add typed plan review"))
         .await;
 
@@ -2133,7 +2142,7 @@ async fn plan_entry_defaults_follow_lifecycle_and_override_implementation_mode()
         open_plan_review(&mut app);
         set_plan_lifecycle(&mut app, status);
         app.set_input_mode(crate::state::InputMode::Chat).await;
-        app.toggle_plan_mode().await;
+        app.toggle_plan_mode();
         let input = app.agent_input_for_current_mode(prompt_submission("Plan the next task"));
         assert!(
             matches!(input.task_intent(), mimir_types::TaskIntent::PlanRefine { default_new: actual, .. } if *actual == default_new),

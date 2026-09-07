@@ -222,6 +222,36 @@ struct TranscriptLayoutSegment {
 }
 
 impl TranscriptRenderCache {
+    /// Prepare the existing render cache off the UI thread when restoring history.
+    pub(crate) fn for_history(
+        session_id: &str,
+        state: &crate::state::AppState,
+        width: u16,
+    ) -> Self {
+        let session_scope = session_scope(session_id);
+        let mut cache = Self {
+            epoch: Some(TranscriptCacheEpoch {
+                session_scope,
+                width,
+                transcript_generation: state.transcript_generation(),
+                progressing_generation: state.progressing_generation(),
+                theme_revision: theme::theme_revision(),
+            }),
+            ..Self::default()
+        };
+        for (index, turn) in state.transcript.turns.iter().enumerate() {
+            cache.history_turn_segment(
+                session_scope,
+                state.transcript.turn_render_version(index),
+                index,
+                turn,
+                width,
+                ToolOutputMode::Preview,
+            );
+        }
+        cache
+    }
+
     pub(super) fn viewport(
         &mut self,
         app: &App,
@@ -684,10 +714,28 @@ impl TranscriptRenderCache {
         width: u16,
         output_mode: ToolOutputMode,
     ) -> RenderedSegment {
-        let version = app.state.transcript.turn_render_version(index);
+        self.history_turn_segment(
+            transcript_session_scope(app),
+            app.state.transcript.turn_render_version(index),
+            index,
+            turn,
+            width,
+            output_mode,
+        )
+    }
+
+    fn history_turn_segment(
+        &mut self,
+        session_scope: u64,
+        version: u64,
+        index: usize,
+        turn: &Turn,
+        width: u16,
+        output_mode: ToolOutputMode,
+    ) -> RenderedSegment {
         self.cached_segment(
             TranscriptSegmentKey::Turn {
-                session_scope: transcript_session_scope(app),
+                session_scope,
                 index,
                 version,
                 width,
@@ -1114,8 +1162,12 @@ fn committed_layout_key(mut key: TranscriptLayoutKey) -> TranscriptLayoutKey {
 }
 
 fn transcript_session_scope(app: &App) -> u64 {
+    session_scope(app.session_id())
+}
+
+fn session_scope(session_id: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
-    app.session_id().hash(&mut hasher);
+    session_id.hash(&mut hasher);
     hasher.finish()
 }
 fn startup_splash_signature(app: &App) -> u64 {
@@ -1128,4 +1180,43 @@ fn startup_splash_signature(app: &App) -> u64 {
         .hash(&mut hasher);
     app.footer_model_name().hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prepared_history_reuses_segments_and_invalidates_on_resize() {
+        let mut app = App::new();
+        app.state
+            .push_system("Restored content that wraps across narrow terminal rows");
+        let mut cache = TranscriptRenderCache::for_history(app.session_id(), &app.state, 80);
+        let original = cache.turn_segment(
+            &app,
+            0,
+            &app.state.transcript.turns[0],
+            80,
+            ToolOutputMode::Preview,
+        );
+        cache.total_height(&app, 80);
+        let reused = cache.turn_segment(
+            &app,
+            0,
+            &app.state.transcript.turns[0],
+            80,
+            ToolOutputMode::Preview,
+        );
+        assert!(Arc::ptr_eq(&original.lines, &reused.lines));
+        cache.total_height(&app, 20);
+        let resized = cache.turn_segment(
+            &app,
+            0,
+            &app.state.transcript.turns[0],
+            20,
+            ToolOutputMode::Preview,
+        );
+        assert!(!Arc::ptr_eq(&original.lines, &resized.lines));
+        assert!(resized.lines.len() > original.lines.len());
+    }
 }

@@ -112,7 +112,7 @@ async fn run_tui(
     let mut terminal = TerminalHost::start()?;
 
     let events = EventHandler::new(terminal.event_reader());
-    let (attachment, host_warnings) = {
+    let (attachment, host_warnings, _) = {
         let opening = runtime.open_controller(
             crate::runtime::SessionHostOpen {
                 session_config,
@@ -132,7 +132,7 @@ async fn run_tui(
             biased;
             signal = &mut interrupt => {
                 signal?;
-                let (attachment, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
+                let (attachment, _, _) = opening.await.map_err(color_eyre::eyre::Error::msg)?;
                 let shutdown = attachment.release().await;
                 terminal.restore()?;
                 if shutdown.is_err() { return Err(color_eyre::eyre::eyre!("TUI setup cleanup did not settle")); }

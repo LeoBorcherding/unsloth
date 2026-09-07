@@ -269,6 +269,7 @@ async fn shell_mode_returns_to_previous_plan_mode() {
     app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
         .await
         .unwrap();
+    finish_loading(&mut app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
         .await
         .unwrap();
@@ -299,6 +300,7 @@ async fn empty_escape_or_backspace_exits_shell_and_plan_modes() {
         app.handle_key_events(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT))
             .await
             .unwrap();
+        finish_loading(&mut app).await;
         app.handle_key_events(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE))
             .await
             .unwrap();

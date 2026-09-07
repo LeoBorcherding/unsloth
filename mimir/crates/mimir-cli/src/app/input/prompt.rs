@@ -135,7 +135,7 @@ impl App {
                     self.state.exit_shell_mode();
                     self.set_input_mode(self.state.input_mode()).await;
                 } else if self.state.is_plan_mode() {
-                    self.toggle_plan_mode().await;
+                    self.toggle_plan_mode();
                 }
             }
             Effect::CancelStream => {
@@ -442,7 +442,7 @@ impl App {
                 self.set_input_mode(InputMode::Chat).await;
                 self.state.clear_input();
             } else {
-                self.toggle_plan_mode().await;
+                self.toggle_plan_mode();
             }
         }
     }

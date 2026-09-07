@@ -86,17 +86,20 @@ pub(crate) async fn dump_contract(
     }
     let selection = contract_dump_selection(args, &session_config)?;
     let (mut host, _) = runtime
-        .open_session(crate::runtime::SessionHostOpen {
-            session_config,
-            mode: args.mode,
-            frontend: crate::runtime::SessionFrontend::Headless,
-            interactive: args.interactive,
-            connection: None,
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            crate::runtime::SessionHostOpen {
+                session_config,
+                mode: args.mode,
+                frontend: crate::runtime::SessionFrontend::Headless,
+                interactive: args.interactive,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await?;
     let tools = crate::agent::tools::tool_view_for_agent(
         &host.tool_catalog,

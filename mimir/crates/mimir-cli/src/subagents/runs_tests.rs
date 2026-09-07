@@ -86,6 +86,32 @@ fn context_percent_uses_the_complete_request_frame() {
     assert!(context_percent(1, 0).abs() < f64::EPSILON);
 }
 
+#[tokio::test]
+async fn new_workers_inherit_updated_effort_without_changing_overrides() {
+    let runs = SubagentRuns::new("reasoning", 1, |_| {});
+    let (sent, mut received) = mpsc::unbounded_channel();
+    runs.set_builder(move |request| {
+        sent.send(request.launch.reasoning_level).unwrap();
+        async { Err("stop after observing launch settings".to_string()) }
+    });
+    for (effort, explicit, expected) in [
+        (crate::session::ThinkingEffort::Low, None, "low"),
+        (crate::session::ThinkingEffort::High, None, "high"),
+        (
+            crate::session::ThinkingEffort::Low,
+            Some("medium"),
+            "medium",
+        ),
+    ] {
+        runs.set_inherited_reasoning(effort);
+        let mut request = launch("observe reasoning", false, 60);
+        request.reasoning_level = explicit.map(str::to_string);
+        let id = runs.launch(request).unwrap();
+        let _ = wait_outcome(&runs, &id).await;
+        assert_eq!(received.recv().await.unwrap().as_deref(), Some(expected));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn timing_policy_distinguishes_unbounded_parent_and_definition_deadlines() {
     assert!(

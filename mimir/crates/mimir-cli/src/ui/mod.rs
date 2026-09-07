@@ -50,9 +50,10 @@ use self::prompt::{
 use self::status::{render_composer_status, render_header};
 use self::theme::{app_bg, text_color, text_selection_style};
 use self::transcript::{
-    PreparedTranscriptViewport, TranscriptRenderCache, prepare_transcript_viewport,
-    transcript_total_height,
+    PreparedTranscriptViewport, prepare_transcript_viewport, transcript_total_height,
 };
+
+pub(crate) use self::transcript::TranscriptRenderCache;
 
 pub(crate) fn plan_tab_at(
     plan: &crate::state::PlanState,
@@ -134,6 +135,9 @@ pub(crate) fn prepare_app_view(
 
     prompt_cache: &mut PromptRenderCache,
 ) -> PreparedAppFrame {
+    if let Some(prepared) = app.prepared_transcript_cache.take() {
+        *transcript_cache = *prepared;
+    }
     let (areas, scene, widget_markers) = prepare_app_layout(app, area, prompt_cache);
     app.state.view.messages_area = Some(areas.messages);
     app.state.view.root_area = Some(areas.root);

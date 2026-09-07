@@ -32,10 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    sync::Mutex as AsyncMutex,
-};
+use tokio::sync::Mutex as AsyncMutex;
 
 /// Valid session summaries plus per-file parse diagnostics.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -304,7 +301,11 @@ impl JsonlSessionStore {
         };
         let mut content = String::new();
         tokio::io::AsyncReadExt::read_to_string(&mut file, &mut content).await?;
-        let mut transcript = parse_tree(&content)?;
+        let mut transcript = tokio::task::spawn_blocking(move || parse_tree(&content))
+            .await
+            .map_err(|error| {
+                MimirError::Config(format!("Session parsing task failed: {error}"))
+            })??;
         validate_transcript_header_identity(&transcript, session_id, &self.cwd)?;
         transcript.path = Some(path);
         Ok(transcript)
@@ -573,6 +574,20 @@ impl JsonlSessionStore {
         let summary = self.read_session_summary(session_id).await?;
         validate_summary_header_session_id(&summary.header, session_id)?;
         active_summary_target(&summary.entries, summary.active_leaf.as_ref())
+    }
+
+    /// Opens the durable active branch for live use, retaining its tree for subsequent appends.
+    ///
+    /// # Errors
+    /// Returns an error if the transcript cannot be read, validated, or projected.
+    pub async fn resume_session(&self, session_id: &str) -> Result<Arc<SessionProjectionSnapshot>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _read_guard = self.lock_session_read(session_id).await?;
+        self.ensure_cached(session_id).await?;
+        let target = self.cached_active_leaf(session_id)?;
+        self.cached_projection(session_id, target)
     }
 
     /// Builds indexed tree rows for a live session.
@@ -1254,23 +1269,24 @@ async fn session_info_from_jsonl_file(
 }
 
 async fn read_session_summary_file(file: tokio::fs::File) -> Result<SessionSummary> {
-    let mut lines = BufReader::new(file).lines();
-    let mut parser = SessionSummaryParser::default();
-    let mut line_number = 0usize;
-
-    while let Some(line) = lines.next_line().await? {
-        line_number = line_number.saturating_add(1);
-        parser.push_line(line_number, &line)?;
-    }
-
-    let (header, entries, active_leaf, generation, usage) = parser.finish()?;
-    Ok(SessionSummary {
-        header,
-        entries,
-        active_leaf,
-        generation,
-        usage,
+    let file = file.into_std().await;
+    tokio::task::spawn_blocking(move || {
+        use std::io::BufRead as _;
+        let mut parser = SessionSummaryParser::default();
+        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
+            parser.push_line(index + 1, &line?)?;
+        }
+        let (header, entries, active_leaf, generation, usage) = parser.finish()?;
+        Ok(SessionSummary {
+            header,
+            entries,
+            active_leaf,
+            generation,
+            usage,
+        })
     })
+    .await
+    .map_err(|error| MimirError::Config(format!("Session summary task failed: {error}")))?
 }
 
 #[derive(Debug)]
@@ -1828,43 +1844,49 @@ async fn hydrate_summary_entries(
         return Ok(Vec::new());
     }
 
-    let mut lines = BufReader::new(file).lines();
-    let mut line_number = 0usize;
-    let mut entries = Vec::with_capacity(needed_ids.len());
-    let mut seen = HashSet::with_capacity(needed_ids.len());
-    while let Some(line) = lines.next_line().await? {
-        line_number = line_number.saturating_add(1);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let envelope: SessionEntryEnvelope<'_> = serde_json::from_str(&line).map_err(|source| {
+    let file = file.into_std().await;
+    let needed_ids = needed_ids.clone();
+    tokio::task::spawn_blocking(move || {
+        use std::io::BufRead as _;
+        let mut entries = Vec::with_capacity(needed_ids.len());
+        let mut seen = HashSet::with_capacity(needed_ids.len());
+        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
+            let line_number = index + 1;
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let envelope: SessionEntryEnvelope<'_> = serde_json::from_str(&line).map_err(|source| {
             MimirError::Config(format!(
                 "Session transcript line {line_number} has an invalid entry envelope: {source}"
             ))
         })?;
-        if envelope.entry_type == "session" {
-            continue;
+            if envelope.entry_type == "session" {
+                continue;
+            }
+            let Some(id) = envelope.id else {
+                continue;
+            };
+            if !needed_ids.contains(id) {
+                continue;
+            }
+            entries.push(parse_session_entry_line(&line, line_number)?);
+            seen.insert(id.to_string());
         }
-        let Some(id) = envelope.id else {
-            continue;
-        };
-        if !needed_ids.contains(id) {
-            continue;
-        }
-        entries.push(parse_session_entry_line(&line, line_number)?);
-        seen.insert(id.to_string());
-    }
 
-    if seen.len() != needed_ids.len() {
-        let missing = needed_ids
-            .iter()
-            .find(|id| !seen.contains(*id))
-            .map_or("<unknown>", String::as_str);
-        return Err(MimirError::Config(format!(
-            "Session projection references missing entry '{missing}'"
-        )));
-    }
-    Ok(entries)
+        if seen.len() != needed_ids.len() {
+            let missing = needed_ids
+                .iter()
+                .find(|id| !seen.contains(*id))
+                .map_or("<unknown>", String::as_str);
+            return Err(MimirError::Config(format!(
+                "Session projection references missing entry '{missing}'"
+            )));
+        }
+        Ok(entries)
+    })
+    .await
+    .map_err(|error| MimirError::Config(format!("Session hydration task failed: {error}")))?
 }
 
 fn validate_header_identity(header: &SessionHeader, session_id: &str, cwd: &str) -> Result<()> {

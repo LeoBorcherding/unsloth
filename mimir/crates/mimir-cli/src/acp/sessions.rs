@@ -242,7 +242,7 @@ impl SessionRegistry {
                         |terminal| (*terminal).clone(),
                     )
             });
-            let (attachment, host_warnings) = self
+            let (attachment, host_warnings, _) = self
                 .runtime
                 .open_controller(
                     SessionHostOpen {

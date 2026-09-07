@@ -354,6 +354,7 @@ struct SubagentRunsInner {
 }
 
 struct RunsState {
+    inherited_reasoning: Option<crate::session::ThinkingEffort>,
     session_id: String,
 
     next_ordinal: u64,
@@ -474,6 +475,7 @@ impl SubagentRuns {
         Self {
             inner: Arc::new(SubagentRunsInner {
                 state: Mutex::new(RunsState {
+                    inherited_reasoning: None,
                     session_id: session_id.into(),
 
                     next_ordinal: 0,
@@ -498,6 +500,14 @@ impl SubagentRuns {
                 completion_sink: Arc::new(completion_sink),
             }),
         }
+    }
+
+    pub(crate) fn set_inherited_reasoning(&self, effort: crate::session::ThinkingEffort) {
+        self.inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .inherited_reasoning = Some(effort);
     }
 
     pub(crate) fn profiles(&self) -> mimir_agent::profiles::AgentProfileCatalog {
@@ -716,6 +726,15 @@ impl SubagentRuns {
 
     /// Commits staged launch bindings without replacing run history.
     pub(crate) fn install_runtime_from(&self, staged: &Self) {
+        let reasoning = staged
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned")
+            .inherited_reasoning;
+        if let Some(reasoning) = reasoning {
+            self.set_inherited_reasoning(reasoning);
+        }
         let builder = staged
             .inner
             .builder
@@ -831,6 +850,11 @@ impl SubagentRuns {
                 .expect("subagent state lock poisoned");
             let session_id = state.session_id.clone();
 
+            if launch.reasoning_level.is_none() {
+                launch.reasoning_level = state
+                    .inherited_reasoning
+                    .map(|effort| effort.as_str().to_string());
+            }
             let ordinal = state.next_ordinal;
             state.next_ordinal = state.next_ordinal.saturating_add(1);
 
@@ -1023,6 +1047,11 @@ impl SubagentRuns {
                     (resolver(request)?, None)
                 }
             };
+            if launch.reasoning_level.is_none() {
+                launch.reasoning_level = state
+                    .inherited_reasoning
+                    .map(|effort| effort.as_str().to_string());
+            }
             launch.attempt = attempt.resolve(launch.definition_timeout)?;
             let pending_completion = state.pending_completions.remove(run_id);
 

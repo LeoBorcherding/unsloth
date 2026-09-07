@@ -39,6 +39,7 @@ pub(crate) fn configure(
     credentials: &HashMap<String, ProviderCredential>,
     interactive: bool,
 ) -> Vec<String> {
+    runs.set_inherited_reasoning(builder.session().thinking_effort);
     let warnings = configure_catalog(
         runs,
         parent_connection,

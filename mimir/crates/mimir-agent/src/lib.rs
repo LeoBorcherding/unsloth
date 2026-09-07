@@ -314,9 +314,14 @@ struct ModelSettings {
     model: Option<String>,
     max_tokens: u32,
     temperature: Option<f32>,
-    thinking_budget: Option<u32>,
-    reasoning_effort: Option<mimir_provider::registry::ReasoningEffort>,
+    reasoning: parking_lot::Mutex<ReasoningSettings>,
     openai: mimir_provider::OpenAiProviderOptions,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReasoningSettings {
+    thinking_budget: Option<u32>,
+    effort: Option<mimir_provider::registry::ReasoningEffort>,
 }
 
 #[derive(Default)]
@@ -550,6 +555,18 @@ impl Agent {
     #[must_use]
     pub fn prompt_context_snapshot(&self) -> mimir_tools::prompt_context::PromptContextSnapshot {
         self.prompt_context.snapshot()
+    }
+
+    /// Updates reasoning for subsequent requests without replacing conversation state.
+    pub fn set_reasoning(
+        &self,
+        effort: Option<mimir_provider::registry::ReasoningEffort>,
+        thinking_budget: Option<u32>,
+    ) {
+        *self.model.reasoning.lock() = ReasoningSettings {
+            effort,
+            thinking_budget,
+        };
     }
 
     /// Set the current session access mode.

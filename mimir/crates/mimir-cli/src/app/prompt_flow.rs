@@ -520,7 +520,12 @@ impl App {
                     self.state.set_status("Command rejected");
                     return;
                 }
-                self.set_input_mode(InputMode::Plan).await;
+                if task.is_some() {
+                    self.set_input_mode(InputMode::Plan).await;
+                } else {
+                    self.state.set_input_mode(InputMode::Plan);
+                    self.configure_mode_in_background();
+                }
                 if !self.state.plan.review_is_pending() {
                     self.state.plan.begin_planning();
                 }
@@ -665,16 +670,30 @@ impl App {
         self.start_agent_input(input);
     }
 
-    pub(super) async fn toggle_plan_mode(&mut self) {
+    pub(super) fn toggle_plan_mode(&mut self) {
+        if self.transition_pending() {
+            return;
+        }
         let mode = self.state.toggle_plan_mode();
         self.state.plan.close_view();
         self.state.request_redraw();
-        self.sync_agent_mode().await;
+        self.configure_mode_in_background();
         match mode {
             InputMode::Plan => self.state.plan.begin_planning(),
             InputMode::Chat | InputMode::Shell => self.state.plan.finish_planning(),
         }
         self.refresh_plan_status();
+    }
+
+    fn configure_mode_in_background(&mut self) {
+        self.configure_in_background(
+            crate::runtime::config::SessionConfigChange {
+                mode: Some(self.session_mode()),
+                ..Default::default()
+            },
+            "Ready".to_string(),
+            false,
+        );
     }
 
     pub(super) async fn set_input_mode(&mut self, mode: InputMode) {

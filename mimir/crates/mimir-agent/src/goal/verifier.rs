@@ -54,6 +54,7 @@ pub(crate) async fn verify(
         },
         cache_policy,
     );
+    let reasoning = *agent.model.reasoning.lock();
     let request = CompletionRequest {
         model: model.clone(),
         messages: vec![Message::user(format!(
@@ -73,8 +74,8 @@ pub(crate) async fn verify(
         stop_sequences: Vec::new(),
         options: mimir_provider::ProviderOptions {
             provider_turn_id: Some(execution.provider_turn_id().to_string()),
-            thinking_budget: agent.model.thinking_budget,
-            reasoning_effort: agent.model.reasoning_effort,
+            thinking_budget: reasoning.thinking_budget,
+            reasoning_effort: reasoning.effort,
             cache_affinity,
             prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
             local_cache_prompt: cache_policy.local_cache_prompt,

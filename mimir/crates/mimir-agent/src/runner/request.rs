@@ -173,6 +173,7 @@ pub(super) fn build_completion_request_with_prompt_context(
         },
         cache_policy,
     );
+    let reasoning = *agent.model.reasoning.lock();
     let message_count = messages.len();
 
     CompletionRequestBundle {
@@ -189,8 +190,8 @@ pub(super) fn build_completion_request_with_prompt_context(
             stop_sequences: Vec::new(),
             options: mimir_provider::ProviderOptions {
                 provider_turn_id: Some(execution.provider_turn_id().to_string()),
-                thinking_budget: agent.model.thinking_budget,
-                reasoning_effort: agent.model.reasoning_effort,
+                thinking_budget: reasoning.thinking_budget,
+                reasoning_effort: reasoning.effort,
                 cache_affinity,
                 prompt_cache_breakpoint: cache_policy.prompt_cache_breakpoint,
                 local_cache_prompt: cache_policy.local_cache_prompt,
@@ -1693,7 +1694,7 @@ mod tests {
 
     #[test]
     fn effort_changes_preserve_request_prefix_and_cache_identity() {
-        let mut agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
+        let agent = cache_agent("cache-a", "model-a", Some("project rules"), coding_tools());
         let selection = selection_for(TurnMode::Build(BuildSubmode::Code));
         let execution = ExecutionController::new(None);
         let request = |agent: &Agent| {
@@ -1706,9 +1707,12 @@ mod tests {
             )
             .request
         };
-        agent.model.reasoning_effort = Some(mimir_provider::registry::ReasoningEffort::Medium);
+        agent.set_reasoning(
+            Some(mimir_provider::registry::ReasoningEffort::Medium),
+            None,
+        );
         let before = request(&agent);
-        agent.model.reasoning_effort = Some(mimir_provider::registry::ReasoningEffort::High);
+        agent.set_reasoning(Some(mimir_provider::registry::ReasoningEffort::High), None);
         let after = request(&agent);
         assert_eq!(before.instructions, after.instructions);
         assert_eq!(before.messages, after.messages);

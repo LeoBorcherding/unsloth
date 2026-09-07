@@ -344,6 +344,7 @@ impl SessionHost {
     pub(crate) async fn open(
         runtime: &RuntimeHost,
         mut request: SessionHostOpen,
+        memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
     ) -> Result<(Self, Vec<String>)> {
         let config_store = runtime.config_store();
         request.session_config.agent_dir = config_store.agent_dir().to_path_buf();
@@ -492,10 +493,12 @@ impl SessionHost {
                     },
                 ))
             });
-        let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
-            request.session_config.dir.clone(),
-            &request.session_config.cwd,
-        ));
+        let memory = memory.unwrap_or_else(|| {
+            Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
+                request.session_config.dir.clone(),
+                &request.session_config.cwd,
+            ))
+        });
 
         let tool_runtime = Arc::new(mimir_agent::ToolExecutionRuntime::new(
             request.session_config.cwd.clone(),
@@ -1200,28 +1203,6 @@ impl SessionHost {
             .project_session(&self.session_config.id, target)
             .await?;
         agent.restore_session_projection(&projection);
-        Ok((*projection).clone())
-    }
-
-    /// Restores the active Mimir runtime state from durable branch projection.
-    pub(crate) async fn restore(
-        &self,
-        target: mimir_memory::SessionLeafTarget,
-    ) -> Result<mimir_memory::SessionProjectionSnapshot> {
-        let target = if target == mimir_memory::SessionLeafTarget::Default {
-            self.memory
-                .active_leaf_target(&self.session_config.id)
-                .await?
-        } else {
-            target
-        };
-        let projection = self
-            .memory
-            .project_session(&self.session_config.id, target)
-            .await?;
-        if let Some(agent) = self.session.agent() {
-            agent.restore_session_projection(&projection);
-        }
         Ok((*projection).clone())
     }
 

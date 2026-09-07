@@ -103,8 +103,9 @@ impl RuntimeHost {
     pub(crate) async fn open_session(
         &self,
         request: SessionHostOpen,
+        memory: Option<Arc<mimir_memory::JsonlSessionStore>>,
     ) -> Result<(SessionHost, Vec<String>)> {
-        Box::pin(SessionHost::open(self, request)).await
+        Box::pin(SessionHost::open(self, request, memory)).await
     }
 
     pub(crate) fn install_plugin(&self, source: &std::path::Path) -> Result<mimir_plugin::Package> {

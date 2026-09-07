@@ -529,7 +529,7 @@ fn with_reasoning_limits(
     builder
 }
 
-fn reasoning_options_for_connection(
+pub(crate) fn reasoning_options_for_connection(
     connection: &Connection,
     capabilities: ProviderCapabilities,
     requested_effort: Option<crate::session::ThinkingEffort>,

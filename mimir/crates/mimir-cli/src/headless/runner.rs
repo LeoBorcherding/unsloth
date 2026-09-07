@@ -88,7 +88,7 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
         result = runtime.start_plugins(&session_config.cwd) => result?,
     };
     let preparation = async {
-        let (attachment, warnings) = runtime
+        let (attachment, warnings, _) = runtime
             .open_controller(
                 SessionHostOpen {
                     session_config,

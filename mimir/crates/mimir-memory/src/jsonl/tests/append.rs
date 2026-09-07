@@ -6,6 +6,35 @@ use crate::{
 };
 use mimir_types::SelectedMode;
 
+#[tokio::test]
+async fn resumed_session_reuses_own_appends_and_refreshes_external_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    writer
+        .checkpoint("live", &[Message::user("original")], &[])
+        .await
+        .unwrap();
+    let live = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let restored = live.resume_session("live").await.unwrap();
+    assert_eq!(restored.model_messages[0].display_text(), "original");
+    for text in ["first", "second"] {
+        write_test_message_entry(&live, "live", Message::assistant(text), None)
+            .await
+            .unwrap();
+        let stamp = live.durable_file_stamp("live").await.unwrap();
+        assert_eq!(live.cached.lock().get("live").unwrap().durable_stamp, stamp);
+    }
+    write_test_message_entry(&writer, "live", Message::user("external"), None)
+        .await
+        .unwrap();
+    let refreshed = live.resume_session("live").await.unwrap();
+    assert_eq!(
+        refreshed.model_messages.last().unwrap().display_text(),
+        "external"
+    );
+    assert_eq!(refreshed.model_messages.len(), 4);
+}
+
 #[test]
 fn sanitizes_cwd_with_wrapping_hyphens() {
     let folder = sanitize_session_cwd(Path::new("/home/alice/code/unsloth"));

@@ -234,6 +234,7 @@ pub(crate) struct App {
 
     pending_stats_request: Option<u64>,
     pending_transition: Option<transition::PendingTransition>,
+    pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
     pending_mcp_command: Option<PendingMcpCommand>,
 
@@ -467,6 +468,7 @@ impl App {
             pending_sessions_request: None,
             pending_stats_request: None,
             pending_transition: None,
+            prepared_transcript_cache: None,
             pending_shell_command: None,
             pending_mcp_command: None,
             pending_compression: None,

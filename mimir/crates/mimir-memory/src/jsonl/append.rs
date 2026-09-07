@@ -203,7 +203,14 @@ impl JsonlSessionStore {
         }
 
         let persisted = self.persist_append(session_id, &prepared).await?;
+        let durable_stamp = self
+            .durable_file_stamp(session_id)
+            .await
+            .map_err(empty_append_error)?;
         self.apply_append_to_cache(session_id, prepared, persisted.header);
+        if let Some(session) = self.cached.lock().get_mut(session_id) {
+            session.durable_stamp = durable_stamp;
+        }
         Ok(SessionAppendOutcome {
             entry_ids: persisted.entry_ids,
         })

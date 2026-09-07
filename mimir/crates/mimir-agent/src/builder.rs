@@ -82,8 +82,7 @@ impl Default for AgentBuilder {
                 model: None,
                 max_tokens: 16384,
                 temperature: None,
-                thinking_budget: None,
-                reasoning_effort: None,
+                reasoning: parking_lot::Mutex::default(),
                 openai: mimir_provider::OpenAiProviderOptions::default(),
             },
             prompts: PromptSettings::default(),
@@ -242,13 +241,13 @@ impl AgentBuilder {
 
     #[must_use]
     pub fn thinking_budget(mut self, tokens: u32) -> Self {
-        self.model.thinking_budget = Some(tokens);
+        self.model.reasoning.get_mut().thinking_budget = Some(tokens);
         self
     }
 
     #[must_use]
     pub fn reasoning_effort(mut self, effort: mimir_provider::registry::ReasoningEffort) -> Self {
-        self.model.reasoning_effort = Some(effort);
+        self.model.reasoning.get_mut().effort = Some(effort);
         self
     }
 

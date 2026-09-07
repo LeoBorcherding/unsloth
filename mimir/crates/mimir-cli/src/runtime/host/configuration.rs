@@ -6,6 +6,55 @@ use color_eyre::eyre::{Result, eyre};
 use std::sync::Arc;
 
 impl SessionHost {
+    /// Applies request-only settings while preserving the connected agent generation.
+    pub(crate) async fn update_request_configuration(
+        &mut self,
+        effective: &EffectiveConfig,
+        settings: &crate::session::SessionConfig,
+        persist: bool,
+    ) -> Result<bool> {
+        let Some(connection) = self.connected_provider.as_ref() else {
+            return Ok(false);
+        };
+        let Some(agent) = self.session.agent() else {
+            return Ok(false);
+        };
+        let mut comparable = settings.clone();
+        comparable.thinking_effort = self.session_config.thinking_effort;
+        if comparable != self.session_config
+            || effective.provider.as_deref() != Some(connection.provider_id())
+            || effective.model.as_deref() != Some(connection.model())
+        {
+            return Ok(false);
+        }
+        if self.mode == effective.mode && self.session_config.thinking_effort == effective.reasoning
+        {
+            return Ok(true);
+        }
+        let options = crate::agent::reasoning_options_for_connection(
+            connection,
+            connection.resolved().capabilities(),
+            Some(effective.reasoning),
+        );
+        if persist {
+            self.memory()
+                .append_entries(
+                    &self.session_config.id,
+                    mimir_memory::SessionAppendParent::Active,
+                    &effective.persistence_entries(),
+                )
+                .await?;
+        }
+        agent.set_reasoning(options.reasoning_effort, options.thinking_budget);
+        self.session.set_mode(effective.mode);
+        self.mode = effective.mode;
+        self.session_config.thinking_effort = effective.reasoning;
+        self.subagents()
+            .set_inherited_reasoning(effective.reasoning);
+        self.refresh_persistence_context();
+        Ok(true)
+    }
+
     pub(crate) async fn apply_configuration(
         &mut self,
         runtime: &RuntimeHost,

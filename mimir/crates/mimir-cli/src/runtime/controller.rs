@@ -301,7 +301,7 @@ impl SessionController {
             .expect("session config mutex poisoned")
             .clone();
         selected.restore_projection(projection)?;
-        self.rebuild_host(&selected, false, None).await?;
+        self.update_host(&selected, false, None, false).await?;
         Ok(())
     }
 
@@ -483,7 +483,7 @@ impl SessionController {
                 ));
             return Ok(next);
         }
-        self.rebuild_host(&next, true, None).await?;
+        self.update_host(&next, true, None, false).await?;
         *self
             .config_pending
             .lock()
@@ -496,11 +496,12 @@ impl SessionController {
         Ok(next)
     }
 
-    async fn rebuild_host(
+    async fn update_host(
         &self,
         selected: &crate::runtime::config::SessionConfiguration,
         persist: bool,
         prompt_cancel: Option<&CancellationToken>,
+        rebuild: bool,
     ) -> Result<(), String> {
         self.ensure_rebuild_allowed(prompt_cancel)?;
 
@@ -508,8 +509,15 @@ impl SessionController {
         let host = locked
             .as_mut()
             .ok_or_else(|| String::from("session is closed"))?;
-        let warnings = host
-            .apply_configuration(
+        let updated = !rebuild
+            && host
+                .update_request_configuration(&selected.effective(), &selected.settings, persist)
+                .await
+                .map_err(|error| error.to_string())?;
+        let warnings = if updated {
+            Vec::new()
+        } else {
+            host.apply_configuration(
                 &self.runtime,
                 &selected.effective(),
                 &selected.settings,
@@ -517,9 +525,14 @@ impl SessionController {
                 prompt_cancel,
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
+        };
         for warning in warnings {
-            self.display(format!("Session configuration warning: {warning}"));
+            if self.runtime.frontend == crate::runtime::SessionFrontend::Tui {
+                self.display(format!("Session configuration warning: {warning}"));
+            } else {
+                eprintln!("Session configuration warning: {warning}");
+            }
         }
         *self
             .user_requests
@@ -578,7 +591,7 @@ impl SessionController {
                 .expect("Session config mutex poisoned")
                 .clone()
         });
-        self.rebuild_host(&selected, pending.is_some(), None)
+        self.update_host(&selected, pending.is_some(), None, true)
             .await?;
         if pending.is_some() {
             *self
@@ -617,7 +630,7 @@ impl SessionController {
         if pending.is_some() || refresh {
             let selected = pending.clone().unwrap_or_else(|| self.configuration());
             if let Err(error) = self
-                .rebuild_host(&selected, pending.is_some(), Some(token))
+                .update_host(&selected, pending.is_some(), Some(token), refresh)
                 .await
             {
                 if refresh {
@@ -764,7 +777,8 @@ impl SessionController {
                                 .expect("Session config mutex poisoned")
                                 .clone()
                                 .with_mode(SessionMode::Plan);
-                            self.rebuild_host(&selected, true, Some(token)).await?;
+                            self.update_host(&selected, true, Some(token), false)
+                                .await?;
                             self.display("Plan mode enabled.");
                             return Ok(PromptOutcome::new(StopReason::EndTurn));
                         };
@@ -802,7 +816,8 @@ impl SessionController {
                 .expect("Session config mutex poisoned")
                 .clone()
                 .with_mode(mode);
-            self.rebuild_host(&selected, true, Some(token)).await?;
+            self.update_host(&selected, true, Some(token), false)
+                .await?;
         }
         let prompt_mode = self
             .config

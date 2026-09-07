@@ -579,7 +579,7 @@ impl RuntimeHost {
             }
             selected.apply(&change)?;
             config.thinking_effort = selected.selected.reasoning;
-            let (attachment, warnings) = self
+            let (attachment, warnings, _) = self
                 .open_controller(
                     SessionHostOpen {
                         session_config: config,

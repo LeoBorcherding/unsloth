@@ -605,6 +605,10 @@ impl App {
             &artifact_root,
             &self.session.config.cwd.join(".mimir").join("plans"),
         );
+        self.finish_session_projection(projection);
+    }
+
+    pub(super) fn finish_session_projection(&mut self, projection: &SessionProjectionSnapshot) {
         self.apply_projection_runtime_state(projection, true);
         self.reconcile_live_session();
     }

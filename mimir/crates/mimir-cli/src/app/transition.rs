@@ -26,7 +26,9 @@ pub(crate) enum TransitionResult {
     Session {
         attachment: Arc<SessionAttachment>,
         broker: mimir_plugin::TuiBrokerService,
-        projection: Box<mimir_memory::SessionProjectionSnapshot>,
+        projection: Arc<mimir_memory::SessionProjectionSnapshot>,
+        prepared: Box<crate::state::AppState>,
+        render_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
         warnings: Vec<String>,
         message: &'static str,
         editor_text: Option<String>,
@@ -168,8 +170,9 @@ impl App {
         let runtime = self.config_store.clone();
         let connection = self.session.connection.clone();
         let mode = self.session_mode();
+        let width = self.state.view.messages_area.map(|area| area.width);
         self.start_transition("Loading session…", async move {
-            let (attachment, warnings) = runtime
+            let (attachment, warnings, restored) = runtime
                 .open_controller(
                     crate::runtime::SessionHostOpen {
                         session_config: config,
@@ -186,7 +189,10 @@ impl App {
                 )
                 .await?;
             let broker = attachment.controller.attach_tui().await?;
-            let projection = attachment.controller.projection().await?;
+            let projection = match restored {
+                Some(projection) => projection,
+                None => Arc::new(attachment.controller.projection().await?),
+            };
             if let Some(goal) = attachment.controller.presentation().goal.clone() {
                 crate::goal::persist_changes(
                     attachment.controller.memory(),
@@ -196,10 +202,32 @@ impl App {
                 .await
                 .map_err(|error| error.to_string())?;
             }
+            let preparing = Arc::clone(&projection);
+            let config = attachment.controller.presentation().config.clone();
+            let (prepared, render_cache) = tokio::task::spawn_blocking(move || {
+                let mut state = crate::state::AppState::for_session(&config.id);
+                state.replace_history_projection_with_artifact_root(
+                    &preparing,
+                    &config
+                        .tool_output_artifact_dir()
+                        .map_err(|error| error.to_string())?,
+                    &config.cwd.join(".mimir").join("plans"),
+                );
+                let render_cache = width.map(|width| {
+                    Box::new(crate::ui::TranscriptRenderCache::for_history(
+                        &config.id, &state, width,
+                    ))
+                });
+                Ok::<_, String>((Box::new(state), render_cache))
+            })
+            .await
+            .map_err(|error| error.to_string())??;
             Ok(TransitionResult::Session {
                 attachment,
                 broker,
-                projection: Box::new(projection),
+                projection,
+                prepared,
+                render_cache,
                 warnings,
                 message,
                 editor_text,
@@ -218,6 +246,9 @@ impl App {
         self.pending_transition = None;
         match result {
             Err(error) => {
+                if !self.state.is_shell_mode() {
+                    self.sync_input_mode_to_session_mode(self.controller().presentation().mode);
+                }
                 self.state
                     .push_system(format!("Could not finish loading: {error}"));
                 self.state.set_status("Loading failed · draft retained");
@@ -254,6 +285,8 @@ impl App {
                 attachment,
                 broker,
                 projection,
+                prepared,
+                render_cache,
                 warnings,
                 message,
                 editor_text,
@@ -282,8 +315,9 @@ impl App {
                 self.pending_mcp_command = None;
                 self.pending_clipboard_paste = None;
                 let draft = std::mem::take(&mut self.state.prompt);
-                self.state = crate::state::AppState::for_session(&self.session.config.id);
-                self.apply_session_projection(&projection);
+                self.state = *prepared;
+                self.prepared_transcript_cache = render_cache;
+                self.finish_session_projection(&projection);
                 if let Some(connection) = &self.session.connection {
                     self.state.stats.context_window = connection.context_window();
                 }

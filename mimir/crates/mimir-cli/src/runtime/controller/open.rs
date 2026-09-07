@@ -8,33 +8,50 @@ use crate::runtime::{RuntimeHost, SessionHost, SessionHostOpen, config::SessionC
 impl RuntimeHost {
     pub(crate) async fn open_controller(
         &self,
-        request: SessionHostOpen,
+        mut request: SessionHostOpen,
         restore: bool,
     ) -> Result<
         (
             Arc<crate::runtime::session_registry::SessionAttachment>,
             Vec<String>,
+            Option<Arc<mimir_memory::SessionProjectionSnapshot>>,
         ),
         String,
     > {
         if restore && let Some(attachment) = self.sessions.get(&request.session_config.id) {
-            return Ok((attachment, Vec::new()));
+            return Ok((attachment, Vec::new(), None));
         }
         let opening = self.sessions.reserve(&request.session_config.id)?;
         let runtime = self.clone();
         // The reservation tracks this owned task through process shutdown. A
         // cancelled caller cannot drop a partially composed plugin Context.
         tokio::spawn(async move {
+            let memory = Arc::new(mimir_memory::JsonlSessionStore::with_cwd(
+                &request.session_config.dir,
+                &request.session_config.cwd,
+            ));
+            let projection = if restore {
+                let projection = memory
+                    .resume_session(&request.session_config.id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                request.restore_selection(&projection)?;
+                Some(projection)
+            } else {
+                None
+            };
             let (mut host, warnings) = runtime
-                .open_session(request)
+                .open_session(request, Some(memory))
                 .await
                 .map_err(|error| format!("failed to open Mimir session: {error}"))?;
             let id = host.config().id.clone();
-            let projection = if restore {
-                host.restore(mimir_memory::SessionLeafTarget::Default)
-                    .await
-                    .map(Some)
-                    .map_err(|error| format!("failed to restore session: {error}"))
+            let initialized = if let Some(projection) = &projection {
+                if let Some(agent) = host.session().agent() {
+                    agent.restore_session_projection(projection);
+                }
+                host.session_mut()
+                    .restore_goal_projection(projection.goal.clone());
+                Ok(())
             } else {
                 let entries = SessionConfiguration::from_host(&host, host.mode)
                     .effective()
@@ -52,29 +69,18 @@ impl RuntimeHost {
                 {
                     tracing::warn!(%error, "failed to remove partial session creation");
                 }
-                persisted
-                    .map(|()| None)
-                    .map_err(|error| format!("failed to persist new session: {error}"))
+                persisted.map_err(|error| format!("failed to persist new session: {error}"))
             };
-            let projection = match projection {
-                Ok(projection) => projection,
-                Err(error) => {
-                    runtime.close_failed_controller(&mut host).await;
-                    return Err(error);
-                }
-            };
+            if let Err(error) = initialized {
+                runtime.close_failed_controller(&mut host).await;
+                return Err(error);
+            }
             let controller = Arc::new(SessionController::new(
                 runtime.clone(),
                 host,
                 Arc::new(Mutex::new(CancellationToken::new())),
             ));
-            let initialized = async {
-                if let Some(projection) = projection.as_ref() {
-                    controller.restore_branch(projection).await?;
-                }
-                controller.persist_goal_changes().await
-            }
-            .await;
+            let initialized = controller.persist_goal_changes().await;
             if let Err(error) = initialized {
                 controller.retire();
                 if let Err(cleanup) = controller.shutdown().await {
@@ -82,7 +88,7 @@ impl RuntimeHost {
                 }
                 return Err(error);
             }
-            Ok((opening.attach(controller), warnings))
+            Ok((opening.attach(controller), warnings, projection))
         })
         .await
         .map_err(|error| format!("session opening task failed: {error}"))?
@@ -92,6 +98,46 @@ impl RuntimeHost {
         if !self.close_session(host).await.completed() {
             tracing::warn!(session_id = %host.config().id, "failed session opening cleanup did not settle");
         }
+    }
+}
+
+impl SessionHostOpen {
+    fn restore_selection(
+        &mut self,
+        projection: &mimir_memory::SessionProjectionSnapshot,
+    ) -> Result<(), String> {
+        let mut selected = SessionConfiguration {
+            providers: crate::runtime::config::provider_choices(&self.session_config),
+            settings: self.session_config.clone(),
+            selected: crate::runtime::config::EffectiveConfig {
+                mode: self.mode,
+                provider: self
+                    .connection
+                    .as_ref()
+                    .map(|connection| connection.provider_id().to_string()),
+                model: self
+                    .connection
+                    .as_ref()
+                    .map(|connection| connection.model().to_string()),
+                reasoning: self.session_config.thinking_effort,
+            },
+        };
+        selected.restore_projection(projection)?;
+        self.mode = selected.selected.mode;
+        self.session_config.thinking_effort = selected.selected.reasoning;
+        if let (Some(provider), Some(model)) =
+            (&selected.selected.provider, &selected.selected.model)
+        {
+            self.session_config.default_provider = Some(provider.clone());
+            self.session_config.default_model = Some(model.clone());
+            if self.connection.as_ref().is_none_or(|connection| {
+                connection.provider_id() != provider || connection.model() != model
+            }) {
+                self.connection = None;
+                self.resolve_default = true;
+            }
+        }
+        Ok(())
     }
 }
 

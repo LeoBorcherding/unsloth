@@ -561,17 +561,20 @@ async fn open_test_host(
     frontend: SessionFrontend,
 ) -> SessionHost {
     let (host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(root, id),
-            mode: SessionMode::Build,
-            frontend,
-            interactive: frontend == SessionFrontend::Tui,
-            connection: None,
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(root, id),
+                mode: SessionMode::Build,
+                frontend,
+                interactive: frontend == SessionFrontend::Tui,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .expect("test session host should open");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -584,17 +587,20 @@ async fn open_connected_test_host(
     id: &str,
 ) -> SessionHost {
     runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(root, id),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: false,
-            connection: Some(test_connection()),
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(root, id),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .expect("connected test session host should open")
         .0
@@ -659,17 +665,23 @@ async fn every_frontend_mounts_selected_guests_and_tears_instances_down() {
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
-            .open_session(SessionHostOpen {
-                session_config: SessionConfig::with_id(tempdir.path(), format!("guest-{index}")),
-                mode: SessionMode::Build,
-                frontend,
-                interactive: frontend == SessionFrontend::Tui,
-                connection: None,
-                resolve_default: false,
-                mcp_servers: Vec::new(),
-                require_trace: false,
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
+            .open_session(
+                SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("guest-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: None,
+                    resolve_default: false,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
@@ -723,17 +735,20 @@ async fn plugin_owned_session_uses_process_selection_and_waits_for_a_tui_attachm
         SessionFrontend::Tui,
     );
     let (mut host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(temp.path(), "plugin-owned"),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: true,
-            connection: None,
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(temp.path(), "plugin-owned"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: true,
+                connection: None,
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(host.plugin_mounts.len(), 1, "{warnings:?}");
@@ -787,17 +802,23 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
     for (index, frontend) in SessionFrontend::ALL.into_iter().enumerate() {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
-            .open_session(SessionHostOpen {
-                session_config: SessionConfig::with_id(tempdir.path(), format!("issue-31-{index}")),
-                mode: SessionMode::Build,
-                frontend,
-                interactive: frontend == SessionFrontend::Tui,
-                connection: Some(test_connection()),
-                resolve_default: false,
-                mcp_servers: Vec::new(),
-                require_trace: false,
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
+            .open_session(
+                SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("issue-31-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: Some(test_connection()),
+                    resolve_default: false,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                None,
+            )
             .await
             .unwrap();
         assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
@@ -926,17 +947,20 @@ async fn poisoned_guest_instance_withdraws_only_its_mount_after_fatal_reentry_tr
         crate::runtime::SessionFrontend::Headless,
     );
     let (mut host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(tempdir.path(), "poisoned-policy"),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: false,
-            connection: Some(test_connection()),
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "poisoned-policy"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1030,20 +1054,23 @@ async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend()
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
-            .open_session(SessionHostOpen {
-                session_config: SessionConfig::with_id(
-                    tempdir.path(),
-                    format!("human-command-{index}"),
-                ),
-                mode: SessionMode::Build,
-                frontend,
-                interactive: frontend == SessionFrontend::Tui,
-                connection: None,
-                resolve_default: false,
-                mcp_servers: Vec::new(),
-                require_trace: false,
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
+            .open_session(
+                SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("human-command-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: None,
+                    resolve_default: false,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                None,
+            )
             .await
             .expect("frontend session with guest commands should open");
         assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
@@ -1172,20 +1199,23 @@ async fn guest_tools_join_the_parent_production_catalog_in_every_frontend() {
     {
         let runtime = RuntimeHost::new(ConfigStore::from_agent_dir(tempdir.path()), frontend);
         let (mut host, warnings) = runtime
-            .open_session(SessionHostOpen {
-                session_config: SessionConfig::with_id(
-                    tempdir.path(),
-                    format!("tool-catalog-{index}"),
-                ),
-                mode: SessionMode::Build,
-                frontend,
-                interactive: frontend == SessionFrontend::Tui,
-                connection: Some(test_connection()),
-                resolve_default: false,
-                mcp_servers: Vec::new(),
-                require_trace: false,
-                tool_extensions: mimir_tools::Extensions::default(),
-            })
+            .open_session(
+                SessionHostOpen {
+                    session_config: SessionConfig::with_id(
+                        tempdir.path(),
+                        format!("tool-catalog-{index}"),
+                    ),
+                    mode: SessionMode::Build,
+                    frontend,
+                    interactive: frontend == SessionFrontend::Tui,
+                    connection: Some(test_connection()),
+                    resolve_default: false,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: mimir_tools::Extensions::default(),
+                },
+                None,
+            )
             .await
             .expect("frontend session with guest tools should open");
         assert!(warnings.is_empty(), "{frontend:?}: {warnings:?}");
@@ -1261,17 +1291,20 @@ async fn two_guest_catalog_calls_pin_receiver_generation_and_cancel_without_losi
         crate::runtime::SessionFrontend::Headless,
     );
     let (mut host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(tempdir.path(), "two-guest-catalog"),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: false,
-            connection: Some(test_connection()),
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "two-guest-catalog"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1495,17 +1528,20 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
     );
     let connection = test_connection();
     let (mut host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-models"),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: false,
-            connection: Some(connection.clone()),
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-models"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(connection.clone()),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .expect("session with a real guest tool should open");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1722,17 +1758,20 @@ async fn carrier_fatal_loss_interrupts_active_guest_tool_and_withdraws_it() {
         crate::runtime::SessionFrontend::Headless,
     );
     let (mut host, warnings) = runtime
-        .open_session(SessionHostOpen {
-            session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-fatal"),
-            mode: SessionMode::Build,
-            frontend: SessionFrontend::Headless,
-            interactive: false,
-            connection: Some(test_connection()),
-            resolve_default: false,
-            mcp_servers: Vec::new(),
-            require_trace: false,
-            tool_extensions: mimir_tools::Extensions::default(),
-        })
+        .open_session(
+            SessionHostOpen {
+                session_config: SessionConfig::with_id(tempdir.path(), "tool-catalog-fatal"),
+                mode: SessionMode::Build,
+                frontend: SessionFrontend::Headless,
+                interactive: false,
+                connection: Some(test_connection()),
+                resolve_default: false,
+                mcp_servers: Vec::new(),
+                require_trace: false,
+                tool_extensions: mimir_tools::Extensions::default(),
+            },
+            None,
+        )
         .await
         .expect("session with blocking guest tool should open");
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -2333,6 +2372,91 @@ async fn every_frontend_host_replacement_preserves_context() {
         );
         assert!(runtime.close_session(&mut current).await.completed());
     }
+}
+
+#[tokio::test]
+async fn request_settings_preserve_agent_history_and_prompt_registrations() {
+    use crate::runtime::config::SessionConfiguration;
+    use mimir_tools::prompt_context::PromptStability;
+
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("AGENTS.md"), "Retain these instructions").unwrap();
+    let runtime = RuntimeHost::new(
+        ConfigStore::from_agent_dir(temp.path()),
+        SessionFrontend::Headless,
+    );
+    let mut host = open_connected_test_host(&runtime, temp.path(), "request-settings").await;
+    let agent = host.session().agent().unwrap();
+    let messages = vec![mimir_types::Message::user("Keep this live history")];
+    agent.restore_session_messages(&messages);
+    let before = host.prompt_context_snapshot();
+    let generations = before
+        .sections(PromptStability::Stable)
+        .map(|section| section.generation())
+        .collect::<Vec<_>>();
+    let mut selected = SessionConfiguration::from_host(&host, host.mode).effective();
+    selected.mode = SessionMode::Plan;
+    selected.reasoning = crate::session::ThinkingEffort::Low;
+    let settings = host.config().clone();
+    assert!(
+        host.update_request_configuration(&selected, &settings, true)
+            .await
+            .unwrap()
+    );
+    assert!(Arc::ptr_eq(&agent, &host.session().agent().unwrap()));
+    assert_eq!(agent.messages(), messages);
+    assert_eq!(agent.mode(), SessionMode::Plan);
+    assert_eq!(host.config().thinking_effort, selected.reasoning);
+    assert_eq!(
+        host.prompt_context_snapshot()
+            .sections(PromptStability::Stable)
+            .map(|section| section.generation())
+            .collect::<Vec<_>>(),
+        generations
+    );
+    let target = host
+        .memory()
+        .active_leaf_target(&settings.id)
+        .await
+        .unwrap();
+    let persisted = host
+        .memory()
+        .project_session(&settings.id, target)
+        .await
+        .unwrap();
+    assert_eq!(
+        persisted
+            .branch_state
+            .as_ref()
+            .unwrap()
+            .reasoning
+            .as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        persisted.selected_mode.unwrap().session_mode(),
+        SessionMode::Plan
+    );
+    let revision = persisted.generation;
+    assert!(
+        host.update_request_configuration(&selected, &host.config().clone(), true)
+            .await
+            .unwrap()
+    );
+    let target = host
+        .memory()
+        .active_leaf_target(&settings.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.memory()
+            .project_session(&settings.id, target)
+            .await
+            .unwrap()
+            .generation,
+        revision
+    );
+    assert!(runtime.close_session(&mut host).await.completed());
 }
 
 #[tokio::test]
@@ -2960,7 +3084,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         require_trace: false,
         tool_extensions: mimir_tools::Extensions::default(),
     };
-    let (attachment, _) = runtime.open_controller(request(), false).await.unwrap();
+    let (attachment, _, _) = runtime.open_controller(request(), false).await.unwrap();
     let controller = &attachment.controller;
     let target_a = controller
         .memory()
@@ -3000,7 +3124,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         .pop()
         .unwrap();
     attachment.release().await.unwrap();
-    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
+    let (attachment, _, _) = runtime.open_controller(request(), true).await.unwrap();
     let controller = &attachment.controller;
     assert_eq!(controller.presentation().mode, SessionMode::Plan);
     assert_eq!(
@@ -3118,7 +3242,7 @@ async fn saved_branch_configuration_is_restored_before_use_and_follows_pending_i
         "model-a"
     );
     attachment.release().await.unwrap();
-    let (attachment, _) = runtime.open_controller(request(), true).await.unwrap();
+    let (attachment, _, _) = runtime.open_controller(request(), true).await.unwrap();
     assert_eq!(
         attachment
             .controller
