@@ -126,7 +126,7 @@ fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
     if pending_wait(entry) {
         return (
             '◆',
-            format!("Waiting · {description}"),
+            format!("Waiting for agent · {description}"),
             theme::running_style(),
         );
     }
@@ -140,16 +140,7 @@ fn single_header(entry: AgentRun<'_>) -> (char, String, Style) {
     let status = entry.run.status;
     let title = match status {
         SubagentRunStatus::Queued => format!("Queued · {description}"),
-        SubagentRunStatus::Running
-            if entry.run.background
-                && matches!(
-                    entry.tool.input.subagent,
-                    Some(SubagentToolInput::Launch { .. })
-                ) =>
-        {
-            format!("Running · {description}")
-        }
-        SubagentRunStatus::Running => format!("Waiting · {description}"),
+        SubagentRunStatus::Running => format!("Running · {description}"),
         SubagentRunStatus::Completed => description,
         _ => format!("{description} · {}", lifecycle_word(status)),
     };

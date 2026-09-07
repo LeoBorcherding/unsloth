@@ -311,9 +311,18 @@ pub(crate) fn portable_model_from_canonical(
         return None;
     }
     let value = canonical_models.get(model_id).or_else(|| {
-        let mut matches = canonical_models
-            .iter()
-            .filter(|(canonical_id, _)| canonical_id.rsplit('/').next() == Some(model_id));
+        // Proxies can replace or prepend a provider namespace. Match only a unique
+        // model name, retaining version/variant suffixes and the original API ID.
+        let name = model_id.rsplit('/').next()?;
+        if name.is_empty() {
+            return None;
+        }
+        let mut matches = canonical_models.iter().filter(|(canonical_id, _)| {
+            canonical_id
+                .rsplit('/')
+                .next()
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+        });
         let (_, value) = matches.next()?;
         matches.next().is_none().then_some(value)
     })?;

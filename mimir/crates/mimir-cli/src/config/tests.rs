@@ -1656,6 +1656,25 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
     assert!(model.capabilities.tool_use);
     assert!(model.thinking_level_map.is_none());
     assert!(!model.thinking_toggle);
+    for id in [
+        "dashscope/deepseek-v4-pro",
+        "proxy/deepseek/deepseek-v4-pro",
+        "dashscope/DeepSeek-V4-Pro",
+    ] {
+        let matched = super::provider_models::portable_model_from_canonical(models, id)
+            .expect("unique model name should match through proxy namespaces");
+        assert_eq!(matched.id, id, "preserve the proxy's API model ID");
+        assert_eq!(matched.context_window, model.context_window);
+        assert_eq!(matched.capabilities, model.capabilities);
+        assert!(matched.thinking_level_map.is_none());
+    }
+    for id in [
+        "dashscope/deepseek-v4-flash",
+        "dashscope/deepseek-v4-pro:free",
+        "dashscope/",
+    ] {
+        assert!(super::provider_models::portable_model_from_canonical(models, id).is_none());
+    }
     assert!(
         super::provider_models::portable_model_from_canonical(models, "embed").is_none(),
         "non-text/tool models must not be materialized"
@@ -1671,6 +1690,21 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
             "modalities": { "output": ["text"] }
         }
     });
+    assert!(
+        super::provider_models::portable_model_from_canonical(
+            ambiguous.as_object().unwrap(),
+            "proxy/shared"
+        )
+        .is_none()
+    );
+    assert!(
+        super::provider_models::portable_model_from_canonical(
+            ambiguous.as_object().unwrap(),
+            "one/shared"
+        )
+        .is_some(),
+        "exact identity takes precedence over ambiguous names"
+    );
     assert!(
         super::provider_models::portable_model_from_canonical(
             ambiguous.as_object().unwrap(),

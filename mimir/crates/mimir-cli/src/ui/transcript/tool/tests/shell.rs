@@ -468,7 +468,7 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Waited for background terminal"),
+        ("inspect", "◆︎ Checked background terminal"),
         ("terminate", "◆︎ Terminated background terminal"),
     ] {
         let tool = tool_with_input_kind(
@@ -574,7 +574,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Waited for background terminal · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Checked background terminal · rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
 
     let shell = running

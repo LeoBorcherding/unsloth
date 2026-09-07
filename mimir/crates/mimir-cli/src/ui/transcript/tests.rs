@@ -404,7 +404,7 @@ fn continued_assignment_keeps_history_and_uses_one_pending_header() {
     assert_eq!(rendered_text(&historical.lines), "✓ Inspect auth");
     assert!(historical.pending_headers.is_empty());
     assert_eq!(continuation.pending_headers.as_slice(), &[0]);
-    assert!(rendered_text(&continuation.lines).starts_with("⠋ Waiting · Verify auth"));
+    assert!(rendered_text(&continuation.lines).starts_with("⠋ Running · Verify auth"));
     assert!(!rendered_text(&continuation.lines).contains("continued"));
 }
 
@@ -2988,7 +2988,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         rendered_text(
             &tool::grouped_subagent_lines(&[running], 100, ToolOutputMode::Preview).lines
         ),
-        "◆ Waiting · running"
+        "◆ Waiting for agent · running"
     );
     let TurnPart::Tool(completed) = &mut parts[0] else {
         unreachable!()
@@ -3002,7 +3002,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
         ThinkingState::Complete,
     ));
     assert!(rendered.contains("✓ queued"));
-    assert!(rendered.contains("Waiting · running"));
+    assert!(rendered.contains("Waiting for agent · running"));
     assert!(!rendered.contains("2 assignments"));
 }
 

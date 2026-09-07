@@ -205,7 +205,7 @@ fn shell_heading(tool: &ToolCall) -> ToolHeading {
 fn inspect_terminal_title(tool: &ToolCall) -> String {
     let Some(shell) = tool.shell_execution.as_ref() else {
         return match tool.status {
-            ToolStatus::Done => "Waited for background terminal".to_string(),
+            ToolStatus::Done => "Checked background terminal".to_string(),
             ToolStatus::Interrupted => "Background terminal wait interrupted".to_string(),
             ToolStatus::Error => "Background terminal wait failed".to_string(),
             ToolStatus::Preparing | ToolStatus::Running => {
@@ -222,7 +222,7 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
 
     match shell.status {
         Some(mimir_tools::RetainedTerminalStatus::Running) => {
-            "Waited for background terminal".to_string()
+            "Checked background terminal".to_string()
         }
         Some(mimir_tools::RetainedTerminalStatus::Completed) => {
             terminal_state_title("Background terminal completed", shell.duration_ms)
@@ -240,7 +240,7 @@ fn inspect_terminal_title(tool: &ToolCall) -> String {
             ToolStatus::Error => "Background terminal wait failed".to_string(),
             ToolStatus::Interrupted => "Background terminal wait interrupted".to_string(),
             ToolStatus::Preparing | ToolStatus::Running | ToolStatus::Done => {
-                "Waited for background terminal".to_string()
+                "Checked background terminal".to_string()
             }
         },
     }
