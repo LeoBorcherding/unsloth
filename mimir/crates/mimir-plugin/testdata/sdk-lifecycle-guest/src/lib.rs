@@ -50,7 +50,7 @@ impl Plugin for Probe {
                     vec![
                         "-NoProfile".into(),
                         "-Command".into(),
-                        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); (Get-Location).Path".into(),
+                        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); [Console]::WriteLine([Environment]::CurrentDirectory)".into(),
                     ]
                 },
                 working_directory: Some(host_paths::to_host(directory.to_str().unwrap())?),

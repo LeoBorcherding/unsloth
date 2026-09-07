@@ -85,7 +85,9 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     for evidence in ["sdk-native.txt", "sdk-process.txt"] {
         let native = std::fs::read_to_string(temp.path().join(evidence)).unwrap();
         assert_eq!(
-            std::path::Path::new(native.trim()).canonicalize().unwrap(),
+            std::path::Path::new(native.trim())
+                .canonicalize()
+                .unwrap_or_else(|error| panic!("{evidence}: {native:?}: {error}")),
             temp.path().canonicalize().unwrap()
         );
     }
