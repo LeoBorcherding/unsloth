@@ -3,7 +3,7 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin-runtime/component@4.0.0; export mimir:plugin-runtime/tui-input-handler@4.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin-runtime/component@5.0.0; export mimir:plugin-runtime/tui-input-handler@5.0.0; }"#, world: "fixture", generate_all });
 
 use exports::mimir::plugin_runtime::tui_input_handler;
 use mimir::plugin_runtime::tui_broker as tui;

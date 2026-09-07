@@ -2,14 +2,17 @@
 
 #[cfg(test)]
 mod catalog_tests;
+
 mod mcp;
+#[cfg(test)]
+mod skill_tests;
 use api::PluginMcpAttachment as _;
 
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use mimir_agent::{RunImage, RunInput, SessionMode};
+use mimir_agent::{RunImage, RunInput, RunSkill, SessionMode};
 use mimir_memory::JsonlSessionStore;
 use mimir_plugin::session_control::{self as api, PluginSession, SessionControl};
 use tokio::sync::{broadcast, mpsc};
@@ -22,6 +25,55 @@ use crate::{
     },
     session::{SessionConfig, ThinkingEffort},
 };
+
+fn skill_descriptions(
+    snapshot: &mimir_tools::prompt_context::PromptContextSnapshot,
+) -> Vec<api::SkillDescription> {
+    snapshot
+        .skills()
+        .map(|skill| api::SkillDescription {
+            name: skill.name().to_string(),
+            description: skill.description().to_string(),
+            path: skill.source_path().map(str::to_string),
+            bundled: skill.bundled(),
+        })
+        .collect()
+}
+
+fn selected_skill_from_selection(
+    text: &str,
+    selection: api::SkillSelection,
+) -> Result<RunSkill, String> {
+    if selection.name.trim().is_empty()
+        || selection.name.trim() != selection.name
+        || selection.visible_text.is_empty()
+        || selection
+            .path
+            .as_ref()
+            .is_some_and(std::string::String::is_empty)
+    {
+        return Err("invalid skill selection identity".into());
+    }
+    let text_range = selection
+        .text_range
+        .map(|range| -> Result<_, String> {
+            let start = usize::try_from(range.start)
+                .map_err(|_| "skill selection range is outside the input")?;
+            let end = usize::try_from(range.end)
+                .map_err(|_| "skill selection range is outside the input")?;
+            if start >= end || text.get(start..end) != Some(selection.visible_text.as_str()) {
+                return Err("skill selection range does not match visible text".into());
+            }
+            Ok(start..end)
+        })
+        .transpose()?;
+    Ok(RunSkill::new(
+        selection.visible_text,
+        selection.name,
+        selection.path.map(PathBuf::from),
+        text_range,
+    ))
+}
 
 #[async_trait]
 impl PluginSession for SessionAttachment {
@@ -185,6 +237,9 @@ impl PluginSession for SessionAttachment {
             .as_ref()
             .and_then(mimir_tools::ToolRuntimeState::pending_user_request);
         let queued = controller.follow_ups.ids();
+
+        let presentation = controller.presentation();
+        let skills = skill_descriptions(&presentation.prompt_context);
         Ok(api::Snapshot {
             info: api::SessionInfo {
                 id: controller.session_id.clone(),
@@ -230,6 +285,8 @@ impl PluginSession for SessionAttachment {
                     _ => None,
                 })
                 .collect(),
+
+            skills,
             plan,
             user_request: user_request
                 .as_ref()
@@ -271,6 +328,11 @@ impl PluginSession for SessionAttachment {
         if input.text.trim().is_empty() && input.images.is_empty() {
             return Err("prompt is empty".into());
         }
+        let skills = input
+            .skills
+            .into_iter()
+            .map(|selection| selected_skill_from_selection(&input.text, selection))
+            .collect::<Result<Vec<_>, _>>()?;
         let images = input.images.into_iter().enumerate().map(|(index, image)| {
             RunImage::new(
                 format!("[Image #{}]", index + 1),
@@ -283,7 +345,9 @@ impl PluginSession for SessionAttachment {
         });
         self.controller
             .submit(
-                RunInput::new(input.text).with_images(images),
+                RunInput::new(input.text)
+                    .with_images(images)
+                    .with_skills(skills),
                 match delivery {
                     api::Delivery::Start => super::InputDelivery::Start,
                     api::Delivery::FollowUp => super::InputDelivery::FollowUp,

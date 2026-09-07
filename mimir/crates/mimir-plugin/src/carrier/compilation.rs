@@ -67,7 +67,7 @@ impl InstanceFactory {
             .component
             .component_type()
             .exports(&self.engine)
-            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@4.0.0")
+            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@5.0.0")
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
                 mount_failure: mount_failure.clone(),
@@ -152,7 +152,7 @@ impl InstanceFactory {
             .get_export(
                 &mut store,
                 None,
-                "mimir:plugin-runtime/tui-input-handler@4.0.0",
+                "mimir:plugin-runtime/tui-input-handler@5.0.0",
             )
             .is_some()
         {

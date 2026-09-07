@@ -1478,16 +1478,43 @@ fn session_probe_result(acp: &AcpProcess, id: u64, frontend: &str) -> Value {
 fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
-    let package = acp.root().join("agent/plugins/dev.mimir.session-probe");
-    fs::create_dir_all(&package).unwrap();
-    fs::write(package.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"dev.mimir.session-probe\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
-    fs::write(
-        package.join("plugin.wasm"),
+    let install_plugin = |id: &str, artifact: &[u8]| {
+        let package = acp.root().join("agent/plugins").join(id);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("mimir-plugin.toml"),
+            format!(
+                "manifest_version = 1\nid = \"{id}\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n"
+            ),
+        )
+        .unwrap();
+        fs::write(package.join("plugin.wasm"), artifact).unwrap();
+    };
+    install_plugin(
+        "dev.mimir.session-probe",
         include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
-    )
-    .unwrap();
+    );
+    install_plugin(
+        "dev.mimir.skill-provider",
+        include_bytes!("../../mimir-plugin/src/prompt_context_guest.wasm"),
+    );
     let parent_cwd = acp.cwd("plugin-owner");
     let child_cwd = acp.cwd("plugin-work");
+
+    let write_skill = |root: &Path, name: &str, body: &str| {
+        let directory = root.join(".mimir/skills").join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} fixture\n---\n{body}"),
+        )
+        .unwrap();
+    };
+    write_skill(&acp.root(), "sdk-selected", "SDK_SELECTED_BODY_SENTINEL");
+    write_skill(&acp.root(), "sdk-queued", "SDK_QUEUED_BODY_SENTINEL");
+    write_skill(&acp.root(), "sdk-reopened", "SDK_REOPENED_BODY_SENTINEL");
+    write_skill(&parent_cwd, "parent-only", "PARENT_WORKSPACE_BODY_SENTINEL");
+    write_skill(&child_cwd, "child-only", "CHILD_WORKSPACE_BODY_SENTINEL");
     acp.send(
         1,
         "initialize",
@@ -1521,6 +1548,52 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     );
     let child = created["info"]["id"].as_str().unwrap().to_string();
     assert_eq!(created["info"]["cwd"], child_cwd.to_str().unwrap());
+
+    let selected_skill = created["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "sdk-selected")
+        .expect("session snapshot should expose its effective skill catalog");
+    assert_eq!(selected_skill["description"], "sdk-selected fixture");
+    assert_eq!(selected_skill["bundled"], false);
+    assert!(selected_skill["path"].as_str().is_some());
+
+    let queued_skill = created["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "sdk-queued")
+        .expect("queued skill should be listed");
+    let reopened_skill = created["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "sdk-reopened")
+        .expect("reopened skill should be listed");
+    let plugin_skill = created["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == "dev.mimir.skill-provider:deploy")
+        .expect("lazy plugin skill should be listed by the SDK guest");
+    assert_eq!(plugin_skill["description"], "guest deploy replaced");
+    assert!(plugin_skill["path"].is_null());
+    assert!(
+        !created["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["name"] == "child-only")
+    );
+    assert!(
+        !created["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["name"] == "parent-only")
+    );
+    provider.assert_no_request();
     let duplicate = session_probe(
         &mut acp,
         4,
@@ -1547,14 +1620,52 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         );
     }
     provider.assert_no_request();
+    let visible =
+        "Create ☃ $sdk-selected and $dev.mimir.skill-provider:deploy evidence in this folder";
+    let start = visible.find("$sdk-selected").unwrap();
+    let end = start + "$sdk-selected".len();
+    let plugin_start = visible.find("$dev.mimir.skill-provider:deploy").unwrap();
+    let plugin_end = plugin_start + "$dev.mimir.skill-provider:deploy".len();
     let first = session_probe(
         &mut acp,
         5,
         &parent,
-        &json!({"action":"prompt", "name":"work", "input":{"text":"Create evidence in this folder", "images":[]}, "delivery":"start", "wait":false}),
+        &json!({
+            "action":"prompt",
+            "name":"work",
+            "input":{
+                "text":visible,
+                "images":[],
+                "skills":[{
+                    "name":"sdk-selected",
+                    "path":selected_skill["path"],
+                    "visible_text":"$sdk-selected",
+                    "text_range":{"start":start,"end":end}
+                },{
+                    "name":"dev.mimir.skill-provider:deploy",
+                    "path":null,
+                    "visible_text":"$dev.mimir.skill-provider:deploy",
+                    "text_range":{"start":plugin_start,"end":plugin_end}
+                }]
+            },
+            "delivery":"start",
+            "wait":false
+        }),
     );
     let first_id = first["accepted"].as_str().unwrap();
     let first_request = provider.request();
+
+    assert!(
+        first_request.body["messages"]
+            .to_string()
+            .contains("SDK_SELECTED_BODY_SENTINEL")
+    );
+
+    assert!(
+        first_request.body["messages"]
+            .to_string()
+            .contains("new guest body")
+    );
     // The model request holds the session host; tools must remain usable.
     let during_stream = session_probe(
         &mut acp,
@@ -1573,7 +1684,7 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &parent,
         &format!(
             "/session-probe {}",
-            json!({"action":"prompt", "name":"second", "input":{"text":"must reject busy", "images":[]}, "delivery":"start", "wait":false})
+            json!({"action":"prompt", "name":"second", "input":{"text":"must reject busy", "images":[], "skills":[]}, "delivery":"start", "wait":false})
         ),
     );
     assert!(
@@ -1581,11 +1692,29 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
             .to_string()
             .contains("already active")
     );
+    let queued_text = "Then review $sdk-queued evidence";
+    let queued_start = queued_text.find("$sdk-queued").unwrap();
+    let queued_end = queued_start + "$sdk-queued".len();
     let queued = session_probe(
         &mut acp,
         7,
         &parent,
-        &json!({"action":"prompt", "name":"second", "input":{"text":"Then review the evidence", "images":[]}, "delivery":"follow_up", "wait":false}),
+        &json!({
+            "action":"prompt",
+            "name":"second",
+            "input":{
+                "text":queued_text,
+                "images":[],
+                "skills":[{
+                    "name":"sdk-queued",
+                    "path":queued_skill["path"],
+                    "visible_text":"$sdk-queued",
+                    "text_range":{"start":queued_start,"end":queued_end}
+                }]
+            },
+            "delivery":"follow_up",
+            "wait":false
+        }),
     );
     let queued_id = queued["accepted"].as_str().unwrap();
     assert_ne!(first_id, queued_id);
@@ -1618,7 +1747,13 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     assert!(
         follow_up.body["messages"]
             .to_string()
-            .contains("Then review the evidence")
+            .contains("Then review $sdk-queued evidence")
+    );
+
+    assert!(
+        follow_up.body["messages"]
+            .to_string()
+            .contains("SDK_QUEUED_BODY_SENTINEL")
     );
     follow_up.respond(&text_completion("evidence review complete"));
     let snapshot = session_probe(
@@ -1699,13 +1834,42 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     assert!(reopened["active_request"].is_null());
     provider.assert_no_request();
 
+    let reopened_text = "Wait with $sdk-reopened and $missing-skill for cancellation";
+    let reopened_start = reopened_text.find("$sdk-reopened").unwrap();
+    let reopened_end = reopened_start + "$sdk-reopened".len();
+    let missing_start = reopened_text.find("$missing-skill").unwrap();
+    let missing_end = missing_start + "$missing-skill".len();
     let started = session_probe(
         &mut acp,
         17,
         &parent,
-        &json!({"action":"prompt", "name":"reopened", "input":{"text":"Wait for explicit cancellation", "images":[]}, "delivery":"start", "wait":false}),
+        &json!({
+            "action":"prompt",
+            "name":"reopened",
+            "input":{
+                "text":reopened_text,
+                "images":[],
+                "skills":[{
+                    "name":"sdk-reopened",
+                    "path":reopened_skill["path"],
+                    "visible_text":"$sdk-reopened",
+                    "text_range":{"start":reopened_start,"end":reopened_end}
+                },{
+                    "name":"missing-skill",
+                    "path":null,
+                    "visible_text":"$missing-skill",
+                    "text_range":{"start":missing_start,"end":missing_end}
+                }]
+            },
+            "delivery":"start",
+            "wait":false
+        }),
     );
     let in_flight = provider.request();
+
+    let reopened_messages = in_flight.body["messages"].to_string();
+    assert!(reopened_messages.contains("SDK_REOPENED_BODY_SENTINEL"));
+    assert!(reopened_messages.contains("selected skill is not available in the active catalog"));
     session_probe(
         &mut acp,
         18,
@@ -1725,7 +1889,7 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &mut acp,
         20,
         &parent,
-        &json!({"action":"prompt", "name":"reopened", "input":{"text":"Ask before continuing", "images":[]}, "delivery":"start", "wait":false}),
+        &json!({"action":"prompt", "name":"reopened", "input":{"text":"Ask before continuing", "images":[], "skills":[]}, "delivery":"start", "wait":false}),
     );
     provider.request().respond(&tool_completion("reused-provider-id", "ask_user", json!({"questions":[{"id":"choice", "prompt":"Which fixture?", "options":[{"label":"Jasmine", "description":"Use the jasmine fixture"},{"label":"Orchid", "description":"Use the orchid fixture"}]}]})));
     let question = session_probe(

@@ -22,7 +22,7 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
             .unwrap_err();
         assert_eq!(
             error,
-            format!("registration requires callback export `mimir:plugin-runtime/{name}@4.0.0`")
+            format!("registration requires callback export `mimir:plugin-runtime/{name}@5.0.0`")
         );
     }
     let value = agent_types::JsonValue {
@@ -53,11 +53,11 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
     )
     .unwrap_err();
     assert_eq!(add, takeover);
-    assert!(add.contains("tool-execution-handler@4.0.0"));
+    assert!(add.contains("tool-execution-handler@5.0.0"));
 
     store
         .callback_exports
-        .insert("mimir:plugin-runtime/tool-execution-handler@4.0.0");
+        .insert("mimir:plugin-runtime/tool-execution-handler@5.0.0");
     assert!(
         store
             .require_interceptor_export(Point::ToolExecution)

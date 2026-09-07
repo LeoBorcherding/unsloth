@@ -15,7 +15,7 @@ pub(super) mod callback {
         path: "../mimir-plugin-sdk/wit",
         world: "tui-callback",
         exports: { default: async | store },
-        with: { "mimir:plugin-runtime/tui-broker@4.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@4.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
+        with: { "mimir:plugin-runtime/tui-broker@5.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@5.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
     });
 }
 

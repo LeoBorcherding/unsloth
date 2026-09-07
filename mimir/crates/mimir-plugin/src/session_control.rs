@@ -10,7 +10,7 @@ pub use crate::carrier::bindings::mimir::plugin_runtime::session_control::{
     Answer, Completion, Configuration, ConfigurationChange, Delivery, Event, Image, Input,
     McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, PlanArtifact, PlanDecision,
     PlanStatus, ProviderChoice, Question, QuestionOption, RequestInfo, RequestStatus, SessionInfo,
-    SessionPage, Snapshot, UserRequest,
+    SessionPage, SkillDescription, SkillSelection, Snapshot, TextRange, UserRequest,
 };
 
 pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =

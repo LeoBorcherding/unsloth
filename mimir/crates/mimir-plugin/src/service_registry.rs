@@ -63,87 +63,87 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
 const IMPORT_REGISTRY: [ImportEntry; 17] = [
     entry(
-        "mimir:plugin-runtime/host-paths@4.0.0",
+        "mimir:plugin-runtime/host-paths@5.0.0",
         HostImport::HostPaths,
         "src/sdk_lifecycle_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/process@4.0.0",
+        "mimir:plugin-runtime/process@5.0.0",
         HostImport::Process,
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-runtime@4.0.0",
+        "mimir:plugin-runtime/plugin-runtime@5.0.0",
         HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-state@4.0.0",
+        "mimir:plugin-runtime/plugin-state@5.0.0",
         HostImport::PluginState,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/prompt-context@4.0.0",
+        "mimir:plugin-runtime/prompt-context@5.0.0",
         HostImport::PromptContext,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/human-commands@4.0.0",
+        "mimir:plugin-runtime/human-commands@5.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/session-control@4.0.0",
+        "mimir:plugin-runtime/session-control@5.0.0",
         HostImport::SessionControl,
         "src/session_control_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/session-observation@4.0.0",
+        interface: "mimir:plugin-runtime/session-observation@5.0.0",
         service: None,
         fixture: "testdata/issue-31-policy/plugin.wasm",
     },
     entry(
-        "mimir:plugin-runtime/agent-runtime@4.0.0",
+        "mimir:plugin-runtime/agent-runtime@5.0.0",
         HostImport::AgentRuntime,
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/agent-interception@4.0.0",
+        "mimir:plugin-runtime/agent-interception@5.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-invocation@4.0.0",
+        "mimir:plugin-runtime/tool-invocation@5.0.0",
         HostImport::ToolInvocation,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-catalog@4.0.0",
+        "mimir:plugin-runtime/tool-catalog@5.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/model-runtime@4.0.0",
+        "mimir:plugin-runtime/model-runtime@5.0.0",
         HostImport::ModelRuntime,
         "src/model_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/mcp-runtime@4.0.0",
+        "mimir:plugin-runtime/mcp-runtime@5.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tui-broker@4.0.0",
+        "mimir:plugin-runtime/tui-broker@5.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:plugin-runtime/callback-handlers@4.0.0",
+        "mimir:plugin-runtime/callback-handlers@5.0.0",
         HostImport::CallbackHandlers,
         "src/human_command_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/agent-types@4.0.0",
+        interface: "mimir:plugin-runtime/agent-types@5.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
     },
@@ -319,7 +319,7 @@ pub(crate) fn inspect_imports(
         }
         let Some(entry) = IMPORT_REGISTRY.iter().find(|entry| entry.interface == name) else {
             return Err(format!(
-                "unsupported Component import {name:?}; expected Mimir plugin ABI @4.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"
+                "unsupported Component import {name:?}; expected Mimir plugin ABI @5.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"
             ));
         };
         if let Some(service) = entry.service {
@@ -349,7 +349,7 @@ mod tests {
             .map(|entry| entry.interface)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert!(interfaces.iter().all(|name| { name.ends_with("@4.0.0") }));
+        assert!(interfaces.iter().all(|name| { name.ends_with("@5.0.0") }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| {
@@ -417,7 +417,7 @@ mod tests {
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
         assert!(error.contains("plugin-runtime@3.0.0"));
-        assert!(error.contains("expected Mimir plugin ABI @4.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"));
+        assert!(error.contains("expected Mimir plugin ABI @5.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"));
     }
 
     #[test]
