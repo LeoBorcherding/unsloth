@@ -21,6 +21,7 @@ pub struct StatusItem {
     pub step: String,
     pub active_form: String,
     pub status: StatusItemStatus,
+    #[serde(default)]
     pub blocked_by: Vec<usize>,
 }
 
@@ -175,12 +176,12 @@ impl Tool for StatusUpdateTool {
                             },
                             "blocked_by": {
                                 "type": "array",
-                                "description": "Unique 1-based status-item indexes that currently block this pending task; these are not subagent handles. Reference only unresolved nonterminal items and never this item itself.",
+                                "description": "Optional; omitted means no blockers. Unique 1-based status-item indexes that currently block this pending task; these are not subagent handles. Reference only unresolved nonterminal items and never this item itself.",
                                 "items": { "type": "integer", "minimum": 1 },
                                 "uniqueItems": true
                             }
                         },
-                        "required": ["step", "active_form", "status", "blocked_by"]
+                        "required": ["step", "active_form", "status"]
                     }
                 },
                 "next_step": {
@@ -450,7 +451,7 @@ mod tests {
 
         assert_eq!(
             item_schema["required"],
-            serde_json::json!(["step", "active_form", "status", "blocked_by"])
+            serde_json::json!(["step", "active_form", "status"])
         );
         assert_eq!(item_schema["properties"]["active_form"]["minLength"], 1);
         assert_eq!(
@@ -553,6 +554,30 @@ mod tests {
         assert_eq!(stored.items[0].step, "Patch contract");
         assert_eq!(stored.items[0].active_form, "Patching the contract");
         assert_eq!(stored.next_step.as_deref(), Some("Run tests"));
+    }
+
+    #[tokio::test]
+    async fn omitted_dependencies_mean_no_blockers_in_schema_and_runtime() {
+        let validator = jsonschema::validator_for(&StatusUpdateTool.input_schema()).unwrap();
+        let ctx = test_ctx();
+        for status in ["pending", "in_progress", "completed", "failed", "cancelled"] {
+            let mut input = serde_json::json!({"items": [{
+                "step": "Check contract", "active_form": "Checking contract", "status": status
+            }]});
+            assert!(
+                validator.is_valid(&input),
+                "{status}: omitted dependencies should be valid"
+            );
+            let result = StatusUpdateTool.execute(input.clone(), &ctx).await;
+            assert!(!result.is_error, "{}", result.content);
+            let stored = get_status(&ctx.tool_runtime).unwrap();
+            assert!(stored.items[0].blocked_by.is_empty());
+            input["items"][0]["blocked_by"] = serde_json::json!([]);
+            assert_eq!(validated_snapshot(input.clone()).unwrap(), stored);
+            input["items"][0]["blocked_by"] = Value::Null;
+            assert!(!validator.is_valid(&input));
+            assert!(validated_snapshot(input).is_err());
+        }
     }
 
     #[tokio::test]

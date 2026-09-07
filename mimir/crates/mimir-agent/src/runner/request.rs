@@ -1258,7 +1258,7 @@ mod tests {
     fn coding_tools() -> Vec<Box<dyn mimir_tools::Tool>> {
         vec![
             Box::new(mimir_tools::file_read::ReadFileTool),
-            Box::new(mimir_tools::file_create::CreateFileTool),
+            Box::new(mimir_tools::file_write::WriteFileTool),
             Box::new(mimir_tools::anchor_edit::EditFileTool),
             Box::new(mimir_tools::glob_tool::GlobTool),
             Box::new(mimir_tools::grep_tool::GrepTool),
@@ -2216,7 +2216,7 @@ mod tests {
 
         let request = request_for(&agent);
 
-        assert!(has_tool(&request, mimir_tools::tool_names::CREATE));
+        assert!(has_tool(&request, mimir_tools::tool_names::WRITE_FILE));
         assert!(has_tool(&request, mimir_tools::tool_names::EDIT_FILE));
         assert!(has_tool(&request, mimir_tools::tool_names::UPDATE_STATUS));
         let system = request

@@ -703,7 +703,7 @@ fn build_mode_visible_tools_include_source_edit_tools() {
     let tools = tool_view_for_test(&session, true, false, true, None, false);
 
     let available_tools = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
-    assert!(available_tools.contains(&mimir_tools::tool_names::CREATE.to_string()));
+    assert!(available_tools.contains(&mimir_tools::tool_names::WRITE_FILE.to_string()));
     assert!(available_tools.contains(&mimir_tools::tool_names::EDIT_FILE.to_string()));
 }
 
@@ -748,7 +748,7 @@ fn child_toolsets_are_non_recursive_and_explore_is_strictly_read_only() {
     assert!(!explore_snapshot.names().iter().any(|name| {
         matches!(
             name.as_str(),
-            mimir_tools::tool_names::CREATE
+            mimir_tools::tool_names::WRITE_FILE
                 | mimir_tools::tool_names::EDIT_FILE
                 | mimir_tools::tool_names::SHELL
         )
@@ -838,7 +838,7 @@ fn mimir_tool_catalog_names_match_product_contract_and_vision_capability() {
         .collect::<HashSet<_>>();
     let mut expected_interactive = [
         mimir_tools::tool_names::READ_FILE,
-        mimir_tools::tool_names::CREATE,
+        mimir_tools::tool_names::WRITE_FILE,
         mimir_tools::tool_names::EDIT_FILE,
         mimir_tools::tool_names::GLOB,
         mimir_tools::tool_names::GREP,
@@ -883,7 +883,7 @@ fn subagent_build_catalog_excludes_plan_only_tools() {
     let visible = catalog_model_visible_tool_names(mimir_agent::SessionMode::Build, &tools);
 
     assert!(visible.contains(&mimir_tools::tool_names::READ_FILE.to_string()));
-    assert!(visible.contains(&mimir_tools::tool_names::CREATE.to_string()));
+    assert!(visible.contains(&mimir_tools::tool_names::WRITE_FILE.to_string()));
     assert!(!visible.contains(&mimir_tools::tool_names::SUBMIT.to_string()));
     assert!(!visible.contains(&mimir_tools::tool_names::INTERMEDIATE_ANSWER.to_string()));
 }
@@ -910,7 +910,7 @@ fn mimir_tool_contract_tiers_have_exact_membership() {
 
     let mut expected_compact = [
         mimir_tools::tool_names::READ_FILE,
-        mimir_tools::tool_names::CREATE,
+        mimir_tools::tool_names::WRITE_FILE,
         mimir_tools::tool_names::GLOB,
         mimir_tools::tool_names::GREP,
         mimir_tools::tool_names::WEB_FETCH,

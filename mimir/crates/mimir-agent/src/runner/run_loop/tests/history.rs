@@ -1506,3 +1506,48 @@ async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend(
     let fresh = prepare_plan_input_for_run(&cold, RunInput::new("Plan a new task"), SessionMode::Plan).await.unwrap();
     assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
 }
+
+#[tokio::test]
+async fn automatic_checkpoint_retains_visible_anchors_but_rejects_changed_source() {
+    use mimir_tools::{Tool, anchor_edit::EditFileTool, file_read::ReadFileTool};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample.txt");
+    std::fs::write(&path, "one\ntwo\n").unwrap();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let agent = Agent::builder()
+        .provider(CapturingProvider::new([StopReason::EndTurn]))
+        .memory(memory.clone())
+        .session_id("retained-anchors")
+        .working_dir(temp.path())
+        .model("model")
+        .build().unwrap();
+    let state = ToolExecutionState::new(&agent, CancellationToken::new());
+    let input = serde_json::json!({"paths":["sample.txt"], "include_anchors":true});
+    let read = ReadFileTool.execute(input, &state.tool_ctx).await;
+    assert!(!read.is_error, "{}", read.content);
+    let anchor = read.content.lines().find(|line| line.ends_with("§two")).unwrap().to_string();
+    let mut messages = active_checkpoint_history();
+    messages.push(checkpoint_tool_call("read-retained", "read_file"));
+    messages.push(Message::tool_result_with_details("read-retained", "read_file", mimir_types::ToolResultContent::Text(read.content.clone()), false, read.details()));
+    persist_active_checkpoint_history(&memory, "retained-anchors", &messages).await;
+    *agent.conversation.messages.lock() = messages;
+    assert!(state.tool_ctx.tool_runtime.read_file_hash(&path, true).is_some());
+    let outcome = process_active_checkpoint(
+        &agent, &agent.event_emitter(), &CancellationToken::new(), &CancellationToken::new(),
+        &ExecutionController::new(None), "retained anchor regression",
+    ).await.unwrap().unwrap();
+    let crate::HistoryCompressionOutcome::Applied { projection, .. } = outcome else { panic!("checkpoint must apply") };
+    assert!(projection.model_messages.iter().any(|message| message.model_text().contains(&anchor)));
+    let restored = ToolExecutionState::new(&agent, CancellationToken::new());
+    assert!(restored.context_ledger.allowed_anchor_words("sample.txt", temp.path()).unwrap().contains(anchor.split_once('§').unwrap().0));
+    assert!(state.tool_ctx.tool_runtime.read_file_hash(&path, true).is_none());
+    let edit = serde_json::json!({"files":[{"path":"sample.txt", "edits":[{"edit_type":"replace", "anchor":anchor, "end_anchor":anchor, "text":"TWO"}]}]});
+    let result = EditFileTool.execute(edit.clone(), &state.tool_ctx).await;
+    assert!(!result.is_error, "{}", result.content);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\nTWO\n");
+    std::fs::write(&path, "one\nexternal\n").unwrap();
+    let stale = EditFileTool.execute(edit, &state.tool_ctx).await;
+    assert!(stale.is_error);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\nexternal\n");
+}

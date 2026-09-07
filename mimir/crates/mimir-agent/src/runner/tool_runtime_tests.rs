@@ -822,7 +822,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir should be created");
         let agent = Agent::builder()
             .provider(NoopProvider)
-            .tool(mimir_tools::file_create::CreateFileTool)
+            .tool(mimir_tools::file_write::WriteFileTool)
             .working_dir(temp.path())
             .session_id("brainstorm-session")
             .build()
@@ -841,7 +841,7 @@ mod tests {
             &state.tool_ctx,
             &[(
                 "source-call".to_string(),
-                mimir_tools::tool_names::CREATE.to_string(),
+                mimir_tools::tool_names::WRITE_FILE.to_string(),
                 json!({ "path": "src/lib.rs", "content": "allowed" }),
             )],
             metadata,
@@ -1553,7 +1553,7 @@ mod tests {
             .as_deref()
             .expect("guidance should be present");
         assert!(guidance.contains("anchor/schema failure"));
-        assert!(guidance.contains("create"));
+        assert!(guidance.contains("write_file"));
         assert!(guidance.contains("smaller anchored edits"));
     }
 

@@ -11,7 +11,7 @@ pub(crate) struct UpdatedRange {
 pub(crate) enum UpdatedContext {
     Empty,
     Snippets(String),
-    FullFile(String),
+    Omitted(String),
 }
 
 pub(crate) fn reconcile(
@@ -103,7 +103,14 @@ pub(crate) fn updated_context(
         .map(|(start, end)| end - start + 1)
         .sum::<usize>();
     if total_lines > max_context_lines {
-        return UpdatedContext::FullFile(line_anchors::format_lines(lines, anchors));
+        let ranges = merged
+            .iter()
+            .map(|(start, end)| format!("{}-{}", start + 1, end + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return UpdatedContext::Omitted(format!(
+            "Updated anchored context exceeds {max_context_lines} lines. Affected line ranges: {ranges}. Reread the needed range with read_file(include_anchors=true), using start_line and end_line to keep reads bounded."
+        ));
     }
 
     let chunks = merged

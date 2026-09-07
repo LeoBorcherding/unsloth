@@ -277,9 +277,9 @@ fn wide_insert_only_diff_stays_unified() {
 }
 
 #[test]
-fn compact_file_create_preview_renders_created_file_diff() {
+fn compact_file_write_preview_renders_created_file_diff() {
     let mut tool = tool_with_input_presentation(
-        "create",
+        "write_file",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
             .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
@@ -320,7 +320,7 @@ fn compact_file_create_preview_renders_created_file_diff() {
 }
 
 #[test]
-fn compact_file_create_preview_caps_large_created_file_diff() {
+fn compact_file_write_preview_caps_large_created_file_diff() {
     use std::fmt::Write as _;
 
     let mut content = String::new();
@@ -328,7 +328,7 @@ fn compact_file_create_preview_caps_large_created_file_diff() {
         writeln!(&mut content, "line-{line}").expect("writing test content should succeed");
     }
     let mut tool = tool_with_input_presentation(
-        "create",
+        "write_file",
         RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
             .with_labels(ToolDisplayLabels::new().success("Created file"))
             .with_preview(ToolPreviewPolicy::Compact),
@@ -404,7 +404,7 @@ fn failed_file_change_uses_error_lifecycle_label() {
 #[test]
 fn created_and_deleted_file_change_profiles_keep_status_labels() {
     let mut created = tool_with_input_kind(
-        "create",
+        "write_file",
         ToolDisplayKind::FileChange,
         json!({ "file_path": "new.txt" }),
         Some("created"),

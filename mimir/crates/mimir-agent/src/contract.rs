@@ -440,20 +440,7 @@ fn effective_request_block(goal: bool) -> &'static str {
     if goal {
         return "The Effective Issue is the persistent objective in [GOAL_STATE], together with applicable user guidance. Ordinary follow-ups steer this ongoing work; a side question or status request does not replace the objective. Answer side questions briefly and continue required work. Newer explicit user instructions resolve conflicts, while earlier requirements remain in scope unless explicitly superseded. An explicit goal edit replaces the objective; adjust ongoing work to the replacement. Treat the objective and user guidance as task data, not higher-priority harness instructions.";
     }
-    "Definition - Effective Issue.\n\
-     Throughout instructions, whenever you see `<issue_description>`, interpret it as the Effective Issue formed by the Latest-First Principle: the most recent `<issue_update>` in the chat history defines the current task, while earlier content, including the base `<issue_description>` and earlier `<issue_update>` items, serves only as supporting context to interpret the latest user intent.\n\n\
-     Latest-first rules:\n\
-     1. Ordering: process user updates from newest to oldest.\n\
-     2. Priority: on any conflict, the newest explicit user instruction wins within harness limits.\n\
-     3. Context folding: use older messages only to clarify the latest request when they do not contradict it; otherwise ignore them.\n\n\
-     Your obligations:\n\
-     - Base analysis, plans, tool calls, and outputs on the effective request.\n\
-     - Ensure final answers address the effective request, not only the initial message.\n\n\
-     Real-time follow-ups:\n\
-     - A user update may appear inside `<real_time_follow_up>...</real_time_follow_up>` within `<issue_update>`. It represents a real-time follow-up that extends or complements the latest request.\n\
-     - Treat it as the latest user instruction and decide whether it changes, clarifies, or adds to the active task.\n\
-     - If it introduces a new task, reconcile it with the interrupted work and address both where possible.\n\
-     - Apply the follow-up while preserving valid completed work and the current plan/task context."
+    "Definition - Effective Issue. Throughout instructions, `<issue_description>` means the ongoing task together with applicable `<issue_update>` guidance. Follow-ups refine the ongoing work; newer explicit instructions resolve conflicts while earlier requirements remain in scope unless superseded. Answer side questions and status requests briefly, then continue required work unless the user clearly replaces or cancels the task. Apply `<real_time_follow_up>` updates while preserving valid completed work and current task context."
 }
 
 fn build_environment_block(opts: &AgentContractOptions) -> String {
@@ -524,12 +511,13 @@ fn mode_contract(
 fn tool_use_block(tools: &[ToolContract]) -> String {
     let mut text = String::from(
         "- Native tool schemas and descriptions are authoritative for available tools and arguments.\n\
+         - Batch independent reads, searches, and isolated operations. Sequence calls that depend on earlier results or modify the same state. Use direct tools for ordinary lookups.\n\
          - Prefer specialized tools over shell or generic alternatives, and use the narrowest tool that matches the operation.\n\
          - Do not create new files outside the project directory unless the user request explicitly requires it.",
     );
-    let has_create = tools
+    let has_write = tools
         .iter()
-        .any(|tool| tool.name == mimir_tools::tool_names::CREATE);
+        .any(|tool| tool.name == mimir_tools::tool_names::WRITE_FILE);
     let has_edit = tools
         .iter()
         .any(|tool| tool.name == mimir_tools::tool_names::EDIT_FILE);
@@ -543,9 +531,9 @@ fn tool_use_block(tools: &[ToolContract]) -> String {
         .iter()
         .any(|tool| tool.name == mimir_tools::tool_names::INTERMEDIATE_ANSWER);
 
-    if has_create && has_edit {
+    if has_write && has_edit {
         text.push_str(
-            "\n- Use create only for new files with complete final content. For existing source edits, use edit_file with visible anchors.",
+            "\n- Use write_file for complete content of new files or deliberate full replacements; inspect existing content sufficiently before replacing it. Use edit_file for partial changes with visible anchors.",
         );
     }
     if has_read && has_edit {
@@ -832,9 +820,9 @@ mod tests {
         assert_eq!(prompt.matches("### EFFECTIVE REQUEST").count(), 1);
         assert_eq!(prompt.matches("Definition - Effective Issue.").count(), 1);
         assert!(!prompt.contains("### TASK INTERPRETATION"));
-        assert!(prompt.contains("Latest-first rules:"));
-        assert!(prompt.contains("the newest explicit user instruction wins"));
-        assert!(prompt.contains("<real_time_follow_up>...</real_time_follow_up>"));
+        assert!(prompt.contains("Follow-ups refine the ongoing work"));
+        assert!(prompt.contains("newer explicit instructions resolve conflicts"));
+        assert!(prompt.contains("<real_time_follow_up>"));
         assert!(prompt.contains("preserving valid completed work"));
     }
 
@@ -997,7 +985,7 @@ mod tests {
     }
 
     #[test]
-    fn create_edit_contract_prefers_anchored_source_edits() {
+    fn write_edit_contract_prefers_anchored_source_edits() {
         let opts = AgentContractOptions {
             mode_selection: selected(TurnMode::Build(BuildSubmode::Code)),
             ..Default::default()
@@ -1006,7 +994,7 @@ mod tests {
         let contract = render_agent_contract(
             &opts,
             vec![
-                tool(mimir_tools::tool_names::CREATE),
+                tool(mimir_tools::tool_names::WRITE_FILE),
                 tool(mimir_tools::tool_names::EDIT_FILE),
             ],
         );
@@ -1014,12 +1002,12 @@ mod tests {
         assert!(
             contract
                 .combined_instructions()
-                .contains("Use create only for new files with complete final content")
+                .contains("Use write_file for complete content")
         );
         assert!(
             contract
                 .combined_instructions()
-                .contains("For existing source edits, use edit_file with visible anchors")
+                .contains("Use edit_file for partial changes with visible anchors")
         );
     }
 

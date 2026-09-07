@@ -393,10 +393,9 @@ impl ToolRuntimeState {
         self.read_file_hashes.get(&key).map(|hash| hash.clone())
     }
 
-    /// Clears model-visible file state that is invalidated by context compaction.
-    pub fn clear_file_state(&self) {
+    /// Clears read suppression after compaction while retaining bounded session anchors.
+    pub fn clear_read_hashes(&self) {
         self.read_file_hashes.clear();
-        self.line_anchor_state.clear();
     }
 
     /// Returns the session/path/mode cache key for `read_file` hash state.
@@ -630,7 +629,7 @@ mod tests {
         assert_eq!(state.workspace_revision(), 0);
 
         assert_eq!(
-            state.record_workspace_mutation("create", ["src/new.rs".to_string()]),
+            state.record_workspace_mutation("write_file", ["src/new.rs".to_string()]),
             1
         );
         state.record_validation("cargo test -p demo", true);

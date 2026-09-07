@@ -2,7 +2,7 @@
 
 /// Built-in tool names used by Mimir toolsets and runtime policy.
 pub const READ_FILE: &str = "read_file";
-pub const CREATE: &str = "create";
+pub const WRITE_FILE: &str = "write_file";
 pub const EDIT_FILE: &str = "edit_file";
 pub const GLOB: &str = "search_paths_by_glob";
 pub const GREP: &str = "search_contents_by_grep";

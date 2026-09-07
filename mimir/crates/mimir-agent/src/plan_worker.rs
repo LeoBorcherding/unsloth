@@ -289,7 +289,7 @@ mod tests {
             false
         ));
         assert!(!PlanWorker::tool_visible(
-            &mimir_tools::file_create::CreateFileTool,
+            &mimir_tools::file_write::WriteFileTool,
             false
         ));
         assert!(!PlanWorker::tool_visible(

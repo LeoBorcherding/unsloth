@@ -4,8 +4,6 @@ use mimir_tools::{ToolResult, ToolResultState, ToolRetryPolicy};
 
 use super::tool_state::ToolExecutionState;
 
-const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
-
 #[cfg(test)]
 pub(super) fn record_visible_anchor_observation(
     state: &mut ToolExecutionState,
@@ -43,14 +41,13 @@ pub(super) fn annotate_tool_error_counts(
         ToolRetryPolicy::Retryable => {
             let count = state.tool_error_counts.entry(key).or_insert(0);
             *count = count.saturating_add(1);
-            let remaining = MAX_TOOL_ERRORS_PER_TOOL.saturating_sub(*count);
             let guidance = if is_file_read_tool(tool_name) && *count >= 2 {
                 format!(
-                    "Tool '{tool_name}' failed {count} time(s) with the same paths/range. {remaining} attempts remaining. Do not retry this exact paths/range again; correct the path set or line range before calling '{tool_name}' again."
+                    "Tool '{tool_name}' failed {count} time(s) with the same paths/range. Do not retry this exact paths/range again; correct the path set or line range before calling '{tool_name}' again."
                 )
             } else {
                 format!(
-                    "Tool '{tool_name}' failed {count} time(s). {remaining} attempts remaining. Analyze the error and try a different approach."
+                    "Tool '{tool_name}' failed {count} time(s). Use the error to correct arguments, refresh evidence, or change approach. Retry unchanged only with a reason to expect a different result."
                 )
             };
             append_model_guidance(result, guidance);
@@ -126,7 +123,7 @@ fn append_model_guidance(result: &mut ToolResult, guidance: String) {
 
 fn edit_file_recovery_guidance(tool_input: &serde_json::Value, result: &ToolResult) -> String {
     if edit_file_anchor_schema_is_bad(tool_input, result) {
-        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a new file, use create with complete final content; otherwise split the work into smaller anchored edits."
+        return "Repeated edit_file anchor/schema failure. Anchors and end_anchor must each be exactly one full visible Anchor§line copied from anchored output. For a new file, use write_file with complete final content; otherwise split the work into smaller anchored edits."
             .to_string();
     }
 
@@ -135,7 +132,7 @@ fn edit_file_recovery_guidance(tool_input: &serde_json::Value, result: &ToolResu
             .to_string();
     }
 
-    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller anchored edits or use create only when making a new file."
+    "Repeated edit_file contract failure. Rerun read_file for the affected range with include_anchors=true, then retry with smaller anchored edits or use write_file for a deliberate complete-file write after inspecting existing content."
         .to_string()
 }
 

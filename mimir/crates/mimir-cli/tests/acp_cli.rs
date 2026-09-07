@@ -1158,19 +1158,19 @@ fn mutating_tool_executes_without_permission_round_trip() {
     send_prompt(&mut acp, 3, &session_id, "create the fixture");
     provider.request().respond(&tool_completion(
         "call-create",
-        "create",
+        "write_file",
         json!({"path": "created.txt", "content": "created by ACP\n"}),
     ));
 
     let started = tool_update(&acp, "call-create", "tool_call");
-    assert_eq!(started["params"]["update"]["title"], "Create: created.txt");
+    assert_eq!(started["params"]["update"]["title"], "Write: created.txt");
     assert!(
         started["params"]["update"]["locations"][0]["path"]
             .as_str()
             .is_some_and(|path| path.ends_with("/created.txt"))
     );
     let finished = tool_update(&acp, "call-create", "tool_call_update");
-    assert_eq!(finished["params"]["update"]["title"], "Create: created.txt");
+    assert_eq!(finished["params"]["update"]["title"], "Write: created.txt");
     assert_eq!(finished["params"]["update"]["status"], "completed");
     let finished_wire = finished.to_string();
     assert!(finished_wire.contains("diff"), "{finished}");
@@ -1560,7 +1560,7 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &mut acp,
         42,
         &parent,
-        &json!({"action":"tools", "name":"work", "tool":"create", "input":{"path":"plugin-evidence.txt", "content":"plugin during model request"}}),
+        &json!({"action":"tools", "name":"work", "tool":"write_file", "input":{"path":"plugin-evidence.txt", "content":"plugin during model request"}}),
     );
     assert_eq!(during_stream["is_error"], false, "{during_stream}");
     assert_eq!(
@@ -1604,7 +1604,7 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
     );
     first_request.respond(&tool_completion(
         "create-evidence",
-        "create",
+        "write_file",
         json!({"path":"evidence.txt", "content":"owned SDK session\n"}),
     ));
     let steered = provider.request();
@@ -1648,7 +1648,7 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &mut acp,
         43,
         &parent,
-        &json!({"action":"tools", "name":"work", "tool":"create", "input":{"path":"denied.txt", "content":"outside the plan"}}),
+        &json!({"action":"tools", "name":"work", "tool":"write_file", "input":{"path":"denied.txt", "content":"outside the plan"}}),
     );
     assert_eq!(denied["is_error"], true, "{denied}");
     assert!(!child_cwd.join("denied.txt").exists());

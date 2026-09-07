@@ -1201,7 +1201,7 @@ impl Provider for CreateThenEndProvider {
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         if call_index == 0 {
             Ok(streaming_tool_call_response(
-                mimir_tools::tool_names::CREATE,
+                mimir_tools::tool_names::WRITE_FILE,
                 serde_json::json!({"path": "forbidden.txt", "content": "must not exist"}),
             ))
         } else {

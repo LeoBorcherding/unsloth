@@ -1230,7 +1230,8 @@ mod tests {
         for required in [
             "continue the same terminal handle for related follow-ups",
             "retained conversation and evidence remain useful",
-            "Replace a terminal assignment",
+            "Continue retains the worker role",
+            "Replace with general-purpose when a follow-up needs implementation",
             "including after reopening the same saved session",
             "Reviews are fresh launches",
             "unique exact handles",

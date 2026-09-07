@@ -746,7 +746,7 @@ async fn routed_run_verify_keeps_write_tools_visible_and_invocable() {
             "router-model",
             mimir_provider::ProviderOptions::default(),
         )
-        .tool(mimir_tools::file_create::CreateFileTool)
+        .tool(mimir_tools::file_write::WriteFileTool)
         .tool(mimir_tools::anchor_edit::EditFileTool)
         .working_dir(temp.path())
         .build()
@@ -762,7 +762,7 @@ async fn routed_run_verify_keeps_write_tools_visible_and_invocable() {
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
 
-    assert!(first_tool_names.contains(&mimir_tools::tool_names::CREATE));
+    assert!(first_tool_names.contains(&mimir_tools::tool_names::WRITE_FILE));
     assert!(first_tool_names.contains(&mimir_tools::tool_names::EDIT_FILE));
     assert_eq!(
         agent.selected_mode(),
@@ -791,7 +791,7 @@ async fn routed_code_candidates_keep_write_tools_visible() {
             "router-model",
             mimir_provider::ProviderOptions::default(),
         )
-        .tool(mimir_tools::file_create::CreateFileTool)
+        .tool(mimir_tools::file_write::WriteFileTool)
         .tool(mimir_tools::anchor_edit::EditFileTool)
         .build()
         .expect("agent should build");
@@ -807,7 +807,7 @@ async fn routed_code_candidates_keep_write_tools_visible() {
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
 
-    assert!(first_tool_names.contains(&mimir_tools::tool_names::CREATE));
+    assert!(first_tool_names.contains(&mimir_tools::tool_names::WRITE_FILE));
     assert!(first_tool_names.contains(&mimir_tools::tool_names::EDIT_FILE));
     assert_eq!(
         agent.selected_mode(),
@@ -1063,7 +1063,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
         .tool(mimir_tools::file_read::ReadFileTool)
         .tool(mimir_tools::glob_tool::GlobTool)
         .tool(mimir_tools::grep_tool::GrepTool)
-        .tool(mimir_tools::file_create::CreateFileTool)
+        .tool(mimir_tools::file_write::WriteFileTool)
         .tool(mimir_tools::anchor_edit::EditFileTool)
         .tool(mimir_tools::shell::ShellTool)
         .tool(mimir_tools::status_update::StatusUpdateTool)
@@ -1091,7 +1091,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
     assert!(default_tools.contains(&mimir_tools::tool_names::READ_FILE));
     assert!(default_tools.contains(&mimir_tools::tool_names::GLOB));
     assert!(default_tools.contains(&mimir_tools::tool_names::GREP));
-    assert!(default_tools.contains(&mimir_tools::tool_names::CREATE));
+    assert!(default_tools.contains(&mimir_tools::tool_names::WRITE_FILE));
     assert!(default_tools.contains(&mimir_tools::tool_names::EDIT_FILE));
     assert!(default_tools.contains(&mimir_tools::tool_names::SHELL));
     assert!(default_tools.contains(&mimir_tools::tool_names::UPDATE_STATUS));
@@ -1127,7 +1127,7 @@ async fn plan_mode_request_exposes_planning_read_and_execute_tools() {
             .description
             .contains("terminal status as authoritative")
     );
-    assert!(!plan_tools.contains(&mimir_tools::tool_names::CREATE));
+    assert!(!plan_tools.contains(&mimir_tools::tool_names::WRITE_FILE));
     assert!(!plan_tools.contains(&mimir_tools::tool_names::EDIT_FILE));
 
     let plan_read = requests[1]

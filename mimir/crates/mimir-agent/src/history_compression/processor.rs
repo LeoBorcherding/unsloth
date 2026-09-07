@@ -64,7 +64,7 @@ const TRUNCATION_MARKER: &str = "...[truncated]";
 
 pub(crate) const CHECKPOINT_ISSUE_UPDATES_KEY: &str = "checkpoint_issue_updates";
 const UNRESOLVED_FOOTER: &str = "\n## UNRESOLVED WORK\nPreserve explicit pending items, failures, constraints, and user decisions shown above. Verify current files before editing.\n";
-const ACTIVE_CHECKPOINT_FOOTER: &str = "Before editing a previously viewed file, reread the affected path/range with include_anchors=true; checkpoint facts intentionally omit temporary anchor prefixes.\n";
+const ACTIVE_CHECKPOINT_FOOTER: &str = "Unchanged anchors in retained visible tool output remain usable. Checkpoint summaries are not anchor sources; if exact anchors are no longer visible, reread the affected path/range with include_anchors=true.\n";
 const ACTIVE_RECENT_TOOL_ROUNDS: usize = 1;
 
 /// Prepares completed history in the background and applies it at a stable revision.
@@ -854,7 +854,7 @@ impl HistoryProcessor {
                 .clone_from(&projection.model_messages);
             agent.restore_status_state(&projection.model_messages);
             crate::runner::history::restore_session_projection(agent, &projection).await?;
-            agent.runtime.tools.tool_runtime.clear_file_state();
+            agent.runtime.tools.tool_runtime.clear_read_hashes();
 
             if let Some(sequence) = represented_observation_sequence {
                 agent

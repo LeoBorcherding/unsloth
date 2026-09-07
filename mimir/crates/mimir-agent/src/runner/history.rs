@@ -579,7 +579,7 @@ mod tests {
     #[tokio::test]
     async fn jsonl_session_reload_restores_workspace_runtime_state() {
         let runtime = mimir_tools::ToolRuntimeState::new();
-        runtime.record_workspace_mutation("create", ["src/new.rs".to_string()]);
+        runtime.record_workspace_mutation("write_file", ["src/new.rs".to_string()]);
         runtime.record_validation("cargo test -p demo", false);
         let expected = runtime.workspace_runtime_state();
         let mut details = serde_json::Value::Null;
@@ -588,14 +588,14 @@ mod tests {
             Message::user("create it"),
             Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
                 id: "create-1".to_string(),
-                name: "create".to_string(),
+                name: "write_file".to_string(),
                 arguments: serde_json::json!({"path": "src/new.rs"}),
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }]),
             Message::tool_result_with_details(
                 "create-1",
-                "create",
+                "write_file",
                 mimir_types::ToolResultContent::Text("created".to_string()),
                 false,
                 details,

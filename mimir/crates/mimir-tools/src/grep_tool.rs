@@ -259,7 +259,9 @@ async fn grep_output(
 
     let mut files = HashMap::<PathBuf, Option<GrepFileContext>>::new();
     let mut sections = Vec::new();
-    for search_match in matches {
+    let mut index = 0;
+    while let Some(search_match) = matches.get(index) {
+        index += 1;
         let resolved = resolve_match_path(&search_match.file, &ctx.working_dir);
         let file_context = match files.entry(resolved.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -269,12 +271,34 @@ async fn grep_output(
             }
         };
         if let Some(file_context) = file_context.as_ref() {
-            sections.push(render_context_match(
-                search_match,
+            let start_line = search_match
+                .line_number
+                .saturating_sub(context_lines)
+                .max(1);
+            let mut end_line = search_match
+                .line_number
+                .saturating_add(context_lines)
+                .min(file_context.lines.len());
+            while let Some(next) = matches.get(index) {
+                if next.file != search_match.file
+                    || next.line_number.saturating_sub(context_lines).max(1)
+                        > end_line.saturating_add(1)
+                {
+                    break;
+                }
+                end_line = end_line.max(
+                    next.line_number
+                        .saturating_add(context_lines)
+                        .min(file_context.lines.len()),
+                );
+                index += 1;
+            }
+            sections.push(render_context_range(
                 file_context,
                 &resolved,
                 &ctx.working_dir,
-                context_lines,
+                start_line,
+                end_line,
             ));
         } else {
             sections.push(raw_grep_line(search_match));
@@ -316,22 +340,14 @@ async fn load_grep_file_context(
     })
 }
 
-fn render_context_match(
-    search_match: &psearch::SearchMatch,
+fn render_context_range(
     file_context: &GrepFileContext,
     resolved: &Path,
     working_dir: &Path,
-    context_lines: usize,
+    start_line: usize,
+    end_line: usize,
 ) -> String {
     let total_lines = file_context.lines.len();
-    let start_line = search_match
-        .line_number
-        .saturating_sub(context_lines)
-        .max(1);
-    let end_line = search_match
-        .line_number
-        .saturating_add(context_lines)
-        .min(total_lines);
     let start_index = start_line.saturating_sub(1);
     let lines = &file_context.lines[start_index..end_line];
     let body = file_context.anchors.as_ref().map_or_else(
@@ -521,6 +537,60 @@ mod tests {
         assert!(result.content.contains("1:before"));
         assert!(result.content.contains("2:fn needle() {}"));
         assert!(result.content.contains("3:after"));
+    }
+
+    #[tokio::test]
+    async fn merged_windows_preserve_pagination_and_feed_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = crate::test_support::tool_context(temp.path().to_path_buf());
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(
+                temp.path().join(file),
+                "before\n\tneedle one  \nneedle two\n\nneedle three\nafter\n",
+            )
+            .unwrap();
+        }
+        let result = GrepTool
+            .execute(
+                serde_json::json!({
+                    "pattern":"needle", "glob":"*.txt", "context_lines":1, "include_anchors":true,
+                    "skip":1, "limit":3
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(result.content.matches("--- a.txt ---").count(), 1);
+        assert_eq!(result.content.matches("--- b.txt ---").count(), 1);
+        assert!(result.content.find("--- a.txt ---") < result.content.find("--- b.txt ---"));
+        assert!(result.content.contains("[Lines: 2-6 of 7]"));
+        assert!(
+            result
+                .model_guidance
+                .as_deref()
+                .unwrap()
+                .contains("6 total matches and 3 shown")
+        );
+        assert_eq!(
+            result.details()["output_profile"]["anchors"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let full_anchor = result
+            .content
+            .lines()
+            .find(|line| line.ends_with("§\tneedle one  "))
+            .unwrap();
+        let edited = crate::anchor_edit::EditFileTool.execute(serde_json::json!({
+            "files":[{"path":"a.txt", "edits":[{"edit_type":"replace", "anchor":full_anchor, "end_anchor":full_anchor, "text":"changed"}]}]
+        }), &ctx).await;
+        assert!(!edited.is_error, "{}", edited.content);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("a.txt")).unwrap(),
+            "before\nchanged\nneedle two\n\nneedle three\nafter\n"
+        );
     }
 
     #[tokio::test]

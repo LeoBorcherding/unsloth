@@ -13,7 +13,7 @@ const SKIPPED_NEAR_MISS_DIRS: &[&str] = &[
 ];
 
 pub(crate) const FILE_PATH_DESCRIPTION: &str = "Workspace-relative file path preferred, for example crates/foo/src/lib.rs. Absolute paths are also accepted. If search_paths_by_glob or search_contents_by_grep returned the target, copy that exact path.";
-pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Workspace-relative file or directory path preferred. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
+pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "Literal workspace-relative file or directory path preferred; use glob for wildcard filters. Absolute paths are also accepted. If another tool returned the target, copy that exact path.";
 pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str = "Workspace-relative directory path preferred. Absolute paths are also accepted. If another tool returned the directory, copy that exact path.";
 
 pub(crate) fn missing_path_error(

@@ -1,6 +1,6 @@
 //! Async file operation primitives.
 //!
-//! Read, create, and diff files. All async via `tokio::fs`.
+//! Read, write, and diff files. All async via `tokio::fs`.
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -80,12 +80,12 @@ pub async fn read_file(
     })
 }
 
-/// Create a new file, creating parent directories automatically.
+/// Write a complete file, creating parent directories automatically.
 ///
 /// # Errors
 ///
-/// Returns an error if the file already exists, or if parent creation or writing fails.
-pub async fn create_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
+/// Returns an error if parent creation or writing fails.
+pub async fn write_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -95,7 +95,8 @@ pub async fn create_file(path: &Path, content: &str) -> Result<(), std::io::Erro
 
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(true)
         .open(path)
         .await?;
     file.write_all(content.as_bytes()).await

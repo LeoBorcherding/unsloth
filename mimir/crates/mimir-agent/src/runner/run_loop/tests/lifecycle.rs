@@ -165,7 +165,7 @@ async fn typed_file_change_preserves_one_deadline_and_updates_next_request_conte
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-            .tool(mimir_tools::file_create::CreateFileTool)
+            .tool(mimir_tools::file_write::WriteFileTool)
             .working_dir(temp.path())
             .build()
             .expect("agent should build"),

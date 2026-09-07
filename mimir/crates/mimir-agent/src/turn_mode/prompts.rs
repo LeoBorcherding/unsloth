@@ -176,7 +176,7 @@ Workflow:
     - For complex or high-risk changes, run the highest-value verification affordable in the available time, prioritizing affected areas and direct dependents.
     - Never simulate test execution in your head.
     - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
-    - If you are stuck on test failures after 3 genuine fix attempts, document what you tried and ask the user before proceeding.
+    - Reassess persistent failures using the evidence and change approach when needed. Ask when missing information, permission, or an external dependency blocks progress. Reuse valid checks; repeat them when changes or unresolved concerns justify it.
     - NEVER bypass or weaken failed tests by:
       - Using fake stubs or mock implementations to hide issues.
       - Deleting, commenting out, or marking tests as @Ignored/@Disabled.

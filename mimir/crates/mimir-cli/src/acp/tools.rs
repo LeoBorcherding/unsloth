@@ -282,7 +282,7 @@ fn semantic_title_unbounded(
             |pattern| format!("Find files: {pattern}"),
         ),
         tool_names::EDIT_FILE => path_title("Edit", &paths, "files"),
-        tool_names::CREATE => path_title("Create", &paths, "files"),
+        tool_names::WRITE_FILE => path_title("Write", &paths, "files"),
         tool_names::WEB_SEARCH => string("query").map_or_else(
             || "Search web".to_string(),
             |query| format!("Search web: {query}"),
@@ -441,7 +441,7 @@ pub(crate) fn inferred_presentation(name: &str) -> ToolPresentation {
     let kind = match name {
         tool_names::SHELL => ToolDisplayKind::Shell,
         tool_names::READ_FILE => ToolDisplayKind::FileRead,
-        tool_names::CREATE | tool_names::EDIT_FILE => ToolDisplayKind::FileChange,
+        tool_names::WRITE_FILE | tool_names::EDIT_FILE => ToolDisplayKind::FileChange,
         tool_names::GREP => ToolDisplayKind::FileContentSearch,
         tool_names::GLOB => ToolDisplayKind::FilePathSearch,
         tool_names::WEB_FETCH | tool_names::WEB_SEARCH => ToolDisplayKind::Web,
