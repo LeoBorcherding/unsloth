@@ -1614,7 +1614,7 @@ mod tests {
         let ctx = test_ctx("windows-powershell-parent");
         let (_, env, _) = shell_state_snapshot(&shell, &ShellState::default(), &ctx);
         for frontend in [false, true] {
-            let state_file = tempfile::NamedTempFile::new().unwrap();
+            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
             let wrapped = wrap_state_command(shell.kind, script);
             let (program, args) = if frontend {
                 disconnected_frontend_command(&shell, &wrapped)
@@ -1625,7 +1625,7 @@ mod tests {
                 .args(args)
                 .env("PSModulePath", &inherited)
                 .envs(&env)
-                .env(STATE_FILE_ENV, state_file.path())
+                .env(STATE_FILE_ENV, &state_file)
                 .output()
                 .unwrap();
             assert!(
@@ -1635,7 +1635,7 @@ mod tests {
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("acl-ok"));
             let payload =
-                parse_state_payload(&std::fs::read_to_string(state_file.path()).unwrap()).unwrap();
+                parse_state_payload(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
             assert_eq!(payload.exit_code, 0);
             assert!(
                 !payload
