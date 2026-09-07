@@ -1,7 +1,7 @@
 use mimir_plugin_sdk::{
     Commands, Context, Plugin, Services,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
-    raw::{host_paths, human_commands, plugin_runtime},
+    raw::{host_paths, human_commands, plugin_runtime, process},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -34,6 +34,43 @@ impl Plugin for Probe {
             host_paths::to_host(directory.to_str().unwrap())?,
         )
         .map_err(|error| error.to_string())?;
+        // Exercise native process cwd through the same conversion used for files.
+        let unix = host_paths::to_host("/").is_ok();
+        let child = process::start(
+            context,
+            &process::StartOptions {
+                program: if unix {
+                    "/bin/sh".into()
+                } else {
+                    "powershell.exe".into()
+                },
+                arguments: if unix {
+                    vec!["-c".into(), "pwd".into()]
+                } else {
+                    vec![
+                        "-NoProfile".into(),
+                        "-Command".into(),
+                        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); (Get-Location).Path".into(),
+                    ]
+                },
+                working_directory: Some(host_paths::to_host(directory.to_str().unwrap())?),
+                environment: Vec::new(),
+            },
+            None,
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        let mut output = child.stdout.data;
+        let mut bytes = Vec::new();
+        loop {
+            let (status, chunk) = output.read(Vec::with_capacity(1024)).await;
+            bytes.extend(chunk);
+            if matches!(status, mimir_plugin_sdk::wit_bindgen::StreamResult::Dropped) {
+                break;
+            }
+        }
+        child.stdout.completion.await.unwrap();
+        assert!(child.completion.await.unwrap().success);
+        std::fs::write("sdk-process.txt", bytes).map_err(|error| error.to_string())?;
         let mut commands = Vec::new();
         for name in [
             "start", "wait", "stop", "status", "drop", "identity", "replace",

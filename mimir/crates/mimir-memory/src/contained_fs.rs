@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn mutable_open_handle_link_count_is_rechecked() {
         let root = tempfile::tempdir().expect("root should be created");
-        let contained = ContainedDir::open(root.path(), false)
+        let contained = ContainedDir::open(root.path().canonicalize().unwrap(), false)
             .expect("root should open")
             .expect("root should exist");
         let original = root.path().join("session.jsonl");
@@ -512,7 +512,7 @@ mod tests {
             .expect("JSONL hard link should be created");
         std::fs::hard_link(&external_lock, root.path().join("session.lock"))
             .expect("lock hard link should be created");
-        let contained = ContainedDir::open(root.path(), false)
+        let contained = ContainedDir::open(root.path().canonicalize().unwrap(), false)
             .expect("root should open")
             .expect("root should exist");
 
@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn detached_root_rejects_mutation() {
         let parent = tempfile::tempdir().expect("parent should be created");
-        let configured = parent.path().join("root");
+        let configured = parent.path().canonicalize().unwrap().join("root");
         let detached = parent.path().join("detached");
         std::fs::create_dir(&configured).expect("configured root should be created");
         let contained = ContainedDir::open(&configured, false)
@@ -544,12 +544,13 @@ mod tests {
     #[test]
     fn equivalent_root_spellings_share_the_same_directory() {
         let parent = tempfile::tempdir().expect("parent should be created");
-        let root = parent.path().join("root");
+        let root = parent.path().canonicalize().unwrap().join("root");
         std::fs::create_dir(&root).expect("root should be created");
         let direct = ContainedDir::open(&root, false).unwrap().unwrap();
-        let equivalent = ContainedDir::open(parent.path().join("./root"), false)
-            .unwrap()
-            .unwrap();
+        let equivalent =
+            ContainedDir::open(parent.path().canonicalize().unwrap().join("./root"), false)
+                .unwrap()
+                .unwrap();
         let mut file = direct.create_new("shared").expect("file should be created");
         file.write_all(b"shared").expect("file should be written");
         file.sync_data().expect("file should sync");
