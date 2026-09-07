@@ -19,7 +19,10 @@ pub(super) fn read_output_lines(
     width: u16,
 ) -> Vec<Line<'static>> {
     if is_read_recovery_text(content) {
-        return plain_output_lines(content, width, theme::body_style());
+        return plain_output_lines(content, width, theme::body_style())
+            .into_iter()
+            .map(|line| line.line)
+            .collect();
     }
 
     let Some(view) = view else {

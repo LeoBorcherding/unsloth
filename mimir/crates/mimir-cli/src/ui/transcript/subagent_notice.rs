@@ -1,5 +1,6 @@
 use super::{cell::TranscriptCell, tool::ToolOutputMode};
 use crate::state::SubagentNotice;
+use crate::ui::hyperlink::LinkedLine;
 use ratatui::text::Line;
 use std::fmt::Write as _;
 
@@ -50,7 +51,7 @@ pub(super) fn completion_lines(
                 truncate_to_width(&format!("{} assignments", notices.len()), usize::from(width.saturating_sub(2))),
                 theme::tool_name_style(),
             ),
-        ]));
+        ]).into());
     }
     for (index, notice) in notices.iter().enumerate() {
         let SubagentNotice::Completion {
@@ -82,19 +83,22 @@ pub(super) fn completion_lines(
             format!("{marker} ")
         };
         let available = usize::from(width).saturating_sub(prefix.chars().count());
-        lines.push(Line::from(vec![
-            Span::styled(truncate_to_width(&prefix, usize::from(width)), style),
-            Span::styled(
-                truncate_to_width(
-                    &format!(
-                        "{}{suffix}",
-                        crate::ui::subagents::single_line(&completion.run.description)
+        lines.push(
+            Line::from(vec![
+                Span::styled(truncate_to_width(&prefix, usize::from(width)), style),
+                Span::styled(
+                    truncate_to_width(
+                        &format!(
+                            "{}{suffix}",
+                            crate::ui::subagents::single_line(&completion.run.description)
+                        ),
+                        available,
                     ),
-                    available,
+                    theme::tool_activity_detail_style(),
                 ),
-                theme::tool_activity_detail_style(),
-            ),
-        ]));
+            ])
+            .into(),
+        );
         if mode != ToolOutputMode::Full {
             continue;
         }
@@ -107,7 +111,7 @@ fn completion_details(
     completion: &mimir_types::PromptCommandSubagentCompletion,
     delivered: bool,
     width: u16,
-) -> Vec<Line<'static>> {
+) -> Vec<LinkedLine> {
     let mut lines = Vec::new();
     let run = &completion.run;
     let mut identity = format!(

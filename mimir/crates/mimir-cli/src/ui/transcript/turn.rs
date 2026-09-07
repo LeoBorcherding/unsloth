@@ -1,3 +1,4 @@
+use crate::ui::hyperlink::LinkedLine;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::state::{ToolStatus, Turn, TurnPart, TurnRole};
@@ -93,17 +94,23 @@ pub(super) fn render_turn(turn: &Turn, width: u16, output_mode: ToolOutputMode) 
 fn combine_segments(segments: Vec<RenderedSegment>) -> RenderedSegment {
     let mut lines = Vec::new();
     let mut pending_headers = Vec::new();
+    let mut annotations = Vec::new();
     for segment in segments {
         pending_headers.extend(segment.pending_headers.iter().map(|row| lines.len() + row));
+        annotations.extend(segment.annotations.iter().cloned().map(|mut link| {
+            link.row += lines.len();
+            link
+        }));
         lines.extend(segment.lines.iter().cloned());
     }
     RenderedSegment {
         lines: lines.into(),
         pending_headers,
+        annotations: annotations.into(),
     }
 }
 
-fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
+fn user_turn_lines(turn: &Turn, width: u16) -> Vec<LinkedLine> {
     let mut lines = Vec::new();
     for (index, part) in turn.parts.iter().enumerate() {
         match part {
@@ -122,7 +129,7 @@ fn user_turn_lines(turn: &Turn, width: u16) -> Vec<Line<'static>> {
             | TurnPart::Checkpoint(_) => {}
         }
         if index + 1 < turn.parts.len() {
-            lines.push(Line::default());
+            lines.push(LinkedLine::default());
         }
     }
     lines
@@ -257,11 +264,9 @@ fn render_part_segments(
                     content: content.content(),
                 };
                 match live_cache.as_deref_mut() {
-                    Some(cache) => cell
-                        .display_line_segments_streaming(width, &mut cache.assistant_markdown)
-                        .into_iter()
-                        .map(RenderedSegment::from)
-                        .collect(),
+                    Some(cache) => {
+                        cell.display_line_segments_streaming(width, &mut cache.assistant_markdown)
+                    }
                     None => vec![RenderedSegment::from(cell.display_lines(width))],
                 }
             }
@@ -344,7 +349,7 @@ fn thinking_lines(
     duration_ms: u64,
     animation_tick: u64,
     width: u16,
-) -> Vec<Line<'static>> {
+) -> Vec<LinkedLine> {
     TranscriptCell::Thinking {
         content,
         state: if is_active {

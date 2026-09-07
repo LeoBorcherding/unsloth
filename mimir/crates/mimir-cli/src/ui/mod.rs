@@ -391,7 +391,14 @@ fn render_app_parts(
     Paragraph::new(messages.visible_lines.clone())
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(areas.messages, buf);
-    hyperlink::linkify_visible_urls(buf, areas.messages);
+    if hyperlink::enabled() {
+        hyperlink::mark_links(
+            buf,
+            areas.messages,
+            &messages.visible_lines,
+            &messages.annotations,
+        );
+    }
 
     render_composer(app, areas, prompt_cache, buf);
     scenes::render(app, &prepared.scene, prepared.areas.root, buf);

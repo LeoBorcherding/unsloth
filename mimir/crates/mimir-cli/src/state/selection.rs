@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::{Position, Rect},
     style::{Modifier, Style},
     text::Line,
@@ -146,8 +146,17 @@ impl BufferSelectionSnapshot {
     fn from_buffer(buffer: &Buffer, area: Rect) -> Self {
         let rows = (area.top()..area.bottom())
             .map(|row| {
+                let mut trailing_columns = 0;
                 (area.left()..area.right())
-                    .map(|column| buffer[(column, row)].symbol().to_string())
+                    .map(|column| {
+                        if trailing_columns > 0 {
+                            trailing_columns -= 1;
+                            return String::new();
+                        }
+                        let cell = &buffer[(column, row)];
+                        trailing_columns = cell.cell_width().saturating_sub(1);
+                        visible_cell_text(cell.symbol()).to_string()
+                    })
                     .collect()
             })
             .collect();
@@ -503,6 +512,16 @@ impl TextSelection {
     pub(crate) const fn autoscroll_direction(&self) -> Option<SelectionScrollDirection> {
         self.autoscroll
     }
+}
+
+// Linked cells contain one visible grapheme surrounded by our OSC 8 pair.
+// Buffer-based views must copy the grapheme, not its terminal encoding.
+fn visible_cell_text(symbol: &str) -> &str {
+    symbol
+        .strip_prefix("\x1b]8;;")
+        .and_then(|link| link.split_once("\x1b\\"))
+        .and_then(|(_, text)| text.strip_suffix("\x1b]8;;\x1b\\"))
+        .unwrap_or(symbol)
 }
 
 fn style_selected_cells(

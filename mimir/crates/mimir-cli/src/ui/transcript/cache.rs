@@ -1,3 +1,4 @@
+use crate::ui::hyperlink::LineLinks;
 use std::{
     collections::HashMap,
     collections::hash_map::DefaultHasher,
@@ -75,6 +76,7 @@ pub(crate) struct PreparedTranscriptViewport {
     pub(crate) first_line: usize,
     pub(crate) visible_lines: Vec<Line<'static>>,
     pub(crate) pending_headers: Vec<usize>,
+    pub(crate) annotations: Vec<LineLinks>,
     layout: Arc<ChainedTranscriptLayout>,
 }
 
@@ -216,6 +218,7 @@ struct TranscriptLayout {
 struct TranscriptLayoutSegment {
     start: usize,
     lines: Arc<[Line<'static>]>,
+    annotations: Arc<[LineLinks]>,
 }
 
 impl TranscriptRenderCache {
@@ -238,6 +241,7 @@ impl TranscriptRenderCache {
                 active_thinking.as_deref(),
             ),
             pending_headers: layout.pending_headers(scroll_offset, viewport_height),
+            annotations: layout.visible_links(scroll_offset, viewport_height),
             layout,
         }
     }
@@ -854,6 +858,42 @@ impl ChainedTranscriptLayout {
         }
     }
 
+    fn visible_links(&self, start: usize, height: u16) -> Vec<LineLinks> {
+        let end = start.saturating_add(usize::from(height));
+        let mut annotations = Vec::new();
+        let first = self
+            .sections
+            .partition_point(|section| section.start + section.layout.total_height <= start);
+        for section in self.sections[first..]
+            .iter()
+            .take_while(|section| section.start < end)
+        {
+            let first_segment = section
+                .layout
+                .segment_index_at(start.saturating_sub(section.start));
+            for segment in section.layout.segments[first_segment..]
+                .iter()
+                .take_while(|segment| section.start + segment.start < end)
+            {
+                let offset = section.start + segment.start;
+                let first_link = segment
+                    .annotations
+                    .partition_point(|link| offset + link.row < start);
+                annotations.extend(
+                    segment.annotations[first_link..]
+                        .iter()
+                        .take_while(|link| offset + link.row < end)
+                        .cloned()
+                        .map(|mut link| {
+                            link.row = offset + link.row - start;
+                            link
+                        }),
+                );
+            }
+        }
+        annotations
+    }
+
     const fn total_height(&self) -> usize {
         self.total_height
     }
@@ -962,6 +1002,7 @@ impl TranscriptLayout {
             let segment = TranscriptLayoutSegment {
                 start: total_height,
                 lines: rendered.lines,
+                annotations: rendered.annotations,
             };
             total_height = total_height.saturating_add(segment.lines.len());
             if active_thinking_segment == Some(source_index) {

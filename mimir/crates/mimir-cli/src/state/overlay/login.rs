@@ -303,6 +303,7 @@ impl LoginOverlay {
                 filter.is_empty()
                     || entry.name.to_lowercase().contains(&filter)
                     || entry.id.to_lowercase().contains(&filter)
+                    || (entry.id == "chatgpt" && "openai".contains(&filter))
             })
             .collect()
     }

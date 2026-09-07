@@ -7,7 +7,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::{cell::Cell, sync::Arc};
 
-use crate::ui::{highlight, markdown::table, text::wrap, theme};
+use crate::ui::{
+    highlight,
+    hyperlink::{self, Link, LinkedLine},
+    markdown::table,
+    text::wrap,
+    theme,
+};
 
 mod cache;
 mod mermaid;
@@ -54,15 +60,19 @@ impl Default for MarkdownStyles {
 
 #[derive(Clone, Debug)]
 struct MarkdownLine {
-    line: Line<'static>,
+    line: LinkedLine,
     kind: MarkdownLineKind,
     list_item: Option<ListItemLine>,
 }
 
 impl MarkdownLine {
-    fn new(line: Line<'static>, kind: MarkdownLineKind, list_item: Option<ListItemLine>) -> Self {
+    fn new(
+        line: impl Into<LinkedLine>,
+        kind: MarkdownLineKind,
+        list_item: Option<ListItemLine>,
+    ) -> Self {
         Self {
-            line,
+            line: line.into(),
             kind,
             list_item,
         }
@@ -96,7 +106,7 @@ struct ListFrame {
 
 #[derive(Clone, Debug)]
 struct LinkFrame {
-    span_start: usize,
+    label: String,
     url: String,
 }
 
@@ -107,8 +117,11 @@ struct LinkFrame {
 )]
 struct RenderState {
     styles: MarkdownStyles,
+    hyperlinks: bool,
     lines: Vec<MarkdownLine>,
     spans: Vec<Span<'static>>,
+    annotations: Vec<Link>,
+    bare_ranges: Vec<std::ops::Range<usize>>,
     in_code_block: bool,
     code_lang: String,
     code_buffer: String,
@@ -124,11 +137,14 @@ struct RenderState {
 }
 
 impl RenderState {
-    fn new() -> Self {
+    fn new(hyperlinks: bool) -> Self {
         Self {
             styles: MarkdownStyles::default(),
+            hyperlinks,
             lines: Vec::new(),
             spans: Vec::new(),
+            annotations: Vec::new(),
+            bare_ranges: Vec::new(),
             in_code_block: false,
             code_lang: String::new(),
             code_buffer: String::new(),
@@ -144,9 +160,32 @@ impl RenderState {
         }
     }
 
+    fn take_line(&mut self) -> LinkedLine {
+        let mut line = LinkedLine {
+            line: Line::from(std::mem::take(&mut self.spans)),
+            annotations: std::mem::take(&mut self.annotations),
+        };
+        if !self.bare_ranges.is_empty() {
+            let text = line.text();
+            for range in self.bare_ranges.drain(..) {
+                line.annotations.extend(
+                    hyperlink::url_links(&text[range.clone()])
+                        .into_iter()
+                        .map(|mut link| {
+                            link.range.start += range.start;
+                            link.range.end += range.start;
+                            link
+                        }),
+                );
+            }
+            line.annotations.sort_by_key(|link| link.range.start);
+        }
+        line
+    }
+
     fn flush_line(&mut self) {
         if !self.spans.is_empty() {
-            let line = Line::from(std::mem::take(&mut self.spans));
+            let line = self.take_line();
             self.push_markdown_line(line, self.current_line_kind());
         }
     }
@@ -166,7 +205,7 @@ impl RenderState {
         self.push_markdown_line(line, MarkdownLineKind::Preformatted);
     }
 
-    fn push_markdown_line(&mut self, line: Line<'static>, kind: MarkdownLineKind) {
+    fn push_markdown_line(&mut self, line: impl Into<LinkedLine>, kind: MarkdownLineKind) {
         self.lines
             .push(MarkdownLine::new(line, kind, self.current_list_item()));
     }
@@ -182,12 +221,40 @@ impl RenderState {
         if self.strike {
             style = style.patch(self.styles.strikethrough);
         }
+        self.push_link_text(text, style, true);
+    }
+
+    fn push_link_text(&mut self, text: &str, mut style: Style, bare_urls: bool) {
+        let start = self
+            .spans
+            .iter()
+            .map(|span| span.content.len())
+            .sum::<usize>();
+        if let Some(frame) = self.link_stack.last_mut() {
+            frame.label.push_str(text);
+            style = style.patch(self.styles.link);
+            if let Some(destination) = hyperlink::normalized_href(&frame.url) {
+                self.annotations.push(Link {
+                    range: start..start + text.len(),
+                    destination,
+                });
+            }
+        } else if bare_urls {
+            let end = start + text.len();
+            if let Some(previous) = self.bare_ranges.last_mut()
+                && previous.end == start
+            {
+                previous.end = end;
+            } else {
+                self.bare_ranges.push(start..end);
+            }
+        }
         self.spans.push(Span::styled(text.to_string(), style));
     }
 
     fn start_link(&mut self, url: &str) {
         self.link_stack.push(LinkFrame {
-            span_start: self.spans.len(),
+            label: String::new(),
             url: url.to_string(),
         });
     }
@@ -196,39 +263,26 @@ impl RenderState {
         let Some(frame) = self.link_stack.pop() else {
             return;
         };
-        if frame.span_start > self.spans.len() {
-            return;
-        }
-
-        let link_text = self.spans[frame.span_start..]
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect::<String>();
-        for span in &mut self.spans[frame.span_start..] {
-            span.style = span.style.patch(self.styles.link);
-        }
-
-        if link_text.trim().is_empty() {
-            self.spans.push(Span::styled(frame.url, self.styles.link));
-        } else if link_text.trim() != frame.url.trim() {
-            self.spans
-                .push(Span::styled(format!(" ({})", frame.url), self.styles.link));
+        let web = (frame.url.starts_with("https://") || frame.url.starts_with("http://"))
+            && hyperlink::normalized_href(&frame.url).is_some();
+        if frame.label.trim().is_empty() {
+            self.push_link_text(&frame.url, self.styles.link, true);
+        } else if (!self.hyperlinks || !web) && frame.label.trim() != frame.url.trim() {
+            self.spans.push(Span::raw(" ("));
+            self.push_link_text(&frame.url, self.styles.link, true);
+            self.spans.push(Span::raw(")"));
         }
     }
 
     fn push_heading(&mut self) {
-        let text: String = self
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
-        self.spans.clear();
         let style = match self.heading_level {
             1 => self.styles.h1,
             2 => self.styles.h2,
             _ => self.styles.h3,
         };
-        self.spans.push(Span::styled(text, style));
+        for span in &mut self.spans {
+            span.style = style.patch(span.style);
+        }
         self.flush_line();
         self.push_blank_line();
         self.heading_level = 0;
@@ -385,12 +439,14 @@ impl RenderState {
 
     fn start_table_cell(&mut self) {
         self.spans.clear();
+        self.annotations.clear();
+        self.bare_ranges.clear();
     }
 
     fn finish_table_cell(&mut self) {
-        let spans = std::mem::take(&mut self.spans);
+        let line = self.take_line();
         if let Some(table) = &mut self.table {
-            table.push_cell(spans);
+            table.push_cell(line);
         }
     }
 
@@ -518,8 +574,7 @@ impl RenderState {
     }
 
     fn push_inline_code(&mut self, code: &str) {
-        self.spans
-            .push(Span::styled(code.to_string(), self.styles.code));
+        self.push_link_text(code, self.styles.code, false);
     }
 }
 
@@ -527,7 +582,7 @@ impl RenderState {
 pub(crate) struct StreamingMarkdownCache {
     width: u16,
     stable_prefix: String,
-    stable_lines: Arc<[Line<'static>]>,
+    stable_lines: Arc<[LinkedLine]>,
     stable_revision: u64,
 
     theme_revision: u64,
@@ -537,8 +592,8 @@ pub(crate) struct StreamingMarkdownCache {
 pub(crate) struct StreamingMarkdownSegments {
     pub(crate) stable_prefix_len: usize,
     pub(crate) stable_revision: u64,
-    pub(crate) stable_lines: Arc<[Line<'static>]>,
-    pub(crate) unstable_lines: Vec<Line<'static>>,
+    pub(crate) stable_lines: Arc<[LinkedLine]>,
+    pub(crate) unstable_lines: Vec<LinkedLine>,
 }
 
 impl StreamingMarkdownCache {
@@ -574,7 +629,7 @@ impl StreamingMarkdownCache {
             );
             stable_lines.extend(self.stable_lines.iter().cloned());
             if !stable_lines.is_empty() && !extension_lines.is_empty() {
-                stable_lines.push(Line::default());
+                stable_lines.push(LinkedLine::default());
             }
             stable_lines.extend(extension_lines);
             self.stable_prefix.push_str(extension);
@@ -592,7 +647,7 @@ impl StreamingMarkdownCache {
             && !unstable_lines.is_empty()
             && self.stable_prefix.ends_with("\n\n")
         {
-            unstable_lines.insert(0, Line::default());
+            unstable_lines.insert(0, LinkedLine::default());
         }
 
         StreamingMarkdownSegments {
@@ -651,7 +706,7 @@ fn markdown_options() -> Options {
     options
 }
 
-pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
+pub fn render_markdown(text: &str, width: u16) -> Vec<LinkedLine> {
     let cache_key = MarkdownCacheKey::new(text, width);
     if let Some(cache_key) = &cache_key
         && let Some(lines) = cached_markdown(cache_key)
@@ -659,16 +714,16 @@ pub fn render_markdown(text: &str, width: u16) -> Vec<Line<'static>> {
         return lines;
     }
 
-    let lines = render_markdown_uncached(text, width);
+    let lines = render_markdown_uncached(text, width, hyperlink::enabled());
     if let Some(cache_key) = cache_key {
         cache_markdown(cache_key, &lines);
     }
     lines
 }
 
-fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
+fn render_markdown_uncached(text: &str, width: u16, hyperlinks: bool) -> Vec<LinkedLine> {
     let options = markdown_options();
-    let mut state = RenderState::new();
+    let mut state = RenderState::new(hyperlinks);
     let parser = Parser::new_ext(text, options);
 
     for event in parser {
@@ -680,7 +735,7 @@ fn render_markdown_uncached(text: &str, width: u16) -> Vec<Line<'static>> {
     wrap_markdown_lines(state.lines, width)
 }
 
-fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static>> {
+fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<LinkedLine> {
     let width = usize::from(width.max(1));
     let mut wrapped = Vec::with_capacity(lines.len());
     let mut current_list_item = None;
@@ -693,23 +748,25 @@ fn wrap_markdown_lines(lines: Vec<MarkdownLine>, width: u16) -> Vec<Line<'static
         match line.kind {
             MarkdownLineKind::Table => wrapped.push(line.line),
             MarkdownLineKind::Preformatted => {
-                let continuation_indent = wrap::leading_whitespace(&line.line);
-                wrapped.extend(wrap::adaptive_wrap_line(
-                    &line.line,
-                    &wrap::WrapOptions::new(width)
-                        .subsequent_indent(continuation_indent)
-                        .preserve_break_spaces(),
-                ));
+                let continuation_indent = wrap::leading_whitespace(&line.line.line);
+                wrapped.extend(
+                    line.line.wrap(
+                        &wrap::WrapOptions::new(width)
+                            .subsequent_indent(continuation_indent)
+                            .preserve_break_spaces(),
+                    ),
+                );
             }
             _ => {
                 let continuation_indent = line_list_item.map_or_else(
-                    || wrap::leading_whitespace(&line.line),
+                    || wrap::leading_whitespace(&line.line.line),
                     list_continuation_indent,
                 );
-                wrapped.extend(wrap::adaptive_wrap_line(
-                    &line.line,
-                    &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
-                ));
+                wrapped.extend(
+                    line.line.wrap(
+                        &wrap::WrapOptions::new(width).subsequent_indent(continuation_indent),
+                    ),
+                );
             }
         }
         current_list_item = current_list_item_after_line(
@@ -728,7 +785,7 @@ struct WrappedListItem {
 }
 
 fn push_list_separator_if_needed(
-    lines: &mut Vec<Line<'static>>,
+    lines: &mut Vec<LinkedLine>,
     current: Option<WrappedListItem>,
     next: ListItemLine,
 ) {
@@ -738,11 +795,11 @@ fn push_list_separator_if_needed(
     if current.info.id == next.id
         || current.info.depth != next.depth
         || current.line_count <= 1
-        || lines.last().is_some_and(|line| line.spans.is_empty())
+        || lines.last().is_some_and(|line| line.line.spans.is_empty())
     {
         return;
     }
-    lines.push(Line::default());
+    lines.push(LinkedLine::default());
 }
 
 fn current_list_item_after_line(
@@ -765,7 +822,10 @@ fn list_continuation_indent(info: ListItemLine) -> String {
 }
 
 fn trim_trailing_blank_lines(lines: &mut Vec<MarkdownLine>) {
-    while lines.last().is_some_and(|line| line.line.spans.is_empty()) {
+    while lines
+        .last()
+        .is_some_and(|line| line.line.line.spans.is_empty())
+    {
         lines.pop();
     }
 }

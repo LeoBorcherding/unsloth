@@ -3,14 +3,14 @@ use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::ui::{text::wrap, theme};
+use crate::ui::{hyperlink::LinkedLine, text::wrap, theme};
 
 const CELL_PADDING: usize = 2;
 const TOKEN_DELIMITERS: &[char] = &[' ', '\t', '\n', '/', '.', '-'];
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Cell {
-    pub(super) spans: Vec<Span<'static>>,
+    pub(super) line: LinkedLine,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -69,11 +69,11 @@ impl TableBuilder {
         }
     }
 
-    pub(super) fn push_cell(&mut self, spans: Vec<Span<'static>>) {
+    pub(super) fn push_cell(&mut self, line: LinkedLine) {
         self.current_row
             .get_or_insert_with(Row::default)
             .cells
-            .push(Cell { spans });
+            .push(Cell { line });
     }
 
     pub(super) fn finish(mut self) -> Table {
@@ -99,7 +99,7 @@ struct ColumnSize {
     ideal: usize,
 }
 
-pub(super) fn render(table: &Table, width: u16) -> Vec<Line<'static>> {
+pub(super) fn render(table: &Table, width: u16) -> Vec<LinkedLine> {
     let column_count = column_count(table);
     if column_count == 0 {
         return Vec::new();
@@ -122,7 +122,12 @@ pub(super) fn render(table: &Table, width: u16) -> Vec<Line<'static>> {
         .collect::<Vec<_>>();
 
     let mut lines = Vec::new();
-    lines.push(render_border(&border_widths, '╭', '┬', '╮'));
+    lines.push(LinkedLine::from(render_border(
+        &border_widths,
+        '╭',
+        '┬',
+        '╮',
+    )));
     lines.extend(render_row(
         &table.header,
         column_count,
@@ -130,7 +135,12 @@ pub(super) fn render(table: &Table, width: u16) -> Vec<Line<'static>> {
         &table.alignments,
         theme::table_header_style(),
     ));
-    lines.push(render_border(&border_widths, '├', '┼', '┤'));
+    lines.push(LinkedLine::from(render_border(
+        &border_widths,
+        '├',
+        '┼',
+        '┤',
+    )));
     for row in &table.rows {
         lines.extend(render_row(
             row,
@@ -140,7 +150,12 @@ pub(super) fn render(table: &Table, width: u16) -> Vec<Line<'static>> {
             theme::table_cell_style(),
         ));
     }
-    lines.push(render_border(&border_widths, '╰', '┴', '╯'));
+    lines.push(LinkedLine::from(render_border(
+        &border_widths,
+        '╰',
+        '┴',
+        '╯',
+    )));
     lines
 }
 
@@ -252,7 +267,7 @@ fn render_row(
     content_widths: &[usize],
     alignments: &[Alignment],
     base_style: Style,
-) -> Vec<Line<'static>> {
+) -> Vec<LinkedLine> {
     let border_style = theme::table_border_style();
     let wrapped_cells = (0..column_count)
         .map(|column| {
@@ -264,89 +279,78 @@ fn render_row(
 
     (0..row_height)
         .map(|line_index| {
-            let mut spans = Vec::new();
+            let mut output = LinkedLine::default();
             for column in 0..column_count {
-                spans.push(Span::styled("│", border_style));
-                spans.push(Span::styled(" ", base_style));
+                output.line.spans.push(Span::styled("│", border_style));
+                output.line.spans.push(Span::styled(" ", base_style));
                 let cell_line = wrapped_cells[column]
                     .get(line_index)
                     .cloned()
                     .unwrap_or_default();
                 push_aligned_cell(
-                    &mut spans,
+                    &mut output,
                     cell_line,
                     content_widths[column],
                     alignments.get(column).copied().unwrap_or(Alignment::Left),
                     base_style,
                 );
-                spans.push(Span::styled(" ", base_style));
+                output.line.spans.push(Span::styled(" ", base_style));
             }
-            spans.push(Span::styled("│", border_style));
-            Line::from(spans)
+            output.line.spans.push(Span::styled("│", border_style));
+            output
         })
         .collect()
 }
 
-fn wrap_cell(cell: &Cell, width: usize, base_style: Style) -> Vec<Line<'static>> {
+fn wrap_cell(cell: &Cell, width: usize, base_style: Style) -> Vec<LinkedLine> {
     let width = width.max(1);
-    let line = Line::from(
-        cell.spans
-            .iter()
-            .map(|span| Span::styled(span.content.to_string(), base_style.patch(span.style)))
-            .collect::<Vec<_>>(),
-    );
-    if line.spans.is_empty() {
-        return vec![Line::default()];
+    let mut line = cell.line.clone();
+    for span in &mut line.line.spans {
+        span.style = base_style.patch(span.style);
     }
-
-    wrap::adaptive_wrap_line(&line, &wrap::WrapOptions::new(width))
+    line.wrap(&wrap::WrapOptions::new(width))
         .into_iter()
         .flat_map(|line| force_wrap_line(&line, width))
         .collect()
 }
 
-fn force_wrap_line(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
-    if line.width() <= width {
-        return vec![Line::from(
-            line.spans
-                .iter()
-                .map(|span| Span::styled(span.content.to_string(), span.style))
-                .collect::<Vec<_>>(),
-        )];
+fn force_wrap_line(line: &LinkedLine, width: usize) -> Vec<LinkedLine> {
+    if line.line.width() <= width {
+        return vec![line.clone()];
     }
-
     let mut lines = Vec::new();
     let mut spans = Vec::new();
     let mut current_width = 0usize;
-    for span in &line.spans {
+    let mut start = 0;
+    let mut end = 0;
+    for span in &line.line.spans {
         for ch in span.content.chars() {
-            let ch_text = ch.to_string();
-            let ch_width = usize::from(ch_text.as_str().cell_width());
+            let text = ch.to_string();
+            let ch_width = usize::from(text.as_str().cell_width());
             if current_width > 0 && current_width.saturating_add(ch_width) > width {
-                lines.push(Line::from(std::mem::take(&mut spans)));
+                lines.push(line.slice(Line::from(std::mem::take(&mut spans)), start..end, 0));
+                start = end;
                 current_width = 0;
             }
-            current_width = current_width.saturating_add(ch_width);
-            spans.push(Span::styled(ch_text, span.style));
+            end += ch.len_utf8();
+            current_width += ch_width;
+            spans.push(Span::styled(text, span.style));
         }
     }
     if !spans.is_empty() {
-        lines.push(Line::from(spans));
-    }
-    if lines.is_empty() {
-        lines.push(Line::default());
+        lines.push(line.slice(Line::from(spans), start..end, 0));
     }
     lines
 }
 
 fn push_aligned_cell(
-    spans: &mut Vec<Span<'static>>,
-    line: Line<'static>,
+    output: &mut LinkedLine,
+    line: LinkedLine,
     width: usize,
     alignment: Alignment,
     base_style: Style,
 ) {
-    let line_width = line.width();
+    let line_width = line.line.width();
     let extra = width.saturating_sub(line_width);
     let (left, right) = match alignment {
         Alignment::Center => {
@@ -358,19 +362,22 @@ fn push_aligned_cell(
     };
 
     if left > 0 {
-        spans.push(Span::styled(" ".repeat(left), base_style));
+        output
+            .line
+            .spans
+            .push(Span::styled(" ".repeat(left), base_style));
     }
-    spans.extend(line.spans);
+    output.append(line);
     if right > 0 {
-        spans.push(Span::styled(" ".repeat(right), base_style));
+        output
+            .line
+            .spans
+            .push(Span::styled(" ".repeat(right), base_style));
     }
 }
 
 fn cell_text(cell: &Cell) -> String {
-    cell.spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect()
+    cell.line.text()
 }
 
 fn max_token_width(text: &str) -> usize {

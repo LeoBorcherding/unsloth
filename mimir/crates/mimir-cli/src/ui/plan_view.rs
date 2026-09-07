@@ -1,3 +1,4 @@
+use crate::ui::hyperlink::{self, LineLinks, LinkedLine};
 use ratatui::{
     buffer::{Buffer, CellWidth},
     layout::Alignment,
@@ -23,7 +24,7 @@ const PLAN_VIEW_OVERSCAN_ROWS: usize = 2;
 pub(super) struct PreparedPlanView {
     area: Rect,
     layout: PlanLayout,
-    body_lines: Vec<Line<'static>>,
+    body_lines: Vec<LinkedLine>,
     scroll_offset: usize,
 }
 
@@ -92,7 +93,7 @@ fn render_plan_view_parts(
     app: &App,
     area: Rect,
     layout: PlanLayout,
-    body_lines: &[Line<'static>],
+    body_lines: &[LinkedLine],
     scroll_offset: usize,
     buf: &mut Buffer,
 ) {
@@ -100,17 +101,33 @@ fn render_plan_view_parts(
 
     render_header(app, layout.header, buf);
     let visible_lines = visible_plan_lines(body_lines, scroll_offset, layout.body.height);
-    Paragraph::new(visible_lines)
+    let annotations = visible_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| !line.annotations.is_empty())
+        .map(|(row, line)| LineLinks {
+            row,
+            annotations: line.annotations.clone(),
+        })
+        .collect::<Vec<_>>();
+    let lines = visible_lines
+        .into_iter()
+        .map(|line| line.line)
+        .collect::<Vec<_>>();
+    Paragraph::new(lines.clone())
         .style(Style::default().fg(text_color()).bg(app_bg()))
         .render(layout.body, buf);
+    if hyperlink::enabled() {
+        hyperlink::mark_links(buf, layout.body, &lines, &annotations);
+    }
     render_footer(layout.footer, buf);
 }
 
 fn visible_plan_lines(
-    lines: &[Line<'static>],
+    lines: &[LinkedLine],
     scroll_offset: usize,
     viewport_height: u16,
-) -> Vec<Line<'static>> {
+) -> Vec<LinkedLine> {
     if viewport_height == 0 {
         return Vec::new();
     }
@@ -247,12 +264,15 @@ fn tab_spans(sections: &[PlanSection], width: u16, selected: usize) -> Vec<TabSp
         .collect()
 }
 
-fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+fn body_lines(app: &App, width: u16) -> Vec<LinkedLine> {
     let Some(document) = app.state.plan.document() else {
-        return vec![Line::from(Span::styled(
-            "No submitted plan yet",
-            Style::default().fg(subtle_color()).bg(app_bg()),
-        ))];
+        return vec![
+            Line::from(Span::styled(
+                "No submitted plan yet",
+                Style::default().fg(subtle_color()).bg(app_bg()),
+            ))
+            .into(),
+        ];
     };
     let Some(section) = document.selected_section(app.state.plan.selected_tab()) else {
         return Vec::new();
@@ -260,7 +280,7 @@ fn body_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     render_section(section, width)
 }
 
-fn render_section(section: &PlanSection, width: u16) -> Vec<Line<'static>> {
+fn render_section(section: &PlanSection, width: u16) -> Vec<LinkedLine> {
     if section.body.is_empty() {
         Vec::new()
     } else {

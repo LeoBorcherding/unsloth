@@ -295,6 +295,7 @@ impl ModelChoice {
         let filter = filter.to_lowercase();
         self.provider_id.to_lowercase().contains(&filter)
             || self.provider_name.to_lowercase().contains(&filter)
+            || (self.provider_id == "chatgpt" && "openai".contains(&filter))
             || self.model.to_lowercase().contains(&filter)
             || self
                 .model_name

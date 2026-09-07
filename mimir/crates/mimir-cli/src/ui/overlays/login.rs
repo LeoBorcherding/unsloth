@@ -22,6 +22,7 @@ use super::shell::{
 
 const LOGIN_DIALOG_WIDTH: u16 = 64;
 const LOGIN_CREDENTIALS_HEIGHT: u16 = 15;
+const LOGIN_API_KEY_HEIGHT: u16 = 9;
 const LOGIN_VALIDATING_HEIGHT: u16 = 9;
 
 const LOGIN_OAUTH_HEIGHT: u16 = 12;
@@ -124,7 +125,7 @@ fn render_provider_api_key(
     let inner = render_modal_shell(
         area,
         LOGIN_DIALOG_WIDTH,
-        LOGIN_CREDENTIALS_HEIGHT,
+        LOGIN_API_KEY_HEIGHT,
         LOGIN_HEADER_LABEL,
         buf,
     );
@@ -135,16 +136,16 @@ fn render_provider_api_key(
         format!("{provider_name} API Key"),
         Style::default().fg(text_color()).bg(modal_bg()),
     ))
-    .render(content_row(inner, API_KEY_LABEL_ROW), buf);
+    .render(content_row(inner, 2), buf);
     render_editor(
         &login.api_key,
-        content_row(inner, API_KEY_EDITOR_ROW),
+        content_row(inner, 3),
         true,
         cursor_visible,
         None,
         buf,
     );
-    render_error(login, inner, ERROR_ROW, buf);
+    render_error(login, inner, 5, buf);
     render_footer("enter save · esc providers", inner, buf);
 }
 

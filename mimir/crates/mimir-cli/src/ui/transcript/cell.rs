@@ -1,8 +1,10 @@
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
+use super::RenderedSegment;
 use crate::state::{PlanReadyPreview, ShellTranscript, TextPart};
+use crate::ui::hyperlink::LinkedLine;
 
 use super::super::{
     markdown,
@@ -56,7 +58,7 @@ pub(super) enum TranscriptCell<'a> {
 pub(super) struct StreamingAssistantMessageCache {
     markdown: markdown::StreamingMarkdownCache,
     stable_key: Option<StableAssistantMessageKey>,
-    stable_lines: Arc<[Line<'static>]>,
+    stable_lines: RenderedSegment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +71,7 @@ struct StableAssistantMessageKey {
 }
 
 impl TranscriptCell<'_> {
-    pub(super) fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
+    pub(super) fn display_lines(&self, width: u16) -> Vec<LinkedLine> {
         match self {
             Self::Assistant { content } => assistant_message_lines(content, width),
             Self::System { content } => system_message_lines(content, width),
@@ -97,19 +99,19 @@ impl TranscriptCell<'_> {
         &self,
         width: u16,
         cache: &mut StreamingAssistantMessageCache,
-    ) -> Vec<Arc<[Line<'static>]>> {
+    ) -> Vec<RenderedSegment> {
         match self {
             Self::Assistant { content } => {
                 assistant_message_line_segments_streaming(content, width, cache)
             }
-            _ => vec![shared_lines(self.display_lines(width))],
+            _ => vec![self.display_lines(width).into()],
         }
     }
 }
 
-fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>> {
+fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<LinkedLine> {
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled("◆︎", theme::running_style()))];
+        return vec![Line::from(Span::styled("◆︎", theme::running_style())).into()];
     };
     let content_width_u16 = usize_to_u16_saturating(content_width);
 
@@ -135,33 +137,39 @@ fn plan_ready_lines(preview: &PlanReadyPreview, width: u16) -> Vec<Line<'static>
             Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
             Line::from(Span::styled(section.title.clone(), theme::heading_style(2))),
         ),
-    ];
+    ]
+    .into_iter()
+    .map(LinkedLine::from)
+    .collect::<Vec<_>>();
 
     if !section.body.trim().is_empty() {
         lines.extend(
             markdown::render_markdown(&section.body, content_width_u16)
                 .into_iter()
                 .map(|line| {
-                    prefixed_line(
-                        Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
-                        line,
-                    )
+                    line.prefix(Span::styled(
+                        ASSISTANT_CONTINUATION_MARKER,
+                        theme::block_border_style(),
+                    ))
                 }),
         );
     }
-    lines.push(prefixed_line(
-        Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
-        Line::from(Span::styled(
-            "Press Ctrl+P to view the full plan.",
-            theme::muted_style(),
-        )),
-    ));
+    lines.push(
+        prefixed_line(
+            Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style()),
+            Line::from(Span::styled(
+                "Press Ctrl+P to view the full plan.",
+                theme::muted_style(),
+            )),
+        )
+        .into(),
+    );
     lines
 }
 
-pub(super) fn user_message_lines(content: &TextPart, width: u16) -> Vec<Line<'static>> {
+pub(super) fn user_message_lines(content: &TextPart, width: u16) -> Vec<LinkedLine> {
     let Some(content_width) = usable_content_width(width, 2) else {
-        return vec![Line::from(Span::styled(">", theme::user_marker_style()))];
+        return vec![Line::from(Span::styled(">", theme::user_marker_style())).into()];
     };
     let options = WrapOptions::new(content_width).preserve_break_spaces();
     let mut source_offset = 0;
@@ -183,7 +191,7 @@ pub(super) fn user_message_lines(content: &TextPart, width: u16) -> Vec<Line<'st
                 .collect::<Vec<_>>();
             let line = Line::from(Span::styled(text.to_string(), theme::body_style()));
             let line = style_reference_ranges(line, &ranges);
-            wrap::adaptive_wrap_line(&style_image_placeholders(line), &options)
+            LinkedLine::annotate_urls(style_image_placeholders(line)).wrap(&options)
         })
         .collect::<Vec<_>>();
 
@@ -196,16 +204,16 @@ pub(super) fn user_message_lines(content: &TextPart, width: u16) -> Vec<Line<'st
             } else {
                 Span::raw("  ")
             };
-            prefixed_line(prefix, line)
+            line.prefix(prefix)
         })
         .collect()
 }
 
-fn branch_summary_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+fn branch_summary_lines(content: &str, width: u16) -> Vec<LinkedLine> {
     let content_width = width.saturating_sub(2).max(1);
     let lines = markdown::render_markdown(content, content_width);
     if lines.is_empty() {
-        return vec![branch_summary_line(Line::default(), width)];
+        return vec![branch_summary_line(LinkedLine::default(), width)];
     }
 
     lines
@@ -214,7 +222,8 @@ fn branch_summary_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
+fn branch_summary_line(mut linked: LinkedLine, width: u16) -> LinkedLine {
+    let line = &mut linked.line;
     let mut spans = Vec::with_capacity(line.spans.len().saturating_add(2));
     let used_width = 2usize.saturating_add(line.width());
     spans.push(Span::styled("  ", theme::prompt_style()));
@@ -230,7 +239,12 @@ fn branch_summary_line(mut line: Line<'static>, width: u16) -> Line<'static> {
             theme::prompt_style(),
         ));
     }
-    Line::from(spans).style(theme::prompt_style())
+    linked.line = Line::from(spans).style(theme::prompt_style());
+    for link in &mut linked.annotations {
+        link.range.start += 2;
+        link.range.end += 2;
+    }
+    linked
 }
 
 fn style_image_placeholders(line: Line<'static>) -> Line<'static> {
@@ -293,7 +307,7 @@ fn image_placeholder_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn assistant_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+fn assistant_message_lines(content: &str, width: u16) -> Vec<LinkedLine> {
     if content.is_empty() {
         return Vec::new();
     }
@@ -305,7 +319,7 @@ fn assistant_message_line_segments_streaming(
     content: &str,
     width: u16,
     cache: &mut StreamingAssistantMessageCache,
-) -> Vec<Arc<[Line<'static>]>> {
+) -> Vec<RenderedSegment> {
     if content.is_empty() {
         return Vec::new();
     }
@@ -319,24 +333,25 @@ fn assistant_message_line_segments_streaming(
     };
     if cache.stable_key != Some(stable_key) {
         cache.stable_key = Some(stable_key);
-        cache.stable_lines = shared_lines(rendered.stable_lines.iter().cloned().collect());
+        cache.stable_lines = rendered
+            .stable_lines
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
     }
 
     let mut segments = Vec::new();
-    if !cache.stable_lines.is_empty() {
+    if !cache.stable_lines.lines.is_empty() {
         segments.push(cache.stable_lines.clone());
     }
     if !rendered.unstable_lines.is_empty() {
-        segments.push(shared_lines(rendered.unstable_lines));
+        segments.push(rendered.unstable_lines.into());
     }
     segments
 }
 
-fn shared_lines(lines: Vec<Line<'static>>) -> Arc<[Line<'static>]> {
-    Arc::from(lines.into_boxed_slice())
-}
-
-fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+fn system_message_lines(content: &str, width: u16) -> Vec<LinkedLine> {
     let Some(content_width) = usable_content_width(width, 2) else {
         return Vec::new();
     };
@@ -349,12 +364,12 @@ fn system_message_lines(content: &str, width: u16) -> Vec<Line<'static>> {
             } else {
                 Span::styled(ASSISTANT_CONTINUATION_MARKER, theme::block_border_style())
             };
-            prefixed_line(prefix, line)
+            line.prefix(prefix)
         })
         .collect()
 }
 
-fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<'static>> {
+fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<LinkedLine> {
     let status = if transcript.is_error { "error" } else { "done" };
     let mut header = vec![
         Span::styled(USER_MARKER, theme::user_marker_style()),
@@ -369,7 +384,9 @@ fn shell_transcript_lines(transcript: &ShellTranscript, width: u16) -> Vec<Line<
         ));
     }
 
-    let mut lines = vec![Line::from(header).style(theme::body_style())];
+    let mut lines = vec![LinkedLine::annotate_urls(
+        Line::from(header).style(theme::body_style()),
+    )];
     let output = transcript.output();
     let output = output.trim_end();
     if !output.is_empty() {
@@ -395,7 +412,7 @@ fn thinking_lines(
     expanded: bool,
     elapsed_secs: u64,
     animation_tick: u64,
-) -> Vec<Line<'static>> {
+) -> Vec<LinkedLine> {
     let header = match state {
         ThinkingState::Streaming => streaming_thinking_header(elapsed_secs, animation_tick),
         ThinkingState::Complete => Line::from(Span::styled(
@@ -403,7 +420,10 @@ fn thinking_lines(
             theme::thinking_label_style(),
         )),
     };
-    let mut lines = thinking_header_lines(&header, width);
+    let mut lines = thinking_header_lines(&header, width)
+        .into_iter()
+        .map(LinkedLine::from)
+        .collect::<Vec<_>>();
     if expanded && !content.trim().is_empty() {
         lines.extend(thinking_body_lines(content, width));
     }
@@ -491,7 +511,7 @@ fn thinking_header_lines(header: &Line<'_>, width: u16) -> Vec<Line<'static>> {
     wrap::adaptive_wrap_line(header, &WrapOptions::new(content_width))
 }
 
-fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
+fn thinking_body_lines(content: &str, width: u16) -> Vec<LinkedLine> {
     let Some(content_width) = usable_content_width(width, 0) else {
         return Vec::new();
     };
@@ -499,7 +519,7 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
     markdown::render_markdown(content, usize_to_u16_saturating(content_width))
         .into_iter()
         .map(|mut line| {
-            for span in &mut line.spans {
+            for span in &mut line.line.spans {
                 span.style = span.style.patch(theme::thinking_body_style());
             }
             line
@@ -507,7 +527,7 @@ fn thinking_body_lines(content: &str, width: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn block_body_lines<F>(content: &str, width: u16, style_for_line: F) -> Vec<Line<'static>>
+fn block_body_lines<F>(content: &str, width: u16, style_for_line: F) -> Vec<LinkedLine>
 where
     F: Fn(&str) -> ratatui::style::Style,
 {
@@ -519,26 +539,29 @@ where
     for source_line in content.lines() {
         let normalized = normalize_tool_output_line(source_line);
         if normalized.is_empty() {
-            lines.push(Line::from(Span::styled(
-                SHELL_OUTPUT_PREFIX,
-                theme::block_border_style(),
-            )));
+            lines.push(
+                Line::from(Span::styled(
+                    SHELL_OUTPUT_PREFIX,
+                    theme::block_border_style(),
+                ))
+                .into(),
+            );
             continue;
         }
 
-        let wrapped = wrap::adaptive_wrap_line(
-            &Line::from(Span::styled(
-                normalized.clone(),
-                style_for_line(&normalized),
-            )),
+        let wrapped = LinkedLine::annotate_urls(Line::from(Span::styled(
+            normalized.clone(),
+            style_for_line(&normalized),
+        )))
+        .wrap(
             &WrapOptions::new(content_width)
                 .subsequent_indent(" ".repeat(tool_body_continuation_indent(&normalized))),
         );
         for wrapped_line in wrapped {
-            lines.push(prefixed_line(
-                Span::styled(SHELL_OUTPUT_PREFIX, theme::block_border_style()),
-                wrapped_line,
-            ));
+            lines.push(wrapped_line.prefix(Span::styled(
+                SHELL_OUTPUT_PREFIX,
+                theme::block_border_style(),
+            )));
         }
     }
     lines
@@ -564,7 +587,10 @@ mod tests {
     #[test]
     fn transcript_cell_marker_background_semantic_role_matrix() {
         let assistant = assistant_message_lines("first\nsecond", 40);
-        let assistant_text = assistant.iter().map(line_text).collect::<Vec<_>>();
+        let assistant_text = assistant
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
         assert_eq!(
             assistant_text,
             ["first", "second"],
@@ -573,15 +599,15 @@ mod tests {
 
         let user = user_message_lines(&TextPart::from("hello"), 40);
         assert_eq!(user.len(), 1, "user row count");
-        assert_eq!(line_text(&user[0]), "> hello", "user marker text");
-        assert_eq!(user[0].style.bg, None, "user row has no background");
+        assert_eq!(line_text(&user[0].line), "> hello", "user marker text");
+        assert_eq!(user[0].line.style.bg, None, "user row has no background");
         assert_eq!(
-            user[0].spans[0].style.fg,
+            user[0].line.spans[0].style.fg,
             Some(theme::success_color()),
             "user marker success role"
         );
         assert_eq!(
-            user[0].spans[0].style.bg, None,
+            user[0].line.spans[0].style.bg, None,
             "user marker has no background"
         );
 
@@ -591,7 +617,8 @@ mod tests {
         );
         let area = Rect::new(0, 0, 48, u16::try_from(branch.len()).unwrap());
         let mut buffer = Buffer::empty(area);
-        Paragraph::new(branch).render(area, &mut buffer);
+        Paragraph::new(branch.into_iter().map(|line| line.line).collect::<Vec<_>>())
+            .render(area, &mut buffer);
         for row in area.y..area.bottom() {
             assert!(
                 (area.x..area.right()).all(|column| buffer[(column, row)].bg == theme::prompt_bg()),
@@ -607,14 +634,17 @@ mod tests {
         let mut cache = StreamingAssistantMessageCache::default();
         let streaming = assistant_message_line_segments_streaming("hello", 1, &mut cache);
 
-        assert_eq!(line_text(&committed[0]), "h");
-        assert_eq!(line_text(&streaming[0][0]), "h");
+        assert_eq!(line_text(&committed[0].line), "h");
+        assert_eq!(line_text(&streaming[0].lines[0]), "h");
     }
 
     #[test]
     fn assistant_message_keeps_markdown_blank_rows_without_a_gutter() {
         let lines = assistant_message_lines("## Section\nBody text", 40);
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert_eq!(rendered, ["Section", "", "Body text"]);
     }
@@ -622,7 +652,10 @@ mod tests {
     #[test]
     fn system_message_uses_one_marker_with_aligned_continuations() {
         let lines = system_message_lines("MCP servers\n• docs: connected · http", 80);
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert_eq!(rendered, ["◆︎ MCP servers", "  • docs: connected · http"]);
     }
@@ -633,7 +666,10 @@ mod tests {
             &TextPart::from("# Heading\n\n- **item** with [docs](https://example.com)\n@missing"),
             100,
         );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert_eq!(
             rendered,
@@ -645,6 +681,7 @@ mod tests {
             ]
         );
         let missing = lines[3]
+            .line
             .spans
             .iter()
             .find(|span| span.content.contains("@missing"))
@@ -667,18 +704,21 @@ mod tests {
         let content = TextPart::new("review @explore then @explore but not @missing", [21..29]);
         let lines = user_message_lines(&content, 100);
         let selected = lines[0]
+            .line
             .spans
             .iter()
             .find(|span| span.content.as_ref() == "@explore")
             .expect("selected occurrence span");
         assert_eq!(selected.style, theme::reference_mention_style());
         let unselected = lines[0]
+            .line
             .spans
             .iter()
             .find(|span| span.content.contains("review @explore then "))
             .expect("unselected duplicate span");
         assert_eq!(unselected.style, theme::body_style());
         let missing = lines[0]
+            .line
             .spans
             .iter()
             .find(|span| span.content.contains("@missing"))
@@ -692,9 +732,13 @@ mod tests {
         let lines = user_message_lines(&TextPart::from("abcdefghijkl"), WIDTH);
 
         assert!(lines.len() > 1);
-        assert!(lines.iter().all(|line| line.width() <= usize::from(WIDTH)));
-        assert_eq!(line_text(&lines[0]), "> abcdef");
-        assert_eq!(line_text(&lines[1]), "  ghijkl");
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.line.width() <= usize::from(WIDTH))
+        );
+        assert_eq!(line_text(&lines[0].line), "> abcdef");
+        assert_eq!(line_text(&lines[1].line), "  ghijkl");
     }
 
     #[test]
@@ -702,6 +746,7 @@ mod tests {
         let lines = user_message_lines(&TextPart::from("[Image #1] whats on the image?"), 100);
 
         let placeholder = lines[0]
+            .line
             .spans
             .iter()
             .filter(|span| span.style.fg == Some(theme::link_color()))
@@ -709,6 +754,7 @@ mod tests {
             .collect::<String>();
         assert_eq!(placeholder, "[Image #1]");
         let placeholder_span = lines[0]
+            .line
             .spans
             .iter()
             .find(|span| span.content.as_ref() == "[Image #1]")
@@ -720,6 +766,7 @@ mod tests {
                 .contains(ratatui::style::Modifier::ITALIC)
         );
         let prompt = lines[0]
+            .line
             .spans
             .iter()
             .find(|span| span.content.contains("whats on the image?"))
@@ -730,7 +777,10 @@ mod tests {
     #[test]
     fn assistant_wrapped_continuation_keeps_indent() {
         let lines = assistant_message_lines("- parent\n  - indented item text that wraps", 20);
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert!(rendered.iter().any(|line| line.starts_with("    ")));
     }
@@ -744,16 +794,22 @@ mod tests {
         let mut cache = StreamingAssistantMessageCache::default();
         let streaming = assistant_message_line_segments_streaming(content, WIDTH, &mut cache)
             .into_iter()
-            .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+            .flat_map(|segment| segment.lines.iter().cloned().collect::<Vec<_>>())
             .collect::<Vec<_>>();
 
         assert!(committed.len() > 3, "the long path should wrap");
         assert!(
             committed
                 .iter()
-                .all(|line| line.width() <= usize::from(WIDTH))
+                .all(|line| line.line.width() <= usize::from(WIDTH))
         );
-        assert_eq!(streaming, committed);
+        assert_eq!(
+            streaming,
+            committed
+                .into_iter()
+                .map(|line| line.line)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -769,7 +825,7 @@ mod tests {
 
         let rendered = plan_ready_lines(&preview, 80)
             .iter()
-            .map(line_text)
+            .map(|line| line_text(&line.line))
             .collect::<Vec<_>>();
 
         assert!(rendered[0].contains("◆︎ Plan is ready: Structured plan"));
@@ -794,17 +850,20 @@ mod tests {
             2,
             54,
         );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert_eq!(rendered, ["∴︎ Thinking... (2s) (ctrl+o to expand thinking)"]);
         assert!(!rendered.iter().any(|line| line.contains("checking")));
-        assert!(lines[0].spans.iter().any(|span| {
+        assert!(lines[0].line.spans.iter().any(|span| {
             span.style
                 .add_modifier
                 .contains(ratatui::style::Modifier::ITALIC)
         }));
 
-        assert!(lines[0].spans.iter().all(|span| {
+        assert!(lines[0].line.spans.iter().all(|span| {
             !span
                 .style
                 .add_modifier
@@ -897,7 +956,10 @@ mod tests {
             3,
             99,
         );
-        let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+        let rendered = lines
+            .iter()
+            .map(|line| line_text(&line.line))
+            .collect::<Vec<_>>();
 
         assert_eq!(rendered, ["∴︎ Thought for 3s (ctrl+o to expand thinking)"]);
         assert!(!rendered.iter().any(|line| line.contains("checked")));
@@ -914,7 +976,10 @@ mod tests {
                 4,
                 0,
             );
-            let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
+            let rendered = lines
+                .iter()
+                .map(|line| line_text(&line.line))
+                .collect::<Vec<_>>();
 
             assert!(rendered[0].starts_with("∴︎ "));
             assert!(

@@ -60,7 +60,11 @@ impl TextEdit {
             | (TextEditKey::Tab | TextEditKey::Char(_), false, false)
             | (TextEditKey::Char('m' | 'y'), true, false) => Some(TextMutationKind::Insert),
             (TextEditKey::Backspace | TextEditKey::Delete, false, _)
-            | (TextEditKey::Char('h' | 'j' | 'k' | 'w' | 'x'), true, false)
+            | (
+                TextEditKey::Backspace | TextEditKey::Char('h' | 'j' | 'k' | 'w' | 'x'),
+                true,
+                false,
+            )
             | (TextEditKey::Char('d' | 'h'), false, true) => Some(TextMutationKind::Delete),
             (TextEditKey::Char('r' | 'u'), true, false) => Some(TextMutationKind::History),
             _ => None,
@@ -392,6 +396,14 @@ fn line_byte_for_char(line: &str, col: usize) -> Option<usize> {
 }
 
 const fn input_from_text_edit(edit: TextEdit) -> Input {
+    if matches!(edit.key, TextEditKey::Backspace) && edit.modifiers.ctrl && !edit.modifiers.alt {
+        return Input {
+            key: Key::Char('w'),
+            ctrl: true,
+            alt: false,
+            shift: edit.modifiers.shift,
+        };
+    }
     if edit.modifiers.alt && !edit.modifiers.ctrl {
         match edit.key {
             TextEditKey::Left => {
@@ -444,6 +456,25 @@ const fn key_from_text_edit_key(key: TextEditKey) -> Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_backspace_deletes_previous_words_with_undo() {
+        let mut editor = TextEditor::new();
+        editor.insert_str("hello café world");
+        let edit = TextEdit::new(
+            TextEditKey::Backspace,
+            TextEditModifiers::new(true, false, false),
+        );
+        assert_eq!(edit.mutation_kind(), Some(TextMutationKind::Delete));
+        editor.apply_edit(edit);
+        assert_eq!(editor.text(), "hello café ");
+        editor.apply_edit(edit);
+        assert_eq!(editor.text(), "hello ");
+        editor.apply_edit(TextEdit::ctrl_char('u'));
+        assert_eq!(editor.text(), "hello café ");
+        editor.apply_edit(TextEdit::backspace());
+        assert_eq!(editor.text(), "hello café");
+    }
 
     #[test]
     fn edit_supports_utf8_input() {

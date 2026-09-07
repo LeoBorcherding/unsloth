@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-use ratatui::text::Line;
+use crate::ui::hyperlink::LinkedLine;
 
 use crate::ui::theme;
 
@@ -35,16 +35,16 @@ impl MarkdownCacheKey {
 
 #[derive(Debug, Default)]
 struct MarkdownCache {
-    lines_by_key: HashMap<MarkdownCacheKey, Vec<Line<'static>>>,
+    lines_by_key: HashMap<MarkdownCacheKey, Vec<LinkedLine>>,
     order: VecDeque<MarkdownCacheKey>,
 }
 
 impl MarkdownCache {
-    fn get(&self, key: &MarkdownCacheKey) -> Option<Vec<Line<'static>>> {
+    fn get(&self, key: &MarkdownCacheKey) -> Option<Vec<LinkedLine>> {
         self.lines_by_key.get(key).cloned()
     }
 
-    fn insert(&mut self, key: MarkdownCacheKey, lines: Vec<Line<'static>>) {
+    fn insert(&mut self, key: MarkdownCacheKey, lines: Vec<LinkedLine>) {
         if self.lines_by_key.contains_key(&key) {
             return;
         }
@@ -60,14 +60,14 @@ impl MarkdownCache {
     }
 }
 
-pub(super) fn cached_markdown(key: &MarkdownCacheKey) -> Option<Vec<Line<'static>>> {
+pub(super) fn cached_markdown(key: &MarkdownCacheKey) -> Option<Vec<LinkedLine>> {
     let cache = markdown_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.get(key)
 }
 
-pub(super) fn cache_markdown(key: MarkdownCacheKey, lines: &[Line<'static>]) {
+pub(super) fn cache_markdown(key: MarkdownCacheKey, lines: &[LinkedLine]) {
     let mut cache = markdown_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

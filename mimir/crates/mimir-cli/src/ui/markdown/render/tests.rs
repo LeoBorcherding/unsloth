@@ -1,6 +1,6 @@
+use crate::ui::hyperlink::LinkedLine;
 use ratatui::buffer::CellWidth;
 use ratatui::style::Modifier;
-use ratatui::text::Line;
 
 use crate::ui::theme;
 
@@ -14,8 +14,9 @@ use super::{
     render_markdown,
 };
 
-fn line_text(line: &Line<'_>) -> String {
-    line.spans
+fn line_text(line: &LinkedLine) -> String {
+    line.line
+        .spans
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
@@ -25,10 +26,10 @@ fn line_text(line: &Line<'_>) -> String {
 fn renders_heading_as_styled_line() {
     let lines = render_markdown("# Hello", 80);
     assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].spans[0].content.as_ref(), "Hello");
-    assert_eq!(lines[0].spans[0].style.fg, theme::heading_style(1).fg);
+    assert_eq!(lines[0].line.spans[0].content.as_ref(), "Hello");
+    assert_eq!(lines[0].line.spans[0].style.fg, theme::heading_style(1).fg);
     assert!(
-        lines[0].spans[0]
+        lines[0].line.spans[0]
             .style
             .add_modifier
             .contains(Modifier::BOLD)
@@ -237,7 +238,7 @@ fn narrow_table_wraps_cell_content_inside_border() {
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
     assert!(rendered.len() > 5);
-    assert!(lines.iter().all(|line| line.width() <= 18));
+    assert!(lines.iter().all(|line| line.line.width() <= 18));
     assert!(rendered.iter().any(|line| line.contains("alpha")));
     assert!(rendered.iter().any(|line| line.contains("epsilon")));
 }
@@ -246,12 +247,16 @@ fn narrow_table_wraps_cell_content_inside_border() {
 fn table_uses_header_and_border_styles() {
     let lines = render_markdown("| Col |\n| --- |\n| Cell |", 80);
     let header = lines[1]
+        .line
         .spans
         .iter()
         .find(|span| span.content.contains("Col"))
         .expect("header cell should render");
 
-    assert_eq!(lines[0].spans[0].style.fg, theme::table_border_style().fg);
+    assert_eq!(
+        lines[0].line.spans[0].style.fg,
+        theme::table_border_style().fg
+    );
     assert_eq!(header.style.fg, theme::table_header_style().fg);
     assert!(header.style.add_modifier.contains(Modifier::BOLD));
 }
@@ -261,7 +266,7 @@ fn inline_code_inside_table_keeps_inline_code_color() {
     let lines = render_markdown("| Command |\n| --- |\n| `cargo test` |", 80);
     let code = lines
         .iter()
-        .flat_map(|line| line.spans.iter())
+        .flat_map(|line| line.line.spans.iter())
         .find(|span| span.content.contains("cargo test"))
         .expect("inline code span should render inside table");
 
@@ -434,7 +439,7 @@ fn near_miss_mermaid_uses_native_fallback_before_exposing_source() {
     let text = rendered.join("\n");
 
     assert_eq!(rendered.first().map(String::as_str), Some("┌─ Mermaid"));
-    assert!(lines.iter().all(|line| line.width() <= 85));
+    assert!(lines.iter().all(|line| line.line.width() <= 85));
     assert!(text.contains("long label"));
     assert!(!text.contains("Mermaid diagram unavailable"));
     assert!(!text.contains("flowchart LR"));
@@ -557,6 +562,7 @@ fn renders_markdown_links_with_visible_target() {
 
     assert_eq!(rendered, ["Read the docs (https://example.com/docs)."]);
     let link = lines[0]
+        .line
         .spans
         .iter()
         .find(|span| span.content.contains("the docs"))
@@ -572,7 +578,7 @@ fn wide_text_wraps_at_cell_boundaries_without_losing_unicode() {
 
     assert_eq!(rendered, ["ééé", "éé"]);
     assert_eq!(rendered.concat(), "ééééé");
-    assert!(lines.iter().all(|line| line.width() <= 3));
+    assert!(lines.iter().all(|line| line.line.width() <= 3));
 }
 #[test]
 fn streaming_markdown_preserves_stable_prefix_and_updates_visible_suffix() {
@@ -623,7 +629,7 @@ fn streaming_markdown_preserves_stable_prefix_and_updates_visible_suffix() {
     assert_eq!(visible, complete);
 }
 
-fn streaming_segment_lines(segments: &StreamingMarkdownSegments) -> Vec<Line<'static>> {
+fn streaming_segment_lines(segments: &StreamingMarkdownSegments) -> Vec<LinkedLine> {
     segments
         .stable_lines
         .iter()
@@ -861,6 +867,7 @@ fn streaming_markdown_invalidates_styled_segments_after_theme_change() {
 fn styles_inline_code_with_theme_roles() {
     let lines = render_markdown("Use `cargo test`.", 80);
     let code = lines[0]
+        .line
         .spans
         .iter()
         .find(|span| span.content.contains("cargo test"))
@@ -874,6 +881,7 @@ fn styles_inline_code_with_theme_roles() {
 fn styles_list_markers_and_blockquotes() {
     let list = render_markdown("- item", 80);
     let marker = list[0]
+        .line
         .spans
         .iter()
         .find(|span| span.content.as_ref() == "• ")
@@ -881,8 +889,11 @@ fn styles_list_markers_and_blockquotes() {
     assert_eq!(marker.style.fg, theme::list_marker_style().fg);
 
     let quote = render_markdown("> note", 80);
-    assert_eq!(quote[0].spans[0].content.as_ref(), "│ ");
-    assert_eq!(quote[0].spans[0].style.fg, theme::blockquote_style().fg);
+    assert_eq!(quote[0].line.spans[0].content.as_ref(), "│ ");
+    assert_eq!(
+        quote[0].line.spans[0].style.fg,
+        theme::blockquote_style().fg
+    );
 }
 
 #[test]
@@ -890,11 +901,76 @@ fn styles_code_block_borders_with_theme_role() {
     let lines = render_markdown("```rust\nfn main() {}\n```", 80);
 
     assert_eq!(
-        lines[0].spans[0].style.fg,
+        lines[0].line.spans[0].style.fg,
         theme::code_block_border_style().fg
     );
     assert_eq!(
-        lines.last().unwrap().spans[0].style.fg,
+        lines.last().unwrap().line.spans[0].style.fg,
         theme::code_block_border_style().fg
+    );
+}
+
+#[test]
+fn semantic_links_follow_labels_tables_and_fallback_without_linking_code() {
+    let input = "[same](https://one.example) [**same**](https://two.example) [`模型 e\u{301}`](https://three.example) https://example.com/a_(balanced)/path `https://code.example`";
+    for source in [
+        input.to_string(),
+        format!("# {input}"),
+        format!("| Links |\n| --- |\n| {input} |"),
+        format!("- {input}"),
+    ] {
+        for width in [24, 100] {
+            let lines = super::render_markdown_uncached(&source, width, true);
+            let text = lines
+                .iter()
+                .map(LinkedLine::text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("https://one.example"));
+            let destinations = lines
+                .iter()
+                .flat_map(|line| {
+                    line.annotations
+                        .iter()
+                        .map(|link| link.destination.as_str())
+                })
+                .collect::<Vec<_>>();
+            for target in [
+                "https://one.example",
+                "https://two.example",
+                "https://three.example",
+                "https://example.com/a_(balanced)/path",
+            ] {
+                assert!(
+                    destinations.contains(&target),
+                    "missing {target} in {source}"
+                );
+            }
+            assert!(!destinations.contains(&"https://code.example"));
+            for line in lines {
+                let text = line.text();
+                for link in line.annotations {
+                    assert!(text.get(link.range).is_some());
+                }
+            }
+        }
+    }
+    let plain = super::render_markdown_uncached(
+        "[docs](https://example.com) [](https://empty.example)",
+        100,
+        false,
+    );
+    assert_eq!(
+        plain[0].text(),
+        "docs (https://example.com) https://empty.example"
+    );
+    let enabled = super::render_markdown_uncached(
+        "[](https://empty.example) [mail](mailto:help@example.com)",
+        100,
+        true,
+    );
+    assert_eq!(
+        enabled[0].text(),
+        "https://empty.example mail (mailto:help@example.com)"
     );
 }

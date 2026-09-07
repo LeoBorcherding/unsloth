@@ -1,3 +1,4 @@
+use crate::ui::hyperlink::LinkedLine;
 use std::path::Path;
 
 use ratatui::{
@@ -28,16 +29,21 @@ pub(super) const TOOL_FOOTER_PREFIX: &str = "  └ ";
 pub(super) const TOOL_LEAD_RESERVED_COLS: u16 = 2;
 pub(super) const TOOL_BODY_RESERVED_COLS: u16 = 4;
 
-pub(super) fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+pub(super) fn plain_output_lines(content: &str, width: u16, style: Style) -> Vec<LinkedLine> {
+    let Some(content_width) = usable_content_width(width, TOOL_BODY_RESERVED_COLS) else {
+        return Vec::new();
+    };
     content
         .lines()
         .flat_map(|line| {
             let normalized = normalize_tool_output_line(line);
-            styled_body_lines(
-                &Line::from(Span::styled(normalized.clone(), style)),
-                width,
-                Some(tool_body_continuation_indent(&normalized)),
-            )
+            let indent = tool_body_continuation_indent(&normalized);
+            LinkedLine::annotate_urls(Line::from(Span::styled(normalized, style)))
+                .wrap(&WrapOptions::new(content_width).subsequent_indent(" ".repeat(indent)))
+                .into_iter()
+                .map(|line| {
+                    line.prefix(Span::styled(TOOL_BODY_PREFIX, theme::block_border_style()))
+                })
         })
         .collect()
 }

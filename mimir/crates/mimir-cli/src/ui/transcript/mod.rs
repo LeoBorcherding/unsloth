@@ -11,6 +11,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::ui::hyperlink::{LineLinks, LinkedLine};
 use ratatui::text::Line;
 
 use crate::app::App;
@@ -23,6 +24,7 @@ pub(crate) use self::cache::{PreparedTranscriptViewport, TranscriptRenderCache};
 pub(super) struct RenderedSegment {
     pub(super) lines: Arc<[Line<'static>]>,
     pub(super) pending_headers: Vec<usize>,
+    pub(super) annotations: Arc<[LineLinks]>,
 }
 
 impl From<Vec<Line<'static>>> for RenderedSegment {
@@ -35,6 +37,28 @@ impl From<Arc<[Line<'static>]>> for RenderedSegment {
     fn from(lines: Arc<[Line<'static>]>) -> Self {
         Self {
             lines,
+            pending_headers: Vec::new(),
+            annotations: Arc::default(),
+        }
+    }
+}
+
+impl From<Vec<LinkedLine>> for RenderedSegment {
+    fn from(linked: Vec<LinkedLine>) -> Self {
+        let mut lines = Vec::with_capacity(linked.len());
+        let mut annotations = Vec::new();
+        for (row, linked) in linked.into_iter().enumerate() {
+            lines.push(linked.line);
+            if !linked.annotations.is_empty() {
+                annotations.push(LineLinks {
+                    row,
+                    annotations: linked.annotations,
+                });
+            }
+        }
+        Self {
+            lines: lines.into(),
+            annotations: annotations.into(),
             pending_headers: Vec::new(),
         }
     }

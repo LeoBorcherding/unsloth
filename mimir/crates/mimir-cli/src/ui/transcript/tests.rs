@@ -102,7 +102,7 @@ fn streaming_assistant_lines(
     TranscriptCell::Assistant { content }
         .display_line_segments_streaming(width, cache)
         .into_iter()
-        .flat_map(|segment| segment.iter().cloned().collect::<Vec<_>>())
+        .flat_map(|segment| segment.lines.iter().cloned().collect::<Vec<_>>())
         .collect()
 }
 
@@ -1356,7 +1356,11 @@ fn streaming_assistant_cache_matches_committed_markdown_and_text_tool_layout() {
         let committed = TranscriptCell::Assistant { content }.display_lines(width);
 
         assert_eq!(
-            live, committed,
+            live,
+            committed
+                .into_iter()
+                .map(|line| line.line)
+                .collect::<Vec<_>>(),
             "finalized {name} should exactly match its live streaming render"
         );
     }
@@ -2977,9 +2981,8 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
     assert!(waiting.contains("Waiting · 2 assignments"));
     assert!(!waiting.contains("General-purpose"));
     assert!(!waiting.contains("working"));
-    let running = match &parts[1] {
-        TurnPart::Tool(tool) => tool,
-        _ => unreachable!(),
+    let TurnPart::Tool(running) = &parts[1] else {
+        unreachable!()
     };
     assert_eq!(
         rendered_text(
@@ -3102,4 +3105,47 @@ async fn direct_shell_updates_invalidate_only_the_changed_turn() {
     assert!(!text.contains("live output"));
     assert!(text.contains("error"));
     assert_eq!(app.state.transcript.turn_render_version(0), earlier);
+}
+
+#[tokio::test]
+async fn link_targets_follow_streaming_viewports_and_resize() {
+    let mut app = App::new();
+    app.state.begin_stream();
+    stream_text(&mut app, 0, "[same](https://one.example)\n\n");
+    let mut cache = TranscriptRenderCache::default();
+    let first = prepare_transcript_viewport(&app, 24, &mut cache, 0, 30);
+    assert!(
+        first
+            .annotations
+            .iter()
+            .flat_map(|row| &row.annotations)
+            .any(|link| link.destination == "https://one.example")
+    );
+    stream_text(
+        &mut app,
+        0,
+        "[same](https://two.example/a/long/path/to/retain)\n\nTail",
+    );
+    for width in [24, 80] {
+        let full = prepare_transcript_viewport(&app, width, &mut cache, 0, 100);
+        let row = full
+            .annotations
+            .iter()
+            .find(|row| {
+                row.annotations
+                    .iter()
+                    .any(|link| link.destination == "https://two.example/a/long/path/to/retain")
+            })
+            .unwrap();
+        let cropped = prepare_transcript_viewport(&app, width, &mut cache, row.row, 1);
+        assert_eq!(cropped.annotations.len(), 1);
+        assert_eq!(cropped.annotations[0].row, 0);
+        assert!(
+            cropped.annotations[0]
+                .annotations
+                .iter()
+                .any(|link| link.destination == "https://two.example/a/long/path/to/retain")
+        );
+        assert_eq!(cropped.visible_lines[0], full.visible_lines[row.row]);
+    }
 }

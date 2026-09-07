@@ -1,3 +1,4 @@
+use crate::ui::hyperlink::LineLinks;
 use ratatui::text::Line;
 
 use super::RenderedSegment;
@@ -145,10 +146,12 @@ pub(super) fn tool_lines(
     if body.visibility_notes {
         append_full_visibility_notes(&mut lines, tool, kind, output_mode);
     }
-    RenderedSegment::from(lines).with_pending_header(matches!(
+    let mut segment = RenderedSegment::from(lines).with_pending_header(matches!(
         header_status,
         ToolStatus::Preparing | ToolStatus::Running
-    ))
+    ));
+    segment.annotations = body.annotations.into();
+    segment
 }
 
 fn subagent_result_lines(
@@ -214,16 +217,24 @@ pub(super) fn grouped_exploration_lines(
         output_mode,
     );
 
+    let mut annotations = Vec::new();
     if output_mode == ToolOutputMode::Full {
         for tool in tools {
-            append_tool_detail_lines(&mut lines, tool, width, output_mode);
+            annotations.extend(append_tool_detail_lines(
+                &mut lines,
+                tool,
+                width,
+                output_mode,
+            ));
         }
     }
 
-    RenderedSegment::from(lines).with_pending_header(matches!(
+    let mut segment = RenderedSegment::from(lines).with_pending_header(matches!(
         status,
         ToolStatus::Preparing | ToolStatus::Running
-    ))
+    ));
+    segment.annotations = annotations.into();
+    segment
 }
 
 pub(super) fn tool_is_groupable_subagent(tool: &ToolCall) -> bool {
@@ -240,7 +251,7 @@ fn append_tool_detail_lines(
     tool: &ToolCall,
     width: u16,
     output_mode: ToolOutputMode,
-) {
+) -> Vec<LineLinks> {
     let kind = tool_display_kind(tool);
     let view = tool_transcript_view(tool, kind, output_mode);
     append_grouped_shell_command_detail(lines, tool, kind, output_mode, width);
@@ -258,6 +269,7 @@ fn append_tool_detail_lines(
     if body.visibility_notes {
         append_full_visibility_notes(lines, tool, kind, output_mode);
     }
+    body.annotations
 }
 
 fn append_grouped_shell_command_detail(
@@ -340,7 +352,9 @@ fn append_standalone_lead(
     }
 }
 
+#[derive(Default)]
 struct ToolBodyResult {
+    annotations: Vec<LineLinks>,
     truncated: bool,
     clipped: bool,
     visibility_notes: bool,
@@ -359,6 +373,7 @@ fn append_tool_body(
             truncated: false,
             clipped: false,
             visibility_notes: false,
+            ..ToolBodyResult::default()
         },
         ToolDetailPolicy::DefaultOutput => {
             append_default_output(lines, tool, kind, output_mode, width)
@@ -371,12 +386,14 @@ fn append_tool_body(
                     truncated: search_output.preview_hidden,
                     clipped: false,
                     visibility_notes: true,
+                    ..ToolBodyResult::default()
                 }
             } else {
                 ToolBodyResult {
                     truncated: false,
                     clipped: false,
                     visibility_notes: false,
+                    ..ToolBodyResult::default()
                 }
             }
         }
@@ -387,12 +404,14 @@ fn append_tool_body(
                     truncated: false,
                     clipped: false,
                     visibility_notes: false,
+                    ..ToolBodyResult::default()
                 }
             } else {
                 ToolBodyResult {
                     truncated: false,
                     clipped: false,
                     visibility_notes: false,
+                    ..ToolBodyResult::default()
                 }
             }
         }
@@ -410,6 +429,7 @@ fn append_default_output(
     let file_change_profile_body =
         kind == mimir_tools::ToolDisplayKind::FileChange && file_change_profile(tool).is_some();
     let mut profile_truncated = false;
+    let mut annotations = Vec::new();
     if !display.content.is_empty() || file_change_profile_body {
         let mut body_lines = tool_output_lines(tool, kind, &display.content, width);
         if output_mode == ToolOutputMode::Preview
@@ -419,9 +439,18 @@ fn append_default_output(
             body_lines.truncate(FILE_CHANGE_PROFILE_PREVIEW_MAX_LINES);
             profile_truncated = true;
         }
-        lines.extend(body_lines);
+        for linked in body_lines {
+            if !linked.annotations.is_empty() {
+                annotations.push(LineLinks {
+                    row: lines.len(),
+                    annotations: linked.annotations,
+                });
+            }
+            lines.push(linked.line);
+        }
     }
     ToolBodyResult {
+        annotations,
         truncated: display.truncated || profile_truncated,
         clipped: display.clipped,
         visibility_notes: true,
