@@ -709,6 +709,7 @@ impl App {
     }
 
     async fn begin_agent_turn_cancel(&mut self) {
+        self.active_agent_turn_interruption = AgentTurnInterruption::None;
         let target = self.capture_stream_rewind_target().await;
         self.stream_control = StreamControl::Cancelling(target);
         self.cancel_pending_follow_ups().await;

@@ -198,6 +198,7 @@ mod tests {
     use mimir_types::{StopReason, Usage};
 
     use super::super::events::EventHandler;
+    use crate::app::AgentTurnInterruption;
     use crate::state::ToolStartedUpdate;
 
     use super::*;
@@ -220,6 +221,53 @@ mod tests {
         }
     }
     use crate::state::{TextPart, ToolCall, ToolStatus, TurnPart};
+
+    #[tokio::test]
+    async fn live_steering_keeps_working_indicator_timer_and_cache_until_next_request() {
+        let mut app = app();
+        app.state.begin_stream();
+        let started_at = app.state.view.stream_started_at;
+        app.state.stats.record_turn_usage(&Usage {
+            input_tokens: 100,
+            cache_read_tokens: 80,
+            ..Usage::default()
+        });
+        app.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
+        app.apply_text_delta(0, "partial work");
+        app.handle_turn_completed(&Usage::default());
+        app.handle_run_complete(
+            Some(ActiveStreamKind::AgentTurn),
+            &output(StopReason::Cancelled),
+        );
+        app.handle_execution_finished(Some(ActiveStreamKind::AgentTurn));
+        app.handle_session_update(Ok((
+            None,
+            crate::runtime::controller::SessionUpdate::Finished(Ok(
+                crate::runtime::controller::PromptOutcome {
+                    stop_reason: StopReason::Cancelled,
+                    interaction: None,
+                },
+            )),
+        )))
+        .await;
+        assert!(app.state.view.is_streaming);
+        assert!(!app.state.view.is_cancelling_stream());
+        assert_eq!(app.state.view.status, "Updating request");
+        assert_eq!(app.state.view.stream_started_at, started_at);
+        assert_eq!(app.state.stats.last_cache_read_tokens, 80);
+        let input = mimir_agent::RunInput::new("corrected scope");
+        app.handle_session_update(Ok((
+            None,
+            crate::runtime::controller::SessionUpdate::Started(std::sync::Arc::new(input)),
+        )))
+        .await;
+        assert!(app.state.view.is_streaming);
+        assert_eq!(app.state.view.stream_started_at, started_at);
+        assert_eq!(
+            app.active_agent_turn_interruption,
+            AgentTurnInterruption::None
+        );
+    }
 
     fn app() -> App {
         App::new_with_events(EventHandler::new_for_test())

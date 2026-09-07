@@ -11,8 +11,7 @@ async fn new_session_ignores_old_controller_updates() {
     let old_controller = app.controller().clone();
     let mut retired_updates = old_controller.subscribe();
     app.submit_prompt(prompt_submission("old work")).await;
-    app.enqueue_realtime_follow_up(prompt_submission("steer this"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("steer this")).await;
     app.start_new_session();
     finish_loading(&mut app).await;
     assert_ne!(app.session.config.id, old_id);
@@ -35,8 +34,7 @@ async fn realtime_follow_up_is_durable_before_the_current_request_releases() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let occupied = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("continue"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
     let queued = app.controller().follow_ups.front().unwrap();
     assert!(queued.persisted());
     assert_eq!(queued.input().visible_text(), "continue");
@@ -66,8 +64,7 @@ async fn explicit_follow_up_runs_before_pending_subagent_completions() {
     let captured = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, captured.clone());
     let occupied = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("use the corrected scope"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("use the corrected scope")).await;
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot(
             "agent-later",
@@ -541,10 +538,10 @@ async fn realtime_follow_up_persists_chronology_after_thin_schedule() {
     app.state.view.stream_started_at = Instant::now().checked_sub(Duration::from_secs(121));
 
     let mut observed = app.controller().subscribe();
-    app.enqueue_realtime_follow_up(prompt_submission("steer this"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("steer this")).await;
 
-    assert!(app.state.view.is_cancelling_stream());
+    assert!(app.state.view.is_streaming);
+    assert!(!app.state.view.is_cancelling_stream());
     assert_eq!(
         app.state
             .transcript
@@ -758,8 +755,7 @@ async fn session_picker_does_not_own_accepted_follow_up_execution() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let occupied = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("continue"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
     app.pending_transition = Some(transition::PendingTransition {
         id: 1,
         label: "Loading session…",
@@ -781,8 +777,7 @@ async fn cancelling_pending_follow_up_persists_cancelled_lifecycle() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let occupied = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("ignore this"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("ignore this")).await;
     let id = app
         .controller()
         .follow_ups
@@ -836,8 +831,7 @@ async fn projection_refresh_does_not_replace_the_live_input_queue() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_noop_agent(&mut app);
     let occupied = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("continue"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("continue")).await;
     let projection = app.controller().projection().await.unwrap();
     app.apply_session_projection(&projection);
     assert_eq!(app.controller().follow_ups.pending_count(), 1);

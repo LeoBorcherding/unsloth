@@ -143,6 +143,13 @@ impl App {
     }
 
     pub(super) fn finish_agent_turn(&mut self) {
+        if self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {
+            if self.state.transcript.commit_assistant() {
+                self.state.stats.record_assistant_turn();
+            }
+            self.state.set_status("Updating request");
+            return;
+        }
         self.state.end_parent_agent_execution();
         let work_duration = self.state.stream_elapsed();
         let append_work_duration =

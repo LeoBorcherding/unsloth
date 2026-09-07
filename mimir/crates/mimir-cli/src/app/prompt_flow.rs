@@ -43,7 +43,7 @@ impl App {
         }
 
         if self.controller().is_busy() {
-            self.enqueue_realtime_follow_up(prompt).await;
+            self.enqueue_realtime_follow_up(prompt);
         } else {
             self.start_agent_prompt(prompt);
         }
@@ -119,39 +119,48 @@ impl App {
         true
     }
 
-    pub(super) async fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
+    pub(super) fn enqueue_realtime_follow_up(&mut self, prompt: SubmittedPrompt) {
         if self.should_reload_plan_before_prompt() {
             let _ = self.reload_current_plan();
         }
         let input = self.agent_input_for_current_mode(prompt);
+        let controller = self.controller().clone();
+        tokio::spawn(async move {
+            if let Err(error) = controller
+                .submit(input, crate::runtime::controller::InputDelivery::Realtime)
+                .await
+            {
+                controller.display(format!("Follow-up not saved: {error}"));
+            }
+        });
+    }
+
+    pub(super) fn handle_follow_up_accepted(
+        &mut self,
+        input: &mimir_agent::RunInput,
+        steered: bool,
+    ) {
         let text = TextPart::new(
             input.visible_text(),
             input.selected_mention_ranges().cloned(),
         );
-        match self
-            .controller()
-            .submit(input, crate::runtime::controller::InputDelivery::Realtime)
-            .await
-        {
-            Ok(receipt) => {
-                if receipt.steered {
-                    self.state.push_user(text);
-                    self.state.set_status("Goal steering queued");
-                } else {
-                    if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn)
-                    {
-                        self.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
-                        self.state.end_parent_agent_execution();
-                        self.state.cancel_stream();
-                    }
-                    self.state.push_optimistic_user(receipt.id, text);
-                    self.state.set_status("Follow-up queued");
-                }
+        if steered {
+            self.state.push_user(text);
+            self.state.set_status("Goal steering queued");
+        } else {
+            if self.session.stream_kind == Some(crate::session::ActiveStreamKind::AgentTurn) {
+                self.active_agent_turn_interruption = AgentTurnInterruption::LiveSteering;
+                self.state.clear_active_user_requests();
+                self.state.view.clear_model_retry();
             }
-            Err(error) => {
-                self.state.push_system(error);
-                self.state.set_status("Follow-up not saved");
-            }
+            self.state.push_optimistic_user(
+                input
+                    .prompt_command_id()
+                    .expect("accepted input has an id")
+                    .to_string(),
+                text,
+            );
+            self.state.set_status("Updating request");
         }
     }
 
@@ -360,7 +369,7 @@ impl App {
                 );
                 if self.controller().is_busy() && !allowed_while_streaming {
                     if let Some(prompt) = prompt {
-                        self.enqueue_realtime_follow_up(prompt).await;
+                        self.enqueue_realtime_follow_up(prompt);
                     } else {
                         self.execute_tui_command(command, None).await;
                     }
@@ -375,7 +384,7 @@ impl App {
             Ok(CommandOutcome::Prompt(text)) => {
                 let prompt = SubmittedPrompt::new(text, Vec::new(), Vec::new());
                 if self.controller().is_busy() {
-                    self.enqueue_realtime_follow_up(prompt).await;
+                    self.enqueue_realtime_follow_up(prompt);
                 } else {
                     self.start_agent_prompt(prompt);
                 }

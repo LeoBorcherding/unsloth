@@ -64,6 +64,10 @@ impl StatsState {
     }
 
     pub fn record_turn_usage(&mut self, usage: &Usage) {
+        // Cancelled streams may have no provider usage; retain the last measured rate.
+        if usage.input_tokens == 0 {
+            return;
+        }
         self.last_cache_read_tokens = usage.cache_read_tokens;
         self.last_cache_write_tokens = usage.cache_write_tokens;
         self.last_cache_prompt_tokens = usage.input_tokens;
@@ -159,6 +163,12 @@ mod tests {
 
         assert_eq!(stats.cache_read_tokens, 113_700);
         assert_eq!(stats.cache_prompt_tokens, 541_000);
+        assert_eq!(
+            (stats.last_cache_read_tokens, stats.last_cache_prompt_tokens),
+            (95, 100)
+        );
+
+        stats.record_turn_usage(&Usage::default());
         assert_eq!(
             (stats.last_cache_read_tokens, stats.last_cache_prompt_tokens),
             (95, 100)

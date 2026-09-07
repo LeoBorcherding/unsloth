@@ -28,6 +28,10 @@ use mimir_types::StopReason;
 pub(crate) enum SessionUpdate {
     State,
     Started(Arc<RunInput>),
+    FollowUpAccepted {
+        input: Arc<RunInput>,
+        steered: bool,
+    },
     Finished(Result<PromptOutcome, PromptError>),
     ShellFinished(Arc<Result<mimir_agent::FinishedTool, String>>),
     CompressionFinished(Result<mimir_agent::HistoryCompressionOutcome, String>),
@@ -373,7 +377,7 @@ impl SessionController {
         let _ = self.updates.send((request_id, update));
     }
 
-    fn display(&self, message: impl Into<String>) {
+    pub(crate) fn display(&self, message: impl Into<String>) {
         let message = message.into();
         let _ = self
             .api_updates

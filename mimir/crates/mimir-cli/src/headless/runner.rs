@@ -548,6 +548,7 @@ impl<'a> RunOutput<'a> {
             | SessionUpdate::SubagentCompletion(_)
             | SessionUpdate::ShellFinished(_)
             | SessionUpdate::CompressionFinished(_)
+            | SessionUpdate::FollowUpAccepted { .. }
             | SessionUpdate::State
             | SessionUpdate::Finished(_)
             | SessionUpdate::ContextWindow(_)

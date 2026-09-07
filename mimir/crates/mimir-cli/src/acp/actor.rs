@@ -117,6 +117,7 @@ impl SessionClient {
             SessionUpdate::PlanChanged(_)
             | SessionUpdate::ShellFinished(_)
             | SessionUpdate::CompressionFinished(_)
+            | SessionUpdate::FollowUpAccepted { .. }
             | SessionUpdate::State
             | SessionUpdate::Started(_)
             | SessionUpdate::Finished(_) => {}

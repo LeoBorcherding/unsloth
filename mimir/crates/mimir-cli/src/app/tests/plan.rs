@@ -1424,8 +1424,7 @@ async fn realtime_follow_up_defers_plan_binding_until_the_shared_run_boundary() 
     app.set_input_mode(crate::state::InputMode::Chat).await;
 
     let _admission = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("tighten scope"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("tighten scope")).await;
     assert_eq!(
         app.state
             .transcript

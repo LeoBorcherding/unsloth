@@ -46,7 +46,7 @@ impl App {
         clippy::too_many_lines,
         reason = "the session update match keeps frontend event ordering explicit"
     )]
-    async fn apply_session_update(
+    pub(super) async fn apply_session_update(
         &mut self,
         update: Result<(Option<String>, SessionUpdate), RecvError>,
     ) {
@@ -74,7 +74,14 @@ impl App {
                 self.refresh_status_from_session();
                 self.state.request_redraw();
             }
+            SessionUpdate::FollowUpAccepted { input, steered } => {
+                self.handle_follow_up_accepted(&input, steered);
+            }
             SessionUpdate::Started(input) => {
+                let continuing = self.active_agent_turn_interruption
+                    == super::AgentTurnInterruption::LiveSteering;
+                let started_at = self.state.view.stream_started_at;
+                self.active_agent_turn_interruption = super::AgentTurnInterruption::None;
                 let promoted = input
                     .prompt_command_id()
                     .is_some_and(|id| self.state.promote_optimistic_user(id));
@@ -99,6 +106,9 @@ impl App {
                     self.state.view.begin_stream();
                 } else {
                     self.state.begin_stream();
+                }
+                if continuing {
+                    self.state.view.stream_started_at = started_at;
                 }
                 if cancelling {
                     self.state.cancel_stream();
@@ -181,6 +191,12 @@ impl App {
             return;
         }
         self.pending_turn_input_echo = None;
+        if result.is_ok()
+            && self.active_agent_turn_interruption == super::AgentTurnInterruption::LiveSteering
+        {
+            self.state.set_status("Updating request");
+            return;
+        }
         match result {
             Err(error) => self.state.fail_stream(error.to_string()),
             Ok(outcome)

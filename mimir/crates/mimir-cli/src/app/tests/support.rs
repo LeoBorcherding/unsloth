@@ -703,3 +703,26 @@ pub(super) async fn finish_loading(app: &mut App) {
     .await
     .expect("loading task should finish");
 }
+
+// Drive the same durable acceptance event the TUI receives without blocking its input loop.
+pub(super) async fn enqueue_realtime_follow_up(
+    app: &mut App,
+    prompt: crate::state::SubmittedPrompt,
+) {
+    app.enqueue_realtime_follow_up(prompt);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let update = app.updates.recv().await.expect("follow-up update");
+            let accepted = matches!(
+                update.1,
+                crate::runtime::controller::SessionUpdate::FollowUpAccepted { .. }
+            );
+            app.apply_session_update(Ok(update)).await;
+            if accepted {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("follow-up should become durable");
+}

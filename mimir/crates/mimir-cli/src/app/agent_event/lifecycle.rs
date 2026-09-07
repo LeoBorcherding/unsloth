@@ -5,7 +5,9 @@ use crate::session::ActiveStreamKind;
 
 impl App {
     pub(super) fn handle_execution_finished(&mut self, stream_kind: Option<ActiveStreamKind>) {
-        if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn {
+        if stream_kind.unwrap_or(ActiveStreamKind::AgentTurn) == ActiveStreamKind::AgentTurn
+            && self.active_agent_turn_interruption != AgentTurnInterruption::LiveSteering
+        {
             self.state.end_parent_agent_execution();
         }
     }
@@ -68,7 +70,9 @@ impl App {
         }
 
         self.finish_agent_turn();
-        if cancelled {
+        if cancelled && self.active_agent_turn_interruption == AgentTurnInterruption::LiveSteering {
+            self.state.set_status("Updating request");
+        } else if cancelled {
             self.state.set_status("Operation aborted");
             self.mark_agent_turn_cancelled();
         } else {

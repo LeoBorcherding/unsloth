@@ -18,7 +18,6 @@ pub(crate) enum InputDelivery {
 
 pub(crate) struct InputReceipt {
     pub(crate) id: String,
-    pub(crate) steered: bool,
 }
 
 impl SessionController {
@@ -109,12 +108,16 @@ impl SessionController {
         if steered {
             self.persist_request(&input, PromptCommandStatus::Completed)
                 .await?;
+            self.publish_update(SessionUpdate::FollowUpAccepted {
+                input: Arc::new(input.clone()),
+                steered: true,
+            });
             self.publish_completion(
                 &id,
                 &Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn)),
                 None,
             );
-            return Ok(InputReceipt { id, steered });
+            return Ok(InputReceipt { id });
         }
         let mut acceptance = QueuedAcceptance {
             actor: self.clone(),
@@ -127,6 +130,12 @@ impl SessionController {
         {
             self.follow_ups.remove(&id);
             return Err(error);
+        }
+        if delivery == InputDelivery::Realtime {
+            self.publish_update(SessionUpdate::FollowUpAccepted {
+                input: Arc::new(input.clone()),
+                steered: false,
+            });
         }
         if let Some(captured) = captured_cancel {
             captured.cancel();
@@ -144,7 +153,7 @@ impl SessionController {
             }
         }
         acceptance.pending = false;
-        Ok(InputReceipt { id, steered })
+        Ok(InputReceipt { id })
     }
 
     fn start_next(self: &Arc<Self>) {

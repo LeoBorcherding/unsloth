@@ -649,8 +649,7 @@ async fn active_goal_prompt_steers_without_cancelling_or_follow_up_queue() {
                 .is_some_and(|record| record.phase == mimir_types::GoalPhase::Active))
     );
 
-    app.enqueue_realtime_follow_up(prompt_submission("also check the edge case"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("also check the edge case")).await;
 
     assert_eq!(app.controller().follow_ups.pending_count(), 0);
     assert!(app.controller().is_busy());
@@ -696,8 +695,7 @@ async fn rejected_goal_steering_queues_an_ordinary_follow_up() {
     assert!(!app.controller().is_busy());
 
     let _admission = app.controller().acquire_prompt().unwrap();
-    app.enqueue_realtime_follow_up(prompt_submission("start the next request"))
-        .await;
+    enqueue_realtime_follow_up(&mut app, prompt_submission("start the next request")).await;
 
     let queued = app
         .controller()
@@ -1578,4 +1576,26 @@ async fn ordinary_prompts_do_not_reconfigure_the_session() {
             "ordinary input must retain the configured agent and its provider connections"
         );
     }
+}
+
+#[tokio::test]
+async fn live_steering_submission_leaves_the_ui_responsive_while_host_is_busy() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    attach_noop_agent(&mut app);
+    let controller = app.controller().clone();
+    let occupied = controller.acquire_prompt().unwrap();
+    let locked = controller.host_for_test();
+    tokio::time::timeout(
+        Duration::from_millis(100),
+        app.submit_prompt(prompt_submission("follow-up")),
+    )
+    .await
+    .expect("submitting must not wait for the host or disk on the UI loop");
+    app.state.insert_str("next draft");
+    assert_eq!(app.state.prompt.text(), "next draft");
+    drop(locked);
+    handle_next_session_event(&mut app, "follow-up should be accepted").await;
+    drop(occupied);
+    drain_until_idle(&mut app).await;
+    assert_eq!(app.state.prompt.text(), "next draft");
 }
