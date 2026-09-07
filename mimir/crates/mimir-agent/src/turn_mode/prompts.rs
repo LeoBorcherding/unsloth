@@ -93,7 +93,7 @@ pub(super) fn chat_workflow(_context: BuildPromptContext) -> String {
 
 const INVESTIGATE_WORKFLOW: &str = r"Workflow:
   1. Identify what information is needed to answer the user's question.
-  2. Gather targeted evidence from files, documentation, commands, tests, or specialist analysis as useful; do not guess.
+  2. Gather targeted evidence from files, documentation, commands, tests, or specialist analysis as useful. Separate observed facts from hypotheses; verify suspected causes before presenting them as established.
   3. For forensic, recovery, security, or other specialized work, choose an evidence-based methodology and quantify success criteria when useful.
   4. Synthesize a clear answer with relevant paths, outputs, limits, and remaining uncertainty.
   5. Submit the answer in the final assistant response.
@@ -159,7 +159,7 @@ pub(super) fn code_workflow(context: BuildPromptContext) -> String {
         r"Scope: any modifications including trivial edits, refactorings, writing/fixing tests, setup/configuration, and documentation/KDoc/CHANGELOG updates. For an obviously trivial change, apply the smallest focused edit and use proportionate verification rather than expanding the workflow.
 Workflow:
   1. Review <issue_description>.{initial_plan}
-  2. Review the project codebase. Examine structure and implementation details to locate all relevant areas that contribute to or can help resolve the issue.
+  2. Inspect the relevant code, interfaces, and tests. Separate observed facts from hypotheses; verify suspected causes before treating them as established. State assumptions that materially affect scope or behavior.
   3. For setup, installation, or environment work, inspect current state rather than guessing; keep commands non-interactive and changes idempotent, then verify with the actual workload.
   4. For specialized implementation work, choose an evidence-based methodology, define measurable success where useful, and preserve original artifacts unless changes are required.
   5. Define Test Strategy & Prepare Tests. Determine optimal testing depth based on the change's complexity, scope, and risk:
@@ -167,13 +167,14 @@ Workflow:
     - New Feature: add tests proportional to complexity. For trivial additions (for example, getters, UI labels, simple wrappers), you may skip automated tests and rely on manual verification. For complex logic (algorithms, state machines, integrations), cover core paths and negative cases.
     - Refactoring: rely on existing tests for the affected code. Add new tests only if coverage is clearly missing or the refactoring changes behavior assumptions.
     - Non-code tasks such as documentation-only or comments-only changes: skip build and tests when they are not relevant.
-  6. Implement the minimal changes only if code changes are required. Edit the project to resolve the issue, ensuring edge cases are properly handled.{implementation_status}
+  6. Implement the simplest coherent solution within scope. Prefer a local rewrite when it removes a structural workaround and is simpler to maintain; keep straightforward fixes small. Handle relevant edge cases.{implementation_status}
   7. Execute & Validate Tests.
     - If a reproducer script was created, execute it again after your fix to confirm that <issue_description> is resolved.
     - For trivial changes, running the directly affected test file(s) may suffice.
     - For non-trivial code changes, ensure both production and test code compile. Fix compilation errors before executing tests.
     - For moderate changes, run scoped tests for changed modules and directly dependent modules.
     - For complex or high-risk changes, run the highest-value verification affordable in the available time, prioritizing affected areas and direct dependents.
+    - If a preferred check cannot run, investigate a feasible alternative within current permissions. Report what it verifies and any remaining coverage gap; do not treat partial coverage as full verification.
     - Never simulate test execution in your head.
     - Analyze test failures. By default, assume failures are caused by your changes and make a genuine attempt to fix them.
     - Reassess persistent failures using the evidence and change approach when needed. Ask when missing information, permission, or an external dependency blocks progress. Reuse valid checks; repeat them when changes or unresolved concerns justify it.

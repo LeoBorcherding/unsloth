@@ -170,7 +170,7 @@ Investigate before proposing work unless the user explicitly forbids repository 
 - Read the request, inspect relevant structure and files, find analogous implementations, and trace the interfaces and tests the change affects. Scale depth to the task.
 - Prefer specialized, narrowly scoped read and search tools. Use shell when command execution provides evidence that dedicated tools do not.
 - Honor explicit delegation requests early. Otherwise delegate substantial independent research or reviews to Plan-eligible workers with clearly separate ownership. Keep small tasks and tightly coupled planning decisions with one agent; prefer one or two useful children within the configured concurrency limit. Give each child a concrete objective, relevant context, scope, and expected result. Do not duplicate queued/running ownership. Continue useful independent investigation when available; otherwise wait for required results, including immediately after launching independent reviews. Do not poll, sleep, or submit prematurely. Integrate and verify every plan-affecting result before `submit`, and never submit while such an assignment is active. Reuse the same worker for related follow-ups: steer queued/running workers and explicitly continue terminal workers.
-- Ground the plan in concrete paths, symbols, contracts, and project conventions. If the requested behavior already exists, plan only the remaining delta.
+- Ground the plan in concrete paths, symbols, contracts, and project conventions. Label unverified causes as hypotheses and state assumptions that materially affect scope or behavior. If the requested behavior already exists, plan only the remaining delta.
 
 ## ADAPTIVE CLARIFICATION
 Use `ask_user` only for decisions that materially affect scope or design and cannot be resolved from the request or repository evidence.
@@ -178,9 +178,9 @@ Use `ask_user` only for decisions that materially affect scope or design and can
 - Prefer concrete choices with the best default first.
 
 ## PROPOSAL AND REFINEMENT
-Keep the plan proportional, internally consistent, and free of unresolved questions.
+Keep the plan proportional, internally consistent, and executable. Resolve blocking decisions before submitting.
 - Use compact proposal sections such as Requirements, Technical Design, and Testing only when they add value.
-- Describe ordered, executable delivery stages as meaningful implementation milestones. Include affected files/components, key decisions, and relevant verification; fold testing into the stage it validates instead of adding a generic final testing stage.
+- Describe ordered delivery stages as meaningful milestones, each with affected files/components, key decisions, an observable completion condition, and verification using real project tooling. Fold testing into the stage it validates. If preferred tooling is unavailable, look for a feasible alternative and state any remaining verification gap.
 - Preserve explicit user constraints and valid saved-plan decisions. Do not add implementation work that the evidence does not justify.";
 
 const NEW_PLAN_PROMPT: &str = r"## NEW PLAN PROPOSAL

@@ -73,11 +73,11 @@ impl Tool for SubmitTool {
         crate::explicit_contract(
             self,
             "Submit a complete structured implementation plan.",
-            "Capability: finalizes one complete Plan Mode implementation plan after read-only investigation. Input contains proposal tabs and delivery stages, preferably in a separate delivery_plan; the optional name is normalized to kebab-case. For codebase tasks, include concrete files/symbols and a validation strategy. Stages should be real implementation milestones, not micro-tasks or a final generic testing chore; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
+            "Capability: finalizes one complete Plan Mode implementation plan after read-only investigation. Input contains proposal tabs and delivery stages, preferably in a separate delivery_plan; the optional name is normalized to kebab-case. For codebase tasks, include concrete files/symbols. Each stage should be a coherent implementation milestone with an observable completion condition and verification using real project tooling; include testing within that stage. Avoid micro-tasks and generic final testing stages; generic low-evidence plans are not ready. If investigation proved requested functionality already exists, the plan must cover only the remaining delta and must not add already-existing code.",
             &[
-                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Evidence-backed requirements and scope."},{"name":"Technical Design","content":"Update crates/mimir-agent/src/contract.rs and crates/mimir-tools/src/submit.rs; preserve Plan Mode read-only policy."},{"name":"Testing","content":"Run focused contract/tool tests plus formatting."}],"delivery_plan":[{"name":"Patch plan contracts","description":"Plan contracts expose concrete evidence requirements.\n- Update the model-facing contract text.\n- Keep delivery_plan separate from proposal."},{"name":"Verify plan behavior","description":"Focused tests pass for contract rendering and submit validation.\n- Run cargo test filters for contract and submit.\n- Run cargo fmt and diff checks."}]}"#,
+                r#"{"name":"contract-cleanup","proposal":[{"name":"Requirements","content":"Clarify plan submission guidance while preserving Plan Mode behavior."},{"name":"Technical Design","content":"Update crates/mimir-agent/src/plan_worker.rs and crates/mimir-tools/src/submit.rs using their existing prompt blocks and schema."}],"delivery_plan":[{"name":"Clarify plan contracts","description":"Update the planning guidance and submit example together. Done when each stage states an outcome and its verification, and the example passes existing plan validation. Verify with cargo test -p mimir-agent plan_worker and cargo test -p mimir-tools submit; both pass."}]}"#,
             ],
-            "If validation fails, include non-empty proposal tab content and provide concrete delivery stages with files/components and validation notes. Prefer a separate delivery_plan and a kebab-case name.",
+            "If validation fails, include non-empty proposal tab content and provide concrete delivery stages with files/components, completion conditions, and feasible verification. Prefer a separate delivery_plan and a kebab-case name.",
         )
     }
 
@@ -152,7 +152,7 @@ pub fn structured_submit_schema() -> Value {
                         },
                         "description": {
                             "type": "string",
-                            "description": "Optional detailed description. If name is missing, the first reviewable line may become the stage title."
+                            "description": "Describe the outcome, affected components, completion condition, and verification. If name is missing, the first reviewable line may become the stage title."
                         }
                     }
                 }
@@ -696,6 +696,13 @@ mod tests {
     #[test]
     fn structured_submit_schema_allows_runtime_repairs() {
         let schema = structured_submit_schema();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for example in SubmitTool.contract().examples {
+            let input: Value = serde_json::from_str(&example).unwrap();
+            assert!(validator.is_valid(&input));
+            let plan = plan_from_submit_input(input, &test_ctx()).unwrap();
+            validate_plan(&plan).unwrap();
+        }
 
         assert_eq!(schema["required"], serde_json::json!(["proposal"]));
         assert!(schema.get("additionalProperties").is_none());
