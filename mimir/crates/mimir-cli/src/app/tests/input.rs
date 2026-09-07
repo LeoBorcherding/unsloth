@@ -1559,3 +1559,23 @@ async fn large_paste_displays_placeholder_and_submits_full_text() {
         event => panic!("expected submit app event, got {event:?}"),
     }
 }
+
+#[tokio::test]
+async fn ordinary_prompts_do_not_reconfigure_the_session() {
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let request = Arc::new(std::sync::Mutex::new(None));
+    attach_recording_agent(&mut app, request.clone());
+    let mut events =
+        mimir_plugin::session_control::PluginSession::subscribe(app.attachment.as_ref()).unwrap();
+    for text in ["Investigate the parser", "Now check the edge case"] {
+        app.start_agent_input(mimir_agent::RunInput::new(text));
+        drain_until_idle(&mut app).await;
+        assert!(request.lock().unwrap().take().is_some());
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, mimir_plugin::session_control::Event::Configured(_)),
+            "ordinary input must retain the configured agent and its provider connections"
+        );
+    }
+}

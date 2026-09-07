@@ -12,7 +12,7 @@ use crate::state::{StatsOverlay, StatsPeriod, StatsTab};
 
 use super::super::{
     layout::centered_rect,
-    text::width::truncate_to_width_with_ellipsis,
+    text::{cache_hit_percent, width::truncate_to_width_with_ellipsis},
     theme::{accent_color, blend_color, modal_bg, muted_color, subtle_color, text_color},
 };
 use super::shell::{render_dialog_header, render_modal_frame};
@@ -38,7 +38,7 @@ pub(super) fn render(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
     ])
     .areas(content);
 
-    render_dialog_header("Usage statistics", header, buf);
+    render_dialog_header("Usage statistics · all sessions", header, buf);
     Paragraph::new(navigation_line(stats, navigation.width))
         .style(Style::default().bg(modal_bg()))
         .render(navigation, buf);
@@ -204,14 +204,6 @@ fn render_overview(
 
     let totals = selected.totals(&snapshot.overview);
     let total_tokens = total_tokens(totals);
-    let cache_tokens = totals
-        .cache_read_tokens
-        .saturating_add(totals.cache_write_tokens);
-    let models_used = snapshot
-        .models
-        .iter()
-        .filter(|model| selected.totals(&model.periods).requests > 0)
-        .count();
     let [left, _, right] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(4),
@@ -220,10 +212,10 @@ fn render_overview(
     .areas(stats);
     let left_lines = vec![
         metric_row("Total tokens", total_tokens, left.width),
-        metric_row("Input", totals.input_tokens, left.width),
+        metric_row("Input (total)", totals.input_tokens, left.width),
         metric_row("Output", totals.output_tokens, left.width),
-        metric_row("Cache", cache_tokens, left.width),
-        metric_text_row("Models used", models_used.to_string(), left.width),
+        metric_row("Cache read", totals.cache_read_tokens, left.width),
+        metric_row("Cache write", totals.cache_write_tokens, left.width),
     ];
     let right_lines = vec![
         metric_row("Reasoning", totals.reasoning_tokens, right.width),
@@ -232,7 +224,8 @@ fn render_overview(
         metric_text_row("Active days", totals.active_days.to_string(), right.width),
         metric_text_row(
             "Cache hit",
-            percentage(totals.cache_read_tokens, totals.input_tokens),
+            cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
+                .unwrap_or_else(|| "—".to_string()),
             right.width,
         ),
     ];
@@ -261,12 +254,13 @@ fn render_compact_overview(
             Span::raw("    "),
             metric(
                 "Cache hit",
-                percentage(totals.cache_read_tokens, totals.input_tokens),
+                cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
+                    .unwrap_or_else(|| "—".to_string()),
             ),
         ]),
         Line::default(),
         heading("Token breakdown"),
-        metric_row("Input", totals.input_tokens, area.width),
+        metric_row("Input (total)", totals.input_tokens, area.width),
         metric_row("Output", totals.output_tokens, area.width),
         metric_row("Reasoning", totals.reasoning_tokens, area.width),
         metric_row("Cache read", totals.cache_read_tokens, area.width),
@@ -501,10 +495,10 @@ fn render_models(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
             )));
             lines.push(Line::from(Span::styled(
                 format!(
-                    "  {} tokens · {} in · {} out · {} requests",
+                    "{} tokens · {} hit · {} req",
                     format_tokens(total),
-                    format_tokens(totals.input_tokens),
-                    format_tokens(totals.output_tokens),
+                    cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
+                        .unwrap_or_else(|| "—".to_string()),
                     totals.requests,
                 ),
                 style,
@@ -516,6 +510,8 @@ fn render_models(stats: &StatsOverlay, area: Rect, buf: &mut Buffer) {
                     &format_tokens(total),
                     &format_tokens(totals.input_tokens),
                     &format_tokens(totals.output_tokens),
+                    &cache_hit_percent(totals.cache_read_tokens, totals.input_tokens)
+                        .unwrap_or_else(|| "—".to_string()),
                     &totals.requests.to_string(),
                     area.width,
                 ),
@@ -532,7 +528,15 @@ fn model_header(width: u16, compact: bool) -> Line<'static> {
     let text = if compact {
         "Model usage".to_string()
     } else {
-        model_columns("Model", "Tokens", "Input", "Output", "Requests", width)
+        model_columns(
+            "Model",
+            "Tokens",
+            "Input",
+            "Output",
+            "Cache hit",
+            "Requests",
+            width,
+        )
     };
     Line::from(Span::styled(
         text,
@@ -548,26 +552,17 @@ fn model_columns(
     total: &str,
     input: &str,
     output: &str,
+    cache_hit: &str,
     requests: &str,
     width: u16,
 ) -> String {
     const VALUE_WIDTH: usize = 10;
-    let name_width = usize::from(width).saturating_sub(VALUE_WIDTH * 4);
+    let name_width = usize::from(width).saturating_sub(VALUE_WIDTH * 5);
     let name = truncate_to_width_with_ellipsis(name, name_width);
     let name_padding = name_width.saturating_sub(usize::from(name.cell_width()));
     format!(
-        "{name}{}{total:>VALUE_WIDTH$}{input:>VALUE_WIDTH$}{output:>VALUE_WIDTH$}{requests:>VALUE_WIDTH$}",
+        "{name}{}{total:>VALUE_WIDTH$}{input:>VALUE_WIDTH$}{output:>VALUE_WIDTH$}{cache_hit:>VALUE_WIDTH$}{requests:>VALUE_WIDTH$}",
         " ".repeat(name_padding),
-    )
-}
-
-fn percentage(part: u64, total: u64) -> String {
-    if total == 0 {
-        return "—".to_string();
-    }
-    format!(
-        "{}%",
-        part.saturating_mul(100).saturating_add(total / 2) / total
     )
 }
 
@@ -626,6 +621,7 @@ mod tests {
                     overall: UsageTotals {
                         input_tokens: 1_200,
                         output_tokens: 300,
+                        cache_read_tokens: 900,
                         requests: 4,
                         ..UsageTotals::default()
                     },
@@ -643,6 +639,8 @@ mod tests {
         assert!(overview.contains("Token breakdown"));
 
         assert!(overview.contains("Cache write"));
+        assert!(overview.contains("Input (total)"));
+        assert!(overview.contains("75%"));
         assert!(overview.contains("This month"));
         assert!(overview.contains("esc close"));
 
@@ -652,8 +650,14 @@ mod tests {
         let models = buffer_text(&buffer);
         assert!(models.contains("chatgpt/gpt-5.6-sol"));
         assert!(models.contains("Requests"));
+        assert!(models.contains("Cache hit"));
 
         assert!(models.contains('4'));
+
+        let narrow = Rect::new(0, 0, 40, 24);
+        let mut buffer = Buffer::empty(narrow);
+        render(&stats, narrow, &mut buffer);
+        assert!(buffer_text(&buffer).contains("1.5k tokens · 75% hit · 4 req"));
 
         stats.select_period(StatsPeriod::Day);
         let mut buffer = Buffer::empty(area);
@@ -686,7 +690,7 @@ mod tests {
         assert_eq!(metric.spans[0].style.fg, Some(muted_color()));
         assert_eq!(metric.spans[2].style.fg, Some(text_color()));
 
-        let model = model_columns("供应商/模型🚀", "123", "100", "20", "3", 64);
+        let model = model_columns("供应商/模型🚀", "123", "100", "20", "95%", "3", 64);
         assert_eq!(usize::from(model.cell_width()), 64);
     }
 }

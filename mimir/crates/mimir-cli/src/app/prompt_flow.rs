@@ -107,15 +107,7 @@ impl App {
                 return false;
             }
         };
-        let mode = self.session_mode();
-        lease.spawn(
-            input,
-            Some(crate::runtime::config::SessionConfigChange {
-                mode: Some(mode),
-                ..Default::default()
-            }),
-            None,
-        );
+        lease.spawn(input, None, None);
         self.active_agent_turn_interruption = AgentTurnInterruption::None;
         self.subagent_wait_eligible = false;
         self.state.transcript.set_subagent_waiting(0);

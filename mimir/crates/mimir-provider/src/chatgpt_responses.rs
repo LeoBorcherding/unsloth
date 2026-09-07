@@ -674,6 +674,9 @@ fn cached_websocket_body(
 }
 
 fn continuation_items_equal(current: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    if current == expected {
+        return true;
+    }
     let mut current = current.clone();
     let mut expected = expected.clone();
     normalize_continuation_item(&mut current);
@@ -685,10 +688,20 @@ fn normalize_continuation_item(item: &mut serde_json::Value) {
     // ChatGPT decorates completed output items with fields that are not required when the same
     // semantic item is replayed. They must not turn an append-only history into a full request.
     if item.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
-        && item.get("status").and_then(serde_json::Value::as_str) == Some("completed")
         && let Some(object) = item.as_object_mut()
     {
-        object.remove("status");
+        if object.get("status").and_then(serde_json::Value::as_str) == Some("completed") {
+            object.remove("status");
+        }
+        // Tool arguments are parsed into values before history replay. Compare their values
+        // so serialization whitespace and object ordering do not discard the continuation.
+        if let Some(arguments) = object
+            .get("arguments")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        {
+            object.insert("arguments".to_string(), arguments);
+        }
     }
     let Some(content) = item
         .get_mut("content")
@@ -1882,17 +1895,18 @@ mod tests {
     }
 
     #[test]
-    fn cached_websocket_body_accepts_server_completed_function_call_status() {
+    fn cached_websocket_body_accepts_cosmetic_function_call_differences() {
         let previous_user = message_item("user", "input_text", "one");
         let current_call = serde_json::json!({
             "type": "function_call",
             "id": "fc-1",
             "call_id": "call-1",
             "name": "read_file",
-            "arguments": "{}"
+            "arguments": r#"{"path":"a b","range":[1,2]}"#
         });
         let mut server_call = current_call.clone();
         server_call["status"] = serde_json::json!("completed");
+        server_call["arguments"] = serde_json::json!(r#"{ "range": [1, 2], "path": "a b" }"#);
         let continuation = ChatGptWebSocketContinuation {
             request_body: serde_json::json!({
                 "model": "gpt-5.5",
@@ -1902,15 +1916,19 @@ mod tests {
             response_id: "resp-1".to_string(),
             response_items: vec![server_call],
         };
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": "gpt-5.5",
             "input": [previous_user, current_call, {"type": "function_call_output", "call_id": "call-1", "output": "ok"}],
             "store": false
         });
 
-        let cached = cached_websocket_body(&body, &continuation).expect("status is cosmetic");
+        let cached = cached_websocket_body(&body, &continuation)
+            .expect("status and JSON formatting are cosmetic");
         assert_eq!(cached["previous_response_id"], "resp-1");
         assert_eq!(cached["input"].as_array().map(Vec::len), Some(1));
+
+        body["input"][1]["arguments"] = serde_json::json!(r#"{"path":"ab","range":[1,2]}"#);
+        assert!(cached_websocket_body(&body, &continuation).is_none());
     }
 
     #[test]

@@ -462,7 +462,6 @@ mod tests {
         assert_eq!(app.state.stats.cache_prompt_tokens, 104_000);
         assert_eq!(app.state.stats.last_cache_read_tokens, 9_500);
         assert_eq!(app.state.stats.last_cache_prompt_tokens, 10_000);
-        assert_eq!(app.state.stats.last_cache_hit_rate_tenths(), Some(950));
     }
 
     #[tokio::test]

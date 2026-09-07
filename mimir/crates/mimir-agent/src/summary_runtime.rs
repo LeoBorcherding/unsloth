@@ -56,12 +56,14 @@ impl SummaryRuntime {
         }
     }
 
-    /// Returns a conservative response-input budget for the configured model.
+    /// Bounds summary input by known model limits and the summary size cap.
     pub(crate) fn input_char_budget(&self, target_output_tokens: u32) -> usize {
+        let context_window = self.provider.context_window(&self.model);
+        if context_window == 0 {
+            return SUMMARY_INPUT_HARD_CAP_CHARS;
+        }
         let output_tokens = u64::from(self.bounded_max_tokens(target_output_tokens));
-        let input_tokens = self
-            .provider
-            .context_window(&self.model)
+        let input_tokens = context_window
             .saturating_sub(output_tokens)
             .saturating_sub(SUMMARY_REQUEST_OVERHEAD_TOKENS);
         usize::try_from(input_tokens.saturating_mul(CONSERVATIVE_CHARS_PER_TOKEN))
@@ -224,6 +226,7 @@ mod tests {
     #[derive(Default)]
     struct TestProvider {
         request: Mutex<Option<CompletionRequest>>,
+        context_window: Option<u64>,
     }
 
     #[async_trait]
@@ -233,7 +236,7 @@ mod tests {
         }
 
         fn context_window(&self, _: &str) -> u64 {
-            4_096
+            self.context_window.unwrap_or(4_096)
         }
 
         fn capabilities(&self, _: &str) -> ProviderCapabilities {
@@ -264,51 +267,26 @@ mod tests {
 
     #[test]
     fn summary_runtime_budget_boundary_cases() {
-        enum Observable {
-            MaxTokens(&'static [(Option<u32>, u32)]),
-            InputChars(&'static [(Option<u32>, usize)]),
+        for (cap, expected) in [(Some(128), 128), (None, 512), (Some(0), 512)] {
+            assert_eq!(runtime(cap).bounded_max_tokens(512), expected);
         }
-        struct Case {
-            name: &'static str,
-            observable: Observable,
-        }
-
-        for case in [
-            Case {
-                name: "low_nonzero_cap_bounds_summary_target",
-                observable: Observable::MaxTokens(&[(Some(128), 128)]),
-            },
-            Case {
-                name: "input_budget_uses_model_context_and_hard_cap",
-                observable: Observable::InputChars(&[(Some(512), 6_656), (Some(128), 7_424)]),
-            },
-            Case {
-                name: "unknown_or_zero_cap_preserves_summary_target",
-                observable: Observable::MaxTokens(&[(None, 512), (Some(0), 512)]),
-            },
+        for (context, cap, expected) in [
+            (4_096, Some(512), 6_656),
+            (4_096, Some(128), 7_424),
+            (32_768, None, SUMMARY_INPUT_HARD_CAP_CHARS),
+            (0, None, SUMMARY_INPUT_HARD_CAP_CHARS),
+            (256, None, 0),
         ] {
-            match case.observable {
-                Observable::MaxTokens(observations) => {
-                    for &(cap, expected) in observations {
-                        assert_eq!(
-                            runtime(cap).bounded_max_tokens(512),
-                            expected,
-                            "case: {}; cap: {cap:?}",
-                            case.name
-                        );
-                    }
-                }
-                Observable::InputChars(observations) => {
-                    for &(cap, expected) in observations {
-                        assert_eq!(
-                            runtime(cap).input_char_budget(512),
-                            expected,
-                            "case: {}; cap: {cap:?}",
-                            case.name
-                        );
-                    }
-                }
-            }
+            let mut runtime = runtime(cap);
+            runtime.provider = Arc::new(TestProvider {
+                context_window: Some(context),
+                ..TestProvider::default()
+            });
+            assert_eq!(
+                runtime.input_char_budget(512),
+                expected,
+                "context: {context}"
+            );
         }
     }
 

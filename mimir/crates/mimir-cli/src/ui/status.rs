@@ -393,10 +393,12 @@ fn cache_spans(app: &App) -> Vec<Span<'static>> {
         spans.push(Span::styled("W", Style::default().fg(muted_color())));
         spans.push(value_span(compact_tokens(stats.cache_write_tokens)));
     }
-    if let Some(hit_rate) = stats.last_cache_hit_rate_tenths() {
+    if let Some(hit_rate) =
+        super::text::cache_hit_percent(stats.last_cache_read_tokens, stats.last_cache_prompt_tokens)
+    {
         push_cache_gap_if_needed(&mut spans);
         spans.push(Span::styled(
-            format!("CH{}", format_tenths_percent(hit_rate)),
+            format!("CH{hit_rate}"),
             Style::default().fg(muted_color()),
         ));
     }
@@ -435,22 +437,22 @@ enum ContextSeverity {
 
 fn active_context_meter(app: &App) -> ContextMeter {
     let window = app.state.stats.context_window;
-    if window == 0 {
-        return ContextMeter {
-            ratio: 0.0,
-            label: "0/0".to_string(),
-            color: context_severity_color(ContextSeverity::Normal),
-            gauge_color: context_gauge_color(ContextSeverity::Normal),
-        };
-    }
     let used = app.state.stats.context_usage.used_prompt_tokens;
-    let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
-    let severity = context_severity(tenths);
     let estimate_marker = if used > 0 && !app.state.stats.context_usage.provider_confirmed {
         "~"
     } else {
         ""
     };
+    if window == 0 {
+        return ContextMeter {
+            ratio: 0.0,
+            label: format!("{estimate_marker}{}/?", compact_tokens(used)),
+            color: context_severity_color(ContextSeverity::Normal),
+            gauge_color: context_gauge_color(ContextSeverity::Normal),
+        };
+    }
+    let tenths = ((u128::from(used) * 1_000) / u128::from(window)).min(1_000);
+    let severity = context_severity(tenths);
 
     let ratio = f64::from(u16::try_from(tenths).unwrap_or(1_000)) / 1_000.0;
     ContextMeter {
@@ -521,10 +523,6 @@ fn compact_decimal(tokens: u64, unit: u64, suffix: &str) -> String {
     } else {
         format!("{whole}.{tenth}{suffix}")
     }
-}
-
-fn format_tenths_percent(tenths: u64) -> String {
-    format!("{}.{:01}%", tenths / 10, tenths % 10)
 }
 
 fn value_span(text: String) -> Span<'static> {
@@ -622,7 +620,7 @@ mod tests {
         let mut wide_buffer = Buffer::empty(wide);
         render_header(&app, wide, &mut wide_buffer);
         let wide_text = row_text(&wide_buffer, wide);
-        assert!(wide_text.contains("R40  W42  CH90.0%"), "{wide_text:?}");
+        assert!(wide_text.contains("R40  W42  CH90%"), "{wide_text:?}");
 
         let narrow = Rect::new(0, 0, 16, 1);
         let mut narrow_buffer = Buffer::empty(narrow);
@@ -709,6 +707,7 @@ mod tests {
     async fn composer_status_omits_whole_right_segments_using_cell_width() {
         let mut app = App::new();
         app.set_footer_git_branch_for_test(Some("特性".to_string()));
+        app.state.stats.context_usage.used_prompt_tokens = 2_800;
 
         let wide = Rect::new(0, 0, 60, 1);
         let mut wide_buffer = Buffer::empty(wide);
@@ -724,7 +723,7 @@ mod tests {
         let mut narrow_buffer = Buffer::empty(narrow);
         render_composer_status(&app, narrow, &mut narrow_buffer);
         let narrow_text = row_text(&narrow_buffer, narrow);
-        assert!(narrow_text.contains("ctx 0/0"), "{narrow_text:?}");
+        assert!(narrow_text.contains("ctx ~2.8k/?"), "{narrow_text:?}");
         assert!(!narrow_text.contains('%'), "{narrow_text:?}");
         assert!(!narrow_text.contains("no model"), "{narrow_text:?}");
         assert!(!narrow_text.contains(" • off"), "{narrow_text:?}");

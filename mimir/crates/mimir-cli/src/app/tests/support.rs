@@ -668,17 +668,18 @@ pub(super) async fn drain_until_stream_cancelled(app: &mut App) {
 
 pub(super) async fn wait_for_active_session_entry(app: &mut App) {
     tokio::time::timeout(Duration::from_secs(1), async {
-        while app.session.stream_kind != Some(crate::session::ActiveStreamKind::AgentTurn) {
+        while app.session.stream_kind != Some(crate::session::ActiveStreamKind::AgentTurn)
+            || !matches!(
+                app.controller().active_leaf_target().await.unwrap(),
+                mimir_memory::SessionLeafTarget::Entry(_)
+            )
+        {
             let update = app.updates.recv().await.expect("session should stay open");
             app.handle_session_update(Ok(update)).await;
         }
     })
     .await
     .expect("session execution should start after prompt persistence");
-    assert!(matches!(
-        app.controller().active_leaf_target().await.unwrap(),
-        mimir_memory::SessionLeafTarget::Entry(_)
-    ));
 }
 
 pub(super) fn write_test_png(path: &std::path::Path) {
