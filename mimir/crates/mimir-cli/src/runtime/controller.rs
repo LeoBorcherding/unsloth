@@ -519,7 +519,7 @@ impl SessionController {
             .await
             .map_err(|error| error.to_string())?;
         for warning in warnings {
-            eprintln!("Session configuration warning: {warning}");
+            self.display(format!("Session configuration warning: {warning}"));
         }
         *self
             .user_requests

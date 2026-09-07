@@ -3,6 +3,7 @@ mod http;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use rmcp::transport::{
 };
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Map, Value};
+use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::config::{self, ConfigSource, ServerConfig, SessionMcpServer, TransportConfig};
@@ -937,8 +939,30 @@ impl ServerState {
                 command.wrap(ProcessGroup::leader());
                 #[cfg(windows)]
                 command.wrap(JobObject);
-                let transport = TokioChildProcess::new(command)
+                let (transport, stderr) = TokioChildProcess::builder(command)
+                    .stderr(Stdio::piped())
+                    .spawn()
                     .map_err(|error| self.error_message("could not start", error))?;
+                let mut stderr = stderr.expect("MCP stderr is piped");
+                let stderr_lifetime = lifetime.clone();
+                let server = self.name.clone();
+                tokio::spawn(async move {
+                    // Read bounded chunks so noisy servers cannot block or grow memory.
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        let result = tokio::select! {
+                            () = stderr_lifetime.cancelled() => break,
+                            result = stderr.read(&mut buffer) => result,
+                        };
+                        match result {
+                            Ok(0) | Err(_) => break,
+                            Ok(size) => tracing::debug!(
+                                server, output = %String::from_utf8_lossy(&buffer[..size]),
+                                "MCP server stderr"
+                            ),
+                        }
+                    }
+                });
                 events
                     .serve_with_ct(transport, lifetime)
                     .await
@@ -1574,8 +1598,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncReadExt as _;
-
     use super::*;
 
     #[derive(Clone)]
@@ -1601,6 +1623,57 @@ mod tests {
         ) -> mimir_types::Result<mimir_provider::CompletionStream> {
             unreachable!("progress test does not call the provider")
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn stdio_stderr_is_piped_and_drained_before_initialization() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("drained");
+        let server = ServerState::new(
+            "noisy".to_string(),
+            ServerConfig {
+                transport: TransportConfig::Stdio {
+                    command: "sh".to_string(),
+                    args: vec![
+                        "-c".to_string(),
+                        r#"
+                        test -p /dev/stderr || exit 1
+                        test /dev/stderr -ef "$MIMIR_TEST_PARENT_STDERR" && exit 1
+                        i=0
+                        while [ "$i" -lt 4096 ]; do
+                            printf '%064d' 0 >&2
+                            i=$((i + 1))
+                        done
+                        printf done > "$MIMIR_TEST_DRAIN_MARKER"
+                    "#
+                        .to_string(),
+                    ],
+                    env: BTreeMap::from([
+                        (
+                            "MIMIR_TEST_DRAIN_MARKER".to_string(),
+                            marker.to_string_lossy().into_owned(),
+                        ),
+                        (
+                            "MIMIR_TEST_PARENT_STDERR".to_string(),
+                            format!("/proc/{}/fd/2", std::process::id()),
+                        ),
+                    ]),
+                    cwd: None,
+                },
+                connect_timeout: Duration::from_secs(5),
+                request_timeout: Duration::from_secs(1),
+                serialize_requests: false,
+            },
+        );
+        // This process exits without answering initialize, after exceeding pipe capacity.
+        assert!(
+            server
+                .connect_bounded(&CancellationToken::new(), Duration::from_secs(5), false,)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "done");
     }
 
     #[tokio::test]
