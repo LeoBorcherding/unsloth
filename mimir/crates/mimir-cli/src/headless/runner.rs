@@ -48,7 +48,18 @@ pub(crate) async fn run(runtime: RuntimeHost, args: RunArgs) -> Result<()> {
     let deadline_session = session_config.clone();
     // Poll this before opening a host, and retain it through close_session so
     // Ctrl+C never bypasses owned-resource cleanup with the OS default action.
-    let interrupt = tokio::signal::ctrl_c();
+    let interrupt = async {
+        #[cfg(windows)]
+        {
+            let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = ctrl_break.recv() => Ok(()),
+            }
+        }
+        #[cfg(not(windows))]
+        tokio::signal::ctrl_c().await
+    };
     tokio::pin!(interrupt);
     let prompt = tokio::select! {
         biased;

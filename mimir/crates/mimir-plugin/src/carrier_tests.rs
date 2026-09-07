@@ -450,7 +450,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ("turn-stopping-handler", "intercept-turn-stopping"),
         ("tui-input-handler", "input"),
     ] {
-        let interface = format!("mimir:plugin-runtime/{interface}@3.0.0");
+        let interface = format!("mimir:plugin-runtime/{interface}@4.0.0");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
         cases.push((
             format!(
@@ -461,7 +461,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:plugin-runtime/session-observer@3.0.0"))"#.into(),
+        r#"(instance (export "mimir:plugin-runtime/session-observer@4.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {

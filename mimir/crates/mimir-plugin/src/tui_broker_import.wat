@@ -1,4 +1,4 @@
 (component
   (type $service (instance))
-  (import "mimir:plugin-runtime/tui-broker@3.0.0" (instance (type $service)))
+  (import "mimir:plugin-runtime/tui-broker@4.0.0" (instance (type $service)))
 )

@@ -67,7 +67,7 @@ impl InstanceFactory {
             .component
             .component_type()
             .exports(&self.engine)
-            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@3.0.0")
+            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@4.0.0")
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
                 mount_failure: mount_failure.clone(),
@@ -105,14 +105,14 @@ impl InstanceFactory {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
-                format!("component imports do not match the exact Mimir world: {error}"),
+                format!("component imports do not match the exact Mimir world; rebuild the plugin with the matching Mimir SDK: {error:#}"),
             )
         })?;
         validate_exports(&pre).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
-                format!("component exports do not match the exact Mimir world: {error}"),
+                format!("component exports do not match the exact Mimir world; rebuild the plugin with the matching Mimir SDK: {error:#}"),
             )
         })?;
         Ok(pre)
@@ -152,7 +152,7 @@ impl InstanceFactory {
             .get_export(
                 &mut store,
                 None,
-                "mimir:plugin-runtime/tui-input-handler@3.0.0",
+                "mimir:plugin-runtime/tui-input-handler@4.0.0",
             )
             .is_some()
         {

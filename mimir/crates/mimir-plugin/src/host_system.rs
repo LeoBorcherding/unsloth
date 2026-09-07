@@ -6,13 +6,15 @@ use std::{
 
 use mimir_runtime::ServiceKey;
 use wasmtime::component::ResourceTable;
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 use crate::{
     Frontend,
     foundation::{DiagnosticSeverity, DiagnosticsService, OperationContext},
 };
+
+mod paths;
 
 pub const HOST_SYSTEM_SERVICE: ServiceKey<HostSystemService> = ServiceKey::new("mimir.host-system");
 
@@ -71,6 +73,9 @@ impl HostSystemService {
         context: &OperationContext,
     ) -> Result<HostSystemState, String> {
         let mut builder = WasiCtxBuilder::new();
+        let workspace = std::path::absolute(&self.workspace)
+            .map_err(|error| format!("cannot resolve workspace: {error}"))?;
+        let paths = paths::Paths::preopen(&mut builder, &workspace)?;
         builder
             .stdout(DiagnosticOutput {
                 diagnostics: self.diagnostics.clone(),
@@ -83,23 +88,15 @@ impl HostSystemService {
                 code: "guest.stderr",
             })
             .envs(&self.environment)
-            .initial_cwd(self.workspace.to_string_lossy())
+            .initial_cwd(paths.to_guest(&workspace)?)
             .inherit_network()
             .allow_ip_name_lookup(true)
             .allow_tcp(true)
             .allow_udp(true);
 
-        #[cfg(unix)]
-        builder
-            .preopened_dir("/", "/", FsPerms::ReadWrite)
-            .map_err(|error| format!("cannot preopen host filesystem root: {error}"))?;
-        #[cfg(not(unix))]
-        builder
-            .preopened_dir(&self.workspace, ".", FsPerms::ReadWrite)
-            .map_err(|error| format!("cannot preopen workspace: {error}"))?;
-
         Ok(HostSystemState {
-            workspace: self.workspace.clone(),
+            workspace,
+            paths,
             wasi: builder.build(),
             table: resource_table(),
             http: WasiHttpCtx::new(),
@@ -176,6 +173,7 @@ fn resource_table() -> ResourceTable {
 }
 
 pub(crate) struct HostSystemState {
+    paths: paths::Paths,
     workspace: PathBuf,
     wasi: WasiCtx,
     table: ResourceTable,
@@ -186,12 +184,25 @@ pub(crate) struct HostSystemState {
 impl HostSystemState {
     pub(crate) fn unavailable() -> Self {
         Self {
+            paths: paths::Paths::default(),
             workspace: PathBuf::from("."),
             wasi: WasiCtxBuilder::new().build(),
             table: resource_table(),
             http: WasiHttpCtx::new(),
             http_hooks: [],
         }
+    }
+
+    pub(crate) fn to_guest(&self, path: &str) -> Result<String, String> {
+        self.paths.to_guest(Path::new(path))
+    }
+
+    pub(crate) fn to_host(&self, path: &str) -> Result<String, String> {
+        self.paths
+            .to_host(path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "host path must be UTF-8".into())
     }
 
     #[cfg(test)]
@@ -290,7 +301,13 @@ mod tests {
 
         let mut filesystem = WasiFilesystemView::filesystem(&mut state);
         let preopened = preopens::Host::get_directories(&mut filesystem).unwrap();
-        assert!(preopened.iter().any(|(_, path)| path == "/" || path == "."));
+        assert!(preopened.iter().any(|(_, path)| {
+            state
+                .paths
+                .to_guest(workspace.path())
+                .unwrap()
+                .starts_with(path)
+        }));
 
         let mut sockets = WasiSocketsView::sockets(&mut state);
         let network = instance_network::Host::instance_network(&mut sockets).unwrap();

@@ -1,7 +1,7 @@
 use mimir_plugin_sdk::{
     Commands, Context, Plugin, Services,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
-    raw::{human_commands, plugin_runtime},
+    raw::{host_paths, human_commands, plugin_runtime},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -20,6 +20,20 @@ impl Plugin for Probe {
         let directory = std::env::current_dir().map_err(|error| error.to_string())?;
         std::fs::write("sdk-activation.txt", directory.to_string_lossy().as_bytes())
             .map_err(|error| error.to_string())?;
+        let guest = directory.join("sdk-absolute café.txt");
+        let native = host_paths::to_host(guest.to_str().unwrap())?;
+        let mapped = host_paths::to_guest(&native)?;
+        assert_eq!(mapped, guest.to_string_lossy());
+        std::fs::write(&mapped, b"absolute path round trip").map_err(|error| error.to_string())?;
+        assert_eq!(
+            std::fs::read("sdk-absolute café.txt").unwrap(),
+            b"absolute path round trip"
+        );
+        std::fs::write(
+            "sdk-native.txt",
+            host_paths::to_host(directory.to_str().unwrap())?,
+        )
+        .map_err(|error| error.to_string())?;
         let mut commands = Vec::new();
         for name in [
             "start", "wait", "stop", "status", "drop", "identity", "replace",

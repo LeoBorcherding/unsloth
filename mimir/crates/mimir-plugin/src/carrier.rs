@@ -306,40 +306,40 @@ type AgentCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers
 type CommandCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand>;
 type SkillCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill>;
 optional_exports! {
-    service: service_handler = "mimir:plugin-runtime/service-handler@3.0.0" {
+    service: service_handler = "mimir:plugin-runtime/service-handler@4.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },
-    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@3.0.0" {
+    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@4.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@3.0.0" {
+    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@4.0.0" {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@3.0.0" {
+    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@4.0.0" {
         "intercept-turn-input": (AgentCallback, CallContext, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@3.0.0" {
+    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@4.0.0" {
         "intercept-model-request": (AgentCallback, CallContext, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@3.0.0" {
+    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@4.0.0" {
         "intercept-model-response-stream": (AgentCallback, CallContext) => (Result<agent_types::ModelResponseStream, String>,),
     },
-    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@3.0.0" {
+    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@4.0.0" {
         "intercept-tool-pre-execution": (AgentCallback, CallContext, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@3.0.0" {
+    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@4.0.0" {
         "intercept-tool-execution": (AgentCallback, CallContext, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@3.0.0" {
+    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@4.0.0" {
         "intercept-tool-post-execution": (AgentCallback, CallContext, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@3.0.0" {
+    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@4.0.0" {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
-const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@3.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@4.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()
@@ -383,13 +383,13 @@ where
 fn validate_exports(pre: &GuestPre) -> Result<(), String> {
     check_export::<(CallContext,), ()>(
         pre,
-        Some("mimir:plugin-runtime/lifecycle@3.0.0"),
+        Some("mimir:plugin-runtime/lifecycle@4.0.0"),
         "activate",
     )?;
-    if has_export(pre, "mimir:plugin-runtime/session-observer@3.0.0") {
+    if has_export(pre, "mimir:plugin-runtime/session-observer@4.0.0") {
         check_export::<(CallContext, GuestObservation), ()>(
             pre,
-            Some("mimir:plugin-runtime/session-observer@3.0.0"),
+            Some("mimir:plugin-runtime/session-observer@4.0.0"),
             "observe",
         )?;
     }
@@ -708,7 +708,7 @@ impl GuestBindings {
         Ok(Self {
             activate: bindings::exports::mimir::plugin_runtime::lifecycle::GuestIndices::new(pre)?
                 .load(&mut *store, raw)?,
-            observe: has_export(pre, "mimir:plugin-runtime/session-observer@3.0.0")
+            observe: has_export(pre, "mimir:plugin-runtime/session-observer@4.0.0")
                 .then(|| {
                     bindings::exports::mimir::plugin_runtime::session_observer::GuestIndices::new(
                         pre,

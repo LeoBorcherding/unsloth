@@ -1,4 +1,4 @@
-package mimir:plugin-runtime@3.0.0;
+package mimir:plugin-runtime@4.0.0;
 
 world tui-callback {
     export tui-input-handler;
@@ -34,6 +34,7 @@ world component {
     import mcp-runtime;
 
     import process;
+    import host-paths;
 
     export lifecycle;
 }

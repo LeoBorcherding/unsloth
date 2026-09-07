@@ -83,8 +83,10 @@ async fn sdk_services_share_state_and_recover_owned_work() {
     );
     let mounted = mimir_plugin::MountedPlugin::new("example.services".into(), mount, &guest).await;
     assert_eq!(
-        std::fs::read_to_string(temp.path().join("sdk-activation.txt")).unwrap(),
-        temp.path().to_string_lossy()
+        std::path::Path::new(&std::fs::read_to_string(temp.path().join("sdk-native.txt")).unwrap())
+            .canonicalize()
+            .unwrap(),
+        temp.path().canonicalize().unwrap()
     );
     let registered = commands.lock().unwrap().clone();
     assert_eq!(retired.load(std::sync::atomic::Ordering::SeqCst), 1);
