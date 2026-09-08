@@ -344,6 +344,44 @@ impl SessionController {
     }
 }
 
+/// Shared forwarding mechanics; each driver retains its own ownership predicate
+/// and decides how channel closure affects the work it owns.
+struct UpdateForwarder<'a, Accepts> {
+    updates: &'a mut tokio::sync::broadcast::Receiver<(Option<String>, super::SessionUpdate)>,
+    output: &'a tokio::sync::mpsc::UnboundedSender<super::SessionUpdate>,
+    accepts: Accepts,
+}
+
+impl<Accepts: Fn(Option<&str>) -> bool> UpdateForwarder<'_, Accepts> {
+    fn forward(&self, request: Option<&str>, update: super::SessionUpdate) {
+        if (self.accepts)(request) {
+            let _ = self.output.send(update);
+        }
+    }
+
+    async fn forward_next(&mut self) -> Result<(), tokio::sync::broadcast::error::RecvError> {
+        match self.updates.recv().await {
+            Ok((request, update)) => self.forward(request.as_deref(), update),
+            // Presentation can lag; authoritative completion lives in the receipt.
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn drain_retained(&mut self) {
+        // Completion can win select before its presentation events. Bound the
+        // drain to the retained tail, never wait for future activity.
+        for _ in 0..self.updates.len() {
+            match self.updates.try_recv() {
+                Ok((request, update)) => self.forward(request.as_deref(), update),
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 impl FrontendRequest {
     /// Registration runs synchronously before either direct or submitted work can start.
     pub(crate) fn observe_requests(mut self, observer: RequestObserver) -> Self {
@@ -386,29 +424,22 @@ impl FrontendRequest {
         let token = lease.cancellation_token();
         let run = lease.run(input);
         tokio::pin!(run);
+        let mut forwarding = UpdateForwarder {
+            updates: &mut updates,
+            output: &output,
+            accepts: |request: Option<&str>| request.is_none_or(|request| request == id),
+        };
         let completed = loop {
             tokio::select! {
-                update = updates.recv() => match update {
-                    Ok((request, update)) if request.as_ref().is_none_or(|request| request == &id) => { let _ = output.send(update); }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(error) => {
-                        token.cancel();
-                        let _ = run.await;
-                        return Err(super::PromptError::Failed(error.to_string()));
-                    }
+                update = forwarding.forward_next() => if let Err(error) = update {
+                    token.cancel();
+                    let _ = run.await;
+                    return Err(super::PromptError::Failed(error.to_string()));
                 },
                 result = &mut run => break result?,
             }
         };
-        for _ in 0..updates.len() {
-            match updates.try_recv() {
-                Ok((request, update)) if request.as_ref().is_none_or(|request| request == &id) => {
-                    let _ = output.send(update);
-                }
-                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
-                Err(_) => break,
-            }
-        }
+        forwarding.drain_retained();
         if observed {
             let outcome = completed.outcome.clone();
             drop(completed);
@@ -441,26 +472,20 @@ impl FrontendRequest {
             self.observer.as_ref(),
         );
         tokio::pin!(run);
+        let mut forwarding = UpdateForwarder {
+            updates,
+            output,
+            accepts: |request: Option<&str>| request == Some(invocation_id.as_str()),
+        };
         let completion = loop {
             tokio::select! {
                 result = &mut run => break result,
-                update = updates.recv() => match update {
-                    Ok((Some(id), update)) if id == invocation_id => { let _ = output.send(update); }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(error) => return Err(error.to_string()),
+                update = forwarding.forward_next() => if let Err(error) = update {
+                    return Err(error.to_string());
                 },
             }
         };
-        // Retain command-owned tool events even when completion wins select.
-        for _ in 0..updates.len() {
-            match updates.try_recv() {
-                Ok((Some(id), update)) if id == invocation_id => {
-                    let _ = output.send(update);
-                }
-                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
-                Err(_) => break,
-            }
-        }
+        forwarding.drain_retained();
         completion
     }
 
@@ -515,6 +540,13 @@ impl FrontendRequest {
             }
             Err(error) => return Err(PromptError::InvalidInput(error)),
         };
+        let mut forwarding = UpdateForwarder {
+            updates: &mut updates,
+            output: &output,
+            accepts: |request: Option<&str>| {
+                self.observer.is_none() && request == Some(id.as_str())
+            },
+        };
         let mut cancelled = false;
         loop {
             tokio::select! {
@@ -522,25 +554,12 @@ impl FrontendRequest {
                     cancelled = true;
                     self.controller.cancel_request(&id).await.map_err(PromptError::Failed)?;
                 }
-                update = updates.recv() => match update {
-                    Ok((request, update)) if self.observer.is_none() && request.as_deref() == Some(id.as_str()) => { let _ = output.send(update); }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // Presentation can lag, but the receipt's authoritative
-                        // terminal result is retained independently below.
-                    }
-                    Err(error) => return Err(PromptError::Failed(error.to_string())),
+                update = forwarding.forward_next() => if let Err(error) = update {
+                    return Err(PromptError::Failed(error.to_string()));
                 },
                 outcome = completion.outcome() => {
                     let outcome = outcome.map_err(|_| PromptError::Failed("request completion publisher stopped".into()))?;
-                    // The authoritative result can win the select before its
-                    // presentation events; forward the retained tail first.
-                    for _ in 0..updates.len() {
-                        match updates.try_recv() {
-                            Ok((request, update)) if self.observer.is_none() && request.as_deref() == Some(id.as_str()) => { let _ = output.send(update); }
-                            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
-                            Err(_) => break,
-                        }
-                    }
+                    forwarding.drain_retained();
                     return Ok(FrontendCompletion {
                         id, outcome, prompt: None,
                         submitted_controller: Some(self.controller),

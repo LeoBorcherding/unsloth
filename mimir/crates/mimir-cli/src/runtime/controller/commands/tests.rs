@@ -1,3 +1,5 @@
+mod forwarding;
+
 use super::*;
 use crate::commands::{CommandArgument, CommandDescriptor, CommandOwner};
 use crate::runtime::controller::InputDelivery;
