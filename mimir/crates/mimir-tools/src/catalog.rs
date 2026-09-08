@@ -1250,7 +1250,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::{ToolContext, ToolDisplayKind, ToolResult};
+    use crate::{ToolContext, ToolResult};
 
     struct NamedTool {
         name: &'static str,
@@ -1294,10 +1294,6 @@ mod tests {
     impl Tool for NamedTool {
         fn name(&self) -> &str {
             self.name
-        }
-
-        fn display_kind(&self) -> ToolDisplayKind {
-            ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> Value {

@@ -6,8 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation, ToolResult,
 };
 
 pub struct WebFetchTool;
@@ -18,16 +17,8 @@ impl Tool for WebFetchTool {
         crate::tool_names::WEB_FETCH
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Web
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Fetched URL")
-                .error("Fetch failed"),
-        )
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::subject(ToolDisplayKind::Web, "Fetch URL", input, "url")
     }
 
     fn permission_level(&self) -> PermissionLevel {

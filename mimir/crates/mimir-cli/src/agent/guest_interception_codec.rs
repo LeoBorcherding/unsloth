@@ -317,6 +317,11 @@ fn structured_value_from_wit<T: serde::de::DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| format!("invalid tool {label}: {error}"))
 }
 
+use super::guest_presentation_codec::{
+    display_from_wit, display_to_wit, invocation_from_wit, invocation_to_wit, overrides_from_wit,
+    overrides_to_wit, presentation_from_wit, presentation_to_wit,
+};
+
 pub(super) fn tool_result_to_wit(result: &ToolResult) -> Result<wit::ToolResult, String> {
     Ok(wit::ToolResult {
         content: result.content.clone(),
@@ -335,11 +340,8 @@ pub(super) fn tool_result_to_wit(result: &ToolResult) -> Result<wit::ToolResult,
         metadata: result.metadata.as_ref().map(json_to_wit).transpose()?,
 
         output_profile: structured_value_to_wit(&result.output_profile, "output profile")?,
-        presentation: result
-            .presentation
-            .as_ref()
-            .map(|presentation| structured_value_to_wit(presentation, "presentation"))
-            .transpose()?,
+        presentation: result.presentation.as_ref().map(overrides_to_wit),
+        display_content: result.display_content.iter().map(display_to_wit).collect(),
         retry_policy: match result.retry_policy {
             ToolRetryPolicy::Retryable => wit::ToolRetryPolicy::Retryable,
             ToolRetryPolicy::ContractRejected => wit::ToolRetryPolicy::ContractRejected,
@@ -368,10 +370,14 @@ pub(super) fn apply_tool_result(
     result.metadata = effective.metadata.map(json_from_wit).transpose()?;
 
     result.output_profile = structured_value_from_wit(effective.output_profile, "output profile")?;
-    result.presentation = effective
-        .presentation
-        .map(|presentation| structured_value_from_wit(presentation, "presentation"))
-        .transpose()?;
+    result.presentation = effective.presentation.map(overrides_from_wit);
+    result.display_content = mimir_types::bounded_display_content(
+        effective
+            .display_content
+            .into_iter()
+            .map(display_from_wit)
+            .collect(),
+    );
     result.shell_execution = result
         .metadata
         .as_ref()
@@ -387,6 +393,15 @@ pub(super) fn apply_tool_result(
 
 pub(super) fn tool_result_from_wit(result: wit::ToolResult) -> Result<ToolResult, String> {
     let result = apply_tool_result(ToolResult::success(String::new()), result)?;
+    for block in &result.display_content {
+        if let mimir_types::DisplayContent::Image { source } = block
+            && source.source_type != mimir_types::IMAGE_SOURCE_TYPE_BASE64
+        {
+            return Err(
+                "guest display images must use inline base64, not host-owned paths".to_string(),
+            );
+        }
+    }
     if let Some(blocks) = result.model_content() {
         for block in blocks {
             match block {
@@ -579,7 +594,7 @@ pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
     decode(root, &value.nodes, &mut vec![false; value.nodes.len()])
 }
 
-fn message_to_wit(message: &Message) -> Result<wit::Message, String> {
+pub(crate) fn message_to_wit(message: &Message) -> Result<wit::Message, String> {
     Ok(match message {
         Message::User(message) => wit::Message::User(wit::UserMessage {
             content: message_content_to_wit(&message.content)?,
@@ -600,6 +615,9 @@ fn message_to_wit(message: &Message) -> Result<wit::Message, String> {
             content: message_content_to_wit(&message.content)?,
         }),
         Message::ToolResult(message) => wit::Message::ToolResult(wit::ToolResultMessage {
+            invocation_id: message.invocation_id.clone(),
+            presentation: message.presentation.as_ref().map(presentation_to_wit),
+            display_content: message.display_content.iter().map(display_to_wit).collect(),
             tool_call_id: message.tool_call_id.clone(),
             tool_name: message.tool_name.clone(),
             content: tool_result_content_to_wit(&message.content)?,
@@ -609,7 +627,7 @@ fn message_to_wit(message: &Message) -> Result<wit::Message, String> {
     })
 }
 
-fn message_from_wit(message: wit::Message) -> Result<Message, String> {
+pub(crate) fn message_from_wit(message: wit::Message) -> Result<Message, String> {
     Ok(match message {
         wit::Message::User(message) => Message::User(UserMessage {
             content: message_content_from_wit(message.content)?,
@@ -629,6 +647,15 @@ fn message_from_wit(message: wit::Message) -> Result<Message, String> {
             content: message_content_from_wit(message.content)?,
         }),
         wit::Message::ToolResult(message) => Message::ToolResult(ToolResultMessage {
+            invocation_id: message.invocation_id,
+            presentation: message.presentation.map(presentation_from_wit),
+            display_content: mimir_types::bounded_display_content(
+                message
+                    .display_content
+                    .into_iter()
+                    .map(display_from_wit)
+                    .collect(),
+            ),
             tool_call_id: message.tool_call_id,
             tool_name: message.tool_name,
             content: tool_result_content_from_wit(message.content)?,
@@ -703,12 +730,14 @@ fn content_block_to_wit(block: &ContentBlock) -> Result<wit::ContentBlock, Strin
         ContentBlock::ModelContext { text } => wit::ContentBlock::ModelContext(text.clone()),
         ContentBlock::Image { source } => wit::ContentBlock::Image(image_source_to_wit(source)),
         ContentBlock::ToolCall {
+            invocation,
             id,
             name,
             arguments,
             provider_data,
             provider_metadata,
         } => wit::ContentBlock::ToolCall(wit::ToolCallBlock {
+            invocation: invocation.as_ref().map(invocation_to_wit),
             id: id.clone(),
             name: name.clone(),
             arguments: json_to_wit(arguments)?,
@@ -746,6 +775,7 @@ fn content_block_from_wit(block: wit::ContentBlock) -> Result<ContentBlock, Stri
             source: image_source_from_wit(source),
         },
         wit::ContentBlock::ToolCall(block) => ContentBlock::ToolCall {
+            invocation: block.invocation.map(invocation_from_wit),
             id: block.id,
             name: block.name,
             arguments: json_from_wit(block.arguments)?,
@@ -819,7 +849,7 @@ fn provider_metadata_from_wit(metadata: wit::ProviderMetadata) -> ProviderMetada
     }
 }
 
-fn usage_to_wit(usage: &Usage) -> Result<wit::Usage, String> {
+pub(crate) fn usage_to_wit(usage: &Usage) -> Result<wit::Usage, String> {
     Ok(wit::Usage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
@@ -1119,6 +1149,103 @@ mod tests {
     }
 
     #[test]
+    fn canonical_messages_round_trip_all_content_and_provider_metadata() {
+        let metadata = ProviderMetadata {
+            openai_responses: Some(OpenAiResponsesMetadata {
+                item_id: "item-1".into(),
+                phase: Some(OpenAiResponsesPhase::Commentary),
+            }),
+        };
+        let blocks = vec![
+            ContentBlock::Text {
+                text: "text".into(),
+                provider_metadata: metadata.clone(),
+            },
+            ContentBlock::DisplayText {
+                text: "display".into(),
+            },
+            ContentBlock::ModelContext {
+                text: "context".into(),
+            },
+            ContentBlock::Image {
+                source: ImageSource::base64("image/png", "aW1hZ2U=", Some(ImageDetail::High)),
+            },
+            ContentBlock::ToolCall {
+                id: "call-1".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "pwd", "nested": [null, true, -1, u64::MAX, 1.25]}),
+                invocation: Some(mimir_types::ToolInvocation {
+                    id: "durable-call-1".into(),
+                    start: mimir_types::ToolPresentation::new(
+                        mimir_types::ToolDisplayKind::Shell,
+                        "Run pwd",
+                    ),
+                }),
+                provider_data: json!({"opaque": ["provider"]}),
+                provider_metadata: metadata.clone(),
+            },
+            ContentBlock::Thinking {
+                thinking: "summary".into(),
+                signature: "signature".into(),
+                kind: ThinkingKind::Summary,
+                duration_ms: 17,
+                provider_metadata: metadata,
+            },
+            ContentBlock::RedactedThinking {
+                data: "encrypted".into(),
+            },
+        ];
+        let messages = [
+            Message::User(UserMessage {
+                content: MessageContent::Blocks(blocks.clone()),
+                details: json!({"user": 1}),
+            }),
+            Message::Assistant(AssistantMessage {
+                content: MessageContent::Blocks(blocks.clone()),
+                model: Some("model".into()),
+                usage: Some(Usage {
+                    input_tokens: 1,
+                    output_tokens: 2,
+                    reasoning_tokens: 3,
+                    cache_read_tokens: 4,
+                    cache_write_tokens: 5,
+                    total_tokens: 15,
+                    provider_usage: json!({"usage": [1, 2]}),
+                }),
+                request_token_anchor: Some(RequestTokenAnchor {
+                    confirmed_prompt_tokens: 8,
+                    local_prompt_tokens: 9,
+                    local_messages_tokens: 10,
+                }),
+                stop_reason: Some(StopReason::ToolUse),
+                provider_data: json!({"response": "opaque"}),
+            }),
+            Message::System(SystemMessage {
+                content: MessageContent::Text("system".into()),
+            }),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call-1".into(),
+                tool_name: "shell".into(),
+                invocation_id: Some("durable-call-1".into()),
+                presentation: Some(mimir_types::ToolPresentation::new(
+                    mimir_types::ToolDisplayKind::Shell,
+                    "Ran pwd",
+                )),
+                display_content: vec![mimir_types::DisplayContent::text("display-only result")],
+                content: ToolResultContent::Blocks(blocks),
+                is_error: true,
+                details: json!({"exit": 1}),
+            }),
+        ];
+        for message in messages {
+            // Observation and inference accept exactly the same generated message type.
+            let encoded: mimir_plugin::session_observation::Message =
+                message_to_wit(&message).unwrap();
+            assert_eq!(message_from_wit(encoded), Ok(message));
+        }
+    }
+
+    #[test]
     fn stream_wit_codec_round_trips_every_payload_family() {
         let events = [
             StreamEvent::ContentBlockStart {
@@ -1155,6 +1282,7 @@ mod tests {
             }]);
         original.output_profile = mimir_tools::ToolOutputProfile::Generic;
         let projected = wit::ToolResult {
+            display_content: vec![],
             content: "after".to_string(),
             model_content: Some(vec![wit::ContentBlock::DisplayText(
                 "guest replacement".to_string(),
@@ -1192,8 +1320,11 @@ mod tests {
         let effective = apply_tool_result(effective, cleared).expect("clear model content");
         assert!(effective.model_content.is_none());
 
-        let mut presentation =
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::FileRead);
+        let mut presentation = mimir_types::ToolPresentationOverride {
+            display_kind: Some(mimir_tools::ToolDisplayKind::FileRead),
+            title: Some("Read file".into()),
+            ..Default::default()
+        };
         presentation.summary = Some("host-only summary".to_string());
         let mut profiled = ToolResult::success("profiled");
         profiled.output_profile =
@@ -1239,6 +1370,7 @@ mod tests {
         let projected =
             tool_result_to_wit(&ToolResult::success("tool call").with_model_content(vec![
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "call-1".to_string(),
                     name: "shell".to_string(),
                     arguments: json!({}),

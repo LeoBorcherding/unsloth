@@ -82,7 +82,7 @@ impl HistoryCheckpointState {
             .display_items
             .iter()
             .rev()
-            .find_map(|item| match item {
+            .find_map(|entry| match &entry.item {
                 mimir_memory::SessionDisplayItem::Compaction(compaction) => {
                     Some(HistoryCheckpointNotice::from_compaction(compaction))
                 }

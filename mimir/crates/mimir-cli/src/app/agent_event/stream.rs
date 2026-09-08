@@ -88,12 +88,14 @@ impl App {
     }
 
     pub(super) fn handle_tool_started(&mut self, tool: ToolStarted<'_>) {
-        self.state.start_tool(ToolStartedUpdate::from_arguments(
+        let mut update = ToolStartedUpdate::from_arguments(
             tool.id,
             tool.name,
             tool.input,
             tool.presentation.clone(),
-        ));
+        );
+        update.invocation_id = Some(tool.invocation_id.to_string());
+        self.state.start_tool(update);
     }
 
     pub(super) fn handle_tool_finished(&mut self, tool: &mimir_agent::FinishedTool) {

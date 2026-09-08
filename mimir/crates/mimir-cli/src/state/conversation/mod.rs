@@ -350,6 +350,8 @@ pub(crate) enum SubagentAnimationOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
+    pub invocation_id: Option<String>,
+    pub display_content: Vec<mimir_types::DisplayContent>,
     pub name: String,
     pub input: ToolInput,
     pub status: ToolStatus,
@@ -418,16 +420,8 @@ pub struct ToolInput {
     pub status_items: Option<Vec<StatusItem>>,
     pub plan_name: Option<String>,
     pub subagent: Option<SubagentToolInput>,
-    pub mcp_invocation: Option<McpInvocation>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpInvocation {
-    pub server: String,
-    pub tool: String,
-    pub arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,6 +444,7 @@ pub enum SubagentToolInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolStartedUpdate {
     pub(crate) id: String,
+    pub(crate) invocation_id: Option<String>,
     pub(crate) name: String,
     pub(crate) input: ToolInput,
     pub(crate) presentation: ToolPresentation,
@@ -569,6 +564,8 @@ impl ToolCall {
     ) -> Self {
         Self {
             id: id.into(),
+            invocation_id: None,
+            display_content: Vec::new(),
             name: name.into(),
             input: ToolInput::default(),
             status: ToolStatus::Preparing,
@@ -611,6 +608,8 @@ impl ToolCall {
     pub(crate) fn from_started(update: ToolStartedUpdate) -> Self {
         Self {
             id: update.id,
+            invocation_id: update.invocation_id,
+            display_content: Vec::new(),
             name: update.name,
             input: update.input,
             status: ToolStatus::Running,
@@ -638,6 +637,7 @@ impl ToolCall {
 
     pub(crate) fn start(&mut self, update: ToolStartedUpdate) {
         self.id = update.id;
+        self.invocation_id = update.invocation_id;
         self.name = update.name;
         self.input = update.input;
         self.status = ToolStatus::Running;
@@ -688,6 +688,8 @@ impl ToolCall {
         restoration: ToolFinishRestoration,
     ) {
         self.id.clone_from(&tool.id);
+        self.invocation_id = Some(tool.invocation_id.clone());
+        self.display_content.clone_from(&tool.display_content);
         self.name.clone_from(&tool.name);
         self.status = if tool.is_error {
             ToolStatus::Error
@@ -782,6 +784,7 @@ impl ToolStartedUpdate {
     ) -> Self {
         Self {
             id: id.into(),
+            invocation_id: None,
             name: name.into(),
             input: ToolInput::from_arguments(arguments),
             presentation,
@@ -798,17 +801,13 @@ pub(crate) fn decode_tool_finish_restoration(
     artifact_root: Option<&Path>,
 ) -> Result<ToolFinishRestoration, &'static str> {
     let details = &tool.details;
-    let presentation = ToolPresentation::from_details(details).ok_or("invalid tool record")?;
     let output_profile = ToolOutputProfile::from_details(details).ok_or("invalid tool record")?;
     let transcript_group_id =
         transcript_group_id_from_details(details).ok_or("invalid tool record")?;
     let duration_ms = duration_ms_from_details(details).ok_or("invalid tool record")?;
     let projection = ToolOutputProjection::from_details(details, &tool.model_result)
         .ok_or("invalid tool record")?;
-    if presentation != tool.presentation
-        || output_profile != tool.output_profile
-        || duration_ms != tool.duration_ms()
-    {
+    if output_profile != tool.output_profile || duration_ms != tool.duration_ms() {
         return Err("invalid tool record");
     }
     let restored = projection.restored_display_text(artifact_root);
@@ -862,7 +861,9 @@ fn turns_from_messages_with_artifact_root(
                 let turn_index = turns.len();
                 for (part_index, part) in parts.iter().enumerate() {
                     if let TurnPart::Tool(tool) = part {
-                        tool_locations.insert(tool.id.clone(), (turn_index, part_index));
+                        if let Some(id) = &tool.invocation_id {
+                            tool_locations.insert(id.clone(), (turn_index, part_index));
+                        }
                     }
                 }
                 turns.push(Turn {
@@ -917,18 +918,26 @@ pub(crate) fn turns_from_display_items(
     session_id: &str,
     items: &[SessionDisplayItem],
 ) -> Vec<Turn> {
-    turns_from_display_items_with_artifact_root(session_id, items, None, None)
+    let entries = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| mimir_memory::SessionDisplayEntry {
+            entry_id: index.to_string(),
+            item: item.clone(),
+        })
+        .collect::<Vec<_>>();
+    turns_from_display_items_with_artifact_root(session_id, &entries, None, None)
 }
 
 pub(crate) fn turns_from_display_items_with_artifact_root(
     session_id: &str,
-    items: &[SessionDisplayItem],
+    items: &[mimir_memory::SessionDisplayEntry],
     artifact_root: Option<&Path>,
     plan_root: Option<&Path>,
 ) -> Vec<Turn> {
     let items = items
         .iter()
-        .filter_map(|item| transcript_item_from_display_item(session_id, item, plan_root))
+        .filter_map(|entry| transcript_item_from_display_item(session_id, &entry.item, plan_root))
         .collect::<Vec<_>>();
     turns_from_transcript_items(&items, artifact_root)
 }
@@ -1483,17 +1492,15 @@ fn assistant_parts_from_message(message: &Message) -> Vec<TurnPart> {
                 id,
                 name,
                 arguments,
+                invocation,
                 ..
-            } => parts.push(TurnPart::Tool(ToolCall::running(
-                id,
-                &name,
-                &arguments,
-                if name == crate::mcp::TOOL_NAME {
-                    crate::mcp::McpTool::presentation_for_input(&arguments)
-                } else {
-                    ToolPresentation::default()
-                },
-            ))),
+            } => {
+                if let Some(invocation) = invocation {
+                    let mut tool = ToolCall::running(id, &name, &arguments, invocation.start);
+                    tool.invocation_id = Some(invocation.id);
+                    parts.push(TurnPart::Tool(tool));
+                }
+            }
             ContentBlock::Image { .. }
             | ContentBlock::DisplayText { .. }
             | ContentBlock::ModelContext { .. }
@@ -1513,7 +1520,11 @@ fn apply_tool_result_message(
     let Some(tool_result) = message.as_tool_result() else {
         return;
     };
-    let Some((turn_index, part_index)) = tool_locations.get(&tool_result.tool_call_id) else {
+    let Some((turn_index, part_index)) = tool_result
+        .invocation_id
+        .as_ref()
+        .and_then(|id| tool_locations.get(id))
+    else {
         return;
     };
     let Some(part) = turns
@@ -1527,7 +1538,7 @@ fn apply_tool_result_message(
         return;
     };
 
-    let Some(presentation) = ToolPresentation::from_details(&tool_result.details) else {
+    let Some(presentation) = tool_result.presentation.clone() else {
         tool.status = ToolStatus::Error;
         tool.set_complete_output(message.display_text());
         return;
@@ -1549,6 +1560,11 @@ fn apply_tool_result_message(
         return;
     };
     let finished = FinishedTool {
+        invocation_id: tool_result
+            .invocation_id
+            .clone()
+            .expect("admitted tool result identity"),
+        display_content: tool_result.display_content.clone(),
         name: tool.name.clone(),
         id: tool_result.tool_call_id.clone(),
         input: Value::Null,

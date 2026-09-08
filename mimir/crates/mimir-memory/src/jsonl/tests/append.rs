@@ -7,6 +7,177 @@ use crate::{
 use mimir_types::SelectedMode;
 
 #[tokio::test]
+async fn authored_invocations_and_rich_results_survive_cold_replay_with_reused_provider_ids() {
+    use mimir_types::{
+        DisplayContent, ToolDisplayKind, ToolInvocation, ToolInvocationStart, ToolLocation,
+        ToolPresentation,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    memory
+        .checkpoint("semantics", &[Message::user("inspect")], &[])
+        .await
+        .unwrap();
+    let mut expected = Vec::new();
+    for index in 0..2 {
+        let invocation = ToolInvocation {
+            id: format!("host-invocation-{index}"),
+            start: ToolPresentation::new(ToolDisplayKind::Web, format!("Plugin lookup {index}"))
+                .with_locations(vec![ToolLocation {
+                    path: format!("effective-{index}.rs"),
+                    line: Some(3),
+                }]),
+        };
+        let mut call = ToolInvocationStart {
+            tool_call_id: "reused-provider-id".into(),
+            tool_name: "read_file".into(),
+            input: serde_json::json!({"path": format!("effective-{index}.rs")}),
+            invocation: invocation.clone(),
+        }
+        .message();
+        if let Some(mimir_types::MessageContent::Blocks(blocks)) = call.content_mut()
+            && let mimir_types::ContentBlock::ToolCall {
+                invocation,
+                arguments,
+                ..
+            } = &mut blocks[0]
+        {
+            *invocation = None;
+            *arguments = serde_json::json!({"path": "original.rs"});
+        }
+        write_test_message_entry(&memory, "semantics", call, None)
+            .await
+            .unwrap();
+        memory
+            .append_entries(
+                "semantics",
+                SessionAppendParent::Active,
+                &[SessionAppendItem::ToolStarted(ToolInvocationStart {
+                    tool_call_id: "reused-provider-id".into(),
+                    tool_name: "read_file".into(),
+                    input: serde_json::json!({"path": format!("effective-{index}.rs")}),
+                    invocation: invocation.clone(),
+                })],
+            )
+            .await
+            .unwrap();
+        let mut message = Message::tool_result(
+            "reused-provider-id",
+            "read_file",
+            "model-only result",
+            false,
+        );
+        let Message::ToolResult(result) = &mut message else {
+            unreachable!()
+        };
+        result.invocation_id = Some(invocation.id.clone());
+        result.presentation = Some(ToolPresentation::new(
+            ToolDisplayKind::Generic,
+            format!("Plugin result {index}"),
+        ));
+        result.display_content = vec![DisplayContent::ResourceText {
+            uri: "memory://result".into(),
+            mime_type: Some("text/plain".into()),
+            text: "public resource".into(),
+        }];
+        expected.push((invocation, message.clone()));
+        write_test_message_entry(&memory, "semantics", message, None)
+            .await
+            .unwrap();
+    }
+    let before = memory
+        .project_session("semantics", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    drop(memory);
+    let restored = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .project_session("semantics", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    assert_eq!(before.display_items, restored.display_items);
+    assert_eq!(before.model_messages, restored.model_messages);
+    assert_eq!(restored.model_messages.len(), 5);
+    let messages = restored
+        .display_items
+        .iter()
+        .filter_map(|entry| match &entry.item {
+            SessionDisplayItem::Message(message) => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 5);
+    for (index, (invocation, result)) in expected.iter().enumerate() {
+        let Some(mimir_types::MessageContent::Blocks(blocks)) = messages[index * 2 + 1].content()
+        else {
+            panic!("call blocks")
+        };
+        let mimir_types::ContentBlock::ToolCall {
+            invocation: stored,
+            arguments,
+            ..
+        } = &blocks[0]
+        else {
+            panic!("call")
+        };
+        assert_eq!(stored.as_ref(), Some(invocation));
+        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
+        assert_eq!(blocks.len(), 1, "exactly one authored call per invocation");
+        let Some(mimir_types::MessageContent::Blocks(model_blocks)) =
+            restored.model_messages[index * 2 + 1].content()
+        else {
+            panic!("model call blocks")
+        };
+        let mimir_types::ContentBlock::ToolCall { arguments, .. } = &model_blocks[0] else {
+            panic!("model call")
+        };
+        assert_eq!(arguments["path"], format!("effective-{index}.rs"));
+        assert_eq!(messages[index * 2 + 2], result);
+    }
+}
+
+#[tokio::test]
+async fn cold_replay_keeps_text_beside_unadmitted_calls_without_empty_rows() {
+    use mimir_types::{ContentBlock, MessageContent};
+    let temp = tempfile::tempdir().unwrap();
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    memory
+        .checkpoint("mixed", &[Message::user("inspect")], &[])
+        .await
+        .unwrap();
+    let call = ContentBlock::ToolCall {
+        id: "provider".into(),
+        name: "read_file".into(),
+        arguments: serde_json::json!({"path": "original.rs"}),
+        invocation: None,
+        provider_data: serde_json::Value::Null,
+        provider_metadata: Default::default(),
+    };
+    let text = ContentBlock::DisplayText {
+        text: "Inspecting the file.".into(),
+    };
+    for blocks in [vec![call.clone()], vec![text.clone(), call]] {
+        write_test_message_entry(&memory, "mixed", Message::assistant_blocks(blocks), None)
+            .await
+            .unwrap();
+    }
+    drop(memory);
+    let restored = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .project_session("mixed", SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.model_messages.len(),
+        3,
+        "model history remains intact"
+    );
+    assert_eq!(restored.display_items.len(), 2);
+    let SessionDisplayItem::Message(message) = &restored.display_items[1].item else {
+        panic!("visible text message")
+    };
+    assert_eq!(message.content(), Some(&MessageContent::Blocks(vec![text])));
+}
+
+#[tokio::test]
 async fn resumed_session_reuses_own_appends_and_refreshes_external_writes() {
     let temp = tempfile::tempdir().unwrap();
     let writer = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
@@ -268,7 +439,7 @@ async fn cold_resume_projection_and_append_do_not_cache_full_transcript() {
         .sum();
     assert!(display_chars >= LARGE_OUTPUT_CHARS);
     assert!(projection.display_items.iter().any(
-        |item| matches!(item, SessionDisplayItem::Message(message) if message.display_text() == "start")
+        |entry| matches!(&entry.item, SessionDisplayItem::Message(message) if message.display_text() == "start")
     ));
 }
 #[tokio::test]

@@ -271,6 +271,10 @@ pub(in crate::headless) fn event_record(
                 "message": message,
             }),
         },
+        EventOutcome::MessageCommitted { entry_id } => json!({
+            "event": "message_committed",
+            "entry_id": entry_id,
+        }),
         EventOutcome::RunStatus(status) => json!({
             "event": "status",
             "status": status,
@@ -362,7 +366,7 @@ pub(in crate::headless) fn summary_record(
         "output_text": final_text,
         "usage": state.usage(),
         "turns": turns,
-        "stop_reason": output.map(|output| &output.stop_reason),
+        "stop_reason": state.stop_reason(),
         "execution": execution,
         "tool_calls": tool_call_count,
         "tools": state.tools().iter().map(tool_summary).collect::<Vec<_>>(),

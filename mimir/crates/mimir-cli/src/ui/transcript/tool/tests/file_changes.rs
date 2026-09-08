@@ -280,8 +280,7 @@ fn wide_insert_only_diff_stays_unified() {
 fn compact_file_write_preview_renders_created_file_diff() {
     let mut tool = tool_with_input_presentation(
         "write_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
-            .with_labels(ToolDisplayLabels::new().success("Created file"))
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange, "Created file")
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "sample.txt" }),
         Some("File created successfully at: /home/alice/code/mimir/sample.txt"),
@@ -329,8 +328,7 @@ fn compact_file_write_preview_caps_large_created_file_diff() {
     }
     let mut tool = tool_with_input_presentation(
         "write_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileChange)
-            .with_labels(ToolDisplayLabels::new().success("Created file"))
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange, "Created file")
             .with_preview(ToolPreviewPolicy::Compact),
         json!({ "file_path": "generated.txt" }),
         Some("File created successfully at: /home/alice/code/mimir/generated.txt"),
@@ -376,11 +374,7 @@ fn compact_file_write_preview_caps_large_created_file_diff() {
 fn failed_file_change_uses_error_lifecycle_label() {
     let mut tool = tool_with_input_presentation(
         "edit_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileChange).with_labels(
-            ToolDisplayLabels::new()
-                .success("Edited files")
-                .error("Editing failed"),
-        ),
+        RuntimeToolPresentation::new(ToolDisplayKind::FileChange, "Editing failed"),
         json!({ "file_path": "sample.txt" }),
         Some("You must Read 'sample.txt' before editing it."),
     );

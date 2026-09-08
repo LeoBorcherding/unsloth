@@ -536,7 +536,7 @@ mod tests {
             continued: false,
             status,
             background,
-            parent_tool_call_id: Some(format!("tool-{id}")),
+            parent_invocation_id: Some(format!("tool-{id}")),
             turns: 3,
             timeout: Some(std::time::Duration::from_mins(30)),
             remaining: Some(std::time::Duration::from_mins(15)),

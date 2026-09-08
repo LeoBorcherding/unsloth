@@ -51,7 +51,7 @@ pub(super) fn options(config: &SessionConfiguration) -> Vec<SessionConfigOption>
         .category(SessionConfigOptionCategory::ModelConfig)
         .description("Choose the provider for this session."),
         SessionConfigOption::select(
-            "mimir.model",
+            "model",
             "Model",
             selected
                 .model
@@ -103,7 +103,7 @@ pub(super) fn change(
     let mut change = SessionConfigChange::default();
     match request.config_id.to_string().as_str() {
         "mimir.provider" => change.provider = Some(value),
-        "mimir.model" => change.model = Some(value),
+        "model" => change.model = Some(value),
         "mimir.mode" => {
             change.mode = Some(match value.as_str() {
                 "mode-build" => SessionMode::Build,
@@ -127,4 +127,61 @@ fn title(value: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::config::{EffectiveConfig, ModelChoice, ProviderChoice};
+
+    #[test]
+    fn model_option_uses_the_portable_id_without_a_legacy_alias() {
+        let config = SessionConfiguration {
+            settings: crate::session::SessionConfig::default(),
+            selected: EffectiveConfig {
+                mode: SessionMode::Build,
+                provider: Some("fixture".into()),
+                model: Some("model-a".into()),
+                reasoning: ThinkingEffort::Off,
+            },
+            providers: vec![ProviderChoice {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                default_model: "model-a".into(),
+                models: vec![ModelChoice {
+                    id: "model-a".into(),
+                    name: "Model A".into(),
+                    reasoning: vec![ThinkingEffort::Off],
+                }],
+            }],
+        };
+        let options = serde_json::to_value(options(&config)).unwrap();
+        let ids = options
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            ["mimir.mode", "mimir.provider", "model", "mimir.reasoning"]
+        );
+        assert_eq!(options[2]["currentValue"], "model-a");
+        assert_eq!(options[2]["category"], "model");
+    }
+
+    #[test]
+    fn model_selection_accepts_only_the_new_id() {
+        let request = |id: &str| {
+            serde_json::from_value::<SetSessionConfigOptionRequest>(
+                serde_json::json!({"sessionId": "session", "configId": id, "value": "model-b"}),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            change(&request("model")).unwrap().model.as_deref(),
+            Some("model-b")
+        );
+        assert!(change(&request("mimir.model")).is_err());
+    }
 }

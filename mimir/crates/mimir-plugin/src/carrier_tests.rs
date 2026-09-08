@@ -207,10 +207,6 @@ impl mimir_tools::Tool for CarrierCatalogTool {
         &self.contract.name
     }
 
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         self.contract.schema.clone()
     }
@@ -248,8 +244,9 @@ fn tool_callback_context() -> mimir_tools::ToolContext {
         session_id: "carrier-session".into(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: Some("call-1".into()),
+        invocation_id: None,
         invocation_deadline: None,
-        session_mode: Default::default(),
+        session_mode: mimir_types::SessionMode::default(),
         tool_runtime: mimir_tools::ToolRuntimeState::new(),
         extensions: mimir_tools::Extensions::default(),
     }
@@ -258,6 +255,9 @@ fn tool_callback_context() -> mimir_tools::ToolContext {
 struct InheritedToolsOnly;
 #[async_trait]
 impl crate::session_control::SessionControl for InheritedToolsOnly {
+    fn current(&self, _: &str) -> Result<Arc<dyn crate::session_control::PluginSession>, String> {
+        unreachable!("inherited tool callback")
+    }
     fn catalog(&self) -> Vec<crate::session_control::ProviderChoice> {
         Vec::new()
     }
@@ -450,7 +450,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ("turn-stopping-handler", "intercept-turn-stopping"),
         ("tui-input-handler", "input"),
     ] {
-        let interface = format!("mimir:plugin-runtime/{interface}@5.0.0");
+        let interface = format!("mimir:plugin-runtime/{interface}@6.0.0");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
         cases.push((
             format!(
@@ -461,7 +461,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:plugin-runtime/session-observer@5.0.0"))"#.into(),
+        r#"(instance (export "mimir:plugin-runtime/session-observer@6.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {
@@ -1180,8 +1180,13 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
                 failed_command.generation,
                 "echo".to_string(),
                 "wait-cancel".to_string(),
-                None,
-                Some(tokio::time::Instant::now() + std::time::Duration::from_millis(20)),
+                crate::HumanCommandInvocation {
+                    id: "deadline-command".into(),
+                    session_id: None,
+                    deadline: Some(
+                        tokio::time::Instant::now() + std::time::Duration::from_millis(20),
+                    ),
+                },
             )
             .await
             .unwrap_err()
@@ -1200,8 +1205,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
                 failed_command.generation,
                 "echo".to_string(),
                 "trap-once".to_string(),
-                None,
-                None,
+                crate::HumanCommandInvocation {
+                    id: "trap-command".into(),
+                    session_id: None,
+                    deadline: None,
+                },
             )
             .await
     };
@@ -1214,8 +1222,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
                 failed_command.generation,
                 "echo".to_string(),
                 "after-trap".to_string(),
-                None,
-                None,
+                crate::HumanCommandInvocation {
+                    id: "after-trap-command".into(),
+                    session_id: None,
+                    deadline: None,
+                },
             )
             .await
     };
@@ -1279,8 +1290,11 @@ async fn poisoned_human_command_instance_withdraws_only_its_mount() {
                 sibling_command.generation,
                 "echo".to_string(),
                 "survives".to_string(),
-                None,
-                None,
+                crate::HumanCommandInvocation {
+                    id: "sibling-command".into(),
+                    session_id: None,
+                    deadline: None,
+                },
             )
             .await
             .unwrap()
@@ -1693,6 +1707,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
 
                                 output_profile: null_json(),
                                 presentation: None,
+                                display_content: vec![],
                                 retry_policy: ai::ToolRetryPolicy::Retryable,
                                 model_guidance: None,
                             },
@@ -2010,10 +2025,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
     let invocations = Arc::new(AtomicUsize::new(0));
     let invoked = Arc::clone(&invocations);
 
-    let block_started = Arc::new(tokio::sync::Notify::new());
-    let block_started_by_host = Arc::clone(&block_started);
-    let release_block = Arc::new(tokio::sync::Notify::new());
-    let release_block_from_host = Arc::clone(&release_block);
+    let (block_started, mut started_blocks) = tokio::sync::mpsc::unbounded_channel();
 
     let service = crate::ToolCatalogService::new(
         catalog.clone(),
@@ -2110,6 +2122,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         session_id: "tool-catalog-wit".to_string(),
         cancel_token: Default::default(),
         tool_call_id: Some("guest-tool-1".to_string()),
+        invocation_id: None,
         invocation_deadline: None,
         session_mode: Default::default(),
         tool_runtime: mimir_tools::ToolRuntimeState::default(),
@@ -2122,18 +2135,21 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         catalog.view().snapshot(),
         Vec::new(),
         invocation_context,
-        move |tool, _input, _context| {
+        move |tool, _input, context| {
             let invoked = Arc::clone(&invoked);
-            let block_started = Arc::clone(&block_started_by_host);
-            let release_block = Arc::clone(&release_block_from_host);
+            let block_started = block_started.clone();
             async move {
                 match tool.name() {
                     "HostTarget" | "GuestEcho" => {
                         invoked.fetch_add(1, Ordering::SeqCst);
                     }
                     "HostBlock" => {
-                        block_started.notify_one();
-                        release_block.notified().await;
+                        let (release, released) = tokio::sync::oneshot::channel::<()>();
+                        block_started.send(release).unwrap();
+                        tokio::select! {
+                            () = context.cancel_token.cancelled() => return Err("host invocation cancelled".into()),
+                            result = released => result.expect("host callback released independently"),
+                        }
                     }
                     other => panic!("unexpected host tool invocation `{other}`"),
                 }
@@ -2152,6 +2168,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
                         nodes: vec![ai::JsonNode::Object(Vec::new())],
                     },
                     presentation: None,
+                    display_content: vec![],
                     retry_policy: ai::ToolRetryPolicy::Retryable,
                     model_guidance: None,
                 })
@@ -2204,36 +2221,42 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
             .execute_contributed_tool(self_withdraw_callback, withdraw_input, withdraw_context)
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(1), block_started.notified())
-        .await
-        .expect("self-withdraw callback should reach its nested host invocation");
-    let queued_interceptor = registrations[0].3.clone();
-
-    let queued_callback = registrations[0].0;
-
-    let queued_input = input.clone();
-    let queued_context = tool_context.clone();
-    let queued = tokio::spawn(async move {
-        queued_interceptor
-            .execute_contributed_tool(queued_callback, queued_input, queued_context)
+    let mut first_release =
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_blocks.recv())
+            .await
+            .unwrap()
+            .expect("first callback reached HostBlock");
+    let concurrent_interceptor = registrations[4].3.clone();
+    let concurrent_callback = registrations[4].0;
+    let concurrent_input = input.clone();
+    let concurrent_context = tool_context.clone();
+    let concurrent = tokio::spawn(async move {
+        concurrent_interceptor
+            .execute_contributed_tool(concurrent_callback, concurrent_input, concurrent_context)
             .await
     });
-    tokio::task::yield_now().await;
+    let second_release =
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_blocks.recv())
+            .await
+            .unwrap()
+            .expect("second callback reached HostBlock while first blocked");
+    assert!(!withdrawal.is_finished());
+    assert!(!concurrent.is_finished());
+    second_release.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), concurrent)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("second callback releases independently");
     assert!(
-        !queued.is_finished(),
-        "one Activation must serialize callbacks"
+        !withdrawal.is_finished(),
+        "second completion must not release the first"
     );
-    release_block.notify_one();
-    queued
+    withdrawal.abort();
+    assert!(withdrawal.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(std::time::Duration::from_secs(2), first_release.closed())
         .await
-        .expect("queued callback task should settle")
-        .expect("queued callback should run after the active callback");
-    release_block.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(1), withdrawal)
-        .await
-        .expect("snapshot invocation must not deadlock")
-        .expect("nested callback task should settle")
-        .expect("snapshot invocation should complete");
+        .expect("dropping the first invocation cancels its nested host future");
 
     registrations[5]
         .3

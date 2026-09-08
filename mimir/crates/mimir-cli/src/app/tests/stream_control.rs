@@ -556,6 +556,7 @@ async fn cancel_drains_owned_stream_and_preserves_partial_output() {
 async fn cancel_app_event_clears_active_user_request() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-1".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -568,7 +569,7 @@ async fn cancel_app_event_clears_active_user_request() {
                 ]
             }]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
     app.state.insert_str("draft notes");
 
@@ -592,6 +593,7 @@ async fn cancel_app_event_clears_active_user_request() {
 async fn ctrl_c_after_cancelled_user_request_arms_quit() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-2".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -604,7 +606,7 @@ async fn ctrl_c_after_cancelled_user_request_arms_quit() {
                 ]
             }]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
 
     app.handle_app_event(AppEvent::Cancel).await.unwrap();
@@ -628,6 +630,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
     app.submit_prompt(prompt_submission("ask a question")).await;
     wait_for_active_session_entry(&mut app).await;
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-3".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -640,7 +643,7 @@ async fn escape_leaves_user_request_notes_before_cancelling_question() {
                 ]
             }]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
         .await
@@ -685,7 +688,7 @@ async fn streaming_tick_requests_redraw_for_working_status() {
 #[tokio::test]
 async fn streamed_shell_bytes_keep_utf8_and_finished_output_is_authoritative() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run command");
     app.state
         .start_tool(crate::state::ToolStartedUpdate::from_arguments(
             "shell-1",
@@ -772,7 +775,7 @@ async fn long_parent_shell_ticks_keep_transcript_generations_stable() {
             "long-shell",
             "shell",
             &serde_json::json!({"command": "sleep 600"}),
-            ToolPresentation::new(ToolDisplayKind::Shell),
+            ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
         ));
     app.state.begin_stream();
     let transcript_generation = app.state.transcript_generation();

@@ -444,6 +444,9 @@ fn usage_event_payload(event: &UsageEvent) -> (&'static str, Value) {
 
 fn run_event_payload(event: &RunEvent) -> (&'static str, Value) {
     match event {
+        RunEvent::MessageCommitted { entry_id } => {
+            ("message_committed", json!({ "entry_id": entry_id }))
+        }
         RunEvent::Status(status) => ("status", text_capture(status)),
 
         RunEvent::ModelAttemptReset(reset) => (

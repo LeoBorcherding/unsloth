@@ -95,6 +95,16 @@ impl FollowUpQueue {
         Some(QueuedFollowUpPersistence::CancelAfterPersist)
     }
 
+    /// Move only this request to cancellation, retaining its persistence state.
+    pub(crate) fn cancel_request(&self, command_id: &str) -> bool {
+        let mut state = self.0.lock();
+        let Some(follow_up) = remove_follow_up(&mut state.pending, command_id) else {
+            return false;
+        };
+        state.late_cancelled.push_back(follow_up);
+        true
+    }
+
     pub(crate) fn remove(&self, command_id: &str) -> Option<QueuedFollowUp> {
         let mut state = self.0.lock();
         remove_follow_up(&mut state.pending, command_id)

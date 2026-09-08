@@ -39,6 +39,21 @@ fn attach(
 }
 
 impl wit::Host for GuestStore {
+    fn current(&mut self, context: CallContext) -> Result<Option<Resource<wit::Session>>, String> {
+        let operation = operation(self, &context)?;
+        let Some(id) = operation.snapshot().session_id else {
+            return Ok(None);
+        };
+        let session = self
+            .activation()
+            .session_control
+            .as_ref()
+            .expect("declared Session Control service is available")
+            .0
+            .current(&id)?;
+        attach(self, session).map(Some)
+    }
+
     fn catalog(&mut self) -> Vec<wit::ProviderChoice> {
         self.activation()
             .session_control
@@ -135,9 +150,9 @@ impl wit::HostSession for GuestStore {
     ) -> Result<(), String> {
         session(self, &handle)?.answer(&request_id, answers)
     }
-    fn cancel(&mut self, handle: Resource<wit::Session>) {
+    fn cancel_all(&mut self, handle: Resource<wit::Session>) {
         if let Ok(session) = session(self, &handle) {
-            session.cancel();
+            session.cancel_all();
         }
     }
     fn drop(&mut self, handle: Resource<wit::Session>) -> wasmtime::Result<()> {
@@ -151,6 +166,34 @@ impl wit::HostSession for GuestStore {
 }
 
 impl wit::HostSessionWithStore<GuestStore> for HasSelf<GuestStore> {
+    async fn cancel_request(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        id: String,
+    ) -> Result<bool, String> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.cancel_request(&id).await
+    }
+
+    async fn context_snapshot(
+        accessor: &Accessor<GuestStore>,
+        handle: Resource<wit::Session>,
+        context: CallContext,
+        selection: wit::ContextSelection,
+    ) -> Result<wit::ContextSnapshot, String> {
+        let session = accessor.with(|mut access| {
+            let store = access.get();
+            operation(store, &context)?;
+            session(store, &handle)
+        })?;
+        session.context_snapshot(selection).await
+    }
+
     async fn attach_mcp(
         accessor: &Accessor<GuestStore>,
         handle: Resource<wit::Session>,

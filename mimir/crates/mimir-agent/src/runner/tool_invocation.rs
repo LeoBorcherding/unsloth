@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -84,6 +84,9 @@ impl ToolInvocationBroker {
 }
 
 pub(super) struct ToolExecutionResult {
+    pub(super) invocation_id: String,
+    pub(super) presentation: ToolPresentation,
+    pub(super) persistence_error: Option<String>,
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
@@ -131,12 +134,17 @@ pub(super) async fn run_tools_parallel_pinned(
             let nested_artifacts = NestedArtifactPublications::default();
             tool_ctx.extensions.insert(nested_artifacts.clone());
             tool_ctx.tool_call_id = Some(tool_id.clone());
+            let invocation_id = uuid::Uuid::new_v4().to_string();
+            tool_ctx.invocation_id = Some(invocation_id.clone());
 
             tool_ctx.invocation_deadline = metadata.invocation_deadline;
             tool_ctx.session_mode = metadata.mode_selection.session_mode();
 
             let tool = snapshot.get(tool_name).cloned();
             let request = ToolRunRequest {
+                invocation_id,
+                runtime: agent.runtime.tools.clone(),
+                started: Arc::new(tokio::sync::OnceCell::new()),
                 tool_id: tool_id.clone(),
                 tool_name: tool_name.clone(),
                 tool_input: tool_input.clone(),
@@ -160,7 +168,7 @@ pub(super) async fn run_tools_parallel_pinned(
                         )
                         .with_retry_policy(ToolRetryPolicy::ContractRejected),
                         Instant::now(),
-                    )
+                    ).await
                 } else {
                     run_single_tool(&agent.interception, request).await
                 };
@@ -237,7 +245,12 @@ impl ToolInvocationBroker {
         let cancel = context.cancel_token.clone();
         let _cancel_on_drop = cancel.clone().drop_guard();
         context.tool_call_id = Some(tool_id.clone());
+        let invocation_id = uuid::Uuid::new_v4().to_string();
+        context.invocation_id = Some(invocation_id.clone());
         let request = ToolRunRequest {
+            invocation_id,
+            runtime: self.runtime.clone(),
+            started: Arc::new(tokio::sync::OnceCell::new()),
             presentation: tool.tool().presentation(&input),
             tool: Some(tool),
             tool_id,
@@ -260,6 +273,7 @@ impl ToolInvocationBroker {
                     .with_retry_policy(ToolRetryPolicy::ContractRejected),
                 Instant::now(),
             )
+            .await
         } else {
             let execution = run_single_tool(&self.interception, request);
             tokio::pin!(execution);
@@ -304,12 +318,18 @@ async fn finalize_nested_tool(
     message_count: usize,
 ) -> ToolResult {
     let ToolExecutionResult {
+        invocation_id,
+        presentation,
+        persistence_error,
         tool_id,
         tool_name,
         tool_input,
         mut result,
         duration,
     } = execution;
+    if let Some(error) = persistence_error {
+        return ToolResult::error(error);
+    }
     let projection = super::tool_output::project_tool_output_with_runtime(
         runtime,
         &tool_name,
@@ -350,31 +370,65 @@ async fn finalize_nested_tool(
         u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
         &format!("tool-round-{message_count}"),
     );
-    let presentation =
-        super::tool_results::write_completed_tool_presentation(&result, &mut details);
+    let finished = crate::FinishedTool {
+        name: tool_name,
+        id: tool_id,
+        invocation_id,
+        input: tool_input,
+        result: projection.display.text.clone(),
+        model_result: projection.model_text.clone(),
+        is_error: result.is_error,
+        details: details.clone(),
+        output_profile: result.output_profile.clone(),
+        presentation: presentation.clone(),
+        display_content: result.display_content.clone(),
+        duration,
+    };
+    if let Err(error) = persist_public_tool_result(runtime, &finished).await {
+        return ToolResult::error(error);
+    }
     if let Some(events) = events {
         events.emit(crate::events::SessionEvent::Tool(
-            crate::events::ToolEvent::Finished(crate::FinishedTool {
-                name: tool_name,
-                id: tool_id,
-                input: tool_input,
-                result: projection.display.text.clone(),
-                model_result: projection.model_text.clone(),
-                is_error: result.is_error,
-                details: details.clone(),
-                output_profile: result.output_profile.clone(),
-                presentation: presentation.clone(),
-                duration,
-            }),
+            crate::events::ToolEvent::Finished(finished),
         ));
     }
 
     result.metadata = (!details.is_null()).then_some(details);
-    result.presentation = Some(presentation);
+    result.presentation = Some(presentation.into());
     result
 }
 
+pub(super) async fn persist_public_tool_result(
+    runtime: &crate::ToolExecutionRuntime,
+    finished: &crate::FinishedTool,
+) -> Result<(), String> {
+    if let Some(memory) = &runtime.memory {
+        let result = mimir_types::ToolResultMessage {
+            tool_call_id: finished.id.clone(),
+            tool_name: finished.name.clone(),
+            invocation_id: Some(finished.invocation_id.clone()),
+            presentation: Some(finished.presentation.clone()),
+            display_content: finished.display_content.clone(),
+            content: mimir_types::ToolResultContent::Text(finished.result.clone()),
+            is_error: finished.is_error,
+            details: finished.details.clone(),
+        };
+        memory
+            .append_entries(
+                &runtime.session_id,
+                mimir_memory::SessionAppendParent::Active,
+                &[mimir_memory::SessionAppendItem::ToolFinished(result)],
+            )
+            .await
+            .map_err(|error| format!("Could not persist tool result: {error}"))?;
+    }
+    Ok(())
+}
+
 pub(super) struct ToolRunRequest {
+    invocation_id: String,
+    runtime: Arc<crate::ToolExecutionRuntime>,
+    started: Arc<tokio::sync::OnceCell<Result<ToolPresentation, String>>>,
     pub(super) tool_id: String,
     pub(super) tool_name: String,
     pub(super) tool_input: serde_json::Value,
@@ -406,7 +460,8 @@ async fn run_single_tool(
             executed_input,
             ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::ContractRejected),
             start,
-        );
+        )
+        .await;
     };
     let mut lineage = request
         .tool_ctx
@@ -424,7 +479,7 @@ async fn run_single_tool(
             .join(" -> ");
         let result = ToolResult::error(format!("Tool invocation cycle rejected: {path}"))
             .with_retry_policy(ToolRetryPolicy::ContractRejected);
-        return finish_tool_execution_observed(request, executed_input, result, start);
+        return finish_tool_execution_observed(request, executed_input, result, start).await;
     }
     lineage.push((
         request.tool_ctx.session_id.clone(),
@@ -449,14 +504,15 @@ async fn run_single_tool(
             executed_input,
             ToolResult::error(reason).with_retry_policy(ToolRetryPolicy::PolicyDenied),
             start,
-        );
+        )
+        .await;
     }
 
     if let Some(result) = invocation_preflight_error(
         &request.tool_ctx,
         "Tool execution skipped because its run deadline was reached",
     ) {
-        return finish_tool_execution_observed(request, executed_input, result, start);
+        return finish_tool_execution_observed(request, executed_input, result, start).await;
     }
     if let Some(error) = tool_policy::model_plan_mode_input_error(
         request.origin,
@@ -469,7 +525,8 @@ async fn run_single_tool(
             executed_input,
             ToolResult::error(error).with_retry_policy(ToolRetryPolicy::ContractRejected),
             start,
-        );
+        )
+        .await;
     }
 
     if let Some(reason) = tool_policy::model_plan_mode_denial(
@@ -484,14 +541,16 @@ async fn run_single_tool(
             ToolResult::error(format!("Permission denied: {reason}"))
                 .with_retry_policy(ToolRetryPolicy::PolicyDenied),
             start,
-        );
+        )
+        .await;
     }
     let pre = match run_tool_pre_execution(interception, &request).await {
         Ok(outcome) => outcome,
         Err(failure) => {
             executed_input = failure.input;
             request.presentation = tool.presentation(&executed_input);
-            return finish_tool_execution_observed(request, executed_input, failure.result, start);
+            return finish_tool_execution_observed(request, executed_input, failure.result, start)
+                .await;
         }
     };
     executed_input = pre.input.clone();
@@ -547,9 +606,14 @@ async fn run_single_tool(
             async move {
                 let input = effective.input().clone();
 
-                started.emit(executable.tool().presentation(&input), &input);
                 terminal_phase.store(1, Ordering::Release);
-                let result = invoke_tool(executable, input, &host_context).await;
+                let result = match started
+                    .emit(executable.tool().presentation(&input), &input)
+                    .await
+                {
+                    Ok(()) => invoke_tool(executable, input, &host_context).await,
+                    Err(error) => ToolResult::error(error),
+                };
                 terminal_phase.store(2, Ordering::Release);
                 terminal_settled.notify_waiters();
                 Ok(result)
@@ -581,7 +645,12 @@ async fn run_single_tool(
         .clone();
 
     request.presentation = tool.presentation(&executed_input);
-    started.emit(request.presentation.clone(), &executed_input);
+    if let Err(error) = started
+        .emit(request.presentation.clone(), &executed_input)
+        .await
+    {
+        result = ToolResult::error(error);
+    }
     (executed_input, result) =
         run_tool_post_execution(interception, &request, executed_input, result, pre.context).await;
     request.presentation = tool.presentation(&executed_input);
@@ -661,7 +730,7 @@ pub(super) fn tool_presentation(
     input: &serde_json::Value,
 ) -> ToolPresentation {
     snapshot.get(tool_name).map_or_else(
-        || ToolPresentation::new(ToolDisplayKind::Generic),
+        || ToolPresentation::new(ToolDisplayKind::Generic, tool_name.replace('_', " ")),
         |tool| tool.tool().presentation(input),
     )
 }
@@ -720,10 +789,11 @@ async fn invoke_tool(
 #[derive(Clone)]
 struct ToolStartedEmitter {
     events: Option<Arc<crate::SessionEventEmitter>>,
-    runtime: mimir_tools::ToolRuntimeState,
+    runtime: Arc<crate::ToolExecutionRuntime>,
     tool_name: String,
     tool_id: String,
-    emitted: Arc<AtomicBool>,
+    invocation_id: String,
+    started: Arc<tokio::sync::OnceCell<Result<ToolPresentation, String>>>,
 }
 
 impl ToolStartedEmitter {
@@ -733,54 +803,103 @@ impl ToolStartedEmitter {
                 .tool_ctx
                 .extensions
                 .get::<crate::SessionEventEmitter>(),
-            runtime: request.tool_ctx.tool_runtime.clone(),
+            runtime: request.runtime.clone(),
             tool_name: request.tool_name.clone(),
             tool_id: request.tool_id.clone(),
-            emitted: Arc::new(AtomicBool::new(false)),
+            invocation_id: request.invocation_id.clone(),
+            started: request.started.clone(),
         }
     }
 
-    fn emit(&self, presentation: ToolPresentation, input: &serde_json::Value) {
-        if self.emitted.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let Some(events) = &self.events else {
-            return;
-        };
-        let input = super::tool_events::started_tool_input(&self.runtime, &self.tool_name, input);
-        events.emit(crate::events::SessionEvent::Tool(
-            crate::events::ToolEvent::Started {
-                name: self.tool_name.clone(),
-                id: self.tool_id.clone(),
-                presentation,
-                input,
-            },
-        ));
+    async fn emit(
+        &self,
+        presentation: ToolPresentation,
+        input: &serde_json::Value,
+    ) -> Result<(), String> {
+        let outcome = self
+            .started
+            .get_or_init(|| async {
+                let start = mimir_types::ToolInvocationStart {
+                    tool_call_id: self.tool_id.clone(),
+                    tool_name: self.tool_name.clone(),
+                    input: input.clone(),
+                    invocation: mimir_types::ToolInvocation {
+                        id: self.invocation_id.clone(),
+                        start: presentation.clone(),
+                    },
+                };
+                if let Some(memory) = &self.runtime.memory {
+                    memory
+                        .append_entries(
+                            &self.runtime.session_id,
+                            mimir_memory::SessionAppendParent::Active,
+                            &[mimir_memory::SessionAppendItem::ToolStarted(start)],
+                        )
+                        .await
+                        .map_err(|error| format!("Could not persist tool admission: {error}"))?;
+                }
+                if let Some(events) = &self.events {
+                    events.emit(crate::events::SessionEvent::Tool(
+                        crate::events::ToolEvent::Started {
+                            name: self.tool_name.clone(),
+                            id: self.tool_id.clone(),
+                            invocation_id: self.invocation_id.clone(),
+                            presentation: presentation.clone(),
+                            input: super::tool_events::started_tool_input(
+                                &self.runtime.tool_runtime,
+                                &self.tool_name,
+                                input,
+                            ),
+                        },
+                    ));
+                }
+                Ok(presentation)
+            })
+            .await;
+        outcome.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 }
 
-fn finish_tool_execution_observed(
+async fn finish_tool_execution_observed(
     request: ToolRunRequest,
     executed_input: serde_json::Value,
-    result: ToolResult,
+    mut result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
-    emit_tool_started(&request, &executed_input);
+    if let Err(error) = ToolStartedEmitter::new(&request)
+        .emit(request.presentation.clone(), &executed_input)
+        .await
+    {
+        result = ToolResult::error(error);
+    }
     finish_tool_execution(request, executed_input, result, start)
-}
-
-fn emit_tool_started(request: &ToolRunRequest, input: &serde_json::Value) {
-    ToolStartedEmitter::new(request).emit(request.presentation.clone(), input);
 }
 
 fn finish_tool_execution(
     request: ToolRunRequest,
     executed_input: serde_json::Value,
-    result: ToolResult,
+    mut result: ToolResult,
     start: Instant,
 ) -> ToolExecutionResult {
-    let result = result.with_default_presentation(request.presentation);
+    let admitted = request
+        .started
+        .get()
+        .and_then(|value| value.as_ref().ok())
+        .unwrap_or(&request.presentation);
+    let presentation = result.presentation.as_ref().map_or_else(
+        || admitted.clone(),
+        |overrides| overrides.resolve(admitted.clone()),
+    );
+    result.display_content = mimir_types::bounded_display_content(result.display_content);
+    let persistence_error = request
+        .started
+        .get()
+        .and_then(|value| value.as_ref().err())
+        .cloned();
     ToolExecutionResult {
+        invocation_id: request.invocation_id,
+        presentation,
+        persistence_error,
         tool_id: request.tool_id,
         tool_name: request.tool_name,
         tool_input: executed_input,
@@ -872,6 +991,7 @@ mod tests {
             session_id: "ask-user-cancel-test".to_string(),
             cancel_token: cancel_token.clone(),
             tool_call_id: Some("ask-1".to_string()),
+            invocation_id: None,
             session_mode: mimir_types::SessionMode::Build,
             invocation_deadline: None,
             tool_runtime: ToolRuntimeState::default(),
@@ -934,6 +1054,7 @@ mod tests {
             session_id: "shell-cancel-test".to_string(),
             cancel_token: cancel_token.clone(),
             tool_call_id: Some("shell-1".to_string()),
+            invocation_id: None,
             session_mode: mimir_types::SessionMode::Build,
             invocation_deadline: None,
             tool_runtime: ToolRuntimeState::default(),

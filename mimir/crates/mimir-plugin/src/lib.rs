@@ -35,11 +35,11 @@ pub use carrier::{
     GuestAgentProfile, GuestAgentRequirements, GuestComponent, GuestHumanCommandCallback,
     GuestInterceptor, GuestModelStream, GuestModelStreamNext, GuestObservation,
     GuestObservationSource, GuestToolExecutionNext, HUMAN_COMMANDS_SERVICE, HumanCommandArgument,
-    HumanCommandDescriptor, HumanCommandRegistration, HumanCommandsService, InstanceFactory,
-    MountedPlugin, PluginRuntime, SessionObservationRegistration, SessionObservationService,
-    TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation, ToolCatalogRegistration,
-    ToolCatalogService, agent_types, human_command_handler, human_commands, session_observation,
-    tool_catalog,
+    HumanCommandDescriptor, HumanCommandInvocation, HumanCommandRegistration, HumanCommandsService,
+    InstanceFactory, MountedPlugin, PluginRuntime, SessionObservationRegistration,
+    SessionObservationService, TOOL_CATALOG_SERVICE, ToolCatalogDescriptor, ToolCatalogMutation,
+    ToolCatalogRegistration, ToolCatalogService, agent_types, human_command_handler,
+    human_commands, session_observation, tool_catalog,
 };
 
 pub use foundation::{

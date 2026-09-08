@@ -106,8 +106,13 @@ async fn sdk_services_share_state_and_recover_owned_work() {
                     generation,
                     name.into(),
                     tail.into(),
-                    Some("sdk-test-session".into()),
-                    Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
+                    mimir_plugin::HumanCommandInvocation {
+                        id: format!("sdk-command-{name}").into(),
+                        session_id: Some("sdk-test-session".into()),
+                        deadline: Some(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+                        ),
+                    },
                 )
                 .await
         }
@@ -128,12 +133,17 @@ async fn sdk_services_share_state_and_recover_owned_work() {
         matches!(command("status", "").await.unwrap(), mimir_plugin::human_command_handler::Outcome::Display(value) if value == "2")
     );
     command("start", "pending").await.unwrap();
-    let wait = tokio::spawn(command("wait", ""));
+    let wait = command("wait", "");
+    tokio::pin!(wait);
+    // Poll through admission before sending the next command; spawning alone
+    // would allow status/stop to run before the stalled command was submitted.
+    assert!(futures::poll!(wait.as_mut()).is_pending());
     command("status", "").await.unwrap();
+    assert!(futures::poll!(wait.as_mut()).is_pending());
     let stopped = command("stop", "").await;
     stopped.unwrap();
     assert!(mounted.mount().failure().await.is_none());
-    assert!(wait.await.unwrap().is_err());
+    assert!(wait.await.is_err());
     let mut activity = runtime.service_activity();
     tokio::time::timeout(
         std::time::Duration::from_secs(2),

@@ -6,7 +6,9 @@
 mod compaction;
 
 mod delegation;
+mod display_content;
 mod error;
+mod tool_presentation;
 
 mod execution;
 
@@ -20,6 +22,15 @@ mod stream;
 mod subagents;
 pub mod text;
 mod usage;
+
+pub use display_content::{
+    DisplayContent, MAX_DISPLAY_BLOCKS, MAX_DISPLAY_BYTES, MAX_DISPLAY_FIELD_BYTES,
+    MAX_DISPLAY_TEXT_BYTES, bounded_display_content,
+};
+pub use tool_presentation::{
+    ToolDisplayKind, ToolInvocation, ToolInvocationStart, ToolLocation, ToolPresentation,
+    ToolPresentationOverride, ToolPreviewPolicy, ToolResultState,
+};
 
 #[doc(inline)]
 pub use compaction::ContextTokenBreakdown;
@@ -146,6 +157,7 @@ mod tests {
                 provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
+                invocation: None,
                 id: "call_1".to_string(),
                 name: "shell".to_string(),
                 arguments: json!({ "command": "ls" }),

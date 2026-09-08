@@ -288,7 +288,7 @@ pub(super) async fn record_model_response_as_distinct_turn(
     crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
         &mut message,
     ));
-    let append_result = history::append_messages_with_outcome(agent, vec![message]).await;
+    let append_result = history::append_messages_with_outcome(agent, vec![message], event_tx).await;
     let appended_messages = match &append_result {
         Ok(appended_messages) => *appended_messages,
         Err(error) => error.appended_messages,
@@ -313,20 +313,10 @@ pub(super) async fn record_pending_tool_model_turn(
     turn: u32,
     response: &CompletionResponse,
 ) -> Result<Usage> {
-    let turn_usage = response.usage.clone();
-    let mut message = response.message.clone();
-    crate::conversation::normalize_cancelled_tool_call_artifacts(std::slice::from_mut(
-        &mut message,
-    ));
-    agent.conversation.messages.lock().push(message);
-    agent
-        .conversation
-        .cumulative_usage
-        .lock()
-        .merge(&turn_usage);
-
-    let cumulative = agent.conversation.cumulative_usage.lock().clone();
-    emit_usage_update(agent, event_tx, &turn_usage).await;
+    // Commit the original assistant response before tool admission. Effective tool
+    // inputs are recorded separately by admission, never by rewriting this entry.
+    let model = agent.model.model.as_deref().unwrap_or("claude-sonnet-4-6");
+    let cumulative = record_model_response(agent, event_tx, model, response).await?;
     emit_projected_context_snapshot(agent, event_tx, turn).await;
     emit_turn_complete(
         agent,

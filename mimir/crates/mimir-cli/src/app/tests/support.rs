@@ -542,7 +542,7 @@ pub(super) fn completed_subagent_snapshot(
         continued: false,
         status: crate::subagents::runs::SubagentStatus::Completed,
         background: true,
-        parent_tool_call_id: None,
+        parent_invocation_id: None,
         turns: 3,
         timeout: None,
         remaining: None,

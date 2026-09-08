@@ -4,7 +4,7 @@ use crate::{
     Agent, ExecutionController, FinishedTool,
     events::{SessionEvent, ToolEvent},
 };
-use mimir_tools::{ToolPresentation, ToolResult};
+use mimir_tools::ToolResult;
 use mimir_types::{ContentBlock, Message, Result, ToolResultContent};
 
 use super::{
@@ -35,6 +35,14 @@ pub(super) async fn record_tool_results(
     results: Vec<ToolExecutionResult>,
     guidance: &mut GuidanceQueue,
 ) -> Result<()> {
+    if let Some(error) = results
+        .iter()
+        .find_map(|result| result.persistence_error.as_ref())
+    {
+        return Err(mimir_types::MimirError::Config(error.clone()));
+    }
+    let mut completion_events = Vec::new();
+    let mut model_content_error = None;
     history::revise_latest_tool_call_inputs(
         agent,
         results
@@ -47,6 +55,8 @@ pub(super) async fn record_tool_results(
     let transcript_group_id = transcript_group_id(agent);
     for result in results {
         let ToolExecutionResult {
+            invocation_id,
+            presentation,
             tool_id,
             tool_name,
             tool_input,
@@ -90,7 +100,6 @@ pub(super) async fn record_tool_results(
         }
         projection.write_to_details(&mut details);
 
-        let presentation = write_completed_tool_presentation(&result, &mut details);
         if let Some(workspace_state) = workspace_state {
             workspace_state.write_to_details(&mut details);
         }
@@ -101,7 +110,18 @@ pub(super) async fn record_tool_results(
             &transcript_group_id,
         );
 
+        let model_content =
+            match prepare_tool_result_content(agent, &mut result, &projection.model_text) {
+                Ok(content) => content,
+                Err(error) => {
+                    model_content_error.get_or_insert(error);
+                    ToolResultContent::Text(projection.model_text.clone())
+                }
+            };
+
         let finished = FinishedTool {
+            invocation_id,
+            display_content: result.display_content.clone(),
             name: tool_name.clone(),
             id: tool_id.clone(),
             input: tool_input.clone(),
@@ -113,27 +133,23 @@ pub(super) async fn record_tool_results(
             presentation,
             duration,
         };
-        emit_completed_tool_event(
-            agent,
-            event_tx,
-            SessionEvent::Tool(ToolEvent::Finished(finished.clone())),
-        )
-        .await;
+        completion_events.push(SessionEvent::Tool(ToolEvent::Finished(finished.clone())));
         if let Some(event) =
             plan_event_after_tool_end(state, &tool_name, &tool_id, &result, &details)
         {
-            emit_completed_tool_event(agent, event_tx, event).await;
+            completion_events.push(event);
         }
 
-        let model_content =
-            model_visible_tool_result_content(agent, &result, &projection.model_text)?;
-        result_blocks.push(Message::tool_result_with_details(
-            finished.id.clone(),
-            finished.name.clone(),
-            model_content,
-            finished.is_error,
-            finished.details.clone(),
-        ));
+        result_blocks.push(Message::ToolResult(mimir_types::ToolResultMessage {
+            tool_call_id: finished.id.clone(),
+            tool_name: finished.name.clone(),
+            invocation_id: Some(finished.invocation_id.clone()),
+            presentation: Some(finished.presentation.clone()),
+            display_content: finished.display_content.clone(),
+            content: model_content,
+            is_error: finished.is_error,
+            details: finished.details.clone(),
+        }));
         tool_calls.push(finished);
     }
 
@@ -142,9 +158,12 @@ pub(super) async fn record_tool_results(
         .ingest_visible_tool_result_round(&result_blocks, &state.tool_ctx.working_dir);
 
     history::append_messages_and_pending_file_contexts(agent, result_blocks).await?;
+    for event in completion_events {
+        emit_completed_tool_event(agent, event_tx, event).await;
+    }
 
     emit_projected_context_snapshot(agent, event_tx, 0).await;
-    Ok(())
+    model_content_error.map_or(Ok(()), Err)
 }
 
 async fn emit_completed_tool_event(
@@ -155,15 +174,16 @@ async fn emit_completed_tool_event(
     emit_agent_event(agent, event_tx, event).await;
 }
 
-pub(super) fn model_visible_tool_result_content(
+fn prepare_tool_result_content(
     agent: &Agent,
-    result: &ToolResult,
+    result: &mut ToolResult,
     finalized_text: &str,
 ) -> Result<ToolResultContent> {
     let Some(blocks) = result.model_content() else {
         return Ok(ToolResultContent::Text(finalized_text.to_string()));
     };
 
+    let mut display_content = result.display_content.clone();
     let mut model_blocks = vec![ContentBlock::Text {
         text: finalized_text.to_string(),
         provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -171,7 +191,17 @@ pub(super) fn model_visible_tool_result_content(
     for block in blocks {
         match block {
             ContentBlock::Image { source } => {
-                model_blocks.push(crate::images::prepare_image_block(agent, source)?);
+                let prepared = crate::images::prepare_image(agent, source)?.source;
+                // Only explicitly public images share prepared pixels; model-only
+                // content must never become display content implicitly.
+                for display in &mut display_content {
+                    if let mimir_types::DisplayContent::Image { source: public } = display
+                        && public == source
+                    {
+                        *public = prepared.clone();
+                    }
+                }
+                model_blocks.push(ContentBlock::Image { source: prepared });
             }
             ContentBlock::Text { .. }
             | ContentBlock::DisplayText { .. }
@@ -179,6 +209,7 @@ pub(super) fn model_visible_tool_result_content(
             other => model_blocks.push(other.clone()),
         }
     }
+    result.display_content = mimir_types::bounded_display_content(display_content);
     Ok(ToolResultContent::Blocks(model_blocks))
 }
 
@@ -267,18 +298,6 @@ pub(super) fn record_runtime_observation_with(
     workspace_changed.then(|| tool_runtime.workspace_runtime_state())
 }
 
-pub(super) fn write_completed_tool_presentation(
-    result: &ToolResult,
-    details: &mut serde_json::Value,
-) -> ToolPresentation {
-    let presentation = result
-        .presentation
-        .clone()
-        .expect("completed tool results carry presentation metadata");
-    presentation.write_to_details(details);
-    presentation
-}
-
 fn take_subagent_usage(result: &mut ToolResult) -> Option<mimir_types::Usage> {
     let (value, metadata_empty) = {
         let metadata = result.metadata.as_mut()?.as_object_mut()?;
@@ -353,6 +372,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_image_display_persists_pixels_after_source_replacement() {
+        use base64::Engine as _;
+        use mimir_tools::Tool as _;
+        use mimir_types::{DisplayContent, IMAGE_SOURCE_TYPE_BASE64};
+
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("shot.png");
+        image::RgbaImage::from_pixel(2, 3, image::Rgba([255, 0, 0, 255]))
+            .save(&path)
+            .expect("write png");
+        let memory = JsonlSessionStore::temporary();
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .memory(memory.clone())
+            .session_id("native-image-display")
+            .build()
+            .expect("agent");
+        let mut state = ToolExecutionState::new(&agent, CancellationToken::new());
+        state
+            .tool_ctx
+            .extensions
+            .insert(mimir_tools::view_image::ImageInputSupport::new(true));
+        let input = serde_json::json!({"path": path, "detail": "high"});
+        let result = mimir_tools::view_image::ViewImageTool
+            .execute(input.clone(), &state.tool_ctx)
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = observed.clone();
+        let _registration = agent.observation_broker().observe(
+            crate::ObservationOwner::native("native-image-display"),
+            move |observation| {
+                let sink = sink.clone();
+                async move {
+                    sink.lock().unwrap().push(observation.event);
+                    Ok(())
+                }
+            },
+        );
+        let mut finished = Vec::new();
+        record_tool_results(
+            &agent,
+            &ExecutionController::new(None),
+            &mut state,
+            &agent.event_emitter(),
+            &mut finished,
+            vec![ToolExecutionResult {
+                tool_id: "image-1".into(),
+                tool_name: mimir_tools::tool_names::VIEW_IMAGE.into(),
+                tool_input: input.clone(),
+                result,
+                invocation_id: "image-invocation".into(),
+                presentation: mimir_tools::view_image::ViewImageTool.presentation(&input),
+                persistence_error: None,
+                duration: Duration::ZERO,
+            }],
+            &mut GuidanceQueue::new(),
+        )
+        .await
+        .expect("record image result");
+        agent.observation_broker().drain().await;
+        std::fs::write(&path, "source replaced").expect("replace source");
+        std::fs::remove_file(&path).expect("delete source");
+        let persisted = memory
+            .load("native-image-display")
+            .await
+            .expect("reload journal");
+        let replay = persisted
+            .iter()
+            .find_map(Message::as_tool_result)
+            .expect("result");
+        assert_eq!(replay.display_content, finished[0].display_content);
+        assert!(observed.lock().unwrap().iter().any(|event| matches!(event,
+            SessionEvent::Tool(ToolEvent::Finished(tool)) if tool.display_content == replay.display_content
+        )));
+        let DisplayContent::Image { source } = &replay.display_content[0] else {
+            panic!("image")
+        };
+        assert_eq!(source.source_type, IMAGE_SOURCE_TYPE_BASE64);
+        assert_eq!(source.media_type.as_deref(), Some("image/png"));
+        assert!(source.url.is_none());
+        let pixels = base64::engine::general_purpose::STANDARD
+            .decode(source.data.as_ref().expect("inline pixels"))
+            .expect("base64");
+        let decoded = image::load_from_memory(&pixels)
+            .expect("replay pixels")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 3));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert!(
+            serde_json::to_vec(&replay.display_content).unwrap().len()
+                <= mimir_types::MAX_DISPLAY_BYTES
+        );
+        let ToolResultContent::Blocks(blocks) = &replay.content else {
+            panic!("model blocks")
+        };
+        assert!(blocks.iter().any(
+            |block| matches!(block, ContentBlock::Image { source: model } if model == source)
+        ));
+    }
+
+    #[tokio::test]
     async fn completed_tool_result_is_persisted_and_observed() {
         let memory = JsonlSessionStore::temporary();
         let agent = Agent::builder()
@@ -388,8 +509,13 @@ mod tests {
                 tool_id: "tool-1".to_string(),
                 tool_name: "test_tool".to_string(),
                 tool_input: serde_json::Value::Null,
-                result: ToolResult::success("completed side effect")
-                    .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic)),
+                result: ToolResult::success("completed side effect"),
+                invocation_id: "invocation-1".into(),
+                presentation: mimir_types::ToolPresentation::new(
+                    ToolDisplayKind::Generic,
+                    "Test tool",
+                ),
+                persistence_error: None,
                 duration: Duration::from_millis(5),
             }],
             &mut guidance,
@@ -435,14 +561,14 @@ mod tests {
         let event_tx = agent.event_emitter();
         let mut tool_calls = Vec::new();
         let mut guidance = GuidanceQueue::new();
-        let result = ToolResult::success("completed side effect")
-            .with_model_content(vec![ContentBlock::Image {
+        let result = ToolResult::success("completed side effect").with_model_content(vec![
+            ContentBlock::Image {
                 source: mimir_types::ImageSource::local_path(
                     "/definitely/missing/mimir-regression-image.png",
                     None,
                 ),
-            }])
-            .with_presentation(ToolPresentation::new(ToolDisplayKind::Generic));
+            },
+        ]);
 
         record_tool_results(
             &agent,
@@ -451,6 +577,12 @@ mod tests {
             &event_tx,
             &mut tool_calls,
             vec![ToolExecutionResult {
+                invocation_id: "invocation-image".into(),
+                presentation: mimir_types::ToolPresentation::new(
+                    ToolDisplayKind::Generic,
+                    "Image tool",
+                ),
+                persistence_error: None,
                 tool_id: "tool-image".to_string(),
                 tool_name: "image_tool".to_string(),
                 tool_input: serde_json::Value::Null,

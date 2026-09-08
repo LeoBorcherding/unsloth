@@ -30,8 +30,8 @@ pub(crate) use conversation::ThinkingPart;
 #[cfg(test)]
 pub(crate) use conversation::turns_from_messages;
 pub(crate) use conversation::{
-    DirectShellMessageDetails, McpInvocation, SubagentAnimationOwner, SubagentToolInput,
-    ToolStartedUpdate, shell_transcript_output,
+    DirectShellMessageDetails, SubagentAnimationOwner, SubagentToolInput, ToolStartedUpdate,
+    shell_transcript_output,
 };
 pub use conversation::{
     PlanReadyPreview, ShellTranscript, TextPart, ToolCall, ToolContextVisibility,
@@ -81,7 +81,6 @@ pub(crate) fn finished_tool_for_test(
 ) -> mimir_agent::FinishedTool {
     let duration = duration.unwrap_or_default();
     let mut details = serde_json::Value::Null;
-    presentation.write_to_details(&mut details);
     output_profile.write_to_details(&mut details);
     mimir_agent::ToolOutputProjection {
         display: mimir_agent::ToolDisplayProjection {
@@ -115,6 +114,8 @@ pub(crate) fn finished_tool_for_test(
         );
     }
     mimir_agent::FinishedTool {
+        invocation_id: id.to_string(),
+        display_content: vec![],
         name: name.to_string(),
         id: id.to_string(),
         input: serde_json::Value::Null,

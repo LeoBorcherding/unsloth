@@ -14,7 +14,7 @@ impl wit::Host for GuestStore {
     ) -> Result<Resource<wit::Service>, String> {
         if !self
             .callback_exports
-            .contains("mimir:plugin-runtime/service-handler@5.0.0")
+            .contains("mimir:plugin-runtime/service-handler@6.0.0")
         {
             return Err("start-service requires a service-handler export".into());
         }

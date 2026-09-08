@@ -2,7 +2,7 @@
 
 use crate::{
     FileContextSource, FileReadEntry, FileReadProfile, PermissionLevel, Tool, ToolContext,
-    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
+    ToolOutputProfile, ToolPresentation, ToolResult, ToolRetryPolicy,
 };
 use crate::{anchored_document, line_anchors};
 use async_trait::async_trait;
@@ -22,12 +22,8 @@ impl Tool for ReadFileTool {
         crate::tool_names::READ_FILE
     }
 
-    fn display_kind(&self) -> crate::ToolDisplayKind {
-        crate::ToolDisplayKind::FileRead
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        read_file_presentation()
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::files(crate::ToolDisplayKind::FileRead, "Read", input, "paths")
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -137,14 +133,6 @@ struct ReadFileInput {
 struct ReadFileOutput {
     section: String,
     entry: Option<FileReadEntry>,
-}
-
-fn read_file_presentation() -> ToolPresentation {
-    ToolPresentation::new(crate::ToolDisplayKind::FileRead).with_labels(
-        ToolDisplayLabels::new()
-            .success("Read file")
-            .error("Read file failed"),
-    )
 }
 
 async fn read_one_file(
@@ -1052,13 +1040,11 @@ mod tests {
     }
 
     #[test]
-    fn read_file_uses_presentation_labels() {
-        let presentation = ReadFileTool.presentation(&Value::Null);
-
-        assert_eq!(presentation.labels.success.as_deref(), Some("Read file"));
-        assert_eq!(
-            presentation.labels.error.as_deref(),
-            Some("Read file failed")
-        );
+    fn read_file_authors_contextual_presentation() {
+        let presentation = ReadFileTool
+            .presentation(&serde_json::json!({"paths": ["src/lib.rs"], "start_line": 7}));
+        assert_eq!(presentation.title, "Read: src/lib.rs");
+        assert_eq!(presentation.locations[0].line, Some(7));
+        assert_eq!(presentation.display_kind, crate::ToolDisplayKind::FileRead);
     }
 }

@@ -159,6 +159,7 @@ impl App {
                 self.handle_tree_navigation_finished(outcome);
             }
             EventOutcome::CumulativeUsage(usage) => self.handle_cumulative_usage(usage),
+            EventOutcome::MessageCommitted { .. } => {}
             EventOutcome::RunStatus(status) => self.state.set_status(status),
             EventOutcome::ModelAttemptReset(_) => {
                 self.state.transcript.reset_model_attempt();
@@ -657,7 +658,7 @@ mod tests {
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         ));
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::ResultCompacted(
@@ -687,14 +688,14 @@ mod tests {
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         ));
         app.state.finish_tool(&finished(
             "tool-1",
             "Read",
             "1  fn main() {}",
             false,
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
             None,
         ));
         app.state.commit_assistant();
@@ -727,14 +728,14 @@ mod tests {
             "tool-1",
             "Read",
             &serde_json::json!({ "file_path": "src/main.rs" }),
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         ));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
             "tool-1",
             "OtherName",
             "done",
             false,
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
             Some(Duration::from_millis(12)),
         )))));
 
@@ -765,10 +766,11 @@ mod tests {
         });
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            invocation_id: "invocation-1".into(),
             id: "tool-1".to_string(),
             name: "read_file".to_string(),
             input: serde_json::json!({ "paths": ["src/main.rs"] }),
-            presentation: ToolPresentation::default(),
+            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         })));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
             crate::state::finished_tool_for_test(
@@ -777,7 +779,7 @@ mod tests {
                 "file body",
                 false,
                 output_profile.clone(),
-                ToolPresentation::default(),
+                ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
                 Some(Duration::from_millis(3)),
             ),
         ))));
@@ -852,10 +854,14 @@ mod tests {
             ("blocked", "search_contents_by_grep"),
         ] {
             app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+                invocation_id: "invocation-2".into(),
                 id: id.to_string(),
                 name: name.to_string(),
                 input: serde_json::json!({ "path": "src" }),
-                presentation: ToolPresentation::default(),
+                presentation: ToolPresentation::new(
+                    mimir_types::ToolDisplayKind::Generic,
+                    "Test tool",
+                ),
             })));
         }
 
@@ -875,7 +881,7 @@ mod tests {
             "read_file",
             "hydrated output",
             false,
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
             Some(Duration::from_millis(7)),
         )))));
 
@@ -891,23 +897,25 @@ mod tests {
         let mut app = app();
 
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            invocation_id: "invocation-3".into(),
             id: "tool-1".to_string(),
             name: "Read".to_string(),
             input: serde_json::json!({ "file_path": "src/main.rs" }),
-            presentation: ToolPresentation::default(),
+            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         })));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+            invocation_id: "invocation-4".into(),
             id: "tool-1".to_string(),
             name: "Read".to_string(),
             input: serde_json::json!({ "file_path": "src/lib.rs" }),
-            presentation: ToolPresentation::default(),
+            presentation: ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
         })));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
             "tool-1",
             "Read",
             "first",
             false,
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
             Some(Duration::from_millis(12)),
         )))));
         app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(finished(
@@ -915,7 +923,7 @@ mod tests {
             "Read",
             "second",
             true,
-            ToolPresentation::default(),
+            ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Test tool"),
             Some(Duration::from_millis(20)),
         )))));
 

@@ -146,10 +146,6 @@ mod tests {
             "TestWrite"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -167,10 +163,6 @@ mod tests {
     impl Tool for TestWorkspaceFactTool {
         fn name(&self) -> &'static str {
             mimir_tools::tool_names::SHELL
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -217,10 +209,6 @@ mod tests {
             "TestRead"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({
                 "type": "object",
@@ -248,10 +236,6 @@ mod tests {
             "StructuredLarge"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -270,10 +254,6 @@ mod tests {
     impl Tool for ConsumingNestedTool {
         fn name(&self) -> &'static str {
             "ConsumeNestedLarge"
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -307,10 +287,6 @@ mod tests {
             self.name
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({
                 "type": "object",
@@ -339,10 +315,6 @@ mod tests {
             "StrictSchema"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({
                 "type": "object",
@@ -364,10 +336,6 @@ mod tests {
             "GenerationTool"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -387,10 +355,6 @@ mod tests {
     impl Tool for AvailabilityTool {
         fn name(&self) -> &'static str {
             "AvailabilityTool"
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -417,10 +381,6 @@ mod tests {
             "PendingDeadline"
         }
 
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
-        }
-
         fn input_schema(&self) -> serde_json::Value {
             json!({ "type": "object" })
         }
@@ -438,10 +398,6 @@ mod tests {
     impl Tool for CancellationObservingTool {
         fn name(&self) -> &'static str {
             "CancellationObserving"
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -467,10 +423,6 @@ mod tests {
     impl Tool for ToolCallIdTool {
         fn name(&self) -> &'static str {
             "ToolCallId"
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -584,10 +536,6 @@ mod tests {
     impl Tool for ReverseCompletionTool {
         fn name(&self) -> &'static str {
             "ReverseCompletion"
-        }
-
-        fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-            mimir_tools::ToolDisplayKind::Generic
         }
 
         fn input_schema(&self) -> serde_json::Value {
@@ -1459,9 +1407,11 @@ mod tests {
     fn tool_outcome_guidance_keeps_only_recovery_worthy_results() {
         let no_matches = ToolResult::success("No matches found.")
             .with_model_guidance("Try a broader regex.")
-            .with_presentation(mimir_tools::ToolPresentation::no_matches(
-                mimir_tools::ToolDisplayKind::FileContentSearch,
-            ));
+            .with_presentation(mimir_types::ToolPresentationOverride {
+                display_kind: Some(mimir_tools::ToolDisplayKind::FileContentSearch),
+                result_state: Some(mimir_types::ToolResultState::NoMatches),
+                ..Default::default()
+            });
         let normal_success = ToolResult::success("Found matches.")
             .with_model_guidance("Search completed with 3 matches.");
 
@@ -2078,6 +2028,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_title_uses_effective_input_and_final_override_keeps_admitted_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let interception = crate::AgentInterception::default();
+        let _pre = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("semantic-input"),
+            crate::InterceptionPlacement::Normal,
+            |mut input| async move {
+                input.input = json!({"path": "effective.txt", "content": "written"});
+                Ok(crate::ToolPreExecutionOutcome::Continue(input))
+            },
+        );
+        let _post = interception.intercept_tool_post_execution(
+            crate::InterceptionOwner::native("semantic-final"),
+            crate::InterceptionPlacement::Normal,
+            |mut completed| async move {
+                completed.result.presentation = Some(mimir_types::ToolPresentationOverride {
+                    display_kind: Some(mimir_types::ToolDisplayKind::Generic),
+                    summary: Some("Owner result".into()),
+                    ..Default::default()
+                });
+                Ok(completed)
+            },
+        );
+        let agent = Agent::builder()
+            .provider(NoopProvider)
+            .tool(mimir_tools::file_write::WriteFileTool)
+            .working_dir(temp.path())
+            .agent_interception(interception)
+            .build()
+            .unwrap();
+        let state = tool_state(&agent);
+        let results = run_tools_parallel(
+            &agent,
+            &state.tool_ctx,
+            &[(
+                "reused-provider-id".into(),
+                "write_file".into(),
+                json!({"path": "original.txt", "content": "old"}),
+            )],
+            tool_batch_metadata(&state, ToolInvocationOrigin::Model),
+        )
+        .await;
+        let result = &results[0];
+        assert!(!result.result.is_error, "{}", result.result.content);
+        assert!(uuid::Uuid::parse_str(&result.invocation_id).is_ok());
+        assert_eq!(result.presentation.title, "Write: effective.txt");
+        assert_eq!(result.presentation.locations[0].path, "effective.txt");
+        assert_eq!(
+            result.presentation.display_kind,
+            mimir_types::ToolDisplayKind::Generic
+        );
+        assert_eq!(result.presentation.summary.as_deref(), Some("Owner result"));
+        assert!(!temp.path().join("original.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("effective.txt")).unwrap(),
+            "written"
+        );
+    }
+
+    #[tokio::test]
     async fn model_plan_mode_visible_tools_still_run_interception_and_execute() {
         let calls = Arc::new(AtomicUsize::new(0));
         let interception = crate::AgentInterception::default();
@@ -2552,7 +2562,7 @@ mod tests {
                         .result
                         .presentation
                         .as_ref()
-                        .and_then(|presentation| presentation.completion_label(true)),
+                        .and_then(|presentation| presentation.title.as_deref()),
                     Some("Blocked")
                 );
             }

@@ -29,7 +29,7 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                     owner.clone(),
                     descriptor,
                     expected.map(CommandGeneration::from_raw),
-                    move |generation, tail, session, deadline| {
+                    move |generation, tail, invocation| {
                         let guest = guest.clone();
                         let callback: GuestHumanCommandCallback = callback;
 
@@ -41,11 +41,10 @@ pub(crate) fn service(registry: HumanCommandRegistry) -> HumanCommandsService {
                                     generation.get(),
                                     command_name,
                                     tail,
-                                    session,
-                                    deadline,
+                                    invocation,
                                 )
                                 .await
-                                .map(outcome_from_guest)
+                                .and_then(outcome_from_guest)
                         }
                     },
                     activation_gate,
@@ -75,9 +74,20 @@ fn descriptor_from_guest(descriptor: GuestDescriptor) -> CommandDescriptor {
     .aliases(descriptor.aliases)
 }
 
-fn outcome_from_guest(outcome: human_command_handler::Outcome) -> CommandOutcome {
-    match outcome {
+fn outcome_from_guest(outcome: human_command_handler::Outcome) -> Result<CommandOutcome, String> {
+    Ok(match outcome {
         human_command_handler::Outcome::Display(message) => CommandOutcome::Display(message),
-        human_command_handler::Outcome::Prompt(prompt) => CommandOutcome::Prompt(prompt),
-    }
+        human_command_handler::Outcome::Handled => CommandOutcome::Handled,
+        human_command_handler::Outcome::Submit(submission) => CommandOutcome::Submit {
+            input: Box::new(crate::runtime::controller::plugin_input(submission.input)?),
+            delivery: match submission.delivery {
+                mimir_plugin::session_control::Delivery::Start => {
+                    crate::runtime::controller::InputDelivery::Start
+                }
+                mimir_plugin::session_control::Delivery::FollowUp => {
+                    crate::runtime::controller::InputDelivery::FollowUp
+                }
+            },
+        },
+    })
 }

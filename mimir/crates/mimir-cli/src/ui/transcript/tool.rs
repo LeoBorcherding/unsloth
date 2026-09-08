@@ -23,9 +23,9 @@ use presentation::{
 pub(super) use render::grouped_subagent_lines;
 use render::{
     ActivitySummary, file_change_lead_lines, search_result_output_lines,
-    shell_command_detail_lines, shell_command_header_lines, shell_command_title_lines,
-    tool_activity_lines, tool_clipped_lines, tool_footer_line, tool_header_lines_for_status,
-    tool_lead_lines, tool_output_lines, tool_truncation_line,
+    shell_command_detail_lines, shell_command_title_lines, tool_activity_lines, tool_clipped_lines,
+    tool_footer_line, tool_header_lines_for_status, tool_lead_lines, tool_output_lines,
+    tool_truncation_line,
 };
 use shell_activity::is_shell_tool_name;
 use visibility::model_visibility_notes;
@@ -90,13 +90,14 @@ pub(super) fn tool_lines(
     let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
     let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
-        if tool.status == ToolStatus::Error
-            && let Some(label) = tool.presentation.completion_label(true)
-        {
-            shell_command_title_lines(header_status, label, command, width, " ", output_mode)
-        } else {
-            shell_command_header_lines(header_status, command, width, output_mode)
-        }
+        shell_command_title_lines(
+            header_status,
+            &view.heading.title,
+            command,
+            width,
+            " ",
+            output_mode,
+        )
     } else if let Some(command) = terminal_command_in_header {
         shell_command_title_lines(
             header_status,

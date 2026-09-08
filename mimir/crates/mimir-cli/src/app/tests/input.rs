@@ -273,6 +273,7 @@ async fn escape_idle_does_not_quit() {
 async fn expired_user_request_submit_exits_question_ui() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-1".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -285,7 +286,7 @@ async fn expired_user_request_submit_exits_question_ui() {
                 ]
             }]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -432,6 +433,7 @@ async fn attaching_during_a_question_restores_it_and_observes_an_external_answer
 async fn user_request_notes_accept_text_after_tab() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-2".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -444,7 +446,7 @@ async fn user_request_notes_accept_text_after_tab() {
                 ]
             }]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
@@ -491,6 +493,7 @@ async fn user_request_notes_accept_text_after_tab() {
 async fn inactive_user_request_notes_keep_left_right_question_navigation() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-3".into(),
         name: "ask_user".to_string(),
         id: "ask-navigation".to_string(),
         input: json!({
@@ -499,7 +502,7 @@ async fn inactive_user_request_notes_keep_left_right_question_navigation() {
                 {"id": "second", "prompt": "Second?", "options": [{"label": "B", "description": "B"}]}
             ]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
 
     app.handle_key_events(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
@@ -528,6 +531,7 @@ async fn inactive_user_request_notes_keep_left_right_question_navigation() {
 async fn user_request_large_paste_is_restored_as_text() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "ask-invocation-4".into(),
         name: "ask_user".to_string(),
         id: "ask-1".to_string(),
         input: json!({
@@ -536,7 +540,7 @@ async fn user_request_large_paste_is_restored_as_text() {
                 {"id": "second", "prompt": "Second answer?"}
             ]
         }),
-        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest),
+        presentation: ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
     })));
     let pasted = "12345".repeat(crate::state::LARGE_PASTE_CHAR_THRESHOLD / 5 + 1);
 
@@ -1563,8 +1567,12 @@ async fn ordinary_prompts_do_not_reconfigure_the_session() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     let request = Arc::new(std::sync::Mutex::new(None));
     attach_recording_agent(&mut app, request.clone());
-    let mut events =
-        mimir_plugin::session_control::PluginSession::subscribe(app.attachment.as_ref()).unwrap();
+    let session = mimir_plugin::session_control::SessionControl::current(
+        &app.config_store,
+        &app.attachment.controller.configuration().settings.id,
+    )
+    .unwrap();
+    let mut events = session.subscribe().unwrap();
     for text in ["Investigate the parser", "Now check the edge case"] {
         app.start_agent_input(mimir_agent::RunInput::new(text));
         drain_until_idle(&mut app).await;

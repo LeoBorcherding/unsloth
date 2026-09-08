@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
-    ToolResult, ToolRetryPolicy, ToolUseScope,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolPresentation, ToolResult,
+    ToolRetryPolicy, ToolUseScope,
 };
 
 /// Model-facing `intermediate_answer` input.
@@ -25,16 +25,8 @@ impl Tool for IntermediateAnswerTool {
         crate::tool_names::INTERMEDIATE_ANSWER
     }
 
-    fn display_kind(&self) -> crate::ToolDisplayKind {
-        crate::ToolDisplayKind::Answer
-    }
-
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Answered")
-                .error("Answer failed"),
-        )
+        ToolPresentation::new(crate::ToolDisplayKind::Answer, "Answer")
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -99,7 +91,10 @@ mod tests {
         assert_eq!(tool.permission_level(), PermissionLevel::None);
         assert_eq!(tool.contract().name, crate::tool_names::INTERMEDIATE_ANSWER);
 
-        assert_eq!(tool.display_kind(), crate::ToolDisplayKind::Answer);
+        assert_eq!(
+            tool.presentation(&Value::Null).display_kind,
+            crate::ToolDisplayKind::Answer
+        );
     }
 
     #[tokio::test]

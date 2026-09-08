@@ -26,6 +26,8 @@ impl AgentOutput {
 pub struct FinishedTool {
     pub name: String,
     pub id: String,
+    pub invocation_id: String,
+    pub display_content: Vec<mimir_types::DisplayContent>,
     pub input: serde_json::Value,
     pub result: String,
     /// Bounded result text suitable for model history.

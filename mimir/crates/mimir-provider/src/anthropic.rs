@@ -692,6 +692,7 @@ mod tests {
         let mut messages = anthropic_messages(&[
             Message::assistant_blocks(vec![
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "tool-1".to_string(),
                     name: "read_file".to_string(),
                     arguments: serde_json::json!({"path": "a.rs"}),
@@ -699,6 +700,7 @@ mod tests {
                     provider_metadata: ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "tool-2".to_string(),
                     name: "search".to_string(),
                     arguments: serde_json::json!({"query": "needle"}),
@@ -743,6 +745,7 @@ mod tests {
         let messages = vec![
             Message::assistant_blocks(vec![
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "tool-1".to_string(),
                     name: "read_file".to_string(),
                     arguments: serde_json::json!({"path": "a.rs"}),
@@ -751,6 +754,7 @@ mod tests {
                     provider_metadata: ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "tool-2".to_string(),
                     name: "search".to_string(),
                     arguments: serde_json::json!({"query": "needle"}),

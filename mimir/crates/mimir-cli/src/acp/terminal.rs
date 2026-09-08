@@ -25,7 +25,18 @@ struct Inner {
     connection: ConnectionTo<Client>,
     session_id: SessionId,
     entries: Mutex<HashMap<u32, Entry>>,
-    tools: Mutex<HashMap<String, u32>>,
+    tools: Mutex<HashMap<String, ToolBinding>>,
+}
+
+#[derive(Clone)]
+struct ToolBinding {
+    session_id: u32,
+    invocation_id: Option<String>,
+}
+
+pub(super) struct TerminalBinding {
+    pub invocation_id: String,
+    pub terminal_id: String,
 }
 
 struct Entry {
@@ -52,10 +63,29 @@ impl AcpTerminalRuntime {
         extensions
     }
 
+    /// Attachment-owned handles recover a coalesced/evicted attachment event.
+    /// They are never stored in the durable transcript or used by replay.
+    pub(super) async fn bindings(&self) -> Vec<TerminalBinding> {
+        let tools = self.0.tools.lock().await.clone();
+        let entries = self.0.entries.lock().await;
+        tools
+            .into_values()
+            .filter_map(|binding| {
+                let invocation_id = binding.invocation_id?;
+                let entry = entries.get(&binding.session_id)?;
+                Some(TerminalBinding {
+                    invocation_id,
+                    terminal_id: entry.terminal_id.to_string(),
+                })
+            })
+            .collect()
+    }
+
     pub(super) async fn finish_tool(&self, tool_id: &str, retained: bool) {
-        let Some(session_id) = self.0.tools.lock().await.remove(tool_id) else {
+        let Some(binding) = self.0.tools.lock().await.remove(tool_id) else {
             return;
         };
+        let session_id = binding.session_id;
         if retained {
             return;
         }
@@ -106,11 +136,13 @@ impl AcpTerminalRuntime {
         let Some(tool_id) = &ctx.tool_call_id else {
             return;
         };
-        self.0
-            .tools
-            .lock()
-            .await
-            .insert(tool_id.clone(), session_id);
+        self.0.tools.lock().await.insert(
+            tool_id.clone(),
+            ToolBinding {
+                session_id,
+                invocation_id: ctx.invocation_id.clone(),
+            },
+        );
         if let Some(events) = ctx.extensions.get::<SessionEventEmitter>() {
             events.emit(SessionEvent::Tool(ToolEvent::TerminalAttached {
                 id: tool_id.clone(),

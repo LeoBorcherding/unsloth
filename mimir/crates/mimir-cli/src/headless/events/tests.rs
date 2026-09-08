@@ -21,6 +21,28 @@ use crate::{
     session::SessionConfig,
 };
 
+#[test]
+fn receipt_completion_resyncs_terminal_state_without_agent_output() {
+    for (reason, error) in [
+        (StopReason::EndTurn, None),
+        (StopReason::Cancelled, Some("run cancelled")),
+        (StopReason::Deadline, Some("execution deadline reached")),
+        (StopReason::Error, Some("agent run failed")),
+    ] {
+        let mut state = RunState::new();
+        assert!(!state.is_complete());
+        state.complete(reason.clone());
+        assert!(state.is_complete());
+        assert!(
+            state.output().is_none(),
+            "completion must not fabricate model output"
+        );
+        assert_eq!(state.stop_reason(), Some(&reason));
+        assert_eq!(state.terminal_error(), error);
+        assert_eq!(state.is_cancelled(), reason == StopReason::Cancelled);
+    }
+}
+
 async fn apply_event(
     state: &mut RunState,
     event: &SessionEvent,
@@ -170,7 +192,7 @@ async fn plan_events_persist_review_pending_lifecycle() {
             restored
                 .display_items
                 .iter()
-                .filter(|item| matches!(item, SessionDisplayItem::PlanLifecycle(_)))
+                .filter(|item| matches!(&item.item, SessionDisplayItem::PlanLifecycle(_)))
                 .count(),
             1 + usize::from(updated),
             "each plan event should persist exactly one lifecycle"
@@ -284,7 +306,7 @@ async fn plan_updates_preserve_disk_restored_artifact_identity() {
         restored
             .display_items
             .iter()
-            .filter(|item| matches!(item, SessionDisplayItem::PlanLifecycle(_)))
+            .filter(|item| matches!(&item.item, SessionDisplayItem::PlanLifecycle(_)))
             .count(),
         3,
         "the initial lifecycle and each update should appear exactly once"
@@ -362,7 +384,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
                 &"a".repeat(1_000),
                 false,
                 ToolOutputProfile::default(),
-                ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+                ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search contents"),
                 Some(Duration::from_millis(12)),
             );
             tool.model_result = "a".repeat(100);
@@ -375,7 +397,7 @@ async fn run_summary_exposes_behavior_metrics_from_events() {
             "not allowed",
             true,
             ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::Shell),
+            ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
             Some(Duration::from_millis(2)),
         ))),
         SessionEvent::Run(RunEvent::Complete(Box::new(AgentOutput {
@@ -757,7 +779,7 @@ async fn run_summary_uses_observed_metrics_when_run_errors_before_complete() {
             "abc",
             false,
             ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::FileRead),
+            ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
             Some(Duration::from_millis(1)),
         ))),
         SessionEvent::Run(RunEvent::ExecutionFinished(
@@ -834,7 +856,7 @@ async fn pinned_primary_success_survives_late_success_and_aggregates_metrics() {
             "late evidence",
             false,
             ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::FileRead),
+            ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
             Some(Duration::from_millis(3)),
         ))),
         SessionEvent::Usage(UsageEvent::Cumulative {

@@ -128,6 +128,7 @@ pub enum ToolEvent {
         id: String,
     },
     Started {
+        invocation_id: String,
         name: String,
         id: String,
         input: serde_json::Value,
@@ -401,6 +402,11 @@ pub struct ModelRetryScheduled {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub enum RunEvent {
+    /// Internal projection boundary, emitted only after the named entry is durable.
+    /// Consumers must stop at this entry rather than projecting a later journal leaf.
+    MessageCommitted {
+        entry_id: String,
+    },
     Status(String),
     ModelAttemptReset(ModelAttemptReset),
     ModelRetryScheduled(ModelRetryScheduled),
@@ -415,6 +421,7 @@ impl RunEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
+            Self::MessageCommitted { .. } => "message_committed",
             Self::ModelAttemptReset(_) => "model_attempt_reset",
             Self::ModelRetryScheduled(_) => "model_retry_scheduled",
             Self::ExecutionStarted(_) => "execution_started",

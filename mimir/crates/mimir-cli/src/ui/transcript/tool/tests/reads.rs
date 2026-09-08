@@ -4,8 +4,7 @@ use super::support::*;
 fn update_status_output_uses_active_item_summary() {
     let tool = tool_with_input_presentation(
         "update_status",
-        RuntimeToolPresentation::new(ToolDisplayKind::Status)
-            .with_labels(ToolDisplayLabels::new().success("Updated status")),
+        mimir_tools::status_update::StatusUpdateTool.presentation(&json!({})),
         json!({
             "items": [
                 {
@@ -28,7 +27,13 @@ fn update_status_output_uses_active_item_summary() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Updated status: → Inspect Python package");
+    assert_eq!(rendered[0], "◆︎ Update status");
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
+    assert!(
+        full.iter()
+            .map(line_text)
+            .any(|line| line.contains("Inspect Python package"))
+    );
     assert_eq!(rendered[1], "  └ ◐ in progress");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
@@ -40,8 +45,7 @@ fn update_status_output_uses_active_item_summary() {
 fn update_status_completed_output_is_compact() {
     let tool = tool_with_input_presentation(
         "update_status",
-        RuntimeToolPresentation::new(ToolDisplayKind::Status)
-            .with_labels(ToolDisplayLabels::new().success("Updated status")),
+        mimir_tools::status_update::StatusUpdateTool.presentation(&json!({})),
         json!({
             "items": [
                 {
@@ -61,7 +65,13 @@ fn update_status_completed_output_is_compact() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Updated status: ✓ Summarize findings");
+    assert_eq!(rendered[0], "◆︎ Update status");
+    let full = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
+    assert!(
+        full.iter()
+            .map(line_text)
+            .any(|line| line.contains("Summarize findings"))
+    );
     assert_eq!(rendered[1], "  └ ✓ completed");
 }
 
@@ -78,7 +88,7 @@ fn read_file_full_output_preserves_plain_text_and_highlighting() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Full).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[0], "◆︎ Read: src/lib.rs");
     assert_eq!(rendered[1], "  src/lib.rs [7 – 7 of 7]");
     assert_eq!(rendered[2], "  └ fn main() {}");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
@@ -107,7 +117,7 @@ fn read_preview_shows_compact_event_and_total_range() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[0], "◆︎ Read: big-file.ts");
     assert_eq!(rendered[1], "  /abs/big-file.ts [1 – 700 of 5,000]");
     assert!(!rendered.iter().any(|line| line.contains("const x")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));
@@ -117,7 +127,7 @@ fn read_preview_shows_compact_event_and_total_range() {
 fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
     let mut tool = tool_with_input_presentation(
         "read_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileRead),
+        RuntimeToolPresentation::new(ToolDisplayKind::FileRead, "Read files"),
         json!({ "paths": ["/repo/Cargo.toml", "/repo/src/lib.rs"], "start_line": 31 }),
         Some("[workspace]\nresolver = \"2\""),
     );
@@ -144,7 +154,7 @@ fn multi_file_read_lead_uses_profile_path_and_read_files_label() {
 fn read_file_preview_shows_compact_event_without_body() {
     let mut tool = tool_with_input_presentation(
         "read_file",
-        RuntimeToolPresentation::new(ToolDisplayKind::FileRead),
+        RuntimeToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
         json!({ "paths": ["/repo/Cargo.toml"], "end_line": 310 }),
         Some("[package]\nname = \"mimir\""),
     );
@@ -455,7 +465,7 @@ fn read_preview_omits_returned_snippet_and_truncation_footer() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Read file");
+    assert_eq!(rendered[0], "◆︎ Read: src/lib.ts");
     assert_eq!(rendered[1], "  src/lib.ts [1 – 20 of 20]");
     assert!(!rendered.iter().any(|line| line.contains("value")));
     assert!(!rendered.iter().any(|line| is_tool_body_row(line)));

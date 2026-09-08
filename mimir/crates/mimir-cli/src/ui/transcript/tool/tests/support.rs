@@ -6,7 +6,7 @@ pub(super) use mimir_agent::{
 };
 pub(super) use mimir_tools::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileReadEntry, FileReadProfile,
-    RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile,
+    RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind, ToolOutputProfile,
     ToolPresentation as RuntimeToolPresentation, ToolPreviewPolicy,
     ask_user::{AskUserAnswer, AskUserResponse},
 };
@@ -75,12 +75,17 @@ pub(super) fn tool_with_input_kind(
     input: serde_json::Value,
     output: Option<&str>,
 ) -> ToolCall {
-    tool_with_input_presentation(
-        name,
-        RuntimeToolPresentation::new(display_kind),
-        input,
-        output,
-    )
+    let mut presentation = match name {
+        "shell" => mimir_tools::shell::ShellTool.presentation(&input),
+        "read_file" => mimir_tools::file_read::ReadFileTool.presentation(&input),
+        "edit_file" => mimir_tools::anchor_edit::EditFileTool.presentation(&input),
+        "write_file" => mimir_tools::file_write::WriteFileTool.presentation(&input),
+        "search_contents_by_grep" => mimir_tools::grep_tool::GrepTool.presentation(&input),
+        "search_paths_by_glob" => mimir_tools::glob_tool::GlobTool.presentation(&input),
+        _ => RuntimeToolPresentation::new(display_kind, name.replace('_', " ")),
+    };
+    presentation.display_kind = display_kind;
+    tool_with_input_presentation(name, presentation, input, output)
 }
 
 #[expect(
@@ -101,9 +106,9 @@ pub(super) fn tool_with_input_presentation(
     tool
 }
 
-pub(super) fn no_match_tool(mut tool: ToolCall, display_kind: ToolDisplayKind) -> ToolCall {
-    let defaults = tool.presentation.clone();
-    tool.presentation = RuntimeToolPresentation::no_matches(display_kind).merge_defaults(defaults);
+pub(super) fn no_match_tool(mut tool: ToolCall, title: &str) -> ToolCall {
+    tool.presentation.result_state = mimir_types::ToolResultState::NoMatches;
+    tool.presentation.title = title.to_string();
     tool
 }
 
@@ -169,21 +174,4 @@ pub(super) fn file_read_entry(
         requested_end_line: Some(end_line),
         content_fingerprint: "file-fingerprint".to_string(),
     }
-}
-
-pub(super) fn labels(success: &'static str, no_matches: Option<&'static str>) -> ToolDisplayLabels {
-    let labels = ToolDisplayLabels::new().success(success);
-    if let Some(no_matches) = no_matches {
-        labels.no_matches(no_matches)
-    } else {
-        labels
-    }
-}
-
-pub(super) fn labeled_presentation(
-    kind: ToolDisplayKind,
-    success: &'static str,
-    no_matches: Option<&'static str>,
-) -> RuntimeToolPresentation {
-    RuntimeToolPresentation::new(kind).with_labels(labels(success, no_matches))
 }

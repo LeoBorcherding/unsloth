@@ -103,7 +103,7 @@ fn render_runs(agents: &AgentsOverlay, area: Rect, cursor_visible: bool, buffer:
                 .iter()
                 .map(|run| {
                     let progress = crate::ui::subagents::time_progress_label(&run.presentation());
-                    let source = if run.parent_tool_call_id.is_some() {
+                    let source = if run.parent_invocation_id.is_some() {
                         " · tool"
                     } else {
                         ""
@@ -380,7 +380,7 @@ mod tests {
             continued: false,
             status: SubagentStatus::Running,
             background: true,
-            parent_tool_call_id: Some("call-1".to_string()),
+            parent_invocation_id: Some("call-1".to_string()),
             turns: 5,
             timeout: Some(Duration::from_mins(30)),
             remaining: Some(Duration::from_mins(15)),

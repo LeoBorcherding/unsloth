@@ -19,9 +19,8 @@ use rmcp::model::{
     GetPromptRequestParams, ListPromptsRequest, ListResourceTemplatesRequest,
     ListResourceTemplatesResult, ListResourcesRequest, ListResourcesResult, ListToolsRequest,
     ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProgressToken,
-    ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult, ResourceContents,
-    ServerResult, SubscribeRequest, SubscribeRequestParams, Tool, UnsubscribeRequest,
-    UnsubscribeRequestParams,
+    ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult, ServerResult,
+    SubscribeRequest, SubscribeRequestParams, Tool, UnsubscribeRequest, UnsubscribeRequestParams,
 };
 use rmcp::service::{NotificationContext, PeerRequestOptions, RunningService};
 use rmcp::transport::{
@@ -1460,35 +1459,6 @@ fn truncate_chars(mut value: String, maximum: usize, marker: &str) -> String {
     value.truncate(byte);
     value.push_str(marker);
     value
-}
-
-pub(super) fn resource_contents_text(contents: &[ResourceContents]) -> String {
-    contents
-        .iter()
-        .map(|content| match content {
-            ResourceContents::TextResourceContents {
-                uri,
-                mime_type,
-                text,
-                ..
-            } => format!(
-                "Resource: {uri}\nContent-Type: {}\n\n{text}",
-                mime_type.as_deref().unwrap_or("text/plain")
-            ),
-            ResourceContents::BlobResourceContents {
-                uri,
-                mime_type,
-                blob,
-                ..
-            } => format!(
-                "Resource: {uri}\nContent-Type: {}\n\n[base64 data: {} characters]",
-                mime_type.as_deref().unwrap_or("application/octet-stream"),
-                blob.len()
-            ),
-            _ => "[unsupported MCP resource content]".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

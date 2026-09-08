@@ -30,19 +30,6 @@ pub(in crate::ui::transcript::tool) struct ActivitySummary {
     pub(in crate::ui::transcript::tool) status: ToolStatus,
 }
 
-pub(in crate::ui::transcript::tool) fn shell_command_header_lines(
-    status: ToolStatus,
-    command: &str,
-    width: u16,
-    output_mode: ToolOutputMode,
-) -> Vec<Line<'static>> {
-    let title = match status {
-        ToolStatus::Preparing | ToolStatus::Running => "Running",
-        ToolStatus::Done | ToolStatus::Error | ToolStatus::Interrupted => "Ran",
-    };
-    shell_command_title_lines(status, title, command, width, " ", output_mode)
-}
-
 pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     status: ToolStatus,
     title: &str,
@@ -51,6 +38,13 @@ pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     separator: &'static str,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
+    // Native titles can already contain the command. Preserve their wording while
+    // rendering that suffix from the lossless, highlighted command exactly once.
+    let normalized_command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (title, separator) = title
+        .strip_suffix(&normalized_command)
+        .filter(|_| !normalized_command.is_empty())
+        .map_or((title, separator), |prefix| (prefix, ""));
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {
         return Vec::new();

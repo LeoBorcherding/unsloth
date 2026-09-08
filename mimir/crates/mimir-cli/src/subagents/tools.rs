@@ -1,8 +1,8 @@
 //! Model-facing tools for launching and controlling Mimir subagents.
 
 use mimir_tools::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
+    ToolPresentationOverride, ToolPreviewPolicy, ToolResult, ToolRetryPolicy, ToolUseScope,
     explicit_contract,
 };
 use serde::Deserialize;
@@ -139,17 +139,12 @@ impl AgentTool {
     }
 
     fn execution_presentation(background: bool) -> ToolPresentation {
-        let labels = if background {
-            ToolDisplayLabels::new()
-                .success("Agent started")
-                .error("Agent failed to start")
+        let title = if background {
+            "Start background agent"
         } else {
-            ToolDisplayLabels::new()
-                .success("Agent completed")
-                .error("Agent failed")
+            "Run agent"
         };
-        ToolPresentation::new(ToolDisplayKind::Agent)
-            .with_labels(labels)
+        ToolPresentation::new(ToolDisplayKind::Agent, title)
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -224,12 +219,7 @@ impl GetSubagentResultTool {
     }
 
     fn result_presentation() -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Agent)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Agent result")
-                    .error("Agent result failed"),
-            )
+        ToolPresentation::new(ToolDisplayKind::Agent, "Get agent result")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -245,12 +235,7 @@ impl GetSubagentResultTool {
     }
 
     fn status_presentation(snapshot: &super::runs::SubagentSnapshot) -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Agent)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Checking agent result")
-                    .error("Agent result failed"),
-            )
+        ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")
             .with_summary(&snapshot.description)
             .with_subagent(snapshot.presentation())
             .with_preview(ToolPreviewPolicy::Compact)
@@ -271,12 +256,7 @@ impl SendSubagentMessageTool {
     }
 
     fn message_presentation() -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Agent)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Sent agent guidance")
-                    .error("Agent guidance failed"),
-            )
+        ToolPresentation::new(ToolDisplayKind::Agent, "Send agent guidance")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -302,36 +282,42 @@ impl Tool for AgentTool {
         AGENT_TOOL_NAME
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Agent
-    }
-
     fn presentation(&self, input: &Value) -> ToolPresentation {
         let background = input
             .get("run_in_background")
             .and_then(Value::as_bool)
             .unwrap_or_else(default_background);
-        let presentation = Self::execution_presentation(background);
-        let is_continuation =
-            input.pointer("/operation/kind").and_then(Value::as_str) == Some("continue");
-        let Some(handle) = is_continuation
-            .then(|| input.pointer("/operation/handle").and_then(Value::as_str))
-            .flatten()
-        else {
-            return presentation;
-        };
-        self.runs
-            .snapshot(handle)
-            .map_or(presentation.clone(), |snapshot| {
-                let mut run = snapshot.presentation();
-                run.status = mimir_types::SubagentRunStatus::Queued;
-                run.continued = true;
-                run.background = background;
-                if let Some(description) = input.get("description").and_then(Value::as_str) {
-                    run.description = description.to_string();
-                }
-                presentation.with_subagent(run)
-            })
+        let mut presentation = Self::execution_presentation(background);
+        match input.pointer("/operation/kind").and_then(Value::as_str) {
+            Some("continue") => presentation.title = "Continue agent".to_string(),
+            Some("replace") => presentation.title = "Replace agent".to_string(),
+            _ => {}
+        }
+        let role = input
+            .pointer("/operation/agent")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                let handle = input.pointer("/operation/handle").and_then(Value::as_str)?;
+                self.runs.snapshot(handle).map(|snapshot| snapshot.agent)
+            });
+        if let Some(description) = input.get("description").and_then(Value::as_str)
+            && !description.trim().is_empty()
+        {
+            if let Some(role) = role.filter(|role| !role.trim().is_empty()) {
+                let mut chars = role.trim().chars();
+                let role = chars
+                    .next()
+                    .unwrap()
+                    .to_uppercase()
+                    .chain(chars)
+                    .collect::<String>();
+                presentation.title = format!("{role}: {}", description.trim());
+            } else {
+                presentation.summary = Some(description.trim().to_string());
+            }
+        }
+        presentation
     }
 
     fn input_schema(&self) -> Value {
@@ -465,7 +451,7 @@ impl Tool for AgentTool {
             Ok(input) => input,
             Err(error) => return contract_error(format!("Invalid agent input: {error}")),
         };
-        let presentation = Self::execution_presentation(input.run_in_background);
+        let presentation = ToolPresentationOverride::default();
         if input.description.trim().is_empty() {
             return contract_error("description must not be empty").with_presentation(presentation);
         }
@@ -526,7 +512,7 @@ impl Tool for AgentTool {
             relations: input.relations,
             run_in_background: input.run_in_background,
             parent_invocation_deadline: ctx.invocation_deadline,
-            parent_tool_call_id: ctx.tool_call_id.clone(),
+            parent_invocation_id: ctx.invocation_id.clone(),
         };
         let run_id = match operation {
             SelectedOperation::Launch(agent) | SelectedOperation::Replace { agent, .. } => {
@@ -592,10 +578,6 @@ impl Tool for GetSubagentResultTool {
         GET_SUBAGENT_RESULT_TOOL_NAME
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Agent
-    }
-
     fn presentation(&self, input: &Value) -> ToolPresentation {
         input
             .get("agent_id")
@@ -643,7 +625,7 @@ impl Tool for GetSubagentResultTool {
         let agent_id = match validate_subagent_handle(&input.agent_id) {
             Ok(agent_id) => agent_id.to_string(),
             Err(error) => {
-                return contract_error(error).with_presentation(Self::result_presentation());
+                return contract_error(error);
             }
         };
         if !input.wait {
@@ -652,7 +634,7 @@ impl Tool for GetSubagentResultTool {
                     let include_usage = self.runs.claim_completion(&agent_id);
                     outcome_result(
                         Ok(outcome),
-                        Self::result_presentation(),
+                        ToolPresentationOverride::default(),
                         None,
                         include_usage,
                     )
@@ -674,12 +656,11 @@ impl Tool for GetSubagentResultTool {
                                 snapshot.tool_uses
                             ))
                         }
-                        .with_presentation(Self::status_presentation(&snapshot)),
-                        None => contract_error(format!("Unknown subagent '{agent_id}'"))
-                            .with_presentation(Self::result_presentation()),
+                        .with_presentation(Self::status_presentation(&snapshot).into()),
+                        None => contract_error(format!("Unknown subagent '{agent_id}'")),
                     }
                 }
-                Err(error) => contract_error(error).with_presentation(Self::result_presentation()),
+                Err(error) => contract_error(error),
             };
         }
         tokio::select! {
@@ -687,18 +668,18 @@ impl Tool for GetSubagentResultTool {
                 let include_usage = result.is_ok() && self.runs.claim_completion(&agent_id);
                 outcome_result(
                     result,
-                    self.presentation_for_id(&agent_id),
+                    ToolPresentationOverride::default(),
                     None,
                     include_usage,
                 )
             }
             () = invocation_deadline(ctx.invocation_deadline) => {
                 ToolResult::error("Stopped waiting at the parent invocation deadline; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&agent_id))
+                    .with_presentation(self.presentation_for_id(&agent_id).into())
             }
             () = ctx.cancel_token.cancelled() => {
                 ToolResult::error("Stopped waiting; the background subagent is still running")
-                    .with_presentation(self.presentation_for_id(&agent_id))
+                    .with_presentation(self.presentation_for_id(&agent_id).into())
             }
         }
     }
@@ -715,10 +696,6 @@ async fn invocation_deadline(deadline: Option<mimir_tools::InvocationDeadline>) 
 impl Tool for SendSubagentMessageTool {
     fn name(&self) -> &str {
         SEND_SUBAGENT_MESSAGE_TOOL_NAME
-    }
-
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Agent
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
@@ -767,7 +744,7 @@ impl Tool for SendSubagentMessageTool {
         let agent_id = match validate_subagent_handle(&input.agent_id) {
             Ok(agent_id) => agent_id.to_string(),
             Err(error) => {
-                return contract_error(error).with_presentation(Self::message_presentation());
+                return contract_error(error);
             }
         };
         if input.message.trim().is_empty() {
@@ -775,9 +752,13 @@ impl Tool for SendSubagentMessageTool {
         }
         match self.runs.steer(&agent_id, input.message) {
             Ok(()) => ToolResult::success(format!("Guidance queued for subagent {agent_id}."))
-                .with_presentation(self.presentation_for_id(&agent_id)),
+                .with_presentation(
+                    self.presentation_for_id(&agent_id)
+                        .with_title("Agent guidance queued")
+                        .into(),
+                ),
             Err(error) => {
-                contract_error(error).with_presentation(self.presentation_for_id(&agent_id))
+                contract_error(error).with_presentation(self.presentation_for_id(&agent_id).into())
             }
         }
     }
@@ -785,7 +766,7 @@ impl Tool for SendSubagentMessageTool {
 
 fn outcome_result(
     outcome: Result<super::runs::SubagentOutcome, String>,
-    presentation: ToolPresentation,
+    presentation: ToolPresentationOverride,
     resolution_note: Option<&str>,
     include_usage: bool,
 ) -> ToolResult {
@@ -1071,8 +1052,8 @@ mod tests {
         let parsed = serde_json::from_value::<AgentInput>(input.clone()).unwrap();
         assert!(parsed.run_in_background);
         assert_eq!(
-            tool.presentation(&input).labels.success.as_deref(),
-            Some("Agent started")
+            tool.presentation(&input).title,
+            "Explore: Trace runtime budget"
         );
         for background in [false, true] {
             let mut explicit = input.clone();
@@ -1080,8 +1061,8 @@ mod tests {
             let parsed = serde_json::from_value::<AgentInput>(explicit.clone()).unwrap();
             assert_eq!(parsed.run_in_background, background);
             assert_eq!(
-                tool.presentation(&explicit).labels.success,
-                AgentTool::execution_presentation(background).labels.success
+                tool.presentation(&explicit).title,
+                "Explore: Trace runtime budget"
             );
         }
         let schema = tool.input_schema();
@@ -1339,7 +1320,7 @@ mod tests {
         assert!(!contract.recovery.contains("fallback"));
     }
     #[test]
-    fn continuation_presentation_resets_retained_terminal_state() {
+    fn continuation_start_does_not_reuse_the_predecessor_attempt() {
         let runs = SubagentRuns::new("presentation-test", 1, |_| {});
         runs.insert_snapshot_for_test(
             test_outcome(SubagentStatus::Completed, Some("old result"), None).snapshot,
@@ -1350,33 +1331,24 @@ mod tests {
             "description": "Verify latest renderer",
             "run_in_background": false
         }));
-        let run = presentation
-            .subagent
-            .expect("continuation should project the retained run");
-
-        assert_eq!(run.agent_id, "agent-opaque");
-        assert_eq!(run.status, mimir_types::SubagentRunStatus::Queued);
-        assert!(run.continued);
-        assert!(!run.background);
-        assert_eq!(run.description, "Verify latest renderer");
+        assert_eq!(presentation.title, "Explore: Verify latest renderer");
+        assert!(
+            presentation.summary.is_none(),
+            "the description is already in the authored title"
+        );
+        assert!(
+            presentation.subagent.is_none(),
+            "only admission can bind the new attempt"
+        );
     }
 
     #[test]
 
-    fn background_launch_has_distinct_lifecycle_labels() {
+    fn foreground_and_background_starts_have_distinct_titles() {
         let foreground = AgentTool::execution_presentation(false);
         let background = AgentTool::execution_presentation(true);
-
-        assert_eq!(
-            foreground.labels.success.as_deref(),
-            Some("Agent completed")
-        );
-        assert_eq!(foreground.labels.error.as_deref(), Some("Agent failed"));
-        assert_eq!(background.labels.success.as_deref(), Some("Agent started"));
-        assert_eq!(
-            background.labels.error.as_deref(),
-            Some("Agent failed to start")
-        );
+        assert_eq!(foreground.title, "Run agent");
+        assert_eq!(background.title, "Start background agent");
         assert_eq!(background.preview, ToolPreviewPolicy::Compact);
     }
 
@@ -1392,7 +1364,7 @@ mod tests {
                 Some("Complete child report"),
                 None,
             )),
-            AgentTool::execution_presentation(false),
+            ToolPresentationOverride::default(),
             Some(&note),
             true,
         );
@@ -1423,7 +1395,7 @@ mod tests {
                 Some("Complete child report\nwith evidence"),
                 None,
             )),
-            GetSubagentResultTool::result_presentation(),
+            ToolPresentationOverride::default(),
             None,
             true,
         );
@@ -1434,7 +1406,7 @@ mod tests {
         );
         let failed = outcome_result(
             Ok(failed_outcome),
-            GetSubagentResultTool::result_presentation(),
+            ToolPresentationOverride::default(),
             None,
             true,
         );
@@ -1475,12 +1447,7 @@ mod tests {
         .expect("typed report");
         outcome.report = Some(report.clone());
 
-        let result = outcome_result(
-            Ok(outcome),
-            GetSubagentResultTool::result_presentation(),
-            None,
-            true,
-        );
+        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), None, true);
 
         assert!(
             result
@@ -1522,12 +1489,7 @@ mod tests {
             .expect("review report"),
         );
 
-        let result = outcome_result(
-            Ok(outcome),
-            GetSubagentResultTool::result_presentation(),
-            None,
-            true,
-        );
+        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), None, true);
         let summary = result
             .presentation
             .and_then(|presentation| presentation.summary)
@@ -1553,7 +1515,7 @@ mod tests {
                 continued: false,
                 status,
                 background: true,
-                parent_tool_call_id: None,
+                parent_invocation_id: None,
                 turns: 3,
                 timeout: Some(std::time::Duration::from_mins(30)),
                 remaining: Some(std::time::Duration::from_mins(15)),

@@ -1,30 +1,33 @@
-//! ACP presentation for a runtime-owned session controller.
+//! ACP attachment lifecycle and prompt admission.
+
+mod delivery;
 
 use super::{
-    content::{prompt_input, send_agent_text},
+    content::prompt_input,
     error::{internal, invalid_params, invalid_request},
-    events::EventTranslator,
     terminal::AcpTerminalRuntime,
 };
-use crate::runtime::controller::{PromptError, SessionController, SessionUpdate};
+use crate::runtime::controller::{PromptError, SessionController};
 use agent_client_protocol::{
     Client, ConnectionTo,
     schema::v1::{
-        PromptRequest, PromptResponse, SessionConfigOption, SessionId, SessionNotification,
+        PromptRequest, PromptResponse, SessionConfigOption, SessionId,
         SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
     },
 };
-use mimir_agent::{
-    SessionMode,
-    events::{RunEvent, SessionEvent, StreamEvent, ToolEvent},
-};
 use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct SessionClient {
     pub(super) controller: Arc<SessionController>,
     attachment: Mutex<Option<Arc<crate::runtime::session_registry::SessionAttachment>>>,
-    activity: Mutex<EventTranslator>,
+    delivery: tokio::sync::Mutex<delivery::Delivery>,
+    interests: delivery::Interests,
+    observer_stop: CancellationToken,
+    observer_done: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     terminal: Option<AcpTerminalRuntime>,
+    #[cfg(test)]
+    projection_gate: Option<(CancellationToken, CancellationToken)>,
 }
 
 impl SessionClient {
@@ -37,9 +40,23 @@ impl SessionClient {
         Self {
             controller: attachment.controller.clone(),
             attachment: Mutex::new(Some(attachment)),
-            activity: Mutex::new(EventTranslator::new(cwd, context_window)),
+            delivery: tokio::sync::Mutex::new(delivery::Delivery::new(cwd, context_window)),
+            interests: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            observer_stop: CancellationToken::new(),
+            observer_done: Mutex::new(None),
             terminal,
+            #[cfg(test)]
+            projection_gate: None,
         }
+    }
+
+    pub(super) async fn attach(
+        self: &Arc<Self>,
+        connection: &ConnectionTo<Client>,
+        session_id: &SessionId,
+        replay: bool,
+    ) -> agent_client_protocol::Result<()> {
+        delivery::attach(self, connection, session_id, replay).await
     }
 
     pub(super) fn config_options(&self) -> Vec<SessionConfigOption> {
@@ -61,8 +78,16 @@ impl SessionClient {
         )))
     }
 
-    pub(super) fn acquire_prompt(self: &Arc<Self>) -> agent_client_protocol::Result<PromptLease> {
-        let lease = self.controller.acquire_prompt().map_err(invalid_request)?;
+    pub(super) fn acquire_prompt(
+        self: &Arc<Self>,
+        request: &PromptRequest,
+    ) -> agent_client_protocol::Result<PromptLease> {
+        let (cwd, images) = self.controller.input_context().map_err(invalid_request)?;
+        let input = prompt_input(&cwd, &request.prompt, images)?;
+        let lease = self
+            .controller
+            .prepare_frontend_input(input)
+            .map_err(invalid_request)?;
         Ok(PromptLease {
             client: self.clone(),
             lease,
@@ -70,14 +95,26 @@ impl SessionClient {
     }
 
     pub(super) async fn shutdown(&self) -> agent_client_protocol::Result<()> {
+        self.observer_stop.cancel();
+        self.interests
+            .lock()
+            .expect("ACP interests mutex poisoned")
+            .clear();
+        let observer = self
+            .observer_done
+            .lock()
+            .expect("ACP observer mutex poisoned")
+            .take();
+        if let Some(mut observer) = observer {
+            let _ = observer.wait_for(|done| *done).await;
+        }
         let attachment = self
             .attachment
             .lock()
             .expect("ACP session attachment mutex poisoned")
             .take();
         let result = if let Some(attachment) = attachment {
-            // These capabilities belong to this frontend attachment. The shared
-            // conversation may remain live in a plugin after ACP closes it.
+            // Capabilities belong to this attachment; a plugin may retain the conversation.
             self.controller
                 .tool_extensions
                 .remove::<mimir_tools::ShellProcessAdapterHandle>();
@@ -105,97 +142,11 @@ impl SessionClient {
         }
         result
     }
-
-    async fn publish(
-        &self,
-        event: SessionUpdate,
-        output: &mut PromptOutput,
-        connection: &ConnectionTo<Client>,
-        session_id: &SessionId,
-    ) -> agent_client_protocol::Result<()> {
-        match event {
-            SessionUpdate::PlanChanged(_)
-            | SessionUpdate::ShellFinished(_)
-            | SessionUpdate::CompressionFinished(_)
-            | SessionUpdate::FollowUpAccepted { .. }
-            | SessionUpdate::State
-            | SessionUpdate::Started(_)
-            | SessionUpdate::Finished(_) => {}
-            SessionUpdate::Display(message) => send_agent_text(connection, session_id, message)?,
-            SessionUpdate::Goal(record) => send_agent_text(
-                connection,
-                session_id,
-                record.as_ref().map_or_else(
-                    || "No goal exists in this session.".to_string(),
-                    crate::goal::render,
-                ),
-            )?,
-            SessionUpdate::ContextWindow(size) => self
-                .activity
-                .lock()
-                .expect("ACP activity mutex poisoned")
-                .set_context_size(size),
-            SessionUpdate::SubagentCompletion(completion) => {
-                let updates = self
-                    .activity
-                    .lock()
-                    .expect("ACP activity mutex poisoned")
-                    .subagent_completion(&completion);
-                for update in updates {
-                    connection
-                        .send_notification(SessionNotification::new(session_id.clone(), update))?;
-                }
-            }
-            SessionUpdate::WorkersChanged | SessionUpdate::WorkerCompleted(_) => {
-                let updates = self
-                    .activity
-                    .lock()
-                    .expect("ACP activity mutex poisoned")
-                    .sync_subagents(&self.controller.subagents());
-                for update in updates {
-                    connection
-                        .send_notification(SessionNotification::new(session_id.clone(), update))?;
-                }
-            }
-            SessionUpdate::Event {
-                event,
-                plan: _,
-                kind: _,
-            } => {
-                output.observe(&event, connection, session_id)?;
-                let updates = if matches!(
-                    event.as_ref(),
-                    SessionEvent::Stream(StreamEvent::TextDelta { .. })
-                ) {
-                    Vec::new()
-                } else {
-                    self.activity
-                        .lock()
-                        .expect("ACP activity mutex poisoned")
-                        .translate(&event)
-                };
-                for update in updates {
-                    connection
-                        .send_notification(SessionNotification::new(session_id.clone(), update))?;
-                }
-                if let SessionEvent::Tool(ToolEvent::Finished(tool)) = event.as_ref()
-                    && let Some(terminal) = &self.terminal
-                {
-                    let retained = tool
-                        .details
-                        .get("sessionId")
-                        .is_some_and(|id| !id.is_null());
-                    terminal.finish_tool(&tool.id, retained).await;
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 pub(super) struct PromptLease {
     client: Arc<SessionClient>,
-    lease: crate::runtime::controller::PromptLease,
+    lease: crate::runtime::controller::FrontendRequest,
 }
 
 impl PromptLease {
@@ -204,39 +155,37 @@ impl PromptLease {
         request: PromptRequest,
         connection: ConnectionTo<Client>,
     ) -> agent_client_protocol::Result<PromptResponse> {
-        let (cwd, images) = self
-            .client
-            .controller
-            .input_context()
-            .map_err(invalid_request)?;
-        let input = prompt_input(&cwd, &request.prompt, images)?;
-        let mut updates = self.client.controller.subscribe();
-        let mut output = PromptOutput::default();
-        let request_id = self.lease.id().to_string();
-        let cancel = self.lease.cancellation_token();
-        let run = self.lease.run(input);
+        let command = self.lease.is_command();
+        let interests = self.client.interests.clone();
+        let submitted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_submission = submitted.clone();
+        let lease = self.lease.observe_requests(Arc::new(move |id, completion| {
+            observed_submission.store(true, std::sync::atomic::Ordering::Relaxed);
+            interests
+                .lock()
+                .expect("ACP interests mutex poisoned")
+                .insert(id, completion);
+        }));
+        let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
+        let mut owned = std::collections::HashSet::new();
+        let run = lease.run(sender);
         tokio::pin!(run);
         let result = loop {
             tokio::select! {
                 biased;
-                update = updates.recv() => {
-                    match update {
-                        Ok((id, update)) => {
-                            if id.is_none_or(|id| id == request_id) {
-                                self.client.publish(update, &mut output, &connection, &request.session_id).await?;
-                            }
-                        },
-                        Err(error) => {
-                            cancel.cancel();
-                            let _ = run.await;
-                            break Err(PromptError::Failed(format!("ACP session subscription ended: {error}")));
-                        }
+                Some(update) = updates.recv() => {
+                    if command {
+                        delivery::Delivery::command_update(
+                            &self.client, &connection, &request.session_id, update, &mut owned
+                        ).await?;
                     }
-                },
+                }
                 result = &mut run => {
-                    while let Ok((id, update)) = updates.try_recv() {
-                        if id.is_none_or(|id| id == request_id) {
-                            self.client.publish(update, &mut output, &connection, &request.session_id).await?;
+                    while let Ok(update) = updates.try_recv() {
+                        if command {
+                            delivery::Delivery::command_update(
+                                &self.client, &connection, &request.session_id, update, &mut owned
+                            ).await?;
                         }
                     }
                     break result;
@@ -250,16 +199,17 @@ impl PromptLease {
             Ok(Ok(_)) => "Prompt ended before activity completed.",
             Err(_) | Ok(Err(_)) => "Prompt failed before activity completed.",
         };
-        let updates = self
-            .client
-            .activity
-            .lock()
-            .expect("ACP activity mutex poisoned")
-            .finalize_active(reason);
-        for update in updates {
-            connection
-                .send_notification(SessionNotification::new(request.session_id.clone(), update))?;
+        // Display/Handled have no model delivery obligation. They must not drain
+        // another request's journal just to finish their own transient activity.
+        if submitted.load(std::sync::atomic::Ordering::Relaxed) {
+            delivery::Delivery::drain(&self.client, &connection, &request.session_id).await?;
         }
+        self.client.delivery.lock().await.finish_command(
+            &connection,
+            &request.session_id,
+            &owned,
+            reason,
+        )?;
         let map_error = |error| match error {
             PromptError::InvalidInput(message) => invalid_params(message),
             PromptError::InvalidState(message) => invalid_request(message),
@@ -270,50 +220,8 @@ impl PromptLease {
         if let Some(record) = outcome.interaction {
             Ok(interaction_required_response(&record))
         } else {
-            Ok(PromptResponse::new(map_stop_reason(
-                &outcome.stop_reason,
-                SessionMode::Build,
-            )?))
+            Ok(PromptResponse::new(map_stop_reason(&outcome.stop_reason)?))
         }
-    }
-}
-
-#[derive(Default)]
-struct PromptOutput {
-    attempt: String,
-    streamed: String,
-}
-impl PromptOutput {
-    fn observe(
-        &mut self,
-        event: &SessionEvent,
-        connection: &ConnectionTo<Client>,
-        session_id: &SessionId,
-    ) -> agent_client_protocol::Result<()> {
-        match event {
-            SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) => {
-                self.attempt.push_str(text);
-            }
-            SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. })
-            | SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => self.attempt.clear(),
-            SessionEvent::Turn(mimir_agent::TurnEvent::Completed { .. })
-                if !self.attempt.is_empty() =>
-            {
-                send_agent_text(connection, session_id, &self.attempt)?;
-                self.streamed.push_str(&self.attempt);
-                self.attempt.clear();
-            }
-            SessionEvent::Run(RunEvent::Complete(output)) => {
-                if (output.goal_completion.is_some() && !self.streamed.ends_with(output.text()))
-                    || (self.streamed.is_empty() && !output.text().is_empty())
-                {
-                    send_agent_text(connection, session_id, output.text())?;
-                }
-                self.streamed.clear();
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -346,15 +254,11 @@ fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptResp
     PromptResponse::new(StopReason::EndTurn).meta(meta)
 }
 
-fn map_stop_reason(
-    reason: &mimir_types::StopReason,
-    mode: SessionMode,
-) -> agent_client_protocol::Result<StopReason> {
+fn map_stop_reason(reason: &mimir_types::StopReason) -> agent_client_protocol::Result<StopReason> {
     match reason {
         mimir_types::StopReason::EndTurn | mimir_types::StopReason::StopSequence => {
             Ok(StopReason::EndTurn)
         }
-        mimir_types::StopReason::ToolUse if mode == SessionMode::Plan => Ok(StopReason::EndTurn),
         mimir_types::StopReason::MaxTokens => Ok(StopReason::MaxTokens),
         mimir_types::StopReason::ContentFilter => Ok(StopReason::Refusal),
         mimir_types::StopReason::Cancelled => Ok(StopReason::Cancelled),
@@ -368,6 +272,7 @@ fn map_stop_reason(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimir_agent::SessionMode;
 
     #[test]
     fn terminal_reasons_map_to_protocol_outcomes() {
@@ -382,18 +287,10 @@ mod tests {
                 StopReason::MaxTurnRequests,
             ),
         ] {
-            assert_eq!(
-                map_stop_reason(&input, SessionMode::Build).expect("mapped reason"),
-                expected
-            );
+            assert_eq!(map_stop_reason(&input).expect("mapped reason"), expected);
         }
-        assert_eq!(
-            map_stop_reason(&mimir_types::StopReason::ToolUse, SessionMode::Plan)
-                .expect("submitted Plan tool use is terminal success"),
-            StopReason::EndTurn
-        );
-        assert!(map_stop_reason(&mimir_types::StopReason::ToolUse, SessionMode::Build).is_err());
-        assert!(map_stop_reason(&mimir_types::StopReason::Error, SessionMode::Plan).is_err());
+        assert!(map_stop_reason(&mimir_types::StopReason::ToolUse).is_err());
+        assert!(map_stop_reason(&mimir_types::StopReason::Error).is_err());
     }
 
     #[test]

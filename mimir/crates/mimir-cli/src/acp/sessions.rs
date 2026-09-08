@@ -26,7 +26,6 @@ use crate::{
 
 use super::{
     actor::SessionClient,
-    content::replay_visible,
     error::{internal, invalid_params, invalid_request},
     mcp::session_mcp_servers,
     terminal::AcpTerminalRuntime,
@@ -110,7 +109,6 @@ impl SessionRegistry {
         let id = session_id.to_string();
         let cwd = validate_cwd(cwd)?;
 
-        let replay_cwd = cwd.clone();
         reject_additional_directories(additional_directories)?;
         let mcp_servers = session_mcp_servers(servers)?;
         self.reserve(&id).await?;
@@ -126,10 +124,7 @@ impl SessionRegistry {
                 )
                 .await?;
             let activation = async {
-                if replay {
-                    let projection = actor.controller.projection().await.map_err(internal)?;
-                    replay_visible(connection, &session_id, &replay_cwd, &projection)?;
-                }
+                actor.attach(connection, &session_id, replay).await?;
                 self.activate(id.clone(), Arc::clone(&actor)).await
             }
             .await;
@@ -171,7 +166,14 @@ impl SessionRegistry {
                 terminal_supported,
             )
             .await?;
-        if let Err(error) = self.activate(id, Arc::clone(&actor)).await {
+        let activation = async {
+            actor
+                .attach(connection, &SessionId::new(id.clone()), false)
+                .await?;
+            self.activate(id, Arc::clone(&actor)).await
+        }
+        .await;
+        if let Err(error) = activation {
             let rollback = if restore {
                 Ok(())
             } else {
@@ -326,9 +328,11 @@ impl SessionRegistry {
 
     pub(super) async fn acquire_prompt(
         &self,
-        session_id: &SessionId,
+        request: &agent_client_protocol::schema::v1::PromptRequest,
     ) -> agent_client_protocol::Result<super::actor::PromptLease> {
-        self.actor(session_id).await?.acquire_prompt()
+        self.actor(&request.session_id)
+            .await?
+            .acquire_prompt(request)
     }
 
     pub(super) async fn command_snapshot(

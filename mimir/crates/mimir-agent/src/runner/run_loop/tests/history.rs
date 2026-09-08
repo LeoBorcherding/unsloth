@@ -526,8 +526,6 @@ async fn empty_goal_resume_does_not_repeat_the_prior_user_message() {
     );
 }
 
-
-
 #[tokio::test]
 async fn hidden_subagent_completion_persists_without_a_visible_user_turn() {
     let memory = mimir_memory::JsonlSessionStore::temporary();
@@ -621,7 +619,8 @@ async fn hidden_subagent_completion_falls_back_from_incompatible_active_mode() {
     assert_eq!(captured.requests().len(), 1);
     assert!(
         captured.requests()[0]
-            .instructions.request_local
+            .instructions
+            .request_local
             .as_deref()
             .is_some_and(|system| system.contains("You are operating in [CODE] mode."))
     );
@@ -773,7 +772,8 @@ async fn active_checkpoint_preserves_live_status_when_projection_omits_its_tool_
         .build()
         .expect("agent should build");
     agent
-        .runtime.tools
+        .runtime
+        .tools
         .tool_runtime
         .set_status_update(snapshot.clone());
     let event_tx = agent.event_emitter();
@@ -878,15 +878,22 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
         .await
         .expect("later tool rounds should persist");
 
-    agent
-        .runtime.tools
-        .tool_runtime
-        .record_runtime_observation(mimir_tools::RuntimeObservation::new(
+    agent.runtime.tools.tool_runtime.record_runtime_observation(
+        mimir_tools::RuntimeObservation::new(
             mimir_tools::RuntimeObservationKind::Tool,
             "shell",
             "represented before checkpoint",
-        ));
-    assert_eq!(agent.runtime.tools.tool_runtime.runtime_observations(8).len(), 1);
+        ),
+    );
+    assert_eq!(
+        agent
+            .runtime
+            .tools
+            .tool_runtime
+            .runtime_observations(8)
+            .len(),
+        1
+    );
     let outcome = agent
         .runtime
         .history_compression
@@ -909,7 +916,8 @@ async fn assembled_pressure_and_later_pressure_apply_repeated_active_checkpoints
 
     assert!(
         agent
-            .runtime.tools
+            .runtime
+            .tools
             .tool_runtime
             .runtime_observations(8)
             .is_empty(),
@@ -1050,6 +1058,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
         .with_messages(vec![
             mimir_types::Message::user("inspect summary_runtime.rs"),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: "old_read".to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
@@ -1067,6 +1076,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 false,
             ),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: "middle_shell".to_string(),
                 name: mimir_tools::tool_names::SHELL.to_string(),
                 arguments: serde_json::json!({
@@ -1083,6 +1093,7 @@ async fn request_frame_preserves_old_tool_results_before_model_call() {
                 false,
             ),
             mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: "latest_read".to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({
@@ -1209,7 +1220,8 @@ async fn execution_state_uses_repaired_request_frame() {
         .next()
         .expect("provider should receive one request");
     let system = request
-        .instructions.stable
+        .instructions
+        .stable
         .as_deref()
         .expect("system prompt should render");
 
@@ -1233,6 +1245,7 @@ async fn request_frame_preserves_persisted_history_content() {
     let persisted = vec![
         mimir_types::Message::user("inspect summary_runtime.rs"),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            invocation: None,
             id: "old_read".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
@@ -1250,6 +1263,7 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            invocation: None,
             id: "middle_shell".to_string(),
             name: mimir_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({
@@ -1266,6 +1280,7 @@ async fn request_frame_preserves_persisted_history_content() {
             false,
         ),
         mimir_types::Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            invocation: None,
             id: "latest_read".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({
@@ -1470,40 +1485,93 @@ async fn accepted_plan_lifecycle_follows_actual_run_outcomes_without_a_frontend(
     use mimir_memory::{PlanLifecycleStatus as Status, PlanNoticeKind, SessionPlanLifecycle};
     let temp = tempfile::tempdir().unwrap();
     let memory = mimir_memory::JsonlSessionStore::temporary();
-    let artifact = mimir_types::PlanArtifactIdentity::new("durable-plan-id", "sdk-plan", "SDK plan");
+    let artifact =
+        mimir_types::PlanArtifactIdentity::new("durable-plan-id", "sdk-plan", "SDK plan");
     std::fs::create_dir_all(artifact.path_in(temp.path()).parent().unwrap()).unwrap();
     std::fs::write(artifact.path_in(temp.path()), "Implement the saved task").unwrap();
-    let agent = Arc::new(Agent::builder()
-        .provider(PendingProvider::default())
-        .memory(memory.clone()).session_id("sdk-plan-session").model("model").working_dir(temp.path())
-        .build().unwrap());
-    agent.append_plan_lifecycle(SessionPlanLifecycle {
-        artifact: artifact.clone(), status: Status::Accepted,
-        notice_kind: PlanNoticeKind::Submitted, source_tool_id: None,
-    }).await.unwrap();
-    let input = || RunInput::accepted_plan_artifact("Implement the saved task", mimir_types::AcceptedPlanContext::CurrentSession, artifact.clone());
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(PendingProvider::default())
+            .memory(memory.clone())
+            .session_id("sdk-plan-session")
+            .model("model")
+            .working_dir(temp.path())
+            .build()
+            .unwrap(),
+    );
+    agent
+        .append_plan_lifecycle(SessionPlanLifecycle {
+            artifact: artifact.clone(),
+            status: Status::Accepted,
+            notice_kind: PlanNoticeKind::Submitted,
+            source_tool_id: None,
+        })
+        .await
+        .unwrap();
+    let input = || {
+        RunInput::accepted_plan_artifact(
+            "Implement the saved task",
+            mimir_types::AcceptedPlanContext::CurrentSession,
+            artifact.clone(),
+        )
+    };
     let mut stream = agent.run_stream(input());
-    wait_for_stream_event(&mut stream, "implementation request", |event| matches!(event,
-        SessionEvent::Turn(crate::TurnEvent::ModelRequestStarted { .. }))).await;
+    wait_for_stream_event(&mut stream, "implementation request", |event| {
+        matches!(
+            event,
+            SessionEvent::Turn(crate::TurnEvent::ModelRequestStarted { .. })
+        )
+    })
+    .await;
     stream.control().cancel();
     let output = wait_for_stream_completion(&mut stream, "implementation cancellation").await;
     assert_eq!(output.stop_reason, StopReason::Cancelled);
-    let projection = memory.project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default).await.unwrap();
-    assert_eq!(projection.latest_plan_lifecycle.as_ref().unwrap().status, Status::Implementing);
-    let cold = Arc::new(Agent::builder()
-        .provider(CapturingProvider::new([StopReason::EndTurn]))
-        .memory(memory.clone()).session_id("sdk-plan-session").model("model").working_dir(temp.path())
-        .build().unwrap());
+    let projection = memory
+        .project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
+    assert_eq!(
+        projection.latest_plan_lifecycle.as_ref().unwrap().status,
+        Status::Implementing
+    );
+    let cold = Arc::new(
+        Agent::builder()
+            .provider(CapturingProvider::new([StopReason::EndTurn]))
+            .memory(memory.clone())
+            .session_id("sdk-plan-session")
+            .model("model")
+            .working_dir(temp.path())
+            .build()
+            .unwrap(),
+    );
     cold.restore_session_projection(&projection);
-    let guidance = prepare_plan_input_for_run(&cold, RunInput::new("tighten scope").with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp), SessionMode::Build).await.unwrap();
-    assert_eq!(guidance.prompt_intent(), mimir_types::PromptIntent::RealtimeFollowUp);
-    assert!(matches!(guidance.task_intent(), TaskIntent::PlanImplement { artifact: current, .. } if current == &artifact));
+    let guidance = prepare_plan_input_for_run(
+        &cold,
+        RunInput::new("tighten scope")
+            .with_prompt_intent(mimir_types::PromptIntent::RealtimeFollowUp),
+        SessionMode::Build,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        guidance.prompt_intent(),
+        mimir_types::PromptIntent::RealtimeFollowUp
+    );
+    assert!(
+        matches!(guidance.task_intent(), TaskIntent::PlanImplement { artifact: current, .. } if current == &artifact)
+    );
     collect_stream_events_input(cold.clone(), RunInput::new("continue")).await;
-    let projection = memory.project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default).await.unwrap();
+    let projection = memory
+        .project_session("sdk-plan-session", mimir_memory::SessionLeafTarget::Default)
+        .await
+        .unwrap();
     let lifecycle = projection.latest_plan_lifecycle.as_ref().unwrap();
     assert_eq!(lifecycle.status, Status::Completed);
     assert_eq!(lifecycle.artifact, artifact);
-    let fresh = prepare_plan_input_for_run(&cold, RunInput::new("Plan a new task"), SessionMode::Plan).await.unwrap();
+    let fresh =
+        prepare_plan_input_for_run(&cold, RunInput::new("Plan a new task"), SessionMode::Plan)
+            .await
+            .unwrap();
     assert!(matches!(fresh.task_intent(), TaskIntent::AutoRoute));
 }
 
@@ -1521,27 +1589,71 @@ async fn automatic_checkpoint_retains_visible_anchors_but_rejects_changed_source
         .session_id("retained-anchors")
         .working_dir(temp.path())
         .model("model")
-        .build().unwrap();
+        .build()
+        .unwrap();
     let state = ToolExecutionState::new(&agent, CancellationToken::new());
     let input = serde_json::json!({"paths":["sample.txt"], "include_anchors":true});
     let read = ReadFileTool.execute(input, &state.tool_ctx).await;
     assert!(!read.is_error, "{}", read.content);
-    let anchor = read.content.lines().find(|line| line.ends_with("§two")).unwrap().to_string();
+    let anchor = read
+        .content
+        .lines()
+        .find(|line| line.ends_with("§two"))
+        .unwrap()
+        .to_string();
     let mut messages = active_checkpoint_history();
     messages.push(checkpoint_tool_call("read-retained", "read_file"));
-    messages.push(Message::tool_result_with_details("read-retained", "read_file", mimir_types::ToolResultContent::Text(read.content.clone()), false, read.details()));
+    messages.push(Message::tool_result_with_details(
+        "read-retained",
+        "read_file",
+        mimir_types::ToolResultContent::Text(read.content.clone()),
+        false,
+        read.details(),
+    ));
     persist_active_checkpoint_history(&memory, "retained-anchors", &messages).await;
     *agent.conversation.messages.lock() = messages;
-    assert!(state.tool_ctx.tool_runtime.read_file_hash(&path, true).is_some());
+    assert!(
+        state
+            .tool_ctx
+            .tool_runtime
+            .read_file_hash(&path, true)
+            .is_some()
+    );
     let outcome = process_active_checkpoint(
-        &agent, &agent.event_emitter(), &CancellationToken::new(), &CancellationToken::new(),
-        &ExecutionController::new(None), "retained anchor regression",
-    ).await.unwrap().unwrap();
-    let crate::HistoryCompressionOutcome::Applied { projection, .. } = outcome else { panic!("checkpoint must apply") };
-    assert!(projection.model_messages.iter().any(|message| message.model_text().contains(&anchor)));
+        &agent,
+        &agent.event_emitter(),
+        &CancellationToken::new(),
+        &CancellationToken::new(),
+        &ExecutionController::new(None),
+        "retained anchor regression",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let crate::HistoryCompressionOutcome::Applied { projection, .. } = outcome else {
+        panic!("checkpoint must apply")
+    };
+    assert!(
+        projection
+            .model_messages
+            .iter()
+            .any(|message| message.model_text().contains(&anchor))
+    );
     let restored = ToolExecutionState::new(&agent, CancellationToken::new());
-    assert!(restored.context_ledger.allowed_anchor_words("sample.txt", temp.path()).unwrap().contains(anchor.split_once('§').unwrap().0));
-    assert!(state.tool_ctx.tool_runtime.read_file_hash(&path, true).is_none());
+    assert!(
+        restored
+            .context_ledger
+            .allowed_anchor_words("sample.txt", temp.path())
+            .unwrap()
+            .contains(anchor.split_once('§').unwrap().0)
+    );
+    assert!(
+        state
+            .tool_ctx
+            .tool_runtime
+            .read_file_hash(&path, true)
+            .is_none()
+    );
     let edit = serde_json::json!({"files":[{"path":"sample.txt", "edits":[{"edit_type":"replace", "anchor":anchor, "end_anchor":anchor, "text":"TWO"}]}]});
     let result = EditFileTool.execute(edit.clone(), &state.tool_ctx).await;
     assert!(!result.is_error, "{}", result.content);

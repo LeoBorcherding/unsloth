@@ -123,11 +123,8 @@ pub(super) async fn revise_latest_tool_call_inputs(
         }
     }
 
-    if let (Some(memory), Some(session_id)) =
-        (&agent.integrations.memory, &agent.conversation.session_id)
-    {
-        memory.checkpoint(session_id, &messages, &[]).await?;
-    }
+    // Effective inputs are already durable in admission records. Rewriting
+    // this assistant entry would change its committed public identity.
     *agent.conversation.messages.lock() = messages;
     Ok(())
 }
@@ -135,22 +132,23 @@ pub(super) async fn revise_latest_tool_call_inputs(
 pub(super) async fn append_messages_with_outcome(
     agent: &Agent,
     messages: Vec<Message>,
+    event_tx: &crate::SessionEventEmitter,
 ) -> MessageAppendResult {
-    append_messages_recorded(agent, messages, false).await
+    append_messages_recorded(agent, messages, false, Some(event_tx)).await
 }
 
 pub(super) async fn append_messages_and_pending_file_contexts(
     agent: &Agent,
     messages: Vec<Message>,
 ) -> Result<()> {
-    append_messages_recorded(agent, messages, true)
+    append_messages_recorded(agent, messages, true, None)
         .await
         .map(|_| ())
         .map_err(|error| error.source)
 }
 
 async fn append_pending_file_contexts(agent: &Agent) -> Result<()> {
-    persist_messages_with_file_contexts(agent, &[], true)
+    persist_messages_with_file_contexts(agent, &[], true, None)
         .await
         .map(|_| ())
         .map_err(|error| error.source)
@@ -168,8 +166,11 @@ async fn append_messages_recorded(
     agent: &Agent,
     messages: Vec<Message>,
     persist_file_contexts: bool,
+    event_tx: Option<&crate::SessionEventEmitter>,
 ) -> MessageAppendResult {
-    match persist_messages_with_file_contexts(agent, &messages, persist_file_contexts).await {
+    match persist_messages_with_file_contexts(agent, &messages, persist_file_contexts, event_tx)
+        .await
+    {
         Ok(appended_messages) => {
             let appended_messages = appended_messages.min(messages.len());
             crate::runner::tool_output::mark_artifacts_durable(
@@ -215,6 +216,7 @@ async fn persist_messages_with_file_contexts(
     agent: &Agent,
     messages: &[Message],
     persist_file_contexts: bool,
+    event_tx: Option<&crate::SessionEventEmitter>,
 ) -> MessageAppendResult {
     let (Some(memory), Some(session_id)) =
         (&agent.integrations.memory, &agent.conversation.session_id)
@@ -250,9 +252,13 @@ async fn persist_messages_with_file_contexts(
         .append_entries(session_id, SessionAppendParent::Active, &entries)
         .await
     {
-        Ok(_) => Ok(message_count),
+        Ok(outcome) => {
+            emit_committed_messages(event_tx, &outcome.entry_ids, message_count);
+            Ok(message_count)
+        }
         Err(error) => {
             let appended_messages = error.appended_entries.min(message_count);
+            emit_committed_messages(event_tx, &error.entry_ids, appended_messages);
             let suffix_start = error
                 .appended_entries
                 .saturating_sub(message_count)
@@ -266,6 +272,22 @@ async fn persist_messages_with_file_contexts(
                 appended_messages,
                 source: error.source,
             })
+        }
+    }
+}
+
+// Only model-response appends supply an emitter. Tool-result batches must wait
+// for their Finished events and must not project future terminal state early.
+fn emit_committed_messages(
+    event_tx: Option<&crate::SessionEventEmitter>,
+    entry_ids: &[String],
+    message_count: usize,
+) {
+    if let Some(event_tx) = event_tx {
+        for entry_id in entry_ids.iter().take(message_count) {
+            event_tx.emit(SessionEvent::Run(crate::RunEvent::MessageCommitted {
+                entry_id: entry_id.clone(),
+            }));
         }
     }
 }
@@ -374,6 +396,134 @@ mod tests {
     };
     use mimir_provider::{CompletionRequest, CompletionStream, Provider, ProviderCapabilities};
     use mimir_types::{Message, MimirError};
+
+    #[tokio::test]
+    async fn model_commit_boundary_precedes_usage_and_future_events() {
+        for pending_tools in [false, true] {
+            let memory = JsonlSessionStore::temporary();
+            let agent = Agent::builder()
+                .provider(NoopProvider)
+                .memory(memory)
+                .session_id("commit-order")
+                .build()
+                .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let _observer = agent.observation_broker().observe(
+                crate::ObservationOwner::native("commit-test"),
+                move |event| {
+                    let tx = tx.clone();
+                    async move {
+                        tx.send(event.event).unwrap();
+                        Ok(())
+                    }
+                },
+            );
+            let emitter = agent.event_emitter();
+            let response = mimir_provider::CompletionResponse {
+                message: Message::assistant("same text"),
+                usage: mimir_types::Usage {
+                    output_tokens: 7,
+                    ..Default::default()
+                },
+                stop_reason: if pending_tools {
+                    mimir_types::StopReason::ToolUse
+                } else {
+                    mimir_types::StopReason::EndTurn
+                },
+            };
+            if pending_tools {
+                super::super::context_events::record_pending_tool_model_turn(
+                    &agent, &emitter, 1, &response,
+                )
+                .await
+                .unwrap();
+            } else {
+                super::super::context_events::record_model_response(
+                    &agent, &emitter, "noop", &response,
+                )
+                .await
+                .unwrap();
+            }
+            let memory = agent.integrations.memory.as_ref().unwrap();
+            // Advance the journal with identical text before the consumer drains it.
+            let future = memory
+                .append_entries(
+                    "commit-order",
+                    SessionAppendParent::Active,
+                    &[SessionAppendItem::Message(response.message.clone())],
+                )
+                .await
+                .unwrap();
+            emitter.emit(SessionEvent::Run(crate::RunEvent::Status(
+                "future notice".into(),
+            )));
+            agent.observation_broker().drain().await;
+            let SessionEvent::Run(crate::RunEvent::MessageCommitted { entry_id }) =
+                rx.try_recv().unwrap()
+            else {
+                panic!("commit must precede usage, turn completion, and future notices")
+            };
+            let transcript = memory.load_transcript("commit-order").await.unwrap();
+            assert_eq!(entry_id, transcript.entries[0].id());
+            assert_ne!(entry_id, future.entry_ids[0]);
+            assert!(matches!(rx.try_recv().unwrap(), SessionEvent::Usage(_)));
+            let mut remaining = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                remaining.push(event);
+            }
+            assert!(
+                matches!(remaining.last(), Some(SessionEvent::Run(crate::RunEvent::Status(text))) if text == "future notice")
+            );
+            assert!(!remaining.iter().any(|event| matches!(
+                event,
+                SessionEvent::Run(crate::RunEvent::MessageCommitted { .. })
+            )));
+            assert_eq!(agent.usage().output_tokens, 7);
+            assert_eq!(agent.conversation.messages.lock().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_boundary_uses_only_acknowledged_prefix_ids() {
+        let agent = Agent::builder().provider(NoopProvider).build().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _observer = agent.observation_broker().observe(
+            crate::ObservationOwner::native("prefix-test"),
+            move |event| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(event.event).unwrap();
+                    Ok(())
+                }
+            },
+        );
+        let emitter = agent.event_emitter();
+        let outcome = mimir_memory::SessionAppendOutcome {
+            entry_ids: vec!["actual-message-id".into(), "file-context-id".into()],
+        };
+        emit_committed_messages(Some(&emitter), &outcome.entry_ids, 1);
+        emit_committed_messages(Some(&emitter), &[], 0);
+        emit_committed_messages(None, &outcome.entry_ids, 2);
+        // In-memory-only responses retain accounting but have no durable boundary.
+        assert_eq!(
+            append_messages_with_outcome(&agent, vec![Message::assistant("private")], &emitter)
+                .await
+                .unwrap(),
+            1
+        );
+        emitter.emit(SessionEvent::Run(crate::RunEvent::Error(
+            "later failure".into(),
+        )));
+        agent.observation_broker().drain().await;
+        assert!(
+            matches!(rx.try_recv().unwrap(), SessionEvent::Run(crate::RunEvent::MessageCommitted { entry_id }) if entry_id == outcome.entry_ids[0])
+        );
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            SessionEvent::Run(crate::RunEvent::Error(_))
+        ));
+        assert!(rx.try_recv().is_err());
+    }
 
     struct NoopProvider;
 
@@ -587,6 +737,7 @@ mod tests {
         let messages = vec![
             Message::user("create it"),
             Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: "create-1".to_string(),
                 name: "write_file".to_string(),
                 arguments: serde_json::json!({"path": "src/new.rs"}),

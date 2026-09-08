@@ -1,8 +1,8 @@
 //! `update_status` tool: structured task status management.
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
-    ToolResult, ToolRuntimeState,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolPresentation, ToolResult,
+    ToolRuntimeState,
 };
 use async_trait::async_trait;
 use mimir_types::Message;
@@ -127,16 +127,8 @@ impl Tool for StatusUpdateTool {
         crate::tool_names::UPDATE_STATUS
     }
 
-    fn display_kind(&self) -> crate::ToolDisplayKind {
-        crate::ToolDisplayKind::Status
-    }
-
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Updated status")
-                .error("Status update failed"),
-        )
+        ToolPresentation::new(crate::ToolDisplayKind::Status, "Update status")
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -795,6 +787,7 @@ mod tests {
     fn latest_status_from_messages_restores_enriched_tool_result_details() {
         let messages = vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                invocation: None,
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),
                 arguments: serde_json::json!({
@@ -900,6 +893,7 @@ mod tests {
     fn latest_status_from_messages_requires_tool_result_details() {
         let messages = vec![
             Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                invocation: None,
                 id: "status-1".to_string(),
                 name: crate::tool_names::UPDATE_STATUS.to_string(),
                 arguments: serde_json::json!({

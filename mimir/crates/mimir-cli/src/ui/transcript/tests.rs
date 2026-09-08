@@ -12,7 +12,7 @@ use mimir_agent::events::StreamEvent;
 use mimir_memory::SessionCompactionTrigger;
 use mimir_tools::{
     FileReadEntry, FileReadProfile, RetrievalAnchor, RetrievalProfile, Tool, ToolDisplayKind,
-    ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
+    ToolOutputProfile, ToolPresentation,
 };
 
 use crate::{
@@ -129,7 +129,10 @@ fn span_fg(line: &Line<'_>, text: &str) -> Option<ratatui::style::Color> {
 }
 
 fn finished_tool(id: &str, name: &str, input: &serde_json::Value, output: &str) -> ToolCall {
-    let presentation = ToolPresentation::new(ToolDisplayKind::Generic);
+    let presentation = match name {
+        "shell" => mimir_tools::shell::ShellTool.presentation(input),
+        _ => ToolPresentation::new(ToolDisplayKind::Generic, name),
+    };
     let mut tool = ToolCall::running(id, name, input, presentation.clone());
     tool.finish(&finished_tool_for_test(
         id,
@@ -170,8 +173,7 @@ fn image_view_tool(id: &str, path: &str) -> ToolCall {
         "view_image",
         &serde_json::json!({ "path": path }),
         "Attached image for model viewing.",
-        ToolPresentation::new(ToolDisplayKind::ImageView)
-            .with_labels(ToolDisplayLabels::new().success("Viewed Image")),
+        mimir_tools::view_image::ViewImageTool.presentation(&serde_json::json!({"path": path})),
         ToolOutputProfile::Generic,
     )
 }
@@ -182,7 +184,7 @@ fn file_read_tool(id: &str, path: &str, start_line: u64, end_line: u64, output: 
         "read_file",
         &serde_json::json!({ "paths": [path], "start_line": start_line, "end_line": end_line }),
         output,
-        ToolPresentation::new(ToolDisplayKind::FileRead),
+        ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
         ToolOutputProfile::FileRead(FileReadProfile {
             files: vec![FileReadEntry {
                 path: path.to_string(),
@@ -207,7 +209,7 @@ fn search_tool(id: &str, query: &str, path: &str) -> ToolCall {
         "search_contents_by_grep",
         &serde_json::json!({ "pattern": query, "path": path }),
         "raw search output",
-        ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search contents"),
         ToolOutputProfile::Retrieval(RetrievalProfile {
             subject: format!("pattern=\"{query}\"; path=\"{path}\""),
             total: Some(1),
@@ -236,7 +238,7 @@ fn inline_agent_tool(
     let mut run = SubagentRunPresentation::new(id, agent, description, status);
     run.remaining_ms = Some(12_000);
     run.elapsed_ms = 4_100;
-    let presentation = ToolPresentation::new(ToolDisplayKind::Agent)
+    let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Run agent")
         .with_preview(mimir_tools::ToolPreviewPolicy::Compact)
         .with_subagent(run);
     ToolCall::running(
@@ -259,24 +261,36 @@ fn goal_check_preview_hides_internal_instruction_but_keeps_errors_visible() {
     let presentation = mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()).presentation(&input);
     for is_error in [false, true] {
         let mut tool = ToolCall::running("goal-check", "finish_goal", &input, presentation.clone());
-        tool.finish(&finished_tool_for_test(
+        let public = if is_error {
+            "Unable to verify completion."
+        } else {
+            "Completion proposal recorded for verification."
+        };
+        let mut finished = finished_tool_for_test(
             "goal-check",
             "finish_goal",
-            "[GOAL_CHECKING] internal instruction",
+            public,
             is_error,
             ToolOutputProfile::default(),
             presentation.clone(),
             None,
-        ));
+        );
+        let result = mimir_tools::ToolResult::success(public)
+            .with_model_guidance("[GOAL_CHECKING] internal instruction");
+        finished.model_result = result.content;
+        finished.details[mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY] =
+            serde_json::json!(result.model_guidance);
+        tool.finish(&finished);
         let turn = Turn {
             role: TurnRole::Assistant,
             parts: vec![TurnPart::Tool(tool)],
         };
         let preview = rendered_text(&turn_lines(&turn, 120));
-        assert_eq!(preview.contains("internal instruction"), is_error);
-        if !is_error {
-            assert!(preview.contains("Checking goal completion"));
-        }
+        assert!(!preview.contains("internal instruction"));
+        let full = rendered_text(&turn_lines_with_mode(&turn, 120, ToolOutputMode::Full));
+        assert!(!full.contains("internal instruction"));
+        assert!(full.contains(public));
+        assert_eq!(preview.contains("Unable to verify completion."), is_error);
     }
 }
 
@@ -504,7 +518,7 @@ async fn failed_guidance_stays_chronological_while_success_is_folded() {
     );
     run.background = true;
     let launch_presentation =
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone());
+        ToolPresentation::new(ToolDisplayKind::Agent, "Run agent").with_subagent(run.clone());
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "launch-call",
         "agent",
@@ -527,8 +541,8 @@ async fn failed_guidance_stays_chronological_while_success_is_folded() {
     ));
     assert!(app.state.commit_assistant());
 
-    let control_presentation =
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone());
+    let control_presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Get agent result")
+        .with_subagent(run.clone());
     app.state.start_tool(ToolStartedUpdate::from_arguments(
         "steer-call",
         "send_subagent_message",
@@ -596,8 +610,7 @@ fn standalone_request_tool(id: &str) -> ToolCall {
             "questions": [{"id": "choice", "prompt": "Choose an option"}]
         }),
         "Question answered.",
-        ToolPresentation::new(ToolDisplayKind::UserRequest)
-            .with_labels(ToolDisplayLabels::new().success("Question answered")),
+        ToolPresentation::new(ToolDisplayKind::UserRequest, "Question answered"),
         ToolOutputProfile::default(),
     );
     tool.ask_user_response = Some(mimir_tools::ask_user::AskUserResponse {
@@ -673,14 +686,14 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
         "shell-1",
         mimir_tools::tool_names::SHELL,
         &serde_json::json!({ "command": "printf '%s\\n' ok" }),
-        ToolPresentation::new(ToolDisplayKind::Shell),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
     ));
     app.state.finish_tool(&finished(
         "shell-1",
         mimir_tools::tool_names::SHELL,
         "ok",
         false,
-        ToolPresentation::new(ToolDisplayKind::Shell),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Ran command"),
     ));
     stream_thinking(
         &mut app,
@@ -719,17 +732,17 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
 #[tokio::test]
 async fn inline_subagent_spinners_animate_without_rebuilding_cached_live_segments() {
     let mut app = App::new();
-    app.state.start_tool(ToolStartedUpdate::from_arguments(
+    let mut started = ToolStartedUpdate::from_arguments(
         "agent-call",
         "agent",
         &serde_json::json!({
-            "agent": "explore",
-            "brief": {"objective": "Inspect auth"},
-            "description": "Find auth files",
-            "run_in_background": false
+            "agent": "explore", "brief": {"objective": "Inspect auth"},
+            "description": "Find auth files", "run_in_background": false
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
-    ));
+        ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
+    );
+    started.invocation_id = Some("agent-call".into());
+    app.state.start_tool(started);
     let run = SubagentRunPresentation::new(
         "agent-1",
         "explore",
@@ -792,31 +805,35 @@ async fn inline_subagent_spinners_animate_without_rebuilding_cached_live_segment
 
 #[tokio::test]
 async fn tool_pulses_follow_pending_status_and_exact_viewport_bounds() {
-    for (name, kind, input) in [
+    for (name, kind, title, input) in [
         (
             "shell",
             ToolDisplayKind::Shell,
+            "Run command",
             serde_json::json!({"command": "sleep 1"}),
         ),
         (
             "search_contents_by_grep",
             ToolDisplayKind::FileContentSearch,
+            "Search file contents",
             serde_json::json!({"pattern": "TODO", "path": "src"}),
         ),
         (
             "mcp__catalog__search",
             ToolDisplayKind::Mcp,
+            "Search model catalog",
             serde_json::json!({"query": "small"}),
         ),
         (
             "plugin_download",
             ToolDisplayKind::Generic,
+            "Download model",
             serde_json::json!({"model": "small"}),
         ),
     ] {
         let mut app = App::new();
         app.state.push_system("◆︎ ordinary history");
-        let presentation = ToolPresentation::new(kind);
+        let presentation = ToolPresentation::new(kind, title);
         app.state.start_tool(ToolStartedUpdate::from_arguments(
             "pending",
             name,
@@ -906,7 +923,7 @@ async fn long_shell_progress_batches_have_constant_render_work_at_large_history(
         "long-shell",
         "shell",
         &serde_json::json!({"command": "sleep 600"}),
-        ToolPresentation::new(ToolDisplayKind::Shell),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
     ));
 
     let mut cache = TranscriptRenderCache::default();
@@ -1172,7 +1189,7 @@ async fn active_user_request_is_not_rendered_inline() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let presentation =
-        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest);
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user");
 
     app.state.start_tool(started(
         "ask-1",
@@ -1509,7 +1526,7 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert!(before < tool);
     assert!(tool < after);
     assert_eq!(rendered[before], "before");
-    assert!(rendered[tool].starts_with("◆︎ shell"));
+    assert!(rendered[tool].starts_with("◆︎ Run command: echo ok"));
     assert_eq!(rendered[after], "after");
     assert_eq!(rendered[tool - 1], "");
     assert_eq!(rendered[tool + 2], "");
@@ -1609,7 +1626,10 @@ fn image_view_stays_a_distinct_transcript_activity() {
     assert_eq!(rendered[0], "◆︎ Explored");
     assert_eq!(rendered[1], "  └ Read src/render.rs:1-2");
     assert_eq!(rendered[2], "");
-    assert_eq!(rendered[3], "◆︎ Viewed Image image.webp");
+    assert_eq!(
+        rendered[3],
+        "◆︎ View image: artifacts/screenshots/image.webp"
+    );
 }
 
 #[tokio::test]
@@ -1646,7 +1666,7 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
     assert!(
         running
             .iter()
-            .any(|line| line == "◆︎ Viewing Image pasted.png")
+            .any(|line| line == "◆︎ View image: /repo/artifacts/screenshots/pasted.png")
     );
 
     app.state.finish_tool(&finished(
@@ -1668,7 +1688,7 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
         .expect("pasted attachment should remain a user-side transcript entry");
     let image_view = committed
         .iter()
-        .position(|line| line == "◆︎ Viewed Image pasted.png")
+        .position(|line| line == "◆︎ View image: /repo/artifacts/screenshots/pasted.png")
         .expect("image view should use the semantic completed label");
     assert!(user < image_view);
     assert!(!committed.iter().any(|line| line.contains("view_image")));
@@ -1715,7 +1735,7 @@ fn provisionally_completed_exploration_tool_bridges_ordered_hydration_group() {
         "search-1",
         "search_contents_by_grep",
         &serde_json::json!({ "pattern": "tool_header_lines", "path": "src" }),
-        ToolPresentation::new(ToolDisplayKind::FileContentSearch),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search contents"),
     );
     provisional.set_provisional_completion(false);
     let turn = Turn {
@@ -1933,7 +1953,7 @@ fn exploration_group_lifecycle_uses_running_and_error_states() {
         "read-running",
         "read_file",
         &serde_json::json!({ "paths": ["src/lib.rs"] }),
-        ToolPresentation::new(ToolDisplayKind::FileRead),
+        ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
     );
     running.output_profile = Some(ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
@@ -2281,14 +2301,14 @@ async fn progressing_segments_preserve_tool_call_location() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        mimir_tools::ToolPresentation::default(),
+        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        mimir_tools::ToolPresentation::default(),
+        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
     ));
     stream_text(&mut app, 2, "after");
 
@@ -2325,14 +2345,14 @@ async fn optimistic_user_turn_renders_after_live_progress() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        mimir_tools::ToolPresentation::default(),
+        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        mimir_tools::ToolPresentation::default(),
+        mimir_tools::shell::ShellTool.presentation(&serde_json::json!({"command": "echo ok"})),
     ));
     app.state
         .push_optimistic_user("prompt-1", "steer with DRY and Rust idioms");
@@ -2425,14 +2445,14 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "printf" }),
-        mimir_tools::ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Run command"),
     ));
     app.state.finish_tool(&finished(
         "tool-1",
         "shell",
         &output,
         false,
-        mimir_tools::ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Ran command"),
     ));
     app.state.commit_assistant();
 
@@ -2460,7 +2480,7 @@ async fn latest_assistant_transcript_expands_tool_output_inline() {
 async fn live_shell_preview_growth_and_ctrl_t_use_current_then_authoritative_output() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run command");
     app.state.push_user("run it");
     app.state.start_tool(started(
         "tool-live",
@@ -2518,7 +2538,7 @@ async fn ctrl_t_transcript_expands_full_shell_command() {
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let command = "printf one\nprintf two\nprintf three\nprintf four\nprintf five";
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run command");
 
     app.state.push_user("run it");
     app.state.start_tool(started(
@@ -2571,11 +2591,7 @@ fn submitted_and_updated_plan_turns_render_only_exact_notice_card() {
             mimir_tools::tool_names::SUBMIT,
             &serde_json::json!({ "name": "tui-transcript-ux-fixes" }),
             "Plan submitted",
-            ToolPresentation::new(ToolDisplayKind::Plan).with_labels(
-                ToolDisplayLabels::new()
-                    .success("Submitted plan")
-                    .error("Plan submit failed"),
-            ),
+            ToolPresentation::new(ToolDisplayKind::Plan, "Submitted plan"),
             ToolOutputProfile::default(),
         );
         let parts = vec![
@@ -2620,7 +2636,7 @@ async fn ctrl_t_transcript_expands_read_file_human_output_and_visibility_notes()
     let mut app = App::new();
     let mut cache = TranscriptRenderCache::default();
     let output = "--- /abs/src/lib.rs ---\n[File Hash: abc123]\n[Lines: 10-12 of 30]\nfn main() {}";
-    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read file");
     let profile = ToolOutputProfile::FileRead(FileReadProfile {
         files: vec![FileReadEntry {
             path: "/abs/src/lib.rs".to_string(),
@@ -2887,7 +2903,7 @@ async fn shell_streaming_profile() {
         "profile-shell",
         "shell",
         &serde_json::json!({"command": "printf streaming"}),
-        ToolPresentation::new(ToolDisplayKind::Shell),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
     ));
     stream_thinking(&mut app, 33, "checking output", ThinkingKind::Summary);
 
@@ -2990,7 +3006,7 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
             id,
             "get_subagent_result",
             &serde_json::json!({"agent_id":id,"wait":true}),
-            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
+            ToolPresentation::new(ToolDisplayKind::Agent, "Get agent result").with_subagent(run),
         );
         tool.set_subagent_animation_owner(crate::state::SubagentAnimationOwner::Widget);
         parts.push(TurnPart::Tool(tool));
@@ -3058,7 +3074,7 @@ fn live_block_cache_reuses_unchanged_content_and_refreshes_earlier_updates() {
             "live",
             "shell",
             &serde_json::json!({"command":"echo live"}),
-            ToolPresentation::new(ToolDisplayKind::Shell),
+            ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
         )),
     ];
     let mut cache = LivePartsRenderCache::default();

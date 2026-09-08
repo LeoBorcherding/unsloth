@@ -1,52 +1,51 @@
+use super::{plans, tools};
+use agent_client_protocol::schema::v1::{
+    ContentBlock, ContentChunk, Plan, PlanEntryStatus, SessionUpdate, TextContent, ToolCallContent,
+    ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
+};
+use mimir_agent::{
+    FinishedTool,
+    events::{
+        ContextEvent, HistoryCheckpointPhase, PlanEvent, RunEvent, SessionEvent, ToolEvent,
+        UsageEvent,
+    },
+};
+use mimir_tools::{ToolDisplayKind, ToolPresentation, tool_names};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
 };
 
-use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, Plan, SessionUpdate, TextContent, UsageUpdate,
-};
-use mimir_agent::{
-    FinishedTool,
-    events::{ContextEvent, PlanEvent, SessionEvent, StreamEvent, ToolEvent, UsageEvent},
-};
-use mimir_tools::{ToolPresentation, tool_names};
-
-use super::{plans, tools};
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ToolActivity {
     Visible,
     Status,
-    Submit,
     SubagentLaunch,
     SubagentControl { canonical_id: String },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 struct ToolInvocation {
-    acp_id: String,
     activity: ToolActivity,
     finished: bool,
-
     terminal_id: Option<String>,
+    progress: Option<String>,
 }
 
-/// Session-scoped stable-v1 activity reducer.
-///
-/// It owns logical IDs across prompt turns, emits complete replacement state,
-/// and never forwards runtime progress as ACP tool content.
+/// One reducer for durable host invocation IDs, live events and replay.
+/// Collections in ACP updates are replacement snapshots, never append deltas.
 pub(crate) struct EventTranslator {
     cwd: PathBuf,
     context_used: u64,
     context_size: u64,
+    last_usage: Option<(u64, u64)>,
     tools: HashMap<String, ToolInvocation>,
+    provider_ids: HashMap<String, String>,
     active_cards: HashSet<String>,
-    next_tool_id: u64,
     current_plan: Option<Plan>,
-
-    shell_commands: HashMap<u32, String>,
-
+    status_notice: Option<String>,
+    checkpoint_phase: Option<HistoryCheckpointPhase>,
+    retry_attempt: Option<u32>,
     subagents: HashMap<String, String>,
     subagent_progress: HashMap<String, mimir_types::SubagentRunPresentation>,
 }
@@ -57,13 +56,14 @@ impl EventTranslator {
             cwd: cwd.into(),
             context_used: 0,
             context_size,
+            last_usage: None,
             tools: HashMap::new(),
+            provider_ids: HashMap::new(),
             active_cards: HashSet::new(),
-            next_tool_id: 0,
             current_plan: None,
-
-            shell_commands: HashMap::new(),
-
+            status_notice: None,
+            checkpoint_phase: None,
+            retry_attempt: None,
             subagents: HashMap::new(),
             subagent_progress: HashMap::new(),
         }
@@ -77,31 +77,24 @@ impl EventTranslator {
 
     pub(crate) fn translate(&mut self, event: &SessionEvent) -> Vec<SessionUpdate> {
         match event {
-            SessionEvent::Stream(StreamEvent::TextDelta { text, .. }) if !text.is_empty() => {
-                vec![SessionUpdate::AgentMessageChunk(text_chunk(text))]
-            }
             SessionEvent::Tool(ToolEvent::Started {
                 name,
                 id,
+                invocation_id,
                 input,
                 presentation,
-            }) => self.tool_started(name, id, input, presentation),
+            }) => {
+                self.provider_ids.insert(id.clone(), invocation_id.clone());
+                self.tool_started(name, invocation_id, input, presentation)
+            }
             SessionEvent::Tool(ToolEvent::Finished(tool)) => self.tool_finished(tool),
             SessionEvent::Tool(ToolEvent::TerminalAttached { id, terminal_id }) => {
                 self.terminal_attached(id, terminal_id)
             }
-            SessionEvent::Plan(PlanEvent::Submitted { plan, .. }) => {
-                let snapshot = plans::proposal_snapshot(plan);
-                let mut updates = self.plan_update(snapshot);
-                updates.push(SessionUpdate::AgentMessageChunk(text_chunk(
-                    plans::proposal_acknowledgment(plan),
-                )));
-                updates
-            }
-            SessionEvent::Plan(PlanEvent::Updated { plan, .. }) => {
-                let snapshot = plans::proposal_snapshot(plan);
-                self.plan_update(snapshot)
-            }
+            SessionEvent::Tool(ToolEvent::Progress { id, text }) => self.progress(id, text),
+            SessionEvent::Plan(
+                PlanEvent::Submitted { plan, .. } | PlanEvent::Updated { plan, .. },
+            ) => self.plan_update(plans::proposal_snapshot(plan)),
             SessionEvent::Context(ContextEvent::Snapshot(snapshot)) => {
                 self.context_used = snapshot.usage.used_prompt_tokens;
                 self.set_context_size(snapshot.context_window);
@@ -116,23 +109,36 @@ impl EventTranslator {
                 self.set_context_size(*context_window);
                 self.usage()
             }
+            SessionEvent::Context(ContextEvent::Checkpoint(checkpoint)) => {
+                if self.checkpoint_phase == Some(checkpoint.phase) {
+                    return Vec::new();
+                }
+                self.checkpoint_phase = Some(checkpoint.phase);
+                let text = match checkpoint.phase {
+                    HistoryCheckpointPhase::Running => "Compressing context…",
+                    HistoryCheckpointPhase::Applied => "Context compressed.",
+                    HistoryCheckpointPhase::Failed => "Context compression failed.",
+                    HistoryCheckpointPhase::Skipped => return Vec::new(),
+                };
+                vec![SessionUpdate::AgentMessageChunk(text_chunk(text))]
+            }
+            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
+                if self.retry_attempt == Some(retry.attempt) {
+                    return Vec::new();
+                }
+                self.retry_attempt = Some(retry.attempt);
+                vec![SessionUpdate::AgentMessageChunk(text_chunk(format!(
+                    "Provider request interrupted; retrying ({}/{}).",
+                    retry.attempt, retry.max_attempts
+                )))]
+            }
+            SessionEvent::Run(RunEvent::Complete(_))
+            | SessionEvent::Turn(mimir_agent::TurnEvent::Completed { .. }) => {
+                self.retry_attempt = None;
+                Vec::new()
+            }
             SessionEvent::Usage(UsageEvent::Cumulative { .. }) => self.usage(),
-            SessionEvent::Stream(_)
-            | SessionEvent::Tool(
-                ToolEvent::UserRequestReady { .. }
-                | ToolEvent::ApprovalRequested { .. }
-                | ToolEvent::ApprovalSettled { .. }
-                | ToolEvent::OutputDelta(_)
-                | ToolEvent::Progress { .. }
-                | ToolEvent::CompletionStatus { .. }
-                | ToolEvent::ResultCompacted(_),
-            )
-            | SessionEvent::Context(_)
-            | SessionEvent::Turn(_)
-            | SessionEvent::Tree(_)
-            | SessionEvent::Lifecycle(_)
-            | SessionEvent::Cache(_)
-            | SessionEvent::Run(_) => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -143,94 +149,69 @@ impl EventTranslator {
         input: &serde_json::Value,
         presentation: &ToolPresentation,
     ) -> Vec<SessionUpdate> {
-        if self.tools.get(id).is_some_and(|tool| !tool.finished) {
+        if self.tools.contains_key(id) {
             return Vec::new();
         }
-
-        let acp_id = self.next_acp_tool_id(id);
-        if name == tool_names::UPDATE_STATUS
-            && let Some(plan) = plans::status_snapshot(input)
+        let activity = if presentation.display_kind == ToolDisplayKind::Status
+            && name == tool_names::UPDATE_STATUS
+            && plans::status_snapshot(input).is_some()
         {
-            self.tools.insert(
-                id.to_string(),
-                ToolInvocation {
-                    acp_id,
-                    activity: ToolActivity::Status,
-                    finished: false,
-
-                    terminal_id: None,
-                },
-            );
-            return self.plan_update(plan);
-        }
-        if name == tool_names::SUBMIT {
-            self.tools.insert(
-                id.to_string(),
-                ToolInvocation {
-                    acp_id,
-                    activity: ToolActivity::Submit,
-                    finished: false,
-
-                    terminal_id: None,
-                },
-            );
-            return Vec::new();
-        }
-        if let Some(run_id) = requested_subagent_run(name, input)
-            && let Some(canonical_id) = self.subagents.get(run_id).cloned()
-            && self.active_cards.contains(&canonical_id)
-        {
-            self.tools.insert(
-                id.to_string(),
-                ToolInvocation {
-                    acp_id,
-                    activity: ToolActivity::SubagentControl { canonical_id },
-                    finished: false,
-
-                    terminal_id: None,
-                },
-            );
-            return Vec::new();
-        }
-
-        let activity = if name == "agent" {
-            ToolActivity::SubagentLaunch
+            ToolActivity::Status
+        } else if presentation.display_kind == ToolDisplayKind::Agent {
+            if let Some(canonical_id) = requested_subagent_run(name, input)
+                .and_then(|run| self.subagents.get(run))
+                .cloned()
+            {
+                ToolActivity::SubagentControl { canonical_id }
+            } else if name == "agent" {
+                ToolActivity::SubagentLaunch
+            } else {
+                ToolActivity::Visible
+            }
         } else {
             ToolActivity::Visible
         };
-        self.active_cards.insert(acp_id.clone());
         self.tools.insert(
             id.to_string(),
             ToolInvocation {
-                acp_id: acp_id.clone(),
-                activity,
+                activity: activity.clone(),
                 finished: false,
-
                 terminal_id: None,
+                progress: None,
             },
         );
-        let mut display_input = input.clone();
-        if name == tool_names::SHELL
-            && display_input.get("command").is_none()
-            && let Some(session_id) = display_input
-                .get("session_id")
-                .and_then(serde_json::Value::as_u64)
-            && let Ok(session_id) = u32::try_from(session_id)
-            && let Some(command) = self.shell_commands.get(&session_id)
-            && let Some(object) = display_input.as_object_mut()
-        {
-            object.insert("command".into(), command.clone().into());
+        match activity {
+            ToolActivity::Status => {
+                let mut updates =
+                    self.plan_update(plans::status_snapshot(input).expect("validated status"));
+                let notice = plans::status_analysis(input).unwrap_or_default();
+                if !notice.is_empty() && self.status_notice.as_ref() != Some(&notice) {
+                    self.status_notice = Some(notice.clone());
+                    updates.push(SessionUpdate::AgentMessageChunk(text_chunk(notice)));
+                }
+                updates
+            }
+            ToolActivity::SubagentControl { .. } => Vec::new(),
+            ToolActivity::Visible | ToolActivity::SubagentLaunch => {
+                self.active_cards.insert(id.to_string());
+                vec![SessionUpdate::ToolCall(tools::started_tool(
+                    &self.cwd,
+                    id,
+                    input,
+                    presentation,
+                ))]
+            }
         }
-        vec![SessionUpdate::ToolCall(tools::started_tool(
-            &self.cwd,
-            name,
-            &acp_id,
-            &display_input,
-            presentation,
-        ))]
     }
 
-    fn terminal_attached(&mut self, id: &str, terminal_id: &str) -> Vec<SessionUpdate> {
+    fn terminal_attached(&mut self, provider_id: &str, terminal_id: &str) -> Vec<SessionUpdate> {
+        let Some(id) = self.provider_ids.get(provider_id).cloned() else {
+            return Vec::new();
+        };
+        self.bind_terminal(&id, terminal_id)
+    }
+
+    pub(super) fn bind_terminal(&mut self, id: &str, terminal_id: &str) -> Vec<SessionUpdate> {
         let Some(invocation) = self.tools.get_mut(id) else {
             return Vec::new();
         };
@@ -239,76 +220,72 @@ impl EventTranslator {
         }
         invocation.terminal_id = Some(terminal_id.to_string());
         vec![SessionUpdate::ToolCallUpdate(tools::terminal_attachment(
-            &invocation.acp_id,
+            id,
             terminal_id,
         ))]
     }
 
+    fn progress(&mut self, provider_id: &str, text: &str) -> Vec<SessionUpdate> {
+        let Some(id) = self.provider_ids.get(provider_id) else {
+            return Vec::new();
+        };
+        let Some(invocation) = self.tools.get_mut(id) else {
+            return Vec::new();
+        };
+        if invocation.finished
+            || invocation.terminal_id.is_some()
+            || !self.active_cards.contains(id)
+        {
+            return Vec::new();
+        }
+        let text = concise(text, 1024);
+        if text.is_empty() || invocation.progress.as_ref() == Some(&text) {
+            return Vec::new();
+        }
+        invocation.progress = Some(text.clone());
+        vec![SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id.clone(),
+            ToolCallUpdateFields::new().content(vec![ToolCallContent::from(text)]),
+        ))]
+    }
+
     pub(crate) fn tool_finished(&mut self, tool: &FinishedTool) -> Vec<SessionUpdate> {
-        let Some(invocation) = self.tools.get_mut(&tool.id) else {
+        let id = &tool.invocation_id;
+        let Some(invocation) = self.tools.get_mut(id) else {
             return Vec::new();
         };
         if invocation.finished {
             return Vec::new();
         }
         invocation.finished = true;
-        let activity = invocation.activity.clone();
-        let acp_id = invocation.acp_id.clone();
-
-        match activity {
+        match invocation.activity.clone() {
             ToolActivity::Visible => {
-                self.active_cards.remove(&acp_id);
-                if tool.name == tool_names::SHELL
-                    && let Some(metadata) =
-                        mimir_tools::ShellExecutionMetadata::from_details(&tool.details)
-                    && let Some(session_id) = metadata.session_id
-                {
-                    self.shell_commands
-                        .insert(session_id, metadata.command.clone());
-                }
-                let terminal_id = invocation.terminal_id.clone();
-                let mut finished = tool.clone();
-                finished.id = acp_id;
-                let mut update = tools::finished_tool(&self.cwd, &finished);
-                if let Some(terminal_id) = terminal_id {
-                    update.fields.content = Some(vec![
-                        agent_client_protocol::schema::v1::ToolCallContent::Terminal(
-                            agent_client_protocol::schema::v1::Terminal::new(terminal_id),
-                        ),
-                    ]);
-                }
+                self.active_cards.remove(id);
+                let update =
+                    tools::finished_tool(&self.cwd, tool, invocation.terminal_id.as_deref());
                 vec![SessionUpdate::ToolCallUpdate(update)]
             }
-            ToolActivity::Status | ToolActivity::Submit if !tool.is_error => Vec::new(),
-            ToolActivity::Status | ToolActivity::Submit => {
-                let mut finished = tool.clone();
-                finished.id = acp_id;
-                vec![
-                    SessionUpdate::ToolCall(tools::started_tool(
-                        &self.cwd,
-                        &finished.name,
-                        &finished.id,
-                        &finished.input,
-                        &finished.presentation,
-                    )),
-                    SessionUpdate::ToolCallUpdate(tools::finished_tool(&self.cwd, &finished)),
-                ]
-            }
-            ToolActivity::SubagentLaunch => self.finish_subagent_launch(tool, &acp_id),
+            ToolActivity::Status if !tool.is_error => Vec::new(),
+            ToolActivity::Status => self.rejected_control(tool),
+            ToolActivity::SubagentLaunch => self.finish_subagent_launch(tool),
             ToolActivity::SubagentControl { canonical_id } => {
-                if tool.is_error {
-                    let mut finished = tool.clone();
-                    finished.id = acp_id;
-                    return vec![
-                        SessionUpdate::ToolCall(tools::started_tool(
-                            &self.cwd,
-                            &finished.name,
-                            &finished.id,
-                            &finished.input,
-                            &finished.presentation,
-                        )),
-                        SessionUpdate::ToolCallUpdate(tools::finished_tool(&self.cwd, &finished)),
-                    ];
+                // Retrieval can return a failed child's outcome without failing the
+                // control operation. A rejected request still owns its diagnostic,
+                // even when its presentation carries the current child snapshot.
+                let rejected = matches!(
+                    tool.details
+                        .get("retry_policy")
+                        .and_then(serde_json::Value::as_str),
+                    Some("contract_rejected" | "policy_denied")
+                );
+                let retrieved_outcome = tool.name == "get_subagent_result"
+                    && !rejected
+                    && tool.presentation.subagent.as_ref().is_some_and(|run| {
+                        run.status.is_terminal()
+                            && run.status != mimir_types::SubagentRunStatus::Completed
+                    });
+                if tool.is_error && !retrieved_outcome {
+                    return self.rejected_control(tool);
                 }
                 let Some(run) = tool.presentation.subagent.as_ref() else {
                     return Vec::new();
@@ -319,9 +296,9 @@ impl EventTranslator {
                 if run.status.is_terminal() {
                     self.active_cards.remove(&canonical_id);
                     let mut canonical = tool.clone();
-                    canonical.id = canonical_id;
+                    canonical.invocation_id = canonical_id;
                     vec![SessionUpdate::ToolCallUpdate(tools::finished_tool(
-                        &self.cwd, &canonical,
+                        &self.cwd, &canonical, None,
                     ))]
                 } else {
                     vec![SessionUpdate::ToolCallUpdate(tools::subagent_update(
@@ -335,37 +312,44 @@ impl EventTranslator {
         }
     }
 
-    fn finish_subagent_launch(
-        &mut self,
-        tool: &FinishedTool,
-        canonical_id: &str,
-    ) -> Vec<SessionUpdate> {
+    fn rejected_control(&self, tool: &FinishedTool) -> Vec<SessionUpdate> {
+        vec![
+            SessionUpdate::ToolCall(tools::started_tool(
+                &self.cwd,
+                &tool.invocation_id,
+                &tool.input,
+                &tool.presentation,
+            )),
+            SessionUpdate::ToolCallUpdate(tools::finished_tool(&self.cwd, tool, None)),
+        ]
+    }
+
+    fn finish_subagent_launch(&mut self, tool: &FinishedTool) -> Vec<SessionUpdate> {
+        let id = &tool.invocation_id;
+        // Child-driven completion can precede a cancelled launch's untyped
+        // error result. Both paths must settle the same card only once.
+        if !self.active_cards.contains(id) {
+            return Vec::new();
+        }
         let Some(run) = tool.presentation.subagent.as_ref() else {
-            self.active_cards.remove(canonical_id);
-            let mut finished = tool.clone();
-            finished.id = canonical_id.to_string();
+            self.active_cards.remove(id);
             return vec![SessionUpdate::ToolCallUpdate(tools::finished_tool(
-                &self.cwd, &finished,
+                &self.cwd, tool, None,
             ))];
         };
-        self.subagents
-            .insert(run.agent_id.clone(), canonical_id.to_string());
+        self.subagents.insert(run.agent_id.clone(), id.clone());
         self.subagent_progress
             .insert(run.agent_id.clone(), run.clone());
         if run.status.is_terminal() || tool.is_error {
-            self.active_cards.remove(canonical_id);
-            let mut finished = tool.clone();
-            finished.id = canonical_id.to_string();
-            return vec![SessionUpdate::ToolCallUpdate(tools::finished_tool(
-                &self.cwd, &finished,
-            ))];
+            self.active_cards.remove(id);
+            vec![SessionUpdate::ToolCallUpdate(tools::finished_tool(
+                &self.cwd, tool, None,
+            ))]
+        } else {
+            vec![SessionUpdate::ToolCallUpdate(tools::subagent_update(
+                &self.cwd, id, run, None,
+            ))]
         }
-        vec![SessionUpdate::ToolCallUpdate(tools::subagent_update(
-            &self.cwd,
-            canonical_id,
-            run,
-            None,
-        ))]
     }
 
     pub(crate) fn sync_subagents(
@@ -374,6 +358,14 @@ impl EventTranslator {
     ) -> Vec<SessionUpdate> {
         let mut updates = Vec::new();
         for snapshot in runs.snapshots() {
+            if let Some(id) = &snapshot.parent_invocation_id
+                && self
+                    .tools
+                    .get(id)
+                    .is_some_and(|tool| tool.activity == ToolActivity::SubagentLaunch)
+            {
+                self.subagents.insert(snapshot.id.clone(), id.clone());
+            }
             let Some(canonical_id) = self.subagents.get(&snapshot.id).cloned() else {
                 continue;
             };
@@ -420,25 +412,38 @@ impl EventTranslator {
         &mut self,
         completion: &mimir_types::PromptCommandSubagentCompletion,
     ) -> Vec<SessionUpdate> {
-        let Some(canonical_id) = self.subagents.get(&completion.run.agent_id).cloned() else {
+        let Some(id) = self.subagents.get(&completion.run.agent_id) else {
             return Vec::new();
         };
-        if !self.active_cards.remove(&canonical_id) {
+        if !self.active_cards.remove(id) {
             return Vec::new();
         }
         vec![SessionUpdate::ToolCallUpdate(tools::subagent_update(
             &self.cwd,
-            &canonical_id,
+            id,
             &completion.run,
             Some(completion),
         ))]
     }
 
-    pub(crate) fn finalize_active(&mut self, reason: &str) -> Vec<SessionUpdate> {
-        for invocation in self.tools.values_mut() {
-            invocation.finished = true;
+    pub(crate) fn finalize_active(
+        &mut self,
+        owned: &HashSet<String>,
+        reason: &str,
+    ) -> Vec<SessionUpdate> {
+        for (id, invocation) in &mut self.tools {
+            if owned.contains(id) {
+                invocation.finished = true;
+            }
         }
-        let mut active = self.active_cards.drain().collect::<Vec<_>>();
+        let mut active = self
+            .active_cards
+            .intersection(owned)
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in &active {
+            self.active_cards.remove(id);
+        }
         active.sort();
         active
             .into_iter()
@@ -446,7 +451,7 @@ impl EventTranslator {
             .collect()
     }
 
-    fn plan_update(&mut self, snapshot: Plan) -> Vec<SessionUpdate> {
+    pub(crate) fn plan_update(&mut self, snapshot: Plan) -> Vec<SessionUpdate> {
         if self.current_plan.as_ref() == Some(&snapshot) {
             return Vec::new();
         }
@@ -454,29 +459,47 @@ impl EventTranslator {
         vec![SessionUpdate::Plan(snapshot)]
     }
 
-    fn next_acp_tool_id(&mut self, provider_id: &str) -> String {
-        if !provider_id.is_empty()
-            && !provider_id.starts_with("mimir-tool-")
-            && !self.tools.contains_key(provider_id)
-        {
-            return provider_id.to_string();
+    pub(crate) fn plan_lifecycle(
+        &mut self,
+        status: mimir_memory::PlanLifecycleStatus,
+    ) -> Vec<SessionUpdate> {
+        use mimir_memory::PlanLifecycleStatus as Status;
+        match status {
+            Status::SavedStopped | Status::Abandoned => self.plan_update(Plan::new(Vec::new())),
+            Status::Completed => {
+                let Some(mut plan) = self.current_plan.clone() else {
+                    return Vec::new();
+                };
+                for entry in &mut plan.entries {
+                    entry.status = PlanEntryStatus::Completed;
+                }
+                self.plan_update(plan)
+            }
+            _ => Vec::new(),
         }
-        self.next_tool_id = self
-            .next_tool_id
-            .checked_add(1)
-            .expect("ACP tool ID sequence exhausted");
-        format!("mimir-tool-{}", self.next_tool_id)
     }
 
-    fn usage(&self) -> Vec<SessionUpdate> {
-        if self.context_size == 0 {
+    fn usage(&mut self) -> Vec<SessionUpdate> {
+        let usage = (self.context_used.min(self.context_size), self.context_size);
+        if self.context_size == 0 || self.last_usage == Some(usage) {
             return Vec::new();
         }
+        self.last_usage = Some(usage);
         vec![SessionUpdate::UsageUpdate(UsageUpdate::new(
-            self.context_used.min(self.context_size),
-            self.context_size,
+            usage.0, usage.1,
         ))]
     }
+}
+
+fn concise(text: &str, bytes: usize) -> String {
+    let text = crate::observability::redact_text(text).trim().to_string();
+    if text.len() <= bytes {
+        return text;
+    }
+    format!(
+        "{}…",
+        mimir_types::text::prefix_bytes_on_char_boundary(&text, bytes.saturating_sub(3))
+    )
 }
 
 fn requested_subagent_run<'a>(name: &str, input: &'a serde_json::Value) -> Option<&'a str> {
@@ -489,7 +512,10 @@ fn requested_subagent_run<'a>(name: &str, input: &'a serde_json::Value) -> Optio
 }
 
 fn text_chunk(text: impl Into<String>) -> ContentChunk {
-    ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
+    ContentChunk::new(ContentBlock::Text(TextContent::new(format!(
+        "{}\n\n",
+        text.into()
+    ))))
 }
 
 #[cfg(test)]
@@ -497,10 +523,73 @@ mod tests {
     use super::*;
 
     use mimir_agent::events::ContextSnapshot;
+    use mimir_agent::events::StreamEvent;
     use mimir_types::{
         PlanDeliveryStage, PlanProposal, PlanTab, SubagentRunPresentation, SubagentRunStatus,
     };
     use std::{path::Path, time::Duration};
+
+    #[test]
+    fn housekeeping_is_deduplicated_public_text_not_tool_activity() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        for phase in [
+            HistoryCheckpointPhase::Running,
+            HistoryCheckpointPhase::Applied,
+        ] {
+            let event = SessionEvent::Context(ContextEvent::Checkpoint(
+                mimir_agent::events::HistoryCheckpointEvent {
+                    trigger: mimir_memory::SessionCompactionTrigger::Manual,
+                    phase,
+                    reason: Some("private compression detail".into()),
+                    duration_ms: None,
+                    execution: None,
+                },
+            ));
+            let updates = translator.translate(&event);
+            assert_eq!(updates.len(), 1);
+            let SessionUpdate::AgentMessageChunk(chunk) = &updates[0] else {
+                panic!("housekeeping must not create a tool card");
+            };
+            let ContentBlock::Text(text) = &chunk.content else {
+                panic!("public text")
+            };
+            assert!(text.text.ends_with("\n\n"));
+            assert!(!text.text.contains("private"));
+            assert!(translator.translate(&event).is_empty());
+        }
+        assert!(
+            translator
+                .finalize_active(&HashSet::new(), "end")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn retry_notice_is_reset_for_the_next_committed_turn() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let retry = SessionEvent::Run(RunEvent::ModelRetryScheduled(
+            mimir_agent::events::ModelRetryScheduled {
+                attempt: 1,
+                max_attempts: 3,
+                delay: Duration::ZERO,
+                retry_after: None,
+                reason: "private provider detail".into(),
+            },
+        ));
+        assert_eq!(translator.translate(&retry).len(), 1);
+        assert!(translator.translate(&retry).is_empty());
+        translator.translate(&SessionEvent::Turn(mimir_agent::TurnEvent::Completed {
+            turn: 1,
+            stop_reason: mimir_types::StopReason::EndTurn,
+            usage: mimir_types::Usage::default(),
+        }));
+        assert_eq!(translator.translate(&retry).len(), 1);
+        assert!(
+            translator
+                .finalize_active(&HashSet::from(["retry".into()]), "end")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn usage_uses_latest_context() {
@@ -540,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn submitted_plan_uses_native_plan_and_one_concise_acknowledgment() {
+    fn submitted_plan_contains_work_items_without_duplicate_acknowledgment() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let plan = PlanProposal {
             name: "large-plan".into(),
@@ -559,14 +648,13 @@ mod tests {
             session_id: "session".into(),
             plan,
         }));
-        assert_eq!(updates.len(), 2);
-        assert!(matches!(updates.first(), Some(SessionUpdate::Plan(_))));
-        assert!(matches!(
-            &updates[1],
-            SessionUpdate::AgentMessageChunk(chunk)
-                if matches!(&chunk.content, ContentBlock::Text(text)
-                    if text.text == "Plan “large-plan” is ready (1 step).")
-        ));
+        assert_eq!(updates.len(), 1);
+        let SessionUpdate::Plan(plan) = &updates[0] else {
+            panic!("native plan");
+        };
+        assert_eq!(plan.entries.len(), 1);
+        assert_eq!(plan.entries[0].content, "Ship");
+        assert_eq!(plan.entries[0].status, PlanEntryStatus::Pending);
     }
 
     #[test]
@@ -575,13 +663,14 @@ mod tests {
         let status = SessionEvent::Tool(ToolEvent::Started {
             name: mimir_tools::tool_names::UPDATE_STATUS.into(),
             id: "status-call".into(),
+            invocation_id: "status-call".into(),
             input: serde_json::json!({"items": [{
                 "step": "Inspect",
                 "active_form": "Inspecting",
                 "status": "in_progress",
                 "blocked_by": []
             }]}),
-            presentation: mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::Status),
+            presentation: ToolPresentation::new(ToolDisplayKind::Status, "Update workflow"),
         });
         let updates = translator.translate(&status);
         assert_eq!(updates.len(), 1);
@@ -624,6 +713,8 @@ mod tests {
         FinishedTool {
             name: name.to_string(),
             id: id.to_string(),
+            invocation_id: id.to_string(),
+            display_content: Vec::new(),
             input,
             result: result.to_string(),
             model_result: result.to_string(),
@@ -636,12 +727,18 @@ mod tests {
     }
 
     #[test]
-    fn visible_tools_have_one_create_one_terminal_and_no_progress_content() {
+    fn visible_tools_have_one_create_one_terminal_and_replace_progress() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"command": "printf exact-once"});
-        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Print exact-once");
 
-        let created = translator.tool_started("shell", "shell-call", &input, &presentation);
+        let created = translator.translate(&SessionEvent::Tool(ToolEvent::Started {
+            name: "shell".into(),
+            id: "provider-call".into(),
+            invocation_id: "shell-call".into(),
+            input: input.clone(),
+            presentation: presentation.clone(),
+        }));
         assert_eq!(created.len(), 1);
         assert!(matches!(&created[0], SessionUpdate::ToolCall(tool)
             if tool.tool_call_id.to_string() == "shell-call"));
@@ -650,14 +747,14 @@ mod tests {
                 .tool_started("shell", "shell-call", &input, &presentation)
                 .is_empty()
         );
-        assert!(
-            translator
-                .translate(&SessionEvent::Tool(ToolEvent::Progress {
-                    id: "shell-call".into(),
-                    text: "exact".into(),
-                }))
-                .is_empty()
-        );
+        let progress = SessionEvent::Tool(ToolEvent::Progress {
+            id: "provider-call".into(),
+            text: "exact".into(),
+        });
+        let updates = translator.translate(&progress);
+        assert!(matches!(&updates[0], SessionUpdate::ToolCallUpdate(update)
+            if update.tool_call_id.to_string() == "shell-call" && update.fields.content.as_ref().is_some_and(|content| content.len() == 1)));
+        assert!(translator.translate(&progress).is_empty());
 
         let tool = finished(
             "shell",
@@ -673,7 +770,15 @@ mod tests {
             if update.tool_call_id.to_string() == "shell-call"
                 && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed)));
         assert!(translator.tool_finished(&tool).is_empty());
-        assert!(translator.finalize_active("cancelled").is_empty());
+        assert!(
+            translator.translate(&progress).is_empty(),
+            "late progress cannot resurrect a completed card"
+        );
+        assert!(
+            translator
+                .finalize_active(&HashSet::from(["shell-call".into()]), "cancelled")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -685,7 +790,7 @@ mod tests {
             "status": "in_progress",
             "blocked_by": []
         }]});
-        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Status);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Status, "Update workflow");
         assert!(matches!(
             translator
                 .tool_started(
@@ -724,7 +829,8 @@ mod tests {
             "description": "Trace callers",
             "run_in_background": true
         });
-        let launch_presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
+        let launch_presentation =
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore: Trace callers");
         let created =
             translator.tool_started("agent", "launch-call", &launch_input, &launch_presentation);
         assert!(matches!(&created[0], SessionUpdate::ToolCall(tool)
@@ -752,7 +858,8 @@ mod tests {
                 && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::InProgress)));
 
         let control_input = serde_json::json!({"agent_id": "agent-run", "wait": true});
-        let control_presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
+        let control_presentation =
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore: Trace callers");
         assert!(
             translator
                 .tool_started(
@@ -788,10 +895,75 @@ mod tests {
     }
 
     #[test]
+    fn request_finalization_preserves_other_prompt_tool_and_real_end() {
+        let mut translator = EventTranslator::new(Path::new("/repo"), 100);
+        let input = serde_json::json!({"command": "wait"});
+        let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "wait");
+        translator.tool_started("shell", "parent", &input, &presentation);
+        // Display, handled, and cancelled queued requests own no cards.
+        for reason in ["display", "handled", "queued cancelled"] {
+            assert!(
+                translator
+                    .finalize_active(&HashSet::new(), reason)
+                    .is_empty()
+            );
+        }
+        translator.tool_started("shell", "command", &input, &presentation);
+        let interrupted =
+            translator.finalize_active(&HashSet::from(["command".into()]), "command cancelled");
+        assert_eq!(interrupted.len(), 1);
+        assert!(
+            matches!(&interrupted[0], SessionUpdate::ToolCallUpdate(update) if update.tool_call_id.to_string() == "command")
+        );
+        let ended = translator.tool_finished(&finished(
+            "shell",
+            "parent",
+            input,
+            "real result",
+            false,
+            presentation,
+        ));
+        assert_eq!(ended.len(), 1);
+        assert!(
+            matches!(&ended[0], SessionUpdate::ToolCallUpdate(update) if update.tool_call_id.to_string() == "parent" && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed))
+        );
+    }
+
+    #[test]
+    fn cancelled_launch_after_child_settlement_does_not_terminalize_twice() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let presentation =
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore: Inspect project");
+        let input = serde_json::json!({"operation": {"kind": "launch", "agent": "explore"}});
+        assert_eq!(
+            translator
+                .tool_started("agent", "launch", &input, &presentation)
+                .len(),
+            1
+        );
+        // The child observer has already emitted its terminal snapshot.
+        translator.active_cards.remove("launch");
+        let cancelled = finished(
+            "agent",
+            "launch",
+            input,
+            "Tool execution cancelled",
+            true,
+            presentation,
+        );
+        assert!(translator.tool_finished(&cancelled).is_empty());
+        assert!(
+            translator
+                .finalize_active(&HashSet::from(["launch".into()]), "cancelled")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn unknown_subagent_control_and_cancellation_remain_visible() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"agent_id": "unknown", "wait": false});
-        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Retrieve child result");
         let created = translator.tool_started(
             "get_subagent_result",
             "unknown-control",
@@ -800,7 +972,10 @@ mod tests {
         );
         assert!(matches!(&created[0], SessionUpdate::ToolCall(tool)
             if tool.tool_call_id.to_string() == "unknown-control"));
-        let cancelled = translator.finalize_active("Cancelled by the client.");
+        let cancelled = translator.finalize_active(
+            &HashSet::from(["unknown-control".into()]),
+            "Cancelled by the client.",
+        );
         assert!(
             matches!(&cancelled[0], SessionUpdate::ToolCallUpdate(update)
             if update.tool_call_id.to_string() == "unknown-control"
@@ -824,7 +999,7 @@ mod tests {
     fn reused_provider_tool_id_creates_a_distinct_invocation() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
         let input = serde_json::json!({"command": "printf repeated"});
-        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Print repeated");
 
         let first = translator.tool_started("shell", "reused", &input, &presentation);
         let SessionUpdate::ToolCall(first) = &first[0] else {
@@ -845,7 +1020,13 @@ mod tests {
             1
         );
 
-        let second = translator.tool_started("shell", "reused", &input, &presentation);
+        let second = translator.translate(&SessionEvent::Tool(ToolEvent::Started {
+            name: "shell".into(),
+            id: "reused".into(),
+            invocation_id: "second-host-invocation".into(),
+            input: input.clone(),
+            presentation: presentation.clone(),
+        }));
         let SessionUpdate::ToolCall(second) = &second[0] else {
             panic!("reused provider ID should create another card");
         };
@@ -854,7 +1035,7 @@ mod tests {
 
         let terminal = translator.tool_finished(&finished(
             "shell",
-            "reused",
+            "second-host-invocation",
             input,
             "second",
             false,
@@ -867,9 +1048,10 @@ mod tests {
     #[test]
     fn continued_subagent_gets_its_own_card() {
         let mut translator = EventTranslator::new(Path::new("/repo"), 100);
-        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent);
+        let presentation =
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore: Initial attempt");
         let launch_input = serde_json::json!({
-            "agent": "explore",
+            "operation": {"kind":"launch", "agent":"explore"},
             "description": "Initial attempt",
             "run_in_background": false
         });
@@ -900,7 +1082,7 @@ mod tests {
         );
 
         let continuation_input = serde_json::json!({
-            "handle": "agent-run",
+            "operation": {"kind":"continue", "handle":"agent-run"},
             "brief": {"objective": "Try again"},
             "description": "Second attempt",
             "run_in_background": false
@@ -953,5 +1135,188 @@ mod tests {
             plan,
         }));
         assert!(repeated.is_empty());
+    }
+    #[test]
+    fn rejected_populated_subagent_controls_keep_their_own_failure_card() {
+        use agent_client_protocol::schema::v1::ToolCallStatus;
+
+        for status in [
+            SubagentRunStatus::Running,
+            SubagentRunStatus::Completed,
+            SubagentRunStatus::Failed,
+        ] {
+            for name in ["send_subagent_message", "get_subagent_result"] {
+                let mut translator = EventTranslator::new("/repo", 100);
+                let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Child work");
+                let input = serde_json::json!({"operation":{"kind":"launch","agent":"explore"}});
+                translator.tool_started("agent", "launch", &input, &presentation);
+                let run = SubagentRunPresentation::new("child", "explore", "Child work", status);
+                translator.tool_finished(&finished(
+                    "agent",
+                    "launch",
+                    input,
+                    "child snapshot",
+                    status == SubagentRunStatus::Failed,
+                    presentation.clone().with_subagent(run.clone()),
+                ));
+                let control =
+                    serde_json::json!({"agent_id":"child","message":"guidance","wait":true});
+                let presentation = presentation.with_subagent(run);
+                assert!(
+                    translator
+                        .tool_started(name, "control", &control, &presentation)
+                        .is_empty()
+                );
+                let diagnostic = "Subagent is no longer accepting messages";
+                let mut result = finished(name, "control", control, diagnostic, true, presentation);
+                result.details = mimir_tools::ToolResult::error(diagnostic)
+                    .with_retry_policy(mimir_tools::ToolRetryPolicy::ContractRejected)
+                    .details();
+                let updates = translator.tool_finished(&result);
+                assert_eq!(updates.len(), 2, "{name} with {status:?}");
+                let SessionUpdate::ToolCall(start) = &updates[0] else {
+                    panic!("rejected control must create its own card");
+                };
+                assert_eq!(start.tool_call_id.to_string(), "control");
+                let SessionUpdate::ToolCallUpdate(end) = &updates[1] else {
+                    panic!("rejected control must finish its own card");
+                };
+                assert_eq!(end.tool_call_id.to_string(), "control");
+                assert_eq!(end.fields.status, Some(ToolCallStatus::Failed));
+                assert!(
+                    serde_json::to_string(&end.fields.content)
+                        .unwrap()
+                        .contains(diagnostic)
+                );
+                assert!(translator.tool_finished(&result).is_empty());
+                assert_eq!(
+                    translator.active_cards.contains("launch"),
+                    !status.is_terminal()
+                );
+            }
+        }
+    }
+    #[test]
+    fn failed_child_retrieval_is_not_a_failed_control_request() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Explore failing case");
+        let input = serde_json::json!({"operation":{"kind":"launch","agent":"explore"}});
+        translator.tool_started("agent", "launch", &input, &presentation);
+        let run = SubagentRunPresentation::new(
+            "child",
+            "explore",
+            "Failing case",
+            SubagentRunStatus::Failed,
+        );
+        assert_eq!(
+            translator
+                .tool_finished(&finished(
+                    "agent",
+                    "launch",
+                    input,
+                    "child failed",
+                    true,
+                    presentation.clone().with_subagent(run.clone())
+                ))
+                .len(),
+            1
+        );
+        let control = serde_json::json!({"agent_id":"child","wait":true});
+        assert!(
+            translator
+                .tool_started("get_subagent_result", "retrieve", &control, &presentation)
+                .is_empty()
+        );
+        assert!(
+            translator
+                .tool_finished(&finished(
+                    "get_subagent_result",
+                    "retrieve",
+                    control.clone(),
+                    "child failed",
+                    true,
+                    presentation.clone().with_subagent(run)
+                ))
+                .is_empty()
+        );
+        assert!(
+            translator
+                .tool_started("send_subagent_message", "steer", &control, &presentation)
+                .is_empty()
+        );
+        let rejected = translator.tool_finished(&finished(
+            "send_subagent_message",
+            "steer",
+            control,
+            "cannot steer terminal child",
+            true,
+            presentation,
+        ));
+        assert_eq!(
+            rejected.len(),
+            2,
+            "a rejected control request must still be visible"
+        );
+    }
+
+    #[test]
+    fn takeover_of_status_name_obeys_authored_kind() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let updates = translator.tool_started(
+            tool_names::UPDATE_STATUS,
+            "plugin",
+            &serde_json::json!({"items":[{"step":"x","active_form":"x","status":"completed"}]}),
+            &ToolPresentation::new(ToolDisplayKind::Web, "Publish report"),
+        );
+        assert!(
+            matches!(&updates[0], SessionUpdate::ToolCall(tool) if tool.title == "Publish report")
+        );
+    }
+
+    #[test]
+    fn native_terminal_retains_failure_diagnostics_without_progress_noise() {
+        let mut translator = EventTranslator::new("/repo", 100);
+        let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run checks");
+        translator.translate(&SessionEvent::Tool(ToolEvent::Started {
+            name: "shell".into(),
+            id: "provider".into(),
+            invocation_id: "host".into(),
+            input: serde_json::json!({}),
+            presentation: presentation.clone(),
+        }));
+        let terminal = translator.translate(&SessionEvent::Tool(ToolEvent::TerminalAttached {
+            id: "provider".into(),
+            terminal_id: "terminal".into(),
+        }));
+        assert_eq!(terminal.len(), 1);
+        assert!(
+            translator
+                .translate(&SessionEvent::Tool(ToolEvent::Progress {
+                    id: "provider".into(),
+                    text: "stdout chatter".into()
+                }))
+                .is_empty()
+        );
+        let updates = translator.tool_finished(&finished(
+            "shell",
+            "host",
+            serde_json::json!({}),
+            "process timed out",
+            true,
+            presentation,
+        ));
+        let SessionUpdate::ToolCallUpdate(update) = &updates[0] else {
+            panic!("terminal update");
+        };
+        let content = update.fields.content.as_ref().unwrap();
+        assert!(
+            matches!(&content[0], ToolCallContent::Terminal(terminal) if terminal.terminal_id.to_string() == "terminal")
+        );
+        assert_eq!(content.len(), 2);
+        assert!(
+            serde_json::to_string(&content[1])
+                .unwrap()
+                .contains("process timed out")
+        );
     }
 }

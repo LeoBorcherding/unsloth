@@ -167,6 +167,7 @@ async fn large_anchored_read_jsonl_persists_one_canonical_copy_without_artifact(
             "session-a",
             &[
                 Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                    invocation: None,
                     id: "read-1".to_string(),
                     name: "read_file".to_string(),
                     arguments: json!({ "paths": ["src/lib.rs"], "include_anchors": true }),

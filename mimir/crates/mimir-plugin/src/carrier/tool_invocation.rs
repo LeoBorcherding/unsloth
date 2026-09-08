@@ -19,6 +19,7 @@ type Invoke = dyn Fn(
 /// Context inherited by a tool snapshot acquired on an owned session.
 pub struct ToolCallContext {
     pub plugin_id: String,
+    pub command_invocation: Option<Arc<str>>,
     pub cancellation: tokio_util::sync::CancellationToken,
     pub deadline: Option<tokio::time::Instant>,
     pub parent: Option<mimir_tools::ToolContext>,
@@ -134,8 +135,7 @@ impl wit::HostWithStore<GuestStore> for HasSelf<GuestStore> {
                 service
                     .ok_or("Session Control service is unavailable")?
                     .0
-                    .open(id)
-                    .await?
+                    .current(&id)?
             };
             session.tools(call).await?
         };

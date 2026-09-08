@@ -102,8 +102,11 @@ async fn pending(runtime: RuntimeHost, id: &str, fail: bool) {
                 1,
                 "session-mcp".into(),
                 tail,
-                Some("owner".into()),
-                None,
+                mimir_plugin::HumanCommandInvocation {
+                    id: "pending-mcp-command".into(),
+                    session_id: Some("owner".into()),
+                    deadline: None,
+                },
             )
             .await
     });
@@ -177,8 +180,11 @@ async fn assert_normal_admission(
             1,
             "session-mcp".into(),
             json!({"id":id,"servers":[declaration("normal-guest", &normal.url)]}).to_string(),
-            Some("owner".into()),
-            None,
+            mimir_plugin::HumanCommandInvocation {
+                id: "normal-mcp-command".into(),
+                session_id: Some("owner".into()),
+                deadline: None,
+            },
         )
         .await
         .unwrap();

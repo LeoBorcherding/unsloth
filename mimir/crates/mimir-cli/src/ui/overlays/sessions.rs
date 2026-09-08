@@ -180,7 +180,7 @@ mod tests {
             [
                 serde_json::json!({
                     "type": "session",
-                    "version": 8,
+                    "version": 9,
                     "id": "session-a",
                     "timestamp": "2026-06-08T10:00:00Z",
                     "cwd": std::env::current_dir()

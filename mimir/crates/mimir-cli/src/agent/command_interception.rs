@@ -525,6 +525,7 @@ mod tests {
         let observation = SessionObservation {
             sequence: 1,
             source: mimir_agent::SessionObservationSource {
+                command_invocation: None,
                 session_id: "session".to_string(),
                 run_id: "run".to_string(),
                 agent_id: "agent".to_string(),
@@ -569,6 +570,7 @@ mod tests {
             SessionObservation {
                 sequence,
                 source: mimir_agent::SessionObservationSource {
+                    command_invocation: None,
                     session_id: "session".to_string(),
                     run_id: run_id.to_string(),
                     agent_id: agent_id.to_string(),

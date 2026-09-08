@@ -95,7 +95,7 @@ fn effective_pre_failure(
     mut result: ToolResult,
 ) -> FailedToolPreExecution {
     let presentation = result.presentation.get_or_insert_with(Default::default);
-    presentation.labels.error = Some("Blocked".into());
+    presentation.title = Some("Blocked".into());
     FailedToolPreExecution {
         input: effective.input,
         result: with_model_context(result, effective.context),

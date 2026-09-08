@@ -116,6 +116,33 @@ fn branch_messages(entry: &SessionEntry) -> Vec<Message> {
 }
 
 fn push_projected_message(projected: &mut Vec<ProjectedSessionEntry>, entry: &SessionEntry) {
+    if let Some(start) = entry.tool_started() {
+        for projected in projected.iter_mut().rev() {
+            let ProjectedSessionEntry::Message(message) = projected else {
+                continue;
+            };
+            let Some(mimir_types::MessageContent::Blocks(blocks)) = message.message.content_mut()
+            else {
+                continue;
+            };
+            for block in blocks {
+                if let mimir_types::ContentBlock::ToolCall {
+                    id,
+                    arguments,
+                    invocation,
+                    ..
+                } = block
+                    && id == &start.tool_call_id
+                    && invocation.is_none()
+                {
+                    *arguments = start.input.clone();
+                    *invocation = Some(start.invocation.clone());
+                    return;
+                }
+            }
+        }
+        return;
+    }
     if let Some(message) = entry.message() {
         projected.push(ProjectedSessionEntry::Message(ProjectedMessage {
             entry_id: entry.id().to_string(),

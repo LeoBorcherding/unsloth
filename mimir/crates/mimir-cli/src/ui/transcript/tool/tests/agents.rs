@@ -5,8 +5,7 @@ fn completed_intermediate_answer_renders_full_markdown_without_json() {
     let answer = "Yes—the plan chooses the **policy** explicitly.\n\n### Why\n- It keeps the public API stable.";
     let tool = tool_with_input_presentation(
         mimir_tools::tool_names::INTERMEDIATE_ANSWER,
-        RuntimeToolPresentation::new(ToolDisplayKind::Answer)
-            .with_labels(ToolDisplayLabels::new().success("Answered")),
+        RuntimeToolPresentation::new(ToolDisplayKind::Answer, "Answered"),
         json!({"full_answer": answer}),
         Some(answer),
     );
@@ -71,7 +70,7 @@ fn subagent_full_retrieval_renders_model_projection_without_another_cap() {
     let delivered = "Exact delivered response line.\n".repeat(2_100);
     let mut tool = tool_with_input_presentation(
         "get_subagent_result",
-        RuntimeToolPresentation::new(ToolDisplayKind::Agent),
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent, "Get agent result"),
         json!({"agent_id":"run", "wait": true}),
         Some("Longer raw response that was not delivered"),
     );
@@ -121,7 +120,7 @@ fn omitted_background_matches_explicit_true_and_false_stays_foreground() {
         }
         let tool = tool_with_input_presentation(
             "agent",
-            RuntimeToolPresentation::new(ToolDisplayKind::Agent),
+            RuntimeToolPresentation::new(ToolDisplayKind::Agent, "Inspect contracts"),
             input,
             Some("Started"),
         );
@@ -134,7 +133,11 @@ fn omitted_background_matches_explicit_true_and_false_stays_foreground() {
             .map(line_text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(rendered.contains("Delegated"), expected);
+        assert!(rendered.contains("Inspect contracts"));
+        assert!(
+            !rendered.contains("Delegated"),
+            "the owner title is not inferred from background mode"
+        );
     }
 }
 
@@ -149,7 +152,7 @@ fn queued_guidance_is_visible_before_worker_starts() {
     run.background = true;
     let mut tool = tool_with_input_presentation(
         "agent",
-        RuntimeToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run),
+        RuntimeToolPresentation::new(ToolDisplayKind::Agent, "Run agent").with_subagent(run),
         json!({"operation": {"kind": "launch", "agent": "explore"}}),
         None,
     );

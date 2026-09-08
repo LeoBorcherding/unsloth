@@ -5,7 +5,6 @@ use super::{
     OptionalExports, Resource, agent_types, bindings, human_command_handler,
     prompt_context_handler,
 };
-use std::sync::Arc;
 use wasmtime::component::Accessor;
 
 impl GuestInterceptor {
@@ -123,16 +122,16 @@ impl GuestInterceptor {
         generation: u64,
         name: String,
         tail: String,
-        session_id: Option<Arc<str>>,
-        deadline: Option<tokio::time::Instant>,
+        invocation: super::HumanCommandInvocation,
     ) -> Result<human_command_handler::Outcome, String> {
         self.endpoint()?
             .call(
                 super::driver::Invocation {
                     point: "human-command",
                     command_generation: Some(generation),
-                    session_id,
-                    deadline,
+                    session_id: invocation.session_id,
+                    command_id: Some(invocation.id),
+                    deadline: invocation.deadline,
                     ..Default::default()
                 },
                 move |bindings, accessor, context| {

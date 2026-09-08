@@ -181,6 +181,22 @@ impl LiveSessions {
         })
     }
 
+    /// Borrow the published incarnation without acquiring attachment ownership.
+    pub(crate) fn current(&self, id: &str) -> Result<Weak<SessionController>, String> {
+        let state = self.state.lock().expect("session registry mutex poisoned");
+        if state.closed {
+            return Err("session runtime is closing".into());
+        }
+        if state.opening.contains(id) {
+            return Err("current session is not ready during activation".into());
+        }
+        let entry = state.actor(id).ok_or("current session is no longer live")?;
+        if entry.attachment.strong_count() == 0 {
+            return Err("current session is retiring".into());
+        }
+        Ok(Arc::downgrade(&entry.controller))
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Arc<SessionAttachment>> {
         let state = self.state.lock().expect("session registry mutex poisoned");
         if state.closed {

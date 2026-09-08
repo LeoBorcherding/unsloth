@@ -111,7 +111,7 @@ fn tool_result_has_no_matches(result: &ToolResult) -> bool {
     result
         .presentation
         .as_ref()
-        .is_some_and(|presentation| presentation.result_state == ToolResultState::NoMatches)
+        .is_some_and(|presentation| presentation.result_state == Some(ToolResultState::NoMatches))
 }
 
 fn append_model_guidance(result: &mut ToolResult, guidance: String) {

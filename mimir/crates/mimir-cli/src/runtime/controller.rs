@@ -1,10 +1,16 @@
+mod commands;
+pub(crate) use commands::{
+    CommandCompletion, FrontendRequest, RequestCompletion, RequestObservation, plugin_input,
+};
 mod goals;
 mod open;
 mod plan;
 mod plugin;
 mod requests;
 pub(crate) use requests::InputDelivery;
+mod compression;
 mod presentation;
+pub(crate) mod updates;
 pub(crate) use presentation::SessionPresentation;
 
 use std::{
@@ -139,6 +145,8 @@ pub(crate) struct SessionController {
     host_operation: Mutex<()>,
     cancelled_flush: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
+    command_lifetime: StdMutex<CancellationToken>,
+    request_completions: StdMutex<commands::RequestCompletions>,
     config: StdMutex<crate::runtime::config::SessionConfiguration>,
     config_pending: StdMutex<Option<crate::runtime::config::SessionConfiguration>>,
     capabilities_dirty: std::sync::atomic::AtomicBool,
@@ -162,7 +170,7 @@ pub(crate) struct SessionController {
         Mutex<tokio::sync::mpsc::UnboundedReceiver<crate::subagents::runs::SubagentCompletion>>,
     >,
 
-    updates: tokio::sync::broadcast::Sender<(Option<String>, SessionUpdate)>,
+    updates: updates::SessionUpdates,
     api_updates: tokio::sync::broadcast::Sender<mimir_plugin::session_control::Event>,
     _api_observations: mimir_agent::ObservationRegistration,
 
@@ -229,8 +237,12 @@ impl SessionController {
                         && observation.source.agent_id != observation.source.session_id
                         && matches!(observation.event, SessionEvent::Tool(_))
                     {
-                        let _ = frontend_updates.send((
-                            None,
+                        frontend_updates.send((
+                            observation
+                                .source
+                                .command_invocation
+                                .as_deref()
+                                .map(str::to_owned),
                             SessionUpdate::Event {
                                 event: Arc::new(observation.event.clone()),
                                 kind: crate::session::ActiveStreamKind::AgentTurn,
@@ -239,9 +251,14 @@ impl SessionController {
                         ));
                     }
                     if updates.receiver_count() != 0 {
-                        let _ = updates.send(mimir_plugin::session_control::Event::Observation(
-                            crate::runtime::host::observation::guest_observation(&observation),
-                        ));
+                        match crate::runtime::host::observation::guest_observation(&observation) {
+                            Ok(Some(guest)) => {
+                                let _ = updates
+                                    .send(mimir_plugin::session_control::Event::Observation(guest));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return std::future::ready(Err(error)),
+                        }
                     }
                     std::future::ready(Ok(()))
                 },
@@ -259,6 +276,8 @@ impl SessionController {
             host_operation: Mutex::new(()),
             cancelled_flush: Mutex::new(()),
             prompt_cancel,
+            command_lifetime: StdMutex::new(CancellationToken::new()),
+            request_completions: StdMutex::new(commands::RequestCompletions::default()),
             config_pending: StdMutex::new(None),
             capabilities_dirty: std::sync::atomic::AtomicBool::new(false),
             config: StdMutex::new(config),
@@ -367,6 +386,14 @@ impl SessionController {
         self.updates.subscribe()
     }
 
+    pub(crate) fn observe_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.updates.observe()
+    }
+
+    pub(crate) fn updates_through(&self, cursor: u64, end: u64) -> updates::UpdateBatch {
+        self.updates.through(cursor, end)
+    }
+
     fn publish_update(&self, update: SessionUpdate) {
         let request_id = self
             .lifecycle
@@ -374,7 +401,7 @@ impl SessionController {
             .expect("session lifecycle mutex poisoned")
             .active_request
             .clone();
-        let _ = self.updates.send((request_id, update));
+        self.updates.send((request_id, update));
     }
 
     pub(crate) fn display(&self, message: impl Into<String>) {
@@ -387,15 +414,49 @@ impl SessionController {
         self.publish_update(SessionUpdate::Display(message));
     }
 
-    fn display_goal(&self, record: Option<mimir_types::GoalRecord>) {
+    async fn persist_display(&self, text: &str) -> Result<(), String> {
+        let outcome = self
+            .memory
+            .append_entries(
+                &self.session_id,
+                mimir_memory::SessionAppendParent::Active,
+                &[mimir_memory::SessionAppendItem::Message(
+                    mimir_types::Message::assistant_blocks(vec![
+                        mimir_types::ContentBlock::DisplayText {
+                            text: text.to_string(),
+                        },
+                    ]),
+                )],
+            )
+            .await
+            .map_err(|error| format!("failed to save public response: {error}"))?;
+        if let Some(entry_id) = outcome.entry_ids.into_iter().next() {
+            self.publish_update(SessionUpdate::Event {
+                event: Arc::new(SessionEvent::Run(RunEvent::MessageCommitted { entry_id })),
+                kind: crate::session::ActiveStreamKind::AgentTurn,
+                plan: None,
+            });
+        }
+        Ok(())
+    }
+
+    async fn display_response(&self, text: &str) -> Result<(), String> {
+        self.persist_display(text).await?;
+        self.display(text);
+        Ok(())
+    }
+
+    async fn display_goal(&self, record: Option<mimir_types::GoalRecord>) -> Result<(), String> {
         let message = record.as_ref().map_or_else(
             || "No goal exists in this session.".to_string(),
             crate::goal::render,
         );
+        self.persist_display(&message).await?;
         let _ = self
             .api_updates
             .send(mimir_plugin::session_control::Event::Display(message));
         self.publish_update(SessionUpdate::Goal(record));
+        Ok(())
     }
 
     pub(crate) async fn connected_context(
@@ -667,7 +728,7 @@ impl SessionController {
                 host.command_snapshot().accept(input.visible_text())
             }
         };
-        let mut ordinary_prompt = !is_prepared_goal && accepted.is_none();
+        let ordinary_prompt = !is_prepared_goal && accepted.is_none();
         if let Some(accepted) = accepted {
             let accepted =
                 accepted.map_err(|error| PromptError::InvalidInput(error.to_string()))?;
@@ -682,22 +743,22 @@ impl SessionController {
             };
             match outcome {
                 crate::commands::CommandOutcome::Display(message) => {
-                    self.display(&message);
+                    self.display_response(&message).await?;
                     return Ok(PromptOutcome::new(StopReason::EndTurn));
                 }
-                crate::commands::CommandOutcome::Prompt(prompt) => {
-                    input = RunInput::new(prompt);
-                    ordinary_prompt = true;
+                crate::commands::CommandOutcome::Handled => {
+                    return Ok(PromptOutcome::new(StopReason::EndTurn));
+                }
+                crate::commands::CommandOutcome::Submit { .. } => {
+                    return Err(PromptError::InvalidState(
+                        "human submission reached model-turn dispatch".into(),
+                    ));
                 }
                 crate::commands::CommandOutcome::Native(crate::commands::TuiCommand::Session(
                     command,
                 )) => match command {
                     crate::commands::SessionCommand::Compress => {
-                        let locked = self.host.lock().await;
-                        let host = locked
-                            .as_ref()
-                            .ok_or_else(|| String::from("session is closed"))?;
-                        let result = host.session().compress_context(token).await;
+                        let result = self.compress_history(token).await;
                         return if token.is_cancelled() {
                             Ok(PromptOutcome::new(StopReason::Cancelled))
                         } else {
@@ -707,10 +768,7 @@ impl SessionController {
                                         "failed to compress context: {error}"
                                     ))
                                 })
-                                .map(|outcome| {
-                                    self.display(compression_message(&outcome));
-                                    PromptOutcome::new(StopReason::EndTurn)
-                                })
+                                .map(|_| PromptOutcome::new(StopReason::EndTurn))
                         };
                     }
 
@@ -742,7 +800,7 @@ impl SessionController {
                                 pending_goal = Some(goal);
                             }
                             crate::goal::GoalAction::Show(record) => {
-                                self.display_goal(record);
+                                self.display_goal(record).await?;
                                 return Ok(PromptOutcome::new(StopReason::EndTurn));
                             }
                             crate::goal::GoalAction::Changed(record) => {
@@ -751,7 +809,7 @@ impl SessionController {
                                 if let Some(host) = self.host.lock().await.as_ref() {
                                     Self::settle_stopped_goal_children(host);
                                 }
-                                self.display_goal(Some(record.clone()));
+                                self.display_goal(Some(record.clone())).await?;
                                 return if crate::goal::interaction(&record).is_some() {
                                     Ok(interaction_required_response(&record))
                                 } else {
@@ -763,7 +821,7 @@ impl SessionController {
                                 if let Some(host) = self.host.lock().await.as_mut() {
                                     Self::settle_terminal_goal(host);
                                 }
-                                self.display_goal(Some(record.clone()));
+                                self.display_goal(Some(record.clone())).await?;
                                 return Ok(PromptOutcome::new(StopReason::EndTurn));
                             }
                         }
@@ -779,7 +837,7 @@ impl SessionController {
                                 .with_mode(SessionMode::Plan);
                             self.update_host(&selected, true, Some(token), false)
                                 .await?;
-                            self.display("Plan mode enabled.");
+                            self.display_response("Plan mode enabled.").await?;
                             return Ok(PromptOutcome::new(StopReason::EndTurn));
                         };
                         input = RunInput::new(task);
@@ -912,7 +970,6 @@ impl SessionController {
                     host.observed_plan_document(id).await
                 } else { None };
                 self.publish_update(SessionUpdate::Event { event: Arc::new(event.clone()), kind: crate::session::ActiveStreamKind::AgentTurn, plan });
-                self.publish_update(SessionUpdate::WorkersChanged);
 
                 match event {
                     SessionEvent::Run(RunEvent::Complete(output)) => {
@@ -959,12 +1016,18 @@ impl SessionController {
                         drop(locked);
                         let subagents = self.subagents();
                         let mut completions = self.completion_rx.lock().await;
-                        let follow_up = tokio::select! {
-                            biased;
-                            () = token.cancelled() => {
-                                return Ok(PromptOutcome::new(StopReason::Cancelled));
+                        let follow_up = loop {
+                            let follow_up = tokio::select! {
+                                biased;
+                                () = token.cancelled() => {
+                                    return Ok(PromptOutcome::new(StopReason::Cancelled));
+                                }
+                                follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,
+                            };
+                            if matches!(&follow_up, SessionHostFollowUp::Ready(completions) if completions.is_empty()) {
+                                continue;
                             }
-                            follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,
+                            break follow_up;
                         };
 
                         drop(completions);
@@ -972,7 +1035,7 @@ impl SessionController {
                         let host = locked.as_mut().ok_or("session is closed")?;
                         self.publish_update(SessionUpdate::WorkersChanged);
                         match follow_up {
-                            SessionHostFollowUp::Ready(completions) if !completions.is_empty() => {
+                            SessionHostFollowUp::Ready(completions) => {
                                 let input = host.session().preserve_active_goal(RunInput::subagent_completion_follow_up(completions));
                                 stream = host.start(
                                     input.clone(),
@@ -987,7 +1050,7 @@ impl SessionController {
                                 self.publish_presentation(host);
                                 self.publish_update(SessionUpdate::Started(Arc::new(input)));
                             }
-                            SessionHostFollowUp::Ready(_) | SessionHostFollowUp::Finished => {
+                            SessionHostFollowUp::Finished => {
                                 return Ok(PromptOutcome::new(stop_reason));
                             }
                         }
@@ -1057,6 +1120,14 @@ impl SessionController {
     }
 
     pub(crate) fn cancel(&self) {
+        {
+            let mut commands = self
+                .command_lifetime
+                .lock()
+                .expect("command lifetime mutex poisoned");
+            commands.cancel();
+            *commands = CancellationToken::new();
+        }
         let subagents = self
             .subagents
             .lock()
@@ -1074,6 +1145,13 @@ impl SessionController {
             .active_leaf_target(&self.session_id)
             .await
             .map_err(|error| format!("failed to read active branch: {error}"))?;
+        self.projection_at(target).await
+    }
+
+    pub(crate) async fn projection_at(
+        &self,
+        target: mimir_memory::SessionLeafTarget,
+    ) -> Result<mimir_memory::SessionProjectionSnapshot, String> {
         self.memory
             .project_session(&self.session_id, target)
             .await
@@ -1137,20 +1215,6 @@ impl SessionController {
 
 pub(crate) use requests::PromptLease;
 
-fn compression_message(outcome: &mimir_agent::HistoryCompressionOutcome) -> &'static str {
-    match outcome {
-        mimir_agent::HistoryCompressionOutcome::Applied { .. } => "Context compressed.",
-        mimir_agent::HistoryCompressionOutcome::NoCompletedHistory => {
-            "There is no completed history to compress."
-        }
-        mimir_agent::HistoryCompressionOutcome::TimeUnavailable => {
-            "Not enough execution time remains to compress context."
-        }
-        mimir_agent::HistoryCompressionOutcome::SessionChanged => {
-            "Session changed while compressing context."
-        }
-    }
-}
 fn interaction_required_response(record: &mimir_types::GoalRecord) -> PromptOutcome {
     PromptOutcome {
         stop_reason: StopReason::EndTurn,

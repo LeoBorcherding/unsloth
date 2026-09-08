@@ -38,6 +38,7 @@ mod plugin;
 pub use plugin::*;
 pub mod json;
 mod macros;
+pub mod model;
 
 /// Initialize Rust's per-instance working directory before plugin activation.
 /// wasi-libc defaults to `/` instead of reading the WASI initial directory.

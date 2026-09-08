@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolResult, ToolRetryPolicy, ToolUseScope,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
+    ToolResult, ToolRetryPolicy, ToolUseScope,
 };
 
 fn rejected(message: impl Into<String>) -> ToolResult {
@@ -46,21 +46,13 @@ impl Tool for UpdateGoalTool {
         crate::tool_names::UPDATE_GOAL
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Status
-    }
-
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        let success = if input.get("action").and_then(Value::as_str) == Some("blocked") {
-            "Goal blocked"
+        let title = if input.get("action").and_then(Value::as_str) == Some("blocked") {
+            "Block goal"
         } else {
-            "Goal paused"
+            "Pause goal"
         };
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success(success)
-                .error("Goal update rejected"),
-        )
+        ToolPresentation::new(ToolDisplayKind::Status, title)
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -91,7 +83,6 @@ impl Tool for UpdateGoalTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let raw_input = input.clone();
         let input = match serde_json::from_value::<UpdateGoalInput>(input) {
             Ok(input) => input,
             Err(error) => return rejected(format!("Invalid update_goal input: {error}")),
@@ -121,10 +112,9 @@ impl Tool for UpdateGoalTool {
                     UpdateGoalAction::Blocked => "[GOAL_BLOCKED]",
                 };
                 ToolResult::success(format!("{tag} {message}"))
-                    .with_presentation(self.presentation(&raw_input))
                     .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase}))
             }
-            Err(error) => rejected(error).with_presentation(self.presentation(&raw_input)),
+            Err(error) => rejected(error),
         }
     }
 }
@@ -158,18 +148,9 @@ impl Tool for FinishGoalTool {
         crate::tool_names::FINISH_GOAL
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Answer
-    }
-
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind())
+        ToolPresentation::new(ToolDisplayKind::Answer, "Check goal completion")
             .with_preview(crate::ToolPreviewPolicy::Compact)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Checking goal completion")
-                    .error("Goal completion proposal rejected"),
-            )
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -230,12 +211,12 @@ impl Tool for FinishGoalTool {
                 verification,
             },
         ) {
-            Ok(record) => ToolResult::success(
-                "[GOAL_CHECKING] Completion proposal recorded. End this work turn now; do not call more tools or add a user-facing conclusion.",
-            )
-            .with_presentation(self.presentation(&Value::Null))
-            .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase})),
-            Err(error) => rejected(error).with_presentation(self.presentation(&Value::Null)),
+            Ok(record) => ToolResult::success("Completion proposal recorded for verification.")
+                .with_model_guidance(
+                    "[GOAL_CHECKING] End this work turn now; do not call more tools or add a user-facing conclusion.",
+                )
+                .with_metadata(json!({"goalId": record.id.as_str(), "phase": record.phase})),
+            Err(error) => rejected(error),
         }
     }
 }
@@ -298,7 +279,16 @@ mod tests {
             )
             .await;
         assert!(!result.is_error, "{}", result.content);
-        assert!(result.content.starts_with("[GOAL_CHECKING]"));
+        assert_eq!(
+            result.content,
+            "Completion proposal recorded for verification."
+        );
+        let guidance = result
+            .model_guidance
+            .as_deref()
+            .expect("model-only guidance");
+        assert!(guidance.starts_with("[GOAL_CHECKING]"));
+        assert!(guidance.contains("do not call more tools"));
         let record = goal.controller.snapshot().unwrap();
         assert_eq!(record.phase, GoalPhase::Checking);
         assert!(record.proposal.is_some());

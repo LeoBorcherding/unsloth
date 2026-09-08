@@ -191,6 +191,7 @@ impl StreamAccumulator {
                 let arguments = parse_tool_arguments(&json_str);
                 let (provider_metadata, provider_data) = self.take_provider_metadata(index);
                 Some(ContentBlock::ToolCall {
+                    invocation: None,
                     id: self.tool_call_id(index),
                     name: self.tool_call_names.remove(&index).unwrap_or_default(),
                     arguments,

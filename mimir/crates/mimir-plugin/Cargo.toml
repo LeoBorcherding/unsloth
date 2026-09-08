@@ -34,6 +34,7 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 
 [dev-dependencies]
+mimir-types.workspace = true
 wat.workspace = true
 
 [target.'cfg(windows)'.dependencies]

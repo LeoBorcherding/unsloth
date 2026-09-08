@@ -149,46 +149,6 @@ fn append_heading_summary(spans: &mut Vec<Span<'static>>, summary: &ToolHeadingS
                 theme::tool_activity_detail_style(),
             ));
         }
-        ToolHeadingSummary::Dot(summary) => {
-            spans.push(Span::styled(" · ", theme::muted_style()));
-            spans.push(Span::styled(
-                summary.clone(),
-                theme::tool_activity_detail_style(),
-            ));
-        }
-
-        ToolHeadingSummary::Inline(summary) => {
-            spans.push(Span::styled(" ", theme::muted_style()));
-            spans.push(Span::styled(
-                summary.clone(),
-                theme::tool_activity_detail_style(),
-            ));
-        }
-        ToolHeadingSummary::Quoted(summary) => {
-            spans.push(Span::styled(" ", theme::muted_style()));
-            spans.push(Span::styled(
-                format!("\"{summary}\""),
-                theme::tool_activity_detail_style(),
-            ));
-        }
-        ToolHeadingSummary::McpInvocation(invocation) => {
-            spans.push(Span::styled(" ", theme::muted_style()));
-            spans.push(Span::styled(
-                invocation.server.clone(),
-                theme::tool_name_style(),
-            ));
-            spans.push(Span::styled(".", theme::body_style()));
-            spans.push(Span::styled(
-                invocation.tool.clone(),
-                theme::tool_name_style(),
-            ));
-            spans.push(Span::styled("(", theme::body_style()));
-            spans.push(Span::styled(
-                invocation.arguments.clone(),
-                theme::muted_style(),
-            ));
-            spans.push(Span::styled(")", theme::body_style()));
-        }
     }
 }
 
@@ -304,7 +264,6 @@ pub(super) fn tool_status_style(status: ToolStatus) -> Style {
 
 pub(super) fn tool_title_style(status: ToolStatus, style: ToolHeadingTitleStyle) -> Style {
     match style {
-        ToolHeadingTitleStyle::Activity => activity_verb_style(status),
         ToolHeadingTitleStyle::Plain => {
             if status.is_error() {
                 theme::error_style()

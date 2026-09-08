@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -245,7 +245,7 @@ struct AcpProcess {
     stdout: Receiver<String>,
     stdout_task: Option<JoinHandle<()>>,
     pending: RefCell<VecDeque<Value>>,
-    sandbox: tempfile::TempDir,
+    sandbox: Arc<tempfile::TempDir>,
 }
 
 impl AcpProcess {
@@ -254,7 +254,7 @@ impl AcpProcess {
     }
 
     fn start_with_provider(base_url: &str) -> Self {
-        let sandbox = tempfile::tempdir().expect("create ACP sandbox");
+        let sandbox = Arc::new(tempfile::tempdir().expect("create ACP sandbox"));
         let sandbox_root = sandbox
             .path()
             .canonicalize()
@@ -272,14 +272,29 @@ impl AcpProcess {
                 "providers": {"process-test": {
                     "name": "Process Test", "baseUrl": base_url,
                     "api": "openai-chat-completions", "auth": "none",
-                    "models": {"offline": {
-                        "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
-                    }}
+                    "models": {
+                        "offline": {
+                            "name": "Offline", "limit": {"context": 128_000}, "input": ["text"]
+                        },
+                        "offline-next": {
+                            "name": "Offline Next", "limit": {"context": 128_000}, "input": ["text"]
+                        }
+                    }
                 }}
             })
             .to_string(),
         )
         .expect("write isolated provider metadata");
+        Self::spawn(sandbox)
+    }
+
+    fn spawn(sandbox: Arc<tempfile::TempDir>) -> Self {
+        let sandbox_root = sandbox
+            .path()
+            .canonicalize()
+            .expect("canonicalize ACP sandbox");
+        let agent_dir = sandbox_root.join("agent");
+
         let mut child = Command::new(env!("CARGO_BIN_EXE_mimir"))
             .arg("acp")
             .current_dir(&sandbox_root)
@@ -314,6 +329,12 @@ impl AcpProcess {
             pending: RefCell::new(VecDeque::new()),
             sandbox,
         }
+    }
+
+    fn restart(self) -> Self {
+        let sandbox = Arc::clone(&self.sandbox);
+        self.finish();
+        Self::spawn(sandbox)
     }
 
     fn root(&self) -> PathBuf {
@@ -357,9 +378,13 @@ impl AcpProcess {
     }
 
     fn recv_wire(&self) -> Value {
+        self.recv_wire_before(Instant::now() + IO_DEADLINE)
+    }
+
+    fn recv_wire_before(&self, deadline: Instant) -> Value {
         let line = self
             .stdout
-            .recv_timeout(IO_DEADLINE)
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|error| panic!("ACP stdout deadline: {error}"));
         let message: Value = serde_json::from_str(&line)
             .unwrap_or_else(|error| panic!("non-protocol ACP stdout {line:?}: {error}"));
@@ -397,6 +422,23 @@ impl AcpProcess {
 
     fn response(&self, id: u64) -> Value {
         self.matching(|message| message.get("id").and_then(Value::as_u64) == Some(id))
+    }
+
+    /// Consume the complete ordered transcript, including buffered notifications.
+    /// Unlike response(), this makes missing/duplicate/late lifecycle frames visible.
+    fn collect_response(&self, id: u64, session_id: &str) -> (Value, Vec<Value>) {
+        let mut updates = Vec::new();
+        loop {
+            let message = self.recv();
+            if message.get("id").and_then(Value::as_u64) == Some(id) {
+                return (message, updates);
+            }
+            assert_eq!(message["method"], "session/update", "{message}");
+            assert_eq!(message["params"]["sessionId"], session_id, "{message}");
+            let update = message["params"]["update"].clone();
+            assert_ne!(update["sessionUpdate"], "agent_thought_chunk", "{update}");
+            updates.push(update);
+        }
     }
 
     fn assert_silent(&self) {
@@ -481,6 +523,15 @@ fn initialize(acp: &mut AcpProcess, id: u64) -> Value {
 }
 
 fn new_session(acp: &mut AcpProcess, id: u64, cwd: &Path) -> String {
+    new_session_with_commands(acp, id, cwd, &["plan", "goal", "compress", "init"])
+}
+
+fn new_session_with_commands(
+    acp: &mut AcpProcess,
+    id: u64,
+    cwd: &Path,
+    expected: &[&str],
+) -> String {
     acp.send(id, "session/new", json!({"cwd": cwd, "mcpServers": []}));
     let response = acp.recv_wire();
     assert_eq!(
@@ -491,6 +542,13 @@ fn new_session(acp: &mut AcpProcess, id: u64, cwd: &Path) -> String {
         .as_array()
         .unwrap_or_else(|| panic!("new session config options: {response}"));
     assert_eq!(options.len(), 4);
+    assert_eq!(
+        options
+            .iter()
+            .map(|option| option["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["mimir.mode", "mimir.provider", "model", "mimir.reasoning"]
+    );
     assert!(options.iter().all(|option| {
         option["description"]
             .as_str()
@@ -507,11 +565,15 @@ fn new_session(acp: &mut AcpProcess, id: u64, cwd: &Path) -> String {
         .as_str()
         .expect("new session id")
         .to_string();
-    assert_available_commands(acp, &session_id);
+    assert_command_catalog(acp, &session_id, expected);
     session_id
 }
 
 fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
+    assert_command_catalog(acp, session_id, &["plan", "goal", "compress", "init"]);
+}
+
+fn assert_command_catalog(acp: &AcpProcess, session_id: &str, expected: &[&str]) {
     let update = acp.matching(|message| {
         message["method"] == "session/update"
             && message["params"]["update"]["sessionUpdate"] == "available_commands_update"
@@ -525,7 +587,7 @@ fn assert_available_commands(acp: &AcpProcess, session_id: &str) {
             .iter()
             .map(|command| command["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["plan", "goal", "compress", "init"]
+        expected
     );
     assert_eq!(commands[0]["input"]["hint"], "task");
     assert_eq!(
@@ -575,7 +637,7 @@ fn write_fixture(acp: &AcpProcess, cwd: &Path, id: &str) -> PathBuf {
     let path = directory.join(format!("{id}.jsonl"));
     let lines = [
         json!({
-            "type": "session", "version": 8, "id": id,
+            "type": "session", "version": 9, "id": id,
             "timestamp": "2026-06-08T10:00:00Z", "cwd": cwd,
         }),
         json!({
@@ -853,12 +915,72 @@ fn assert_agent_chunk(acp: &AcpProcess, session_id: &str, expected: &str) {
     assert_eq!(update["params"]["sessionId"], session_id);
     assert_eq!(update["params"]["update"]["content"]["text"], expected);
 }
-fn tool_update(acp: &AcpProcess, tool_call_id: &str, kind: &str) -> Value {
+fn tool_start(acp: &AcpProcess) -> Value {
     acp.matching(|message| {
-        message.get("method").and_then(Value::as_str) == Some("session/update")
-            && message["params"]["update"]["sessionUpdate"] == kind
-            && message["params"]["update"]["toolCallId"] == tool_call_id
+        message["method"] == "session/update"
+            && message["params"]["update"]["sessionUpdate"] == "tool_call"
     })
+}
+
+fn tool_finished(acp: &AcpProcess, tool_call_id: &str) -> Value {
+    acp.matching(|message| {
+        let update = &message["params"]["update"];
+        message["method"] == "session/update"
+            && update["sessionUpdate"] == "tool_call_update"
+            && update["toolCallId"] == tool_call_id
+            && matches!(update["status"].as_str(), Some("completed" | "failed"))
+    })
+}
+
+/// Assert each start has exactly one terminal update, with no post-terminal progress.
+fn assert_cards(updates: &[Value], expected: &[&str]) -> Vec<String> {
+    let mut states = BTreeMap::new();
+    let mut ids = Vec::new();
+    for update in updates {
+        let kind = update["sessionUpdate"].as_str().unwrap();
+        if !matches!(kind, "tool_call" | "tool_call_update") {
+            continue;
+        }
+        let id = update["toolCallId"].as_str().expect("tool invocation ID");
+        if kind == "tool_call" {
+            assert!(!id.is_empty());
+            assert!(
+                states.insert(id, None).is_none(),
+                "duplicate start: {update}"
+            );
+            ids.push(id.to_string());
+        }
+        let state = states
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("update before start: {update}"));
+        assert!(
+            state.is_none(),
+            "duplicate terminal or late progress: {update}"
+        );
+        if let Some(status @ ("completed" | "failed")) = update["status"].as_str() {
+            *state = Some(status);
+        }
+    }
+    let actual = ids
+        .iter()
+        .map(|id| states[id.as_str()].unwrap_or_else(|| panic!("unsettled card: {id}")))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected, "tool lifecycle transcript: {updates:?}");
+    ids
+}
+
+fn assert_answer_once(updates: &[Value], answer: &str) {
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| {
+                update["sessionUpdate"] == "agent_message_chunk"
+                    && update["content"]["text"].as_str().map(str::trim) == Some(answer.trim())
+            })
+            .count(),
+        1,
+        "committed answer missing or duplicated: {updates:?}"
+    );
 }
 
 #[test]
@@ -882,6 +1004,221 @@ fn provider_prompt_streams_updates_and_returns_end_turn() {
 
     assert_agent_chunk(&acp, &session_id, "fixture response");
     assert_prompt_end_turn(&acp.response(3), 3);
+    acp.finish();
+}
+
+fn complete_read_turn(
+    acp: &mut AcpProcess,
+    provider: &ProviderServer,
+    session_id: &str,
+    id: u64,
+) -> Vec<Value> {
+    send_prompt(acp, id, session_id, "read the durable fixture");
+    provider.request().respond(&tool_completion(
+        "provider-reused-id",
+        "read_file",
+        json!({"paths": ["sample.txt"], "start_line": 1, "end_line": 1, "include_anchors": false}),
+    ));
+    let follow_up = provider.request();
+    let result = follow_up.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    // Host IDs are presentation metadata, not replacements for provider call IDs.
+    assert_eq!(result["tool_call_id"], "provider-reused-id");
+    assert!(
+        result["content"]
+            .to_string()
+            .contains("durable file contents")
+    );
+    follow_up.respond(&text_completion("same committed answer"));
+    let (response, updates) = acp.collect_response(id, session_id);
+    assert_prompt_end_turn(&response, id);
+    assert_cards(&updates, &["completed"]);
+    assert_answer_once(&updates, "same committed answer");
+    updates
+}
+
+#[test]
+fn durable_tool_ids_survive_restart_load_and_silent_resume() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("durable-tool-ids");
+    // A partial read avoids unrelated unchanged-full-file cache notices.
+    fs::write(
+        cwd.join("sample.txt"),
+        "durable file contents\nsecond line\n",
+    )
+    .unwrap();
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+    let mut live = complete_read_turn(&mut acp, &provider, &session_id, 3);
+    live.extend(complete_read_turn(&mut acp, &provider, &session_id, 4));
+    let mut ids = assert_cards(&live, &["completed", "completed"]);
+    acp.assert_silent();
+
+    acp = acp.restart();
+    initialize(&mut acp, 1);
+    acp.send(2, "session/load", lifecycle_params(&session_id, &cwd));
+    let (loaded, replay) = acp.collect_response(2, &session_id);
+    assert!(loaded["result"]["configOptions"].is_array(), "{loaded}");
+    assert_eq!(assert_cards(&replay, &["completed", "completed"]), ids);
+    let tool_frames = |updates: &[Value]| {
+        updates
+            .iter()
+            .filter(|update| {
+                matches!(
+                    update["sessionUpdate"].as_str(),
+                    Some("tool_call" | "tool_call_update")
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tool_frames(&replay),
+        tool_frames(&live),
+        "saved tool semantics must not be reconstructed differently"
+    );
+    assert_eq!(
+        replay
+            .iter()
+            .filter(|update| {
+                update["sessionUpdate"] == "agent_message_chunk"
+                    && update["content"]["text"] == "same committed answer"
+            })
+            .count(),
+        2,
+        "identical public answers from separate turns must both replay"
+    );
+    assert_available_commands(&acp, &session_id);
+    let continued = complete_read_turn(&mut acp, &provider, &session_id, 3);
+    let continued_ids = assert_cards(&continued, &["completed"]);
+    assert!(
+        !ids.contains(&continued_ids[0]),
+        "load reused a durable invocation ID"
+    );
+    ids.extend(continued_ids);
+
+    acp.send(4, "session/close", json!({"sessionId": session_id}));
+    assert_empty_success(&acp.response(4), 4);
+    acp.send(5, "session/resume", lifecycle_params(&session_id, &cwd));
+    let (resumed, resume_updates) = acp.collect_response(5, &session_id);
+    assert!(resumed["result"]["configOptions"].is_array(), "{resumed}");
+    assert!(
+        resume_updates.is_empty(),
+        "resume replayed conversation: {resume_updates:?}"
+    );
+    assert_available_commands(&acp, &session_id);
+    acp.assert_silent();
+    let resumed_turn = complete_read_turn(&mut acp, &provider, &session_id, 6);
+    assert!(
+        !ids.contains(&assert_cards(&resumed_turn, &["completed"])[0]),
+        "resume lost durable identity state"
+    );
+    acp.assert_silent();
+    acp.finish();
+}
+
+#[test]
+fn applied_manual_compression_refreshes_usage_before_response_and_preserves_public_history() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("applied-compression");
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+    let mut before = 0;
+    let answers = (0..7)
+        .map(|index| {
+            format!(
+                "Completed task {index}: {}",
+                "verified result details; ".repeat(300)
+            )
+        })
+        .collect::<Vec<_>>();
+    for (index, answer) in answers.iter().enumerate() {
+        let id = 10 + u64::try_from(index).unwrap();
+        send_prompt(
+            &mut acp,
+            id,
+            &session_id,
+            &format!("Complete independent task {index}."),
+        );
+        provider.request().respond(&text_completion(answer));
+        let (response, updates) = acp.collect_response(id, &session_id);
+        assert_prompt_end_turn(&response, id);
+        assert_answer_once(&updates, answer);
+        before = updates
+            .iter()
+            .rev()
+            .find(|update| update["sessionUpdate"] == "usage_update")
+            .expect("real context usage before compression")["used"]
+            .as_u64()
+            .unwrap();
+    }
+    send_prompt(&mut acp, 20, &session_id, "/compress");
+    let (response, updates) = acp.collect_response(20, &session_id);
+    assert_prompt_end_turn(&response, 20);
+    assert_cards(&updates, &[]); // Housekeeping is not a model-requested tool.
+    assert_answer_once(&updates, "Compressing context…");
+    assert_answer_once(&updates, "Context compressed.");
+    let applied = updates
+        .iter()
+        .position(|update| {
+            update["content"]["text"].as_str().map(str::trim) == Some("Context compressed.")
+        })
+        .unwrap();
+    let usage = updates
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, update)| update["sessionUpdate"] == "usage_update")
+        .expect("applied compression must refresh usage before the prompt response");
+    assert!(
+        usage.0 > applied,
+        "usage must describe the applied checkpoint"
+    );
+    let after = usage.1["used"].as_u64().unwrap();
+    assert!(
+        after > 0 && after < before,
+        "compression did not reduce real context: {before} -> {after}"
+    );
+    assert_eq!(usage.1["size"], 128_000);
+    assert!(
+        !updates
+            .iter()
+            .any(|update| update.to_string().contains("History processor:")),
+        "private checkpoint leaked"
+    );
+    // Text-only history has no tool-response summarization calls.
+    provider.assert_no_request();
+    acp.assert_silent();
+
+    send_prompt(&mut acp, 21, &session_id, "continue after compression");
+    let next = provider.request();
+    assert!(
+        next.body["messages"]
+            .to_string()
+            .contains("History processor:"),
+        "checkpoint must actually reach the next provider request"
+    );
+    next.respond(&text_completion("checkpoint continuation complete"));
+    let (response, updates) = acp.collect_response(21, &session_id);
+    assert_prompt_end_turn(&response, 21);
+    assert_answer_once(&updates, "checkpoint continuation complete");
+    acp.send(22, "session/close", json!({"sessionId": session_id}));
+    assert_empty_success(&acp.response(22), 22);
+    acp.send(23, "session/load", lifecycle_params(&session_id, &cwd));
+    let (response, replay) = acp.collect_response(23, &session_id);
+    assert!(response["result"].is_object(), "{response}");
+    for answer in &answers {
+        assert_answer_once(&replay, answer);
+    }
+    assert_answer_once(&replay, "checkpoint continuation complete");
+    assert_available_commands(&acp, &session_id);
     acp.finish();
 }
 
@@ -932,18 +1269,21 @@ fn finished_goal_closing_failure_publishes_authoritative_result_and_returns_end_
 
     provider.request().fail("closing retry failed");
 
-    let update = acp.matching(|message| {
-        message.get("method").and_then(Value::as_str) == Some("session/update")
-            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-    });
-    assert_eq!(update["params"]["sessionId"], session_id);
-    let closing = update["params"]["update"]["content"]["text"]
-        .as_str()
-        .expect("goal closing text");
-    assert!(closing.contains("Outcome: The fixture is healthy."));
-    assert!(closing.contains("Verification: Fixture inspection passed."));
-    assert!(closing.contains("final closing response was interrupted"));
-    assert_prompt_end_turn(&acp.response(3), 3);
+    let (response, updates) = acp.collect_response(3, &session_id);
+    assert_prompt_end_turn(&response, 3);
+    let closing = updates
+        .iter()
+        .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
+        .filter_map(|update| update["content"]["text"].as_str())
+        .filter(|text| text.contains("Outcome: The fixture is healthy."))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        closing.len(),
+        1,
+        "authoritative closing missing or duplicated: {updates:?}"
+    );
+    assert!(closing[0].contains("Verification: Fixture inspection passed."));
+    assert!(closing[0].contains("final closing response was interrupted"));
     acp.finish();
 }
 
@@ -976,48 +1316,53 @@ fn submitted_plan_returns_end_turn_instead_of_terminal_tool_error() {
         }),
     ));
 
-    let plan_update = acp.matching(|message| {
-        message.get("method").and_then(Value::as_str) == Some("session/update")
-            && message["params"]["sessionId"] == session_id
-            && message["params"]["update"]["sessionUpdate"] == "plan"
-    });
-    assert!(
-        plan_update["params"]["update"]
-            .to_string()
-            .contains("Requirements"),
-        "{plan_update}"
-    );
-
-    let acknowledgment = acp.matching(|message| {
-        message.get("method").and_then(Value::as_str) == Some("session/update")
-            && message["params"]["sessionId"] == session_id
-            && message["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-            && message["params"]["update"]["content"]["text"]
-                == "Plan “fixture-plan” is ready (1 step)."
-    });
-    assert_eq!(
-        acknowledgment["params"]["update"]["content"]["text"],
-        "Plan “fixture-plan” is ready (1 step)."
-    );
-    let response = acp.response(4);
+    let (response, updates) = acp.collect_response(4, &session_id);
     assert_prompt_end_turn(&response, 4);
-    let pending = acp.pending.borrow();
-    assert!(
-        pending.iter().all(|message| {
-            let update = &message["params"]["update"];
-            let kind = update["sessionUpdate"].as_str();
-            let text = update["content"]["text"].as_str();
-            kind != Some("tool_call")
-                && kind != Some("tool_call_update")
-                && kind != Some("plan")
-                && !text.is_some_and(|text| {
-                    text.contains("# fixture-plan")
-                        || text == "Plan “fixture-plan” is ready (1 step)."
-                })
-        }),
-        "plan activity must use one native plan and one concise acknowledgment: {pending:?}"
+    assert_cards(&updates, &["completed"]);
+    let plans = updates
+        .iter()
+        .filter(|update| update["sessionUpdate"] == "plan")
+        .collect::<Vec<_>>();
+    assert_eq!(plans.len(), 1, "one authoritative checklist: {updates:?}");
+    assert_eq!(
+        plans[0]["entries"],
+        json!([{
+            "content": "Implement and verify", "priority": "medium", "status": "pending"
+        }])
     );
-    drop(pending);
+    let finished = updates
+        .iter()
+        .find(|update| {
+            update["sessionUpdate"] == "tool_call_update" && update["status"] == "completed"
+        })
+        .unwrap();
+    let documents = finished["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| {
+            (block["type"] == "content" && block["content"]["type"] == "resource")
+                .then_some(&block["content"]["resource"])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        documents.len(),
+        1,
+        "one proposal on the real submit card: {finished}"
+    );
+    assert_eq!(documents[0]["mimeType"], "text/markdown");
+    let document = documents[0]["text"].as_str().unwrap();
+    assert!(document.contains("## Requirements"));
+    assert!(document.contains("Implement the requested ACP behavior."));
+    assert!(document.contains("## Technical Design"));
+    assert!(document.contains("Map successful terminal Plan tool use"));
+    assert!(
+        updates
+            .iter()
+            .all(|update| update["sessionUpdate"] != "agent_message_chunk"),
+        "submit must not duplicate its proposal/acknowledgment in conversation text: {updates:?}"
+    );
+    acp.assert_silent();
     acp.finish();
 }
 #[test]
@@ -1118,8 +1463,27 @@ fn config_can_be_set_before_during_and_after_a_provider_prompt() {
         "mode-build"
     );
 
+    acp.send(
+        30,
+        "session/set_config_option",
+        json!({
+            "sessionId": session_id, "configId": "model", "value": "offline-next"
+        }),
+    );
+    let before_model = acp.response(30);
+    assert_eq!(before_model["result"]["configOptions"][2]["id"], "model");
+    assert_eq!(
+        before_model["result"]["configOptions"][2]["currentValue"],
+        "offline-next"
+    );
+
     send_prompt(&mut acp, 4, &session_id, "hold this turn");
     let request = provider.request();
+    assert_eq!(
+        request.body["model"], "offline-next",
+        "selection must reach the actual provider"
+    );
+
     acp.send(
         5,
         "session/set_config_option",
@@ -1130,10 +1494,34 @@ fn config_can_be_set_before_during_and_after_a_provider_prompt() {
         during["result"]["configOptions"][0]["currentValue"],
         "mode-plan"
     );
+    acp.send(
+        31,
+        "session/set_config_option",
+        json!({
+            "sessionId": session_id, "configId": "model", "value": "offline"
+        }),
+    );
+    assert_eq!(
+        acp.response(31)["result"]["configOptions"][2]["currentValue"],
+        "offline"
+    );
+
     request.respond(&text_completion("turn completed"));
 
     assert_agent_chunk(&acp, &session_id, "turn completed");
     assert_prompt_end_turn(&acp.response(4), 4);
+
+    send_prompt(
+        &mut acp,
+        7,
+        &session_id,
+        "use the model selected during the previous turn",
+    );
+    let next = provider.request();
+    assert_eq!(next.body["model"], "offline");
+    next.respond(&text_completion("during selection applied"));
+    assert_agent_chunk(&acp, &session_id, "during selection applied");
+    assert_prompt_end_turn(&acp.response(7), 7);
 
     acp.send(
         6,
@@ -1144,6 +1532,143 @@ fn config_can_be_set_before_during_and_after_a_provider_prompt() {
         acp.response(6)["result"]["configOptions"][0]["currentValue"],
         "mode-build"
     );
+    acp.send(
+        32,
+        "session/set_config_option",
+        json!({
+            "sessionId": session_id, "configId": "model", "value": "offline-next"
+        }),
+    );
+    assert_eq!(
+        acp.response(32)["result"]["configOptions"][2]["currentValue"],
+        "offline-next"
+    );
+    acp.send(
+        33,
+        "session/set_config_option",
+        json!({
+            "sessionId": session_id, "configId": "mimir.model", "value": "offline"
+        }),
+    );
+    assert_eq!(acp.response(33)["error"]["code"], -32602, "no legacy alias");
+    send_prompt(&mut acp, 8, &session_id, "use the final selected model");
+    let final_request = provider.request();
+    assert_eq!(final_request.body["model"], "offline-next");
+    final_request.respond(&text_completion("after selection applied"));
+    assert_agent_chunk(&acp, &session_id, "after selection applied");
+    assert_prompt_end_turn(&acp.response(8), 8);
+
+    acp.finish();
+}
+
+const HUMAN_COMMAND_FIXTURE_COMMANDS: &[&str] = &[
+    "plan",
+    "goal",
+    "compress",
+    "init",
+    "echo",
+    "ask",
+    "context",
+    "operation",
+];
+
+#[test]
+fn concurrent_guest_display_is_transient_and_does_not_finalize_parent_card() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.commands");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/human_command_guest.wasm"),
+    )
+    .unwrap();
+    let cwd = acp.cwd("concurrent-display");
+    initialize(&mut acp, 1);
+    let session = new_session_with_commands(&mut acp, 2, &cwd, HUMAN_COMMAND_FIXTURE_COMMANDS);
+    send_prompt(
+        &mut acp,
+        3,
+        &session,
+        "delegate while the side command runs",
+    );
+    provider.request().respond(&tool_completion(
+        "parent-tool",
+        "agent",
+        json!({
+            "operation": {"kind":"launch", "agent":"explore"},
+            "brief": {"objective":"Inspect the workspace"},
+            "description":"Held parent card", "run_in_background":false
+        }),
+    ));
+    let started = tool_start(&acp);
+    let card = started["params"]["update"]["toolCallId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let child = provider.request();
+    send_prompt(&mut acp, 4, &session, "/echo TRANSIENT_COMMAND_SENTINEL");
+    let mut displays = 0;
+    loop {
+        let message = acp.recv_wire();
+        assert_ne!(message["id"], 3, "parent cannot finish while child is held");
+        let update = &message["params"]["update"];
+        if update["sessionUpdate"] == "agent_message_chunk" {
+            assert_eq!(
+                update["content"]["text"],
+                "guest:TRANSIENT_COMMAND_SENTINEL"
+            );
+            displays += 1;
+        }
+        if update["toolCallId"] == card {
+            assert_ne!(
+                update["status"], "failed",
+                "side command finalized parent's card"
+            );
+            assert_ne!(update["status"], "completed", "child has not completed");
+        }
+        if message["id"] == 4 {
+            assert_prompt_end_turn(&message, 4);
+            break;
+        }
+    }
+    assert_eq!(displays, 1);
+    child.respond(&tool_completion("child-report", "report_subagent_result", json!({
+        "role":"explore", "summary":"inspection complete",
+        "payload":{"kind":"investigation", "data":{"findings":[{
+            "claim":"Workspace inspected", "evidence":[{"path":"Cargo.toml", "symbol":"workspace", "detail":"Manifest inspected"}], "confidence":"high"
+        }]}}
+    })));
+    assert_eq!(
+        tool_finished(&acp, &card)["params"]["update"]["status"],
+        "completed"
+    );
+    let parent = provider.request();
+    assert!(
+        !parent.body["messages"]
+            .to_string()
+            .contains("TRANSIENT_COMMAND_SENTINEL")
+    );
+    parent.respond(&text_completion("parent completed"));
+    assert_agent_chunk(&acp, &session, "parent completed");
+    assert_prompt_end_turn(&acp.response(3), 3);
+    acp.send(5, "session/close", json!({"sessionId":session}));
+    assert_empty_success(&acp.response(5), 5);
+    acp.send(6, "session/load", lifecycle_params(&session, &cwd));
+    loop {
+        let message = acp.recv_wire();
+        assert!(
+            !message.to_string().contains("TRANSIENT_COMMAND_SENTINEL"),
+            "Display must not replay"
+        );
+        if message["id"] == 6 {
+            assert!(message.get("error").is_none());
+            break;
+        }
+    }
+    assert_command_catalog(&acp, &session, HUMAN_COMMAND_FIXTURE_COMMANDS);
     acp.finish();
 }
 
@@ -1162,14 +1687,15 @@ fn mutating_tool_executes_without_permission_round_trip() {
         json!({"path": "created.txt", "content": "created by ACP\n"}),
     ));
 
-    let started = tool_update(&acp, "call-create", "tool_call");
+    let started = tool_start(&acp);
+    let invocation_id = started["params"]["update"]["toolCallId"].as_str().unwrap();
     assert_eq!(started["params"]["update"]["title"], "Write: created.txt");
     assert!(
         started["params"]["update"]["locations"][0]["path"]
             .as_str()
             .is_some_and(|path| path.ends_with("/created.txt"))
     );
-    let finished = tool_update(&acp, "call-create", "tool_call_update");
+    let finished = tool_finished(&acp, invocation_id);
     assert_eq!(finished["params"]["update"]["title"], "Write: created.txt");
     assert_eq!(finished["params"]["update"]["status"], "completed");
     let finished_wire = finished.to_string();
@@ -1201,6 +1727,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
     let cwd = acp.cwd("brave-subagent");
+    fs::write(cwd.join("child.txt"), "CHILD_PRIVATE_TRANSCRIPT_SENTINEL\n").unwrap();
     initialize(&mut acp, 1);
     let session_id = new_session(&mut acp, 2, &cwd);
 
@@ -1226,7 +1753,8 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
         }),
     ));
 
-    let started = tool_update(&acp, "call-agent", "tool_call");
+    let started = tool_start(&acp);
+    let invocation_id = started["params"]["update"]["toolCallId"].as_str().unwrap();
     assert_eq!(
         started["params"]["update"]["title"],
         "Explore: Inspect project"
@@ -1237,6 +1765,37 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
             .to_string()
             .contains("Inspect the project")
     );
+    child.respond(&tool_completion(
+        "child-read",
+        "read_file",
+        json!({"paths":["child.txt"], "include_anchors":false}),
+    ));
+    let child = provider.request();
+    assert!(
+        child.body["messages"]
+            .to_string()
+            .contains("CHILD_PRIVATE_TRANSCRIPT_SENTINEL")
+    );
+    // The child is held at its next request while the foreground parent is silent.
+    let progress = acp.matching(|message| {
+        let update = &message["params"]["update"];
+        update["sessionUpdate"] == "tool_call_update"
+            && update["toolCallId"] == invocation_id
+            && update["status"] == "in_progress"
+            && update["rawOutput"]["toolUses"]
+                .as_u64()
+                .is_some_and(|count| count >= 1)
+    });
+    assert!(
+        progress["params"]["update"]["content"].is_array(),
+        "semantic progress on the existing delegation card"
+    );
+    assert!(
+        !progress
+            .to_string()
+            .contains("CHILD_PRIVATE_TRANSCRIPT_SENTINEL")
+    );
+
     child.respond(&tool_completion(
         "call-report",
         "report_subagent_result",
@@ -1260,7 +1819,7 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
         }),
     ));
 
-    let finished = tool_update(&acp, "call-agent", "tool_call_update");
+    let finished = tool_finished(&acp, invocation_id);
     assert_eq!(
         finished["params"]["update"]["title"],
         "Explore: Inspect project"
@@ -1276,7 +1835,260 @@ fn native_subagent_executes_in_plan_without_permission_round_trip() {
 
     assert_agent_chunk(&acp, &session_id, "subagent integrated");
     assert_prompt_end_turn(&acp.response(4), 4);
+    assert!(
+        acp.pending.borrow().iter().all(|message| {
+            message["params"]["update"]["sessionUpdate"] != "tool_call"
+                && !message
+                    .to_string()
+                    .contains("CHILD_PRIVATE_TRANSCRIPT_SENTINEL")
+        }),
+        "child tool transcript must not become separate ACP cards"
+    );
+
     acp.finish();
+}
+
+#[test]
+fn cancelled_foreground_child_settles_before_response_and_rejects_late_output() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("cancel-child");
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+    send_prompt(&mut acp, 3, &session_id, "delegate work until cancelled");
+    provider.request().respond(&tool_completion(
+        "cancel-child",
+        "agent",
+        json!({
+            "operation": {"kind": "launch", "agent": "explore"},
+            "brief": {"objective": "Hold the child request until cancelled."},
+            "description": "Held child", "run_in_background": false
+        }),
+    ));
+    // A real child provider request is the cancellation barrier, not a delay.
+    let held_child = provider.request();
+    assert!(
+        held_child.body["messages"]
+            .to_string()
+            .contains("Hold the child request")
+    );
+    acp.send_raw(
+        &json!({"jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session_id}})
+            .to_string(),
+    );
+    let (cancelled, updates) = acp.collect_response(3, &session_id);
+    assert_eq!(
+        cancelled["result"]["stopReason"], "cancelled",
+        "{cancelled}"
+    );
+    let child_id = assert_cards(&updates, &["failed"])[0].clone();
+    held_child.respond(&text_completion("LATE_CHILD_OUTPUT_SENTINEL"));
+    send_prompt(
+        &mut acp,
+        4,
+        &session_id,
+        "continue after child cancellation",
+    );
+    let recovery = provider.request();
+    assert!(
+        !recovery.body["messages"]
+            .to_string()
+            .contains("LATE_CHILD_OUTPUT_SENTINEL")
+    );
+    recovery.respond(&text_completion("child cancellation recovered"));
+    let (response, after) = acp.collect_response(4, &session_id);
+    assert_prompt_end_turn(&response, 4);
+    assert_cards(&after, &[]);
+    assert_answer_once(&after, "child cancellation recovered");
+    assert!(
+        after.iter().all(|update| update["toolCallId"] != child_id
+            && !update.to_string().contains("LATE_CHILD_OUTPUT_SENTINEL")),
+        "late cancelled-turn output: {after:?}"
+    );
+    acp.assert_silent();
+    acp.finish();
+}
+
+#[test]
+fn provider_retry_notice_precedes_committed_answer_without_repeating_tool_effects() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let cwd = acp.cwd("retry-order");
+    initialize(&mut acp, 1);
+    let session_id = new_session(&mut acp, 2, &cwd);
+    send_prompt(
+        &mut acp,
+        3,
+        &session_id,
+        "write once then retry the provider",
+    );
+    provider.request().respond(&tool_completion(
+        "write-once",
+        "write_file",
+        json!({
+            "path":"retry.txt", "content":"exactly one tool effect\n"
+        }),
+    ));
+    provider
+        .request()
+        .fail("deterministic retry after the tool completed");
+    let retry = provider.request();
+    let results = retry.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["tool_call_id"], "write-once");
+    retry.respond(&text_completion("retry committed answer"));
+    // Deliberately consume notifications only after the final provider request.
+    let (response, updates) = acp.collect_response(3, &session_id);
+    assert_prompt_end_turn(&response, 3);
+    assert_cards(&updates, &["completed"]);
+    assert_answer_once(&updates, "retry committed answer");
+    let notices = updates
+        .iter()
+        .enumerate()
+        .filter(|(_, update)| {
+            update["sessionUpdate"] == "agent_message_chunk"
+                && update["content"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Provider request interrupted; retrying"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1, "one useful retry notice: {updates:?}");
+    let terminal = updates
+        .iter()
+        .position(|update| update["status"] == "completed")
+        .unwrap();
+    let answer = updates
+        .iter()
+        .position(|update| update["content"]["text"] == "retry committed answer")
+        .unwrap();
+    assert!(
+        terminal < notices[0].0 && notices[0].0 < answer,
+        "retry reordered committed transitions: {updates:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("retry.txt")).unwrap(),
+        "exactly one tool effect\n"
+    );
+    acp.assert_silent();
+    acp.finish();
+}
+
+#[test]
+fn shell_terminal_capability_preserves_attachment_and_replays_saved_output() {
+    for has_terminal in [false, true] {
+        let provider = ProviderServer::start();
+        let mut acp = AcpProcess::start_with_provider(provider.base_url());
+        let cwd = acp.cwd("terminal-replay");
+        acp.send(
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{"terminal":has_terminal}}),
+        );
+        assert_eq!(acp.response(1)["result"]["protocolVersion"], 1);
+        let session_id = new_session(&mut acp, 2, &cwd);
+        let mut live = Vec::new();
+        for index in 0..3 {
+            let id = 10 + index;
+            send_prompt(&mut acp, id, &session_id, "run the short shell fixture");
+            provider.request().respond(&tool_completion(
+                "reused-shell",
+                "shell",
+                json!({
+                    "command":"printf 'terminal fixture complete\\n'", "timeout_seconds":10
+                }),
+            ));
+            if has_terminal {
+                complete_client_terminal(
+                    &mut acp,
+                    &session_id,
+                    &format!("client-terminal-{index}"),
+                );
+            }
+            let next = provider.request();
+            assert!(
+                next.body["messages"]
+                    .to_string()
+                    .contains("terminal fixture complete")
+            );
+            next.respond(&text_completion("shell turn complete"));
+            let (response, updates) = acp.collect_response(id, &session_id);
+            assert_prompt_end_turn(&response, id);
+            assert_cards(&updates, &["completed"]);
+            assert_answer_once(&updates, "shell turn complete");
+            let finished = updates
+                .iter()
+                .find(|update| update["status"] == "completed")
+                .unwrap();
+            let content = finished["content"].as_array().unwrap();
+            if has_terminal {
+                assert_eq!(
+                    content,
+                    &vec![
+                        json!({"type":"terminal", "terminalId":format!("client-terminal-{index}")})
+                    ],
+                    "terminal is primary content, without duplicated stdout"
+                );
+                let attached = updates
+                    .iter()
+                    .position(|update| {
+                        update["sessionUpdate"] == "tool_call_update"
+                            && update["status"].is_null()
+                            && update["content"][0]["type"] == "terminal"
+                    })
+                    .expect("batched delivery must not consume Finished before TerminalAttached");
+                let terminal = updates
+                    .iter()
+                    .position(|update| update["status"] == "completed")
+                    .unwrap();
+                assert!(
+                    attached < terminal,
+                    "attachment must precede terminal state"
+                );
+            } else {
+                assert!(!content.iter().any(|block| block["type"] == "terminal"));
+                assert!(
+                    content
+                        .iter()
+                        .any(|block| block.to_string().contains("terminal fixture complete")),
+                    "text fallback missing"
+                );
+            }
+            live.extend(updates);
+        }
+        let ids = assert_cards(&live, &["completed", "completed", "completed"]);
+        acp = acp.restart();
+        initialize(&mut acp, 1);
+        acp.send(2, "session/load", lifecycle_params(&session_id, &cwd));
+        let (response, replay) = acp.collect_response(2, &session_id);
+        assert!(response["result"].is_object(), "{response}");
+        assert_eq!(
+            assert_cards(&replay, &["completed", "completed", "completed"]),
+            ids
+        );
+        for update in replay
+            .iter()
+            .filter(|update| update["status"] == "completed")
+        {
+            let content = update["content"].as_array().unwrap();
+            assert!(
+                !content.iter().any(|block| block["type"] == "terminal"),
+                "expired terminal handle replayed"
+            );
+            assert!(
+                content
+                    .iter()
+                    .any(|block| block.to_string().contains("terminal fixture complete")),
+                "saved shell output missing: {update}"
+            );
+        }
+        assert_available_commands(&acp, &session_id);
+        acp.finish();
+    }
 }
 
 #[test]
@@ -1380,12 +2192,13 @@ fn client_supplied_stdio_mcp_is_connected_and_used_by_a_prompt() {
         }),
     ));
 
-    let started = tool_update(&acp, "call-mcp", "tool_call");
+    let started = tool_start(&acp);
+    let invocation_id = started["params"]["update"]["toolCallId"].as_str().unwrap();
     assert_eq!(
         started["params"]["update"]["title"],
         "MCP fixture.fixture_echo"
     );
-    let finished = tool_update(&acp, "call-mcp", "tool_call_update");
+    let finished = tool_finished(&acp, invocation_id);
     assert_eq!(
         finished["params"]["update"]["title"],
         "MCP fixture.fixture_echo"
@@ -1526,7 +2339,14 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         "session/new",
         json!({"cwd": parent_cwd, "mcpServers": []}),
     );
-    let response = acp.response(2);
+    // This isolated HOME has no Wasmtime cache. Cold Cranelift compilation of
+    // the real SDK guest takes over 20s in a debug host, before activation/RPC
+    // work begins. Budget compilation separately; all later RPCs retain 15s.
+    let response = acp.recv_wire_before(Instant::now() + Duration::from_secs(90));
+    assert_eq!(
+        response["id"], 2,
+        "startup response precedes advertisements"
+    );
     let parent = response["result"]["sessionId"]
         .as_str()
         .unwrap()

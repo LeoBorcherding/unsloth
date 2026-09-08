@@ -1,10 +1,11 @@
 /// Control of persistent conversations through the same session runtime used
-/// by Mimir's frontends. Session resources own a live attachment, not the saved
-/// transcript. Releasing the last attachment stops its work; it never deletes
-/// saved conversation data.
+/// by Mimir's frontends. Open/create own a live attachment; current borrows the
+/// exact live incarnation. Releasing the last owner stops its work but never
+/// deletes saved conversation data.
 interface session-control {
     use plugin-runtime.{call-context};
-    use session-observation.{observation, message, question-option, question, user-request};
+    use agent-types.{message};
+    use session-observation.{observation, question-option, question, user-request};
 
     enum mode { build, plan }
     record configuration {
@@ -88,6 +89,21 @@ interface session-control {
         markdown: string,
         status: plan-status,
     }
+    /// Hard tail bounds, trimming whole tool exchanges rather than exceeding N.
+    /// Bytes sum individually JSON-encoded native messages, not tokens or WIT
+    /// wire bytes. An oversized newest group yields no messages, not older context.
+
+    record context-selection { max-messages: u32, max-bytes: u32 }
+    record context-revision { generation: u64, leaf: option<string> }
+    record context-snapshot {
+        session-id: string,
+        revision: context-revision,
+        messages: list<message>,
+        omitted-messages: u64,
+        incomplete-messages: u64,
+        bytes: u64,
+    }
+
     record snapshot {
         info: session-info,
         configuration: configuration,
@@ -145,6 +161,9 @@ interface session-control {
         /// at the next prompt boundary; an in-flight request may be cancelled on release.
         attach-mcp: async func(context: borrow<call-context>, servers: list<mcp-server>) -> result<mcp-attachment, string>;
         snapshot: async func(context: borrow<call-context>) -> result<snapshot, string>;
+        /// Bounded committed model conversation. Zero selects no messages;
+        /// limits may not exceed 4096 messages or 4 MiB.
+        context-snapshot: async func(context: borrow<call-context>, selection: context-selection) -> result<context-snapshot, string>;
         subscribe: func() -> result<stream<event>, string>;
         /// Returns after acceptance. Completion arrives in the event stream.
         /// start rejects a busy session; follow-up queues behind its active work.
@@ -158,8 +177,15 @@ interface session-control {
         decide-plan: async func(context: borrow<call-context>, plan-id: string, decision: plan-decision) -> result<option<string>, string>;
         /// Only the named pending request can be answered.
         answer: func(request-id: string, answers: list<answer>) -> result<_, string>;
-        cancel: func();
+        /// True only when this call newly cancels the named admitted request.
+        /// Completion is published after persistence and active child drain.
+        cancel-request: async func(context: borrow<call-context>, id: string) -> result<bool, string>;
+        cancel-all: func();
     }
+
+    /// Non-owning access to this callback's live session. Never restores or
+    /// retargets a reopened ID; initial activation returns a not-ready error.
+    current: func(context: borrow<call-context>) -> result<option<session>, string>;
 
     catalog: func() -> list<provider-choice>;
     %list: async func(context: borrow<call-context>, cwd: option<string>, cursor: option<string>) -> result<session-page, string>;

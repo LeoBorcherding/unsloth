@@ -156,7 +156,7 @@ mod tests {
             "policy-test",
             name,
             input,
-            ToolPresentation::new(kind).with_preview(preview),
+            ToolPresentation::new(kind, name).with_preview(preview),
         );
         tool.status = status;
         tool
@@ -167,7 +167,7 @@ mod tests {
         let file_read = tool(
             ToolDisplayKind::FileRead,
             ToolStatus::Done,
-            ToolPreviewPolicy::Auto,
+            ToolPreviewPolicy::Full,
         );
         assert_eq!(
             detail_policy(
@@ -226,7 +226,7 @@ mod tests {
         let mut retrieval = tool(
             ToolDisplayKind::FileContentSearch,
             ToolStatus::Done,
-            ToolPreviewPolicy::Auto,
+            ToolPreviewPolicy::Full,
         );
         retrieval.output_profile = Some(ToolOutputProfile::Retrieval(RetrievalProfile {
             subject: "needle".to_string(),
@@ -290,21 +290,21 @@ mod tests {
             "web_search",
             ToolDisplayKind::Web,
             ToolStatus::Done,
-            ToolPreviewPolicy::Auto,
+            ToolPreviewPolicy::Full,
             &json!({ "query": "rust" }),
         );
         let web_fetch = tool_with_input(
             mimir_tools::tool_names::WEB_FETCH,
             ToolDisplayKind::Web,
             ToolStatus::Done,
-            ToolPreviewPolicy::Auto,
+            ToolPreviewPolicy::Full,
             &json!({ "url": "https://example.com" }),
         );
         let shell = tool_with_input(
             mimir_tools::tool_names::SHELL,
             ToolDisplayKind::Shell,
             ToolStatus::Done,
-            ToolPreviewPolicy::Auto,
+            ToolPreviewPolicy::Full,
             &json!({ "command": "ls src" }),
         );
         let cases = [
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn image_plan_and_user_request_policies_cover_success_and_error_states() {
         for kind in [ToolDisplayKind::ImageView, ToolDisplayKind::Plan] {
-            let done = tool(kind, ToolStatus::Done, ToolPreviewPolicy::Auto);
+            let done = tool(kind, ToolStatus::Done, ToolPreviewPolicy::Full);
             let error = tool(kind, ToolStatus::Error, ToolPreviewPolicy::Compact);
             assert_eq!(
                 detail_policy(&done, kind, ToolOutputMode::Full),

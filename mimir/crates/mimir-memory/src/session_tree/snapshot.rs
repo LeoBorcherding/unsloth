@@ -37,7 +37,7 @@ pub struct SessionProjectionSnapshot {
     pub active_leaf: SessionLeafTarget,
     pub projected_entries: Vec<ProjectedSessionEntry>,
     pub model_messages: Vec<Message>,
-    pub display_items: Vec<SessionDisplayItem>,
+    pub display_items: Vec<SessionDisplayEntry>,
     pub selected_mode: Option<SelectedMode>,
     pub branch_state: Option<mimir_types::SessionBranchState>,
     pub plan_lifecycle: Option<SessionPlanLifecycle>,
@@ -63,6 +63,13 @@ pub struct CompletedRun {
     pub source_boundary: String,
     /// Exact provider-valid observation messages selected from the run tail.
     pub observation_messages: Vec<Message>,
+}
+
+/// Public content retains its immutable journal identity across compression.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SessionDisplayEntry {
+    pub entry_id: String,
+    pub item: SessionDisplayItem,
 }
 
 /// Display item for rebuilding the active visible transcript.
@@ -442,24 +449,57 @@ impl SessionTranscriptCounts {
     }
 }
 
-pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Vec<SessionDisplayItem> {
-    let mut items = Vec::new();
-    for entry in path {
-        if let Some(compaction) = entry.compaction() {
-            items.push(SessionDisplayItem::Compaction(SessionCompactionDisplay {
-                trigger: compaction.trigger,
-                checkpoint_id: entry.id().to_string(),
-            }));
-        } else if let Some(item) = display_item_from_entry(entry) {
-            items.push(item);
-        }
-    }
-    items
+pub(crate) fn display_items_from_path(path: &[&SessionEntry]) -> Vec<SessionDisplayEntry> {
+    path.iter()
+        .filter_map(|entry| {
+            let item = if let Some(compaction) = entry.compaction() {
+                SessionDisplayItem::Compaction(SessionCompactionDisplay {
+                    trigger: compaction.trigger,
+                    checkpoint_id: entry.id().to_string(),
+                })
+            } else {
+                display_item_from_entry(entry)?
+            };
+            Some(SessionDisplayEntry {
+                entry_id: entry.id().to_string(),
+                item,
+            })
+        })
+        .collect()
 }
 
 fn display_item_from_entry(entry: &SessionEntry) -> Option<SessionDisplayItem> {
+    if let Some(start) = entry.tool_started() {
+        return Some(SessionDisplayItem::Message(start.message()));
+    }
+    if let Some(result) = entry.tool_finished() {
+        return Some(SessionDisplayItem::Message(Message::ToolResult(
+            result.clone(),
+        )));
+    }
     if let Some(message) = entry.message() {
-        return Some(SessionDisplayItem::Message(message.clone()));
+        let mut message = message.clone();
+        if let Message::Assistant(assistant) = &mut message
+            && let mimir_types::MessageContent::Blocks(blocks) = &mut assistant.content
+        {
+            // Model-requested calls become public only after their admission
+            // record has captured effective input and the pinned owner semantics.
+            blocks.retain(|block| {
+                !matches!(
+                    block,
+                    mimir_types::ContentBlock::ToolCall {
+                        invocation: None,
+                        ..
+                    }
+                )
+            });
+            // A call-only model message has no public row of its own. Its
+            // admission supplies the single authored start at the correct boundary.
+            if blocks.is_empty() {
+                return None;
+            }
+        }
+        return Some(SessionDisplayItem::Message(message));
     }
     if let Some(summary) = entry.branch_summary() {
         return Some(SessionDisplayItem::BranchSummary(

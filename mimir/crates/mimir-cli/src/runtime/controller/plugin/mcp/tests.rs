@@ -421,6 +421,7 @@ async fn gateway(
         session_id: "mcp-fixture".into(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
+        invocation_id: None,
         invocation_deadline: None,
         session_mode: mimir_agent::SessionMode::Build,
         tool_runtime: mimir_tools::ToolRuntimeState::default(),

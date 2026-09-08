@@ -1,0 +1,366 @@
+//! Typed guest display conversion, separate from arbitrary tool input/output JSON.
+
+use mimir_plugin::agent_types as wit;
+use mimir_types as host;
+
+macro_rules! enum_codec {
+    ($to:ident, $from:ident, $host:ident, $wire:ident, [$($variant:ident),+]) => {
+        fn $to(value: host::$host) -> wit::$wire {
+            match value { $(host::$host::$variant => wit::$wire::$variant),+ }
+        }
+        fn $from(value: wit::$wire) -> host::$host {
+            match value { $(wit::$wire::$variant => host::$host::$variant),+ }
+        }
+    };
+}
+
+enum_codec!(
+    kind_to_wit,
+    kind_from_wit,
+    ToolDisplayKind,
+    ToolDisplayKind,
+    [
+        Generic,
+        Shell,
+        FileRead,
+        ImageView,
+        FileChange,
+        FileContentSearch,
+        FilePathSearch,
+        Status,
+        Plan,
+        Answer,
+        UserRequest,
+        Web,
+        Agent,
+        Mcp
+    ]
+);
+enum_codec!(
+    preview_to_wit,
+    preview_from_wit,
+    ToolPreviewPolicy,
+    ToolPreviewPolicy,
+    [Full, Compact]
+);
+enum_codec!(
+    state_to_wit,
+    state_from_wit,
+    ToolResultState,
+    ToolResultState,
+    [Normal, Empty, NoMatches]
+);
+enum_codec!(
+    status_to_wit,
+    status_from_wit,
+    SubagentRunStatus,
+    SubagentRunStatus,
+    [
+        Queued,
+        Running,
+        Completed,
+        Failed,
+        Deadline,
+        Stopped,
+        Interrupted
+    ]
+);
+
+fn location_to_wit(value: &host::ToolLocation) -> wit::ToolLocation {
+    wit::ToolLocation {
+        path: value.path.clone(),
+        line: value.line,
+    }
+}
+fn location_from_wit(value: wit::ToolLocation) -> host::ToolLocation {
+    host::ToolLocation {
+        path: value.path,
+        line: value.line,
+    }
+}
+
+fn subagent_to_wit(value: &host::SubagentRunPresentation) -> wit::SubagentRunPresentation {
+    wit::SubagentRunPresentation {
+        attempt: value.attempt,
+        agent_id: value.agent_id.clone(),
+        agent: value.agent.clone(),
+        model: value.model.clone(),
+        description: value.description.clone(),
+        status: status_to_wit(value.status),
+        continued: value.continued,
+        background: value.background,
+        turns: value.turns,
+        timeout_ms: value.timeout_ms,
+        remaining_ms: value.remaining_ms,
+        phase: value.phase.clone(),
+        tool_uses: value.tool_uses,
+        tokens: value.tokens,
+        context_percent: value.context_percent,
+        compactions: value.compactions,
+        elapsed_ms: value.elapsed_ms,
+    }
+}
+fn subagent_from_wit(value: wit::SubagentRunPresentation) -> host::SubagentRunPresentation {
+    host::SubagentRunPresentation {
+        attempt: value.attempt,
+        agent_id: value.agent_id,
+        agent: value.agent,
+        model: value.model,
+        description: value.description,
+        status: status_from_wit(value.status),
+        continued: value.continued,
+        background: value.background,
+        turns: value.turns,
+        timeout_ms: value.timeout_ms,
+        remaining_ms: value.remaining_ms,
+        phase: value.phase,
+        tool_uses: value.tool_uses,
+        tokens: value.tokens,
+        context_percent: value.context_percent,
+        compactions: value.compactions,
+        elapsed_ms: value.elapsed_ms,
+    }
+}
+
+pub(crate) fn presentation_to_wit(value: &host::ToolPresentation) -> wit::ToolPresentation {
+    wit::ToolPresentation {
+        title: value.title.clone(),
+        display_kind: kind_to_wit(value.display_kind),
+        summary: value.summary.clone(),
+        locations: value.locations.iter().map(location_to_wit).collect(),
+        result_state: state_to_wit(value.result_state),
+        preview: preview_to_wit(value.preview),
+        subagent: value.subagent.as_ref().map(subagent_to_wit),
+    }
+}
+pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolPresentation {
+    host::ToolPresentation {
+        title: value.title,
+        display_kind: kind_from_wit(value.display_kind),
+        summary: value.summary,
+        locations: value.locations.into_iter().map(location_from_wit).collect(),
+        result_state: state_from_wit(value.result_state),
+        preview: preview_from_wit(value.preview),
+        subagent: value.subagent.map(subagent_from_wit),
+    }
+}
+pub(super) fn overrides_to_wit(
+    value: &host::ToolPresentationOverride,
+) -> wit::ToolPresentationOverride {
+    wit::ToolPresentationOverride {
+        title: value.title.clone(),
+        display_kind: value.display_kind.map(kind_to_wit),
+        summary: value.summary.clone(),
+        locations: value
+            .locations
+            .as_ref()
+            .map(|values| values.iter().map(location_to_wit).collect()),
+        result_state: value.result_state.map(state_to_wit),
+        preview: value.preview.map(preview_to_wit),
+        subagent: value.subagent.as_ref().map(subagent_to_wit),
+    }
+}
+pub(super) fn overrides_from_wit(
+    value: wit::ToolPresentationOverride,
+) -> host::ToolPresentationOverride {
+    host::ToolPresentationOverride {
+        title: value.title,
+        display_kind: value.display_kind.map(kind_from_wit),
+        summary: value.summary,
+        locations: value
+            .locations
+            .map(|values| values.into_iter().map(location_from_wit).collect()),
+        result_state: value.result_state.map(state_from_wit),
+        preview: value.preview.map(preview_from_wit),
+        subagent: value.subagent.map(subagent_from_wit),
+    }
+}
+pub(crate) fn invocation_to_wit(value: &host::ToolInvocation) -> wit::ToolInvocation {
+    wit::ToolInvocation {
+        id: value.id.clone(),
+        start: presentation_to_wit(&value.start),
+    }
+}
+pub(super) fn invocation_from_wit(value: wit::ToolInvocation) -> host::ToolInvocation {
+    host::ToolInvocation {
+        id: value.id,
+        start: presentation_from_wit(value.start),
+    }
+}
+
+pub(crate) fn display_to_wit(value: &host::DisplayContent) -> wit::DisplayContent {
+    match value {
+        host::DisplayContent::Text { text } => wit::DisplayContent::Text(text.clone()),
+        host::DisplayContent::Image { source } => wit::DisplayContent::Image(wit::ImageSource {
+            source_type: source.source_type.clone(),
+            media_type: source.media_type.clone(),
+            data: source.data.clone(),
+            url: source.url.clone(),
+            detail: source.detail.map(|detail| match detail {
+                host::ImageDetail::Auto => wit::ImageDetail::Auto,
+                host::ImageDetail::Low => wit::ImageDetail::Low,
+                host::ImageDetail::High => wit::ImageDetail::High,
+            }),
+        }),
+        host::DisplayContent::Audio { data, mime_type } => {
+            wit::DisplayContent::Audio(wit::DisplayAudio {
+                data: data.clone(),
+                mime_type: mime_type.clone(),
+            })
+        }
+        host::DisplayContent::ResourceText {
+            uri,
+            mime_type,
+            text,
+        } => wit::DisplayContent::ResourceText(wit::DisplayResourceText {
+            uri: uri.clone(),
+            mime_type: mime_type.clone(),
+            text: text.clone(),
+        }),
+        host::DisplayContent::ResourceBlob {
+            uri,
+            mime_type,
+            blob,
+        } => wit::DisplayContent::ResourceBlob(wit::DisplayResourceBlob {
+            uri: uri.clone(),
+            mime_type: mime_type.clone(),
+            blob: blob.clone(),
+        }),
+        host::DisplayContent::ResourceLink {
+            uri,
+            name,
+            title,
+            description,
+            mime_type,
+            size,
+        } => wit::DisplayContent::ResourceLink(wit::DisplayResourceLink {
+            uri: uri.clone(),
+            name: name.clone(),
+            title: title.clone(),
+            description: description.clone(),
+            mime_type: mime_type.clone(),
+            size: *size,
+        }),
+    }
+}
+pub(super) fn display_from_wit(value: wit::DisplayContent) -> host::DisplayContent {
+    match value {
+        wit::DisplayContent::Text(text) => host::DisplayContent::Text { text },
+        wit::DisplayContent::Image(source) => host::DisplayContent::Image {
+            source: host::ImageSource {
+                source_type: source.source_type,
+                media_type: source.media_type,
+                data: source.data,
+                url: source.url,
+                detail: source.detail.map(|detail| match detail {
+                    wit::ImageDetail::Auto => host::ImageDetail::Auto,
+                    wit::ImageDetail::Low => host::ImageDetail::Low,
+                    wit::ImageDetail::High => host::ImageDetail::High,
+                }),
+            },
+        },
+        wit::DisplayContent::Audio(value) => host::DisplayContent::Audio {
+            data: value.data,
+            mime_type: value.mime_type,
+        },
+        wit::DisplayContent::ResourceText(value) => host::DisplayContent::ResourceText {
+            uri: value.uri,
+            mime_type: value.mime_type,
+            text: value.text,
+        },
+        wit::DisplayContent::ResourceBlob(value) => host::DisplayContent::ResourceBlob {
+            uri: value.uri,
+            mime_type: value.mime_type,
+            blob: value.blob,
+        },
+        wit::DisplayContent::ResourceLink(value) => host::DisplayContent::ResourceLink {
+            uri: value.uri,
+            name: value.name,
+            title: value.title,
+            description: value.description,
+            mime_type: value.mime_type,
+            size: value.size,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_rich_display_variant_round_trips_without_becoming_model_text() {
+        let blocks = vec![
+            host::DisplayContent::text("display-only text é"),
+            host::DisplayContent::Image {
+                source: host::ImageSource {
+                    source_type: "base64".into(),
+                    media_type: Some("image/png".into()),
+                    data: Some("aW1hZ2U=".into()),
+                    url: None,
+                    detail: Some(host::ImageDetail::High),
+                },
+            },
+            host::DisplayContent::Audio {
+                data: "YXVkaW8=".into(),
+                mime_type: "audio/wav".into(),
+            },
+            host::DisplayContent::ResourceText {
+                uri: "fixture://text".into(),
+                mime_type: Some("text/plain".into()),
+                text: "resource text".into(),
+            },
+            host::DisplayContent::ResourceBlob {
+                uri: "fixture://blob".into(),
+                mime_type: Some("application/octet-stream".into()),
+                blob: "YmxvYg==".into(),
+            },
+            host::DisplayContent::ResourceLink {
+                uri: "fixture://link".into(),
+                name: "link".into(),
+                title: Some("Title".into()),
+                description: Some("Description".into()),
+                mime_type: Some("text/plain".into()),
+                size: Some(42),
+            },
+        ];
+        let message = host::Message::ToolResult(host::ToolResultMessage {
+            tool_call_id: "provider-call".into(),
+            tool_name: "rich_tool".into(),
+            invocation_id: Some("durable-invocation".into()),
+            presentation: Some(
+                host::ToolPresentation::new(host::ToolDisplayKind::Mcp, "Rich tool")
+                    .with_summary("display-only summary")
+                    .with_locations(vec![host::ToolLocation {
+                        path: "résumé.md".into(),
+                        line: Some(9),
+                    }])
+                    .with_preview(host::ToolPreviewPolicy::Compact),
+            ),
+            display_content: blocks.clone(),
+            content: host::ToolResultContent::Text("model content only".into()),
+            is_error: false,
+            details: serde_json::json!({"opaque": true}),
+        });
+        let decoded = super::super::guest_interception_codec::message_from_wit(
+            super::super::guest_interception_codec::message_to_wit(&message).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(decoded, message);
+        assert_eq!(
+            blocks
+                .iter()
+                .map(display_to_wit)
+                .map(display_from_wit)
+                .collect::<Vec<_>>(),
+            blocks
+        );
+        let host::Message::ToolResult(result) = decoded else {
+            panic!("tool result")
+        };
+        assert_eq!(
+            result.content,
+            host::ToolResultContent::Text("model content only".into())
+        );
+    }
+}

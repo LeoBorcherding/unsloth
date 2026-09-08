@@ -25,8 +25,7 @@ use crate::tool_primitives::shell::{
 use crate::{
     PermissionLevel, RetainedTerminalStatus, ShellOutputDelta, ShellOutputEmitter,
     ShellOutputStream, ShellProcessAdapterHandle, ShellProcessLaunch, ShellState, ShellWaitOutcome,
-    Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels, ToolPresentation,
-    ToolResult,
+    Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation, ToolResult,
 };
 
 /// Model-facing shell tool.
@@ -102,16 +101,13 @@ impl Tool for ShellTool {
         crate::tool_names::SHELL
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Shell
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Ran command")
-                .error("Command failed"),
-        )
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        let title = match input.get("action").and_then(Value::as_str) {
+            Some("inspect") => "Inspect command",
+            Some("terminate") => "Stop command",
+            _ => "Run command",
+        };
+        crate::tool_presentation::subject(ToolDisplayKind::Shell, title, input, "command")
     }
 
     fn permission_level(&self) -> PermissionLevel {

@@ -553,7 +553,7 @@ mod tests {
                 continued: false,
                 status: crate::subagents::runs::SubagentStatus::Running,
                 background: true,
-                parent_tool_call_id: None,
+                parent_invocation_id: None,
                 turns: 3,
                 timeout: Some(std::time::Duration::from_mins(30)),
                 remaining: Some(std::time::Duration::from_mins(15)),

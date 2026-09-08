@@ -1,4 +1,3 @@
-
 #[derive(Clone)]
 struct GoalScriptProvider {
     steps: Arc<Mutex<VecDeque<GoalProviderStep>>>,
@@ -52,7 +51,10 @@ impl Provider for GoalScriptProvider {
     }
 
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        self.requests.lock().expect("goal requests mutex").push(request);
+        self.requests
+            .lock()
+            .expect("goal requests mutex")
+            .push(request);
         let step = self
             .steps
             .lock()
@@ -68,7 +70,11 @@ impl Provider for GoalScriptProvider {
             GoalProviderStep::Pending => pending().await,
             GoalProviderStep::GatedText { release, text } => {
                 release.notified().await;
-                Ok(goal_text_response(text, StopReason::EndTurn, Usage::default()))
+                Ok(goal_text_response(
+                    text,
+                    StopReason::EndTurn,
+                    Usage::default(),
+                ))
             }
             GoalProviderStep::Stop(stop_reason) => {
                 Ok(goal_text_response("closing", stop_reason, Usage::default()))
@@ -83,10 +89,6 @@ struct GoalMutationTool(Arc<AtomicUsize>);
 impl mimir_tools::Tool for GoalMutationTool {
     fn name(&self) -> &'static str {
         "goal_mutation"
-    }
-
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -128,8 +130,7 @@ fn goal_input() -> (RunInput, mimir_types::GoalController) {
         controller.clone(),
     );
     (
-        RunInput::new("Deliver the verified change")
-            .with_task_intent(TaskIntent::Goal { goal }),
+        RunInput::new("Deliver the verified change").with_task_intent(TaskIntent::Goal { goal }),
         controller,
     )
 }
@@ -176,7 +177,11 @@ fn closing_step() -> GoalProviderStep {
     }
 }
 
-fn goal_text_response(text: &'static str, stop_reason: StopReason, usage: Usage) -> CompletionStream {
+fn goal_text_response(
+    text: &'static str,
+    stop_reason: StopReason,
+    usage: Usage,
+) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     tokio::spawn(async move {
         let _ = tx
@@ -194,7 +199,12 @@ fn goal_text_response(text: &'static str, stop_reason: StopReason, usage: Usage)
                 provider_data: serde_json::Value::Null,
             })
             .await;
-        let _ = tx.send(StreamEvent::TextDelta { index: 0, text: text.to_string() }).await;
+        let _ = tx
+            .send(StreamEvent::TextDelta {
+                index: 0,
+                text: text.to_string(),
+            })
+            .await;
         let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
         let _ = tx
             .send(StreamEvent::MessageDelta {
@@ -256,16 +266,25 @@ async fn goal_runtime_accepts_and_returns_completion() {
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input).await.expect("goal should complete");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("goal should complete");
 
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
-    assert_eq!(output.goal_completion.unwrap().outcome, "Delivered the change");
-    assert!(captured
-        .requests()
-        .iter()
-        .all(|request| request.model == "claude-sonnet-4-6"));
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
+    assert_eq!(
+        output.goal_completion.unwrap().outcome,
+        "Delivered the change"
+    );
+    assert!(
+        captured
+            .requests()
+            .iter()
+            .all(|request| request.model == "claude-sonnet-4-6")
+    );
 }
-
 
 #[tokio::test]
 async fn goal_runtime_natural_end_turn_starts_another_tagged_work_round() {
@@ -289,7 +308,10 @@ async fn goal_runtime_natural_end_turn_starts_another_tagged_work_round() {
 
     assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
     assert_eq!(record.work_rounds_started, 2);
-    assert_eq!(output.goal_completion.unwrap().outcome, "Delivered the change");
+    assert_eq!(
+        output.goal_completion.unwrap().outcome,
+        "Delivered the change"
+    );
     assert!(captured.requests().iter().any(|request| {
         request
             .instructions
@@ -371,11 +393,16 @@ async fn goal_runtime_malformed_verdict_pauses_but_retains_verifier_cache_usage(
     let agent = goal_agent(provider);
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input).await.expect("malformed verdict should settle");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("malformed verdict should settle");
     let record = controller.snapshot().unwrap();
 
     assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
-    assert_eq!(record.cause, mimir_types::GoalCause::CompletionCheckUnavailable);
+    assert_eq!(
+        record.cause,
+        mimir_types::GoalCause::CompletionCheckUnavailable
+    );
     assert_eq!(output.usage.cache_read_tokens, 31);
 }
 
@@ -396,7 +423,10 @@ async fn goal_runtime_verifier_cancellation_reports_cancelled_and_pauses() {
 
     assert_eq!(output.stop_reason, StopReason::Cancelled);
     assert_eq!(record.phase, mimir_types::GoalPhase::Paused);
-    assert_eq!(record.cause, mimir_types::GoalCause::CompletionCheckInterrupted);
+    assert_eq!(
+        record.cause,
+        mimir_types::GoalCause::CompletionCheckInterrupted
+    );
 }
 
 #[tokio::test]
@@ -441,14 +471,21 @@ async fn goal_runtime_finish_isolates_companion_calls_in_same_batch() {
         .expect("mixed goal agent should build");
     let (input, controller) = goal_input();
 
-    let output = run_agent(&agent, input).await.expect("isolated finish should complete");
+    let output = run_agent(&agent, input)
+        .await
+        .expect("isolated finish should complete");
 
     assert_eq!(mutations.load(Ordering::SeqCst), 0);
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
     assert!(output.tool_calls.iter().any(|call| {
         call.name == "goal_mutation"
             && call.is_error
-            && call.result.contains("finish_goal must be the only effective call")
+            && call
+                .result
+                .contains("finish_goal must be the only effective call")
     }));
 }
 
@@ -480,7 +517,11 @@ async fn goal_runtime_steering_preempts_stale_verifier_acceptance() {
     })
     .await;
 
-    assert!(stream.control().steer(crate::RunInput::new("also preserve the public API")));
+    assert!(
+        stream
+            .control()
+            .steer(crate::RunInput::new("also preserve the public API"))
+    );
     release.notify_one();
     let output = wait_for_stream_completion(&mut stream, "steered goal completion").await;
 
@@ -523,15 +564,39 @@ async fn goal_runtime_accepted_completion_survives_closing_failure() {
         verdict_step("accept", "verified"),
         GoalProviderStep::Error("closing unavailable"),
     ]);
-    let agent = goal_agent(provider);
+    let directory = tempfile::tempdir().unwrap();
+    let memory = mimir_memory::JsonlSessionStore::new(directory.path());
+    let agent = Agent::builder()
+        .provider(provider)
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+        .memory(memory)
+        .session_id("closing-failure")
+        .build()
+        .unwrap();
     let (input, controller) = goal_input();
-
-    let output = run_agent(&agent, input)
-        .await
-        .expect("accepted completion should be published");
+    let agent = Arc::new(agent);
+    let mut stream = agent.run_stream(input);
+    let mut committed_ids = Vec::new();
+    let output = loop {
+        match stream
+            .next()
+            .await
+            .expect("accepted completion should be published")
+        {
+            SessionEvent::Run(RunEvent::MessageCommitted { entry_id }) => {
+                committed_ids.push(entry_id)
+            }
+            SessionEvent::Run(RunEvent::Complete(output)) => break output,
+            SessionEvent::Run(RunEvent::Error(error)) => panic!("unexpected run failure: {error}"),
+            _ => {}
+        }
+    };
 
     assert_eq!(output.stop_reason, StopReason::EndTurn);
-    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(
+        controller.snapshot().unwrap().phase,
+        mimir_types::GoalPhase::Complete
+    );
     assert_eq!(
         output.goal_completion.as_ref().unwrap().verification,
         "Focused tests passed"
@@ -539,9 +604,46 @@ async fn goal_runtime_accepted_completion_survives_closing_failure() {
 
     assert!(output.text().contains("Outcome: Delivered the change"));
     assert!(output.text().contains("Verification: Focused tests passed"));
-    assert!(output.text().contains("final closing response was interrupted"));
+    assert!(
+        output
+            .text()
+            .contains("final closing response was interrupted")
+    );
+    // Cold-store replay must contain the same answer once, with the identity
+    // already announced before Complete, not a synthetic provider-error answer.
+    let reopened = mimir_memory::JsonlSessionStore::new(directory.path());
+    let transcript = reopened.load_transcript("closing-failure").await.unwrap();
+    let closings = transcript
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .message()
+                .and_then(Message::get_text)
+                .is_some_and(|text| text.contains("Outcome: Delivered the change"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(closings.len(), 1);
+    assert_eq!(closings[0].message(), Some(&output.message));
+    assert_eq!(
+        committed_ids
+            .iter()
+            .filter(|id| id.as_str() == closings[0].id())
+            .count(),
+        1
+    );
+    let replay = reopened.load("closing-failure").await.unwrap();
+    assert_eq!(replay.last(), Some(&output.message));
+    assert_eq!(
+        replay
+            .iter()
+            .filter(|message| message
+                .get_text()
+                .is_some_and(|text| text.starts_with("Provider stream error:")))
+            .count(),
+        0
+    );
 }
-
 
 #[tokio::test]
 async fn goal_runtime_stale_accept_is_discarded_after_concurrent_edit() {
@@ -570,7 +672,8 @@ async fn goal_runtime_stale_accept_is_discarded_after_concurrent_edit() {
         .unwrap();
     release.notify_one();
 
-    let output = wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
+    let output =
+        wait_for_stream_completion(&mut stream, "fresh completion after stale accept").await;
     assert!(output.goal_completion.is_some());
     let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
@@ -604,7 +707,8 @@ async fn goal_runtime_stale_retry_is_discarded_after_concurrent_edit() {
         .unwrap();
     release.notify_one();
 
-    let output = wait_for_stream_completion(&mut stream, "fresh completion after stale retry").await;
+    let output =
+        wait_for_stream_completion(&mut stream, "fresh completion after stale retry").await;
     assert!(output.goal_completion.is_some());
     let record = controller.snapshot().unwrap();
     assert_eq!(record.phase, mimir_types::GoalPhase::Complete);
@@ -638,10 +742,22 @@ async fn goal_runtime_closing_makes_exactly_one_request_for_every_stop_reason() 
 
         assert_eq!(captured.requests().len(), 3, "closing {stop_reason:?}");
         let requests = captured.requests();
-        assert_eq!(requests[2].tools, requests[0].tools, "closing {stop_reason:?}");
-        assert_eq!(requests[2].instructions.stable, requests[0].instructions.stable);
-        assert_eq!(requests[2].options.tool_choice, mimir_provider::ToolChoice::None);
-        assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+        assert_eq!(
+            requests[2].tools, requests[0].tools,
+            "closing {stop_reason:?}"
+        );
+        assert_eq!(
+            requests[2].instructions.stable,
+            requests[0].instructions.stable
+        );
+        assert_eq!(
+            requests[2].options.tool_choice,
+            mimir_provider::ToolChoice::None
+        );
+        assert_eq!(
+            controller.snapshot().unwrap().phase,
+            mimir_types::GoalPhase::Complete
+        );
         assert!(output.goal_completion.is_some());
         if stop_reason == StopReason::EndTurn {
             assert_eq!(output.text(), "closing");
@@ -652,7 +768,11 @@ async fn goal_runtime_closing_makes_exactly_one_request_for_every_stop_reason() 
                 output.text()
             );
             assert!(output.text().contains("Verification: Focused tests passed"));
-            assert!(output.text().contains("final closing response was interrupted"));
+            assert!(
+                output
+                    .text()
+                    .contains("final closing response was interrupted")
+            );
         }
     }
 }

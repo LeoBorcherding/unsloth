@@ -90,5 +90,6 @@ pub use runtime_observation::{RuntimeObservation, RuntimeObservationKind};
 pub use runtime_state::{PlanFileArtifact, ShellState, ToolRuntimeState};
 #[doc(inline)]
 pub use tool_presentation::{
-    ToolDisplayKind, ToolDisplayLabels, ToolPresentation, ToolPreviewPolicy, ToolResultState,
+    ToolDisplayKind, ToolLocation, ToolPresentation, ToolPresentationOverride, ToolPreviewPolicy,
+    ToolResultState,
 };

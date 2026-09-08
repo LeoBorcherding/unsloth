@@ -13,9 +13,8 @@ use mimir_provider::{
     CompletionRequest, CompletionStream, Provider, ProviderCapabilities, StreamAccumulator,
 };
 use mimir_types::{
-    MimirError, Message, MessageContent, MessageMetadata, PlanDeliveryStage, PlanProposal,
-    PlanTab, ProviderFailure, Role, StreamEvent, ThinkingKind, Usage,
-    classify_provider_stream_failure,
+    Message, MessageContent, MessageMetadata, MimirError, PlanDeliveryStage, PlanProposal, PlanTab,
+    ProviderFailure, Role, StreamEvent, ThinkingKind, Usage, classify_provider_stream_failure,
 };
 
 use crate::events::{ContextEvent, PlanEvent, ToolEvent, TurnEvent, UsageEvent};
@@ -39,7 +38,6 @@ fn active_code_selection() -> crate::turn_mode::SelectedMode {
         crate::turn_mode::ModeSelectionOrigin::Default,
     )
 }
-
 
 pub(super) fn capture_observations(
     agent: &Agent,
@@ -110,9 +108,7 @@ fn test_run_lifecycle(
             mimir_memory::RunLifecycleStatus::Deadline => {
                 Some(crate::ExecutionTerminalCause::Deadline)
             }
-            mimir_memory::RunLifecycleStatus::Errored => {
-                Some(crate::ExecutionTerminalCause::Error)
-            }
+            mimir_memory::RunLifecycleStatus::Errored => Some(crate::ExecutionTerminalCause::Error),
             mimir_memory::RunLifecycleStatus::Completed => {
                 Some(crate::ExecutionTerminalCause::Completed)
             }
@@ -188,7 +184,6 @@ struct PartialPendingProvider {
     calls: Arc<AtomicUsize>,
 }
 
-
 #[derive(Clone, Default)]
 struct ThinkingPendingProvider;
 
@@ -214,7 +209,6 @@ struct ControlledToolThenPendingProvider {
 
 #[derive(Clone, Default)]
 struct DeadlineTextProvider;
-
 
 #[derive(Clone, Default)]
 struct ControlledToolThenCaptureProvider {
@@ -275,7 +269,6 @@ impl ContextOverflowCheckpointProvider {
             .clone()
     }
 }
-
 
 struct UnavailableReadTool;
 
@@ -342,7 +335,6 @@ struct StaticToolCallProvider {
     tool_name: Arc<str>,
     arguments: serde_json::Value,
 }
-
 
 #[derive(Clone)]
 struct CatalogStreamingProvider {
@@ -441,7 +433,6 @@ impl FastToolThenPendingProvider {
 impl FastToolThenEndProvider {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
-
     }
 
     fn requests(&self) -> Vec<CompletionRequest> {
@@ -481,7 +472,6 @@ impl StaticToolCallProvider {
     }
 }
 
-
 impl RetryableStreamErrorProvider {
     fn requests(&self) -> Vec<CompletionRequest> {
         self.requests
@@ -515,8 +505,8 @@ impl mimir_tools::Tool for UnavailableReadTool {
         "UnavailableRead"
     }
 
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::FileRead
+    fn presentation(&self, _input: &serde_json::Value) -> mimir_tools::ToolPresentation {
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::FileRead, "Read source")
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -546,10 +536,6 @@ impl mimir_tools::Tool for FastTool {
         "FastTool"
     }
 
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({ "type": "object" })
     }
@@ -563,15 +549,10 @@ impl mimir_tools::Tool for FastTool {
     }
 }
 
-
 #[async_trait]
 impl mimir_tools::Tool for CatalogValueTool {
     fn name(&self) -> &'static str {
         "CatalogTool"
-    }
-
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -591,10 +572,6 @@ impl mimir_tools::Tool for CatalogValueTool {
 impl mimir_tools::Tool for SlowTool {
     fn name(&self) -> &'static str {
         "SlowTool"
-    }
-
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -623,10 +600,6 @@ impl mimir_tools::Tool for SlowTool {
 impl mimir_tools::Tool for ControlledTool {
     fn name(&self) -> &'static str {
         "ControlledTool"
-    }
-
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1039,8 +1012,6 @@ impl Provider for ThinkingPendingProvider {
     }
 }
 
-
-
 #[async_trait]
 impl Provider for SlowToolOnceProvider {
     fn name(&self) -> &'static str {
@@ -1275,7 +1246,6 @@ impl Provider for StaticToolCallProvider {
     }
 }
 
-
 #[async_trait]
 impl Provider for CatalogStreamingProvider {
     fn name(&self) -> &'static str {
@@ -1314,7 +1284,6 @@ impl Provider for CatalogStreamingProvider {
         }
     }
 }
-
 
 #[async_trait]
 impl Provider for RetryableStreamErrorProvider {
@@ -1673,8 +1642,6 @@ fn streaming_thinking_then_pending_response() -> CompletionStream {
     CompletionStream::new(rx)
 }
 
-
-
 fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -> CompletionStream {
     let (tx, rx) = mpsc::channel(16);
     let tool_name = tool_name.to_string();
@@ -1715,7 +1682,6 @@ fn streaming_tool_call_response(tool_name: &str, arguments: serde_json::Value) -
     });
     CompletionStream::new(rx)
 }
-
 
 fn gated_streaming_tool_call_response(
     tool_name: &str,
@@ -1853,7 +1819,6 @@ async fn collect_stream_events_input(agent: Arc<Agent>, input: RunInput) -> Vec<
     events
 }
 
-
 // Shared request/checkpoint/cancellation fixtures used across behavioral modules.
 fn empty_completion_request() -> CompletionRequest {
     CompletionRequest::new("capture")
@@ -1861,6 +1826,7 @@ fn empty_completion_request() -> CompletionRequest {
 
 fn checkpoint_tool_call(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+        invocation: None,
         id: id.to_string(),
         name: name.to_string(),
         arguments: serde_json::Value::Null,

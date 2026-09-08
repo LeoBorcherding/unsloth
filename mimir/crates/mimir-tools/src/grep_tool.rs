@@ -8,8 +8,8 @@ use std::{
 use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
-    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolUseScope,
-    anchored_document, line_anchors,
+    ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult, ToolResultState,
+    ToolUseScope, anchored_document, line_anchors,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -25,16 +25,18 @@ impl Tool for GrepTool {
         crate::tool_names::GREP
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::FileContentSearch
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Searched")
-                .no_matches("No matches for")
-                .error("Search failed"),
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::files(
+            ToolDisplayKind::FileContentSearch,
+            "Search file contents",
+            input,
+            "path",
+        )
+        .with_summary(
+            input
+                .get("pattern")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
         )
     }
 
@@ -138,8 +140,11 @@ impl Tool for GrepTool {
                         search_path.display()
                     ))
                     .with_presentation(
-                        ToolPresentation::no_matches(ToolDisplayKind::FileContentSearch)
-                            .with_summary(input.pattern),
+                        ToolPresentationOverride {
+                            result_state: Some(ToolResultState::NoMatches),
+                            summary: Some(input.pattern),
+                            ..ToolPresentationOverride::default()
+                        },
                     )
                 } else {
                     let total = matches.len();
@@ -182,7 +187,7 @@ impl Tool for GrepTool {
                             shown_matches.len()
                         ))
                         .with_presentation(
-                            ToolPresentation::new(ToolDisplayKind::FileContentSearch)
+                            ToolPresentationOverride::default()
                                 .with_summary(input.pattern),
                         )
                 }
@@ -453,9 +458,11 @@ mod tests {
         std::fs::write(temp.path().join("lib.rs"), "fn main() {}\n")
             .expect("fixture should be written");
 
+        let input = serde_json::json!({ "pattern": "missing_symbol", "path": "." });
+        let start = GrepTool.presentation(&input);
         let result = GrepTool
             .execute(
-                serde_json::json!({ "pattern": "missing_symbol" }),
+                input,
                 &crate::test_support::tool_context(temp.path().to_path_buf()),
             )
             .await;
@@ -471,13 +478,25 @@ mod tests {
             result
                 .presentation
                 .as_ref()
-                .map(|presentation| presentation.result_state),
+                .and_then(|presentation| presentation.result_state),
             Some(ToolResultState::NoMatches)
         );
-        assert_eq!(
-            result.details()["presentation"]["result_state"].as_str(),
-            Some("no_matches")
+        let resolved = result.presentation.as_ref().unwrap().resolve(start.clone());
+        assert_eq!(resolved.result_state, ToolResultState::NoMatches);
+        assert_eq!(resolved.display_kind, ToolDisplayKind::FileContentSearch);
+        assert_eq!(resolved.title, start.title);
+        assert_eq!(resolved.summary.as_deref(), Some("missing_symbol"));
+        assert_eq!(resolved.locations, start.locations);
+        assert_eq!(resolved.locations.len(), 1);
+        assert_eq!(resolved.locations[0].path, ".");
+        assert_eq!(resolved.locations[0].line, None);
+        assert!(
+            result.details()["model_guidance"]
+                .as_str()
+                .unwrap()
+                .contains(&temp.path().display().to_string())
         );
+        assert!(result.details().get("presentation").is_none());
     }
 
     #[tokio::test]

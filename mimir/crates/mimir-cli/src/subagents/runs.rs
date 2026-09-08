@@ -111,7 +111,7 @@ pub(crate) struct SubagentAttemptRequest {
     pub relations: DelegationRelations,
     pub run_in_background: bool,
     pub parent_invocation_deadline: Option<mimir_tools::InvocationDeadline>,
-    pub parent_tool_call_id: Option<String>,
+    pub parent_invocation_id: Option<String>,
 }
 
 impl SubagentAttemptRequest {
@@ -132,7 +132,7 @@ impl SubagentAttemptRequest {
                 self.parent_invocation_deadline,
             )?,
             run_in_background: self.run_in_background,
-            parent_tool_call_id: self.parent_tool_call_id,
+            parent_invocation_id: self.parent_invocation_id,
         })
     }
 }
@@ -149,7 +149,7 @@ pub(crate) struct SubagentAttemptInput {
     pub handoff: Option<AttemptHandoff>,
     pub execution_window: Option<ExecutionWindow>,
     pub run_in_background: bool,
-    pub parent_tool_call_id: Option<String>,
+    pub parent_invocation_id: Option<String>,
 }
 
 /// Fully resolved inputs required to construct one fresh-conversation child agent.
@@ -228,7 +228,7 @@ pub(crate) struct SubagentSnapshot {
     pub continued: bool,
     pub status: SubagentStatus,
     pub background: bool,
-    pub parent_tool_call_id: Option<String>,
+    pub parent_invocation_id: Option<String>,
     pub turns: u32,
     pub timeout: Option<Duration>,
     pub remaining: Option<Duration>,
@@ -288,6 +288,7 @@ pub(crate) struct SubagentOutcome {
 
 #[derive(Default)]
 struct Admission {
+    changed: bool,
     completions: Vec<SubagentCompletion>,
     terminalized: Vec<String>,
 }
@@ -339,8 +340,18 @@ impl std::fmt::Debug for SubagentRuns {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct CleanupBarrier {
+    pub(crate) entered: CancellationToken,
+    pub(crate) release: CancellationToken,
+}
+
 struct SubagentRunsInner {
     state: Mutex<RunsState>,
+    #[cfg(test)]
+    cleanup_barrier: Mutex<Option<CleanupBarrier>>,
+    changes: watch::Sender<()>,
     builder: RwLock<Option<Arc<AgentBuilder>>>,
     resolver: RwLock<Option<Arc<LaunchResolver>>>,
     types: RwLock<Vec<SubagentType>>,
@@ -405,7 +416,7 @@ struct StoredSnapshot {
     continued: bool,
     status: SubagentStatus,
     background: bool,
-    parent_tool_call_id: Option<String>,
+    parent_invocation_id: Option<String>,
 
     goal_owner: Option<mimir_types::GoalId>,
     turns: u32,
@@ -487,7 +498,10 @@ impl SubagentRuns {
 
                     assignments: AssignmentLedger::default(),
                 }),
+                #[cfg(test)]
+                cleanup_barrier: Mutex::new(None),
                 builder: RwLock::new(None),
+                changes: watch::channel(()).0,
                 resolver: RwLock::new(None),
                 types: RwLock::new(Vec::new()),
 
@@ -500,6 +514,12 @@ impl SubagentRuns {
                 completion_sink: Arc::new(completion_sink),
             }),
         }
+    }
+
+    /// Coalesced child-driven invalidations. Subscribe before reading snapshots;
+    /// after `changed()` resolves, read the latest snapshots rather than counting ticks.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.inner.changes.subscribe()
     }
 
     pub(crate) fn set_inherited_reasoning(&self, effort: crate::session::ThinkingEffort) {
@@ -571,7 +591,7 @@ impl SubagentRuns {
                         continued: record.attempt > 1,
                         status,
                         background: false,
-                        parent_tool_call_id: None,
+                        parent_invocation_id: None,
                         goal_owner: None,
                         turns: 0,
                         execution_window: None,
@@ -825,6 +845,13 @@ impl SubagentRuns {
         self.launch(resolver(request)?)
     }
 
+    #[cfg(test)]
+    pub(crate) fn launch_with_cleanup_barrier(&self, barrier: CleanupBarrier) -> String {
+        *self.inner.cleanup_barrier.lock().unwrap() = Some(barrier);
+        self.launch(tests::launch("controlled cleanup", true, 30))
+            .unwrap()
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "subagent admission keeps allocation, persistence, and task launch in one lifecycle boundary"
@@ -896,7 +923,7 @@ impl SubagentRuns {
                         continued: false,
                         status: SubagentStatus::Queued,
                         background: launch.attempt.run_in_background,
-                        parent_tool_call_id: launch.attempt.parent_tool_call_id.clone(),
+                        parent_invocation_id: launch.attempt.parent_invocation_id.clone(),
 
                         goal_owner: goal_owner(&launch.attempt.parent_context.task_intent),
                         turns: 0,
@@ -941,7 +968,8 @@ impl SubagentRuns {
                 },
             );
             state.queued.push_back(run_id.clone());
-            let admission = state.admit_queued();
+            let mut admission = state.admit_queued();
+            admission.changed = true;
             (session_id, admission)
         };
         self.persist_attempt(&run_id);
@@ -1096,8 +1124,8 @@ impl SubagentRuns {
             record.snapshot.background = launch.attempt.run_in_background;
             record
                 .snapshot
-                .parent_tool_call_id
-                .clone_from(&launch.attempt.parent_tool_call_id);
+                .parent_invocation_id
+                .clone_from(&launch.attempt.parent_invocation_id);
             record.snapshot.goal_owner = goal_owner(&launch.attempt.parent_context.task_intent);
             record.snapshot.turns = 0;
             record
@@ -1135,7 +1163,8 @@ impl SubagentRuns {
                 agent: agent.as_ref().map(Arc::clone),
             });
             state.queued.push_back(run_id.to_string());
-            let admission = state.admit_queued();
+            let mut admission = state.admit_queued();
+            admission.changed = true;
             (session_id, launch, agent, admission)
         };
         self.persist_attempt(run_id);
@@ -1289,7 +1318,10 @@ impl SubagentRuns {
                 accepted_at: Instant::now(),
             })
             .map_err(|_| format!("Subagent '{run_id}' is no longer accepting messages"))?;
-        record.snapshot.activity = "guidance queued".to_string();
+        if record.snapshot.activity != "guidance queued" {
+            record.snapshot.activity = "guidance queued".to_string();
+            self.inner.changes.send_replace(());
+        }
         Ok(())
     }
 
@@ -1557,7 +1589,7 @@ impl SubagentRuns {
                     continued: snapshot.continued,
                     status: snapshot.status,
                     background: snapshot.background,
-                    parent_tool_call_id: snapshot.parent_tool_call_id,
+                    parent_invocation_id: snapshot.parent_invocation_id,
 
                     goal_owner: None,
                     turns: snapshot.turns,
@@ -1825,6 +1857,16 @@ impl SubagentRuns {
             record.snapshot.tokens = usage.total();
             record.snapshot.usage = usage;
         });
+        #[cfg(test)]
+        {
+            let barrier = self.inner.cleanup_barrier.lock().unwrap().take();
+            if let Some(barrier) = barrier {
+                // Pause the real child driver before its resource cleanup, not
+                // after terminal publication or in a replacement drain routine.
+                barrier.entered.cancel();
+                barrier.release.cancelled().await;
+            }
+        }
         let mut cleanup_failure = None;
         for attempt in 1..=2 {
             let cleanup = agent
@@ -2140,89 +2182,89 @@ impl SubagentRuns {
     }
 
     fn observe_event(&self, run_id: &str, event: &SessionEvent) {
-        self.update(run_id, |record| match event {
-            SessionEvent::Turn(mimir_agent::TurnEvent::Started { .. }) => {
-                record.snapshot.turns = record.snapshot.turns.saturating_add(1);
-                record.snapshot.activity = "thinking".to_string();
+        self.update(run_id, |record| {
+            if record.snapshot.status.is_terminal() {
+                return;
             }
-            SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted { .. }) => {
-                record.snapshot.activity = "waiting for model".to_string();
-            }
-            SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. }) => {
-                record.snapshot.activity = "model responding".to_string();
-            }
-            SessionEvent::Tool(mimir_agent::ToolEvent::Started {
-                input,
-                presentation,
-                ..
-            }) => {
-                record.snapshot.tool_uses = record.snapshot.tool_uses.saturating_add(1);
-                record.snapshot.activity =
-                    presentation.display_kind.active_summary(input).into_owned();
-            }
-            SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool))
-                if !tool.is_error
-                    && matches!(
-                        &tool.output_profile,
-                        mimir_tools::ToolOutputProfile::FileChange(_)
-                    ) =>
-            {
-                let mimir_tools::ToolOutputProfile::FileChange(profile) = &tool.output_profile
-                else {
-                    unreachable!()
-                };
-                for file in &profile.files {
-                    if record.changed_files.len() >= CHANGED_FILE_LIMIT
-                        && !record.changed_files.contains(&file.path)
-                    {
-                        break;
+            match event {
+                SessionEvent::Turn(mimir_agent::TurnEvent::Started { .. }) => {
+                    record.snapshot.turns = record.snapshot.turns.saturating_add(1);
+                    record.snapshot.activity = "thinking".to_string();
+                }
+                SessionEvent::Turn(mimir_agent::TurnEvent::ModelRequestStarted { .. }) => {
+                    record.snapshot.activity = "waiting for model".to_string();
+                }
+                SessionEvent::Turn(mimir_agent::TurnEvent::ModelResponseStarted { .. }) => {
+                    record.snapshot.activity = "model responding".to_string();
+                }
+                SessionEvent::Tool(mimir_agent::ToolEvent::Started { presentation, .. }) => {
+                    record.snapshot.tool_uses = record.snapshot.tool_uses.saturating_add(1);
+                    record.snapshot.activity.clone_from(&presentation.title);
+                }
+                SessionEvent::Tool(mimir_agent::ToolEvent::Finished(tool))
+                    if !tool.is_error
+                        && matches!(
+                            &tool.output_profile,
+                            mimir_tools::ToolOutputProfile::FileChange(_)
+                        ) =>
+                {
+                    let mimir_tools::ToolOutputProfile::FileChange(profile) = &tool.output_profile
+                    else {
+                        unreachable!()
+                    };
+                    for file in &profile.files {
+                        if record.changed_files.len() >= CHANGED_FILE_LIMIT
+                            && !record.changed_files.contains(&file.path)
+                        {
+                            break;
+                        }
+                        record.changed_files.insert(file.path.clone());
                     }
-                    record.changed_files.insert(file.path.clone());
                 }
-            }
-            SessionEvent::Tool(mimir_agent::ToolEvent::Progress { text, .. }) => {
-                record.snapshot.activity.clone_from(text);
-            }
-            SessionEvent::Usage(mimir_agent::UsageEvent::Cumulative { cumulative, .. }) => {
-                record.snapshot.usage.clone_from(cumulative);
-                record.snapshot.tokens = record.snapshot.usage.total();
-            }
-            SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(snapshot)) => {
-                record.snapshot.context_percent =
-                    context_percent(snapshot.usage.used_prompt_tokens, snapshot.context_window);
-            }
-            SessionEvent::Context(mimir_agent::ContextEvent::Checkpoint(checkpoint)) => {
-                if checkpoint.phase == mimir_agent::HistoryCheckpointPhase::Applied {
-                    record.snapshot.compactions = record.snapshot.compactions.saturating_add(1);
+                SessionEvent::Tool(mimir_agent::ToolEvent::Progress { text, .. }) => {
+                    record.snapshot.activity.clone_from(text);
                 }
-                record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
-            }
+                SessionEvent::Usage(mimir_agent::UsageEvent::Cumulative { cumulative, .. }) => {
+                    record.snapshot.usage.clone_from(cumulative);
+                    record.snapshot.tokens = record.snapshot.usage.total();
+                }
+                SessionEvent::Context(mimir_agent::ContextEvent::Snapshot(snapshot)) => {
+                    record.snapshot.context_percent =
+                        context_percent(snapshot.usage.used_prompt_tokens, snapshot.context_window);
+                }
+                SessionEvent::Context(mimir_agent::ContextEvent::Checkpoint(checkpoint)) => {
+                    if checkpoint.phase == mimir_agent::HistoryCheckpointPhase::Applied {
+                        record.snapshot.compactions = record.snapshot.compactions.saturating_add(1);
+                    }
+                    record.snapshot.activity = format!("{:?}", checkpoint.phase).to_lowercase();
+                }
 
-            SessionEvent::Run(RunEvent::ExecutionStarted(_)) => {
-                record.snapshot.remaining_after = None;
-                record.snapshot.activity = "execution started".to_string();
-            }
-            SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
-                record.snapshot.remaining_after = summary
-                    .budget_limit_ms
-                    .map(|limit| Duration::from_millis(limit.saturating_sub(summary.consumed_ms)));
-                record.snapshot.phase = "finished".to_string();
-                record.snapshot.activity =
-                    format!("finished {:?}", summary.terminal_cause).to_lowercase();
-            }
+                SessionEvent::Run(RunEvent::ExecutionStarted(_)) => {
+                    record.snapshot.remaining_after = None;
+                    record.snapshot.activity = "execution started".to_string();
+                }
+                SessionEvent::Run(RunEvent::ExecutionFinished(summary)) => {
+                    record.snapshot.remaining_after = summary.budget_limit_ms.map(|limit| {
+                        Duration::from_millis(limit.saturating_sub(summary.consumed_ms))
+                    });
+                    record.snapshot.phase = "finished".to_string();
+                    record.snapshot.activity =
+                        format!("finished {:?}", summary.terminal_cause).to_lowercase();
+                }
 
-            SessionEvent::Run(RunEvent::Status(status)) => {
-                record.snapshot.activity.clone_from(status);
-            }
-            SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => {
-                record.snapshot.activity = "reconnecting model stream".to_string();
-            }
+                SessionEvent::Run(RunEvent::Status(status)) => {
+                    record.snapshot.activity.clone_from(status);
+                }
+                SessionEvent::Run(RunEvent::ModelAttemptReset(_)) => {
+                    record.snapshot.activity = "reconnecting model stream".to_string();
+                }
 
-            SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
-                record.snapshot.activity =
-                    format!("model retry {}/{}", retry.attempt, retry.max_attempts);
+                SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) => {
+                    record.snapshot.activity =
+                        format!("model retry {}/{}", retry.attempt, retry.max_attempts);
+                }
+                _ => {}
             }
-            _ => {}
         });
     }
 
@@ -2235,7 +2277,15 @@ impl SubagentRuns {
         let Some(record) = state.records.get_mut(run_id) else {
             return false;
         };
+        let before = record.snapshot.snapshot();
         update(record);
+        let mut after = record.snapshot.snapshot();
+        // Clock movement alone is not progress. Consumers sample timing when they render.
+        after.elapsed = before.elapsed;
+        after.remaining = before.remaining;
+        if before != after {
+            self.inner.changes.send_replace(());
+        }
         true
     }
 
@@ -2374,6 +2424,7 @@ impl SubagentRuns {
         state.prune_warm_agents();
 
         let mut admission = state.admit_queued();
+        admission.changed = true;
         if notify_parent {
             admission.completions.insert(
                 0,
@@ -2394,6 +2445,9 @@ impl SubagentRuns {
             self.persist_attempt(&run_id);
         }
         self.notify_completions(admission.completions);
+        if admission.changed {
+            self.inner.changes.send_replace(());
+        }
     }
 
     fn notify_completions(&self, completions: Vec<SubagentCompletion>) {
@@ -2597,6 +2651,7 @@ impl RunsState {
             let admitted_at = Instant::now();
             record.snapshot.started_at = Some(admitted_at);
             record.snapshot.activity = "starting".to_string();
+            admission.changed = true;
             self.running = self.running.saturating_add(1);
             let _ = start.send(admitted_at);
         }
@@ -2644,6 +2699,7 @@ impl RunsState {
             });
         }
         admission.terminalized.push(run_id);
+        admission.changed = true;
         self.prune_warm_agents();
     }
 }
@@ -2748,7 +2804,7 @@ impl StoredSnapshot {
             description: self.description.clone(),
             status: self.status,
             background: self.background,
-            parent_tool_call_id: self.parent_tool_call_id.clone(),
+            parent_invocation_id: self.parent_invocation_id.clone(),
             turns: self.turns,
             timeout: self.execution_window.as_ref().map(ExecutionWindow::total),
             remaining: self

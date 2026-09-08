@@ -1,5 +1,5 @@
 #[cfg(test)]
-use super::conversation::{turns_from_display_items, turns_from_messages};
+use super::conversation::turns_from_messages;
 #[cfg(test)]
 use mimir_types::Message;
 use std::{collections::HashMap, time::Duration};
@@ -802,7 +802,7 @@ impl TranscriptState {
             id,
             name,
             &serde_json::json!({"questions": questions}),
-            ToolPresentation::new(ToolDisplayKind::UserRequest),
+            ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
         );
         if self.active_requests.start_approval(update) {
             self.mark_progressing_changed();
@@ -980,17 +980,15 @@ impl TranscriptState {
             parent_tool_call_id: Option<&str>,
             run: &SubagentRunPresentation,
         ) -> Option<&'a mut ToolCall> {
-            if let Some(parent_tool_call_id) = parent_tool_call_id
-                && parts.iter().any(|part| {
-                    matches!(
-                        part,
-                        TurnPart::Tool(tool)
-                            if tool.id == parent_tool_call_id
-                                && tool.name == crate::subagents::definition::AGENT_TOOL_NAME
-                    )
-                })
-            {
-                return find_tool_by_id_mut(parts, parent_tool_call_id);
+            if let Some(invocation_id) = parent_tool_call_id {
+                return parts.iter_mut().find_map(|part| match part {
+                    TurnPart::Tool(tool)
+                        if tool.invocation_id.as_deref() == Some(invocation_id) =>
+                    {
+                        Some(tool)
+                    }
+                    _ => None,
+                });
             }
             find_subagent_launch_mut(parts, run)
         }
@@ -1195,15 +1193,17 @@ impl TranscriptState {
     pub(crate) fn replace_history_display_items(
         &mut self,
         session_id: &str,
-        items: &[mimir_memory::SessionDisplayItem],
+        items: &[mimir_memory::SessionDisplayEntry],
     ) {
-        self.replace_history_turns(turns_from_display_items(session_id, items));
+        self.replace_history_turns(turns_from_display_items_with_artifact_root(
+            session_id, items, None, None,
+        ));
     }
 
     pub(crate) fn replace_history_display_items_with_artifact_root(
         &mut self,
         session_id: &str,
-        items: &[mimir_memory::SessionDisplayItem],
+        items: &[mimir_memory::SessionDisplayEntry],
         artifact_root: &std::path::Path,
         plan_root: &std::path::Path,
     ) {
@@ -1395,41 +1395,7 @@ fn update_tool_block_metadata(
 }
 
 fn preparing_tool_has_display(tool: &ToolCall) -> bool {
-    if tool.status != ToolStatus::Preparing {
-        return true;
-    }
-    match tool.presentation.display_kind {
-        ToolDisplayKind::Generic => !tool.name.is_empty(),
-        ToolDisplayKind::Mcp => tool.input.mcp_invocation.is_some(),
-        ToolDisplayKind::Agent => has_text(Some(&tool.input.summary)),
-        ToolDisplayKind::Shell => has_text(tool.input.command.as_deref()),
-        ToolDisplayKind::ImageView => has_text(tool.input.path.as_deref()),
-
-        ToolDisplayKind::FileRead => {
-            has_text(tool.input.path.as_deref()) || !tool.input.file_paths.is_empty()
-        }
-        ToolDisplayKind::FileChange => {
-            has_text(tool.input.path.as_deref()) || !tool.input.patch_paths.is_empty()
-        }
-        ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch => {
-            has_text(tool.input.pattern.as_deref()) || has_text(tool.input.query.as_deref())
-        }
-        ToolDisplayKind::Status => tool
-            .input
-            .status_items
-            .as_ref()
-            .is_some_and(|items| !items.is_empty()),
-        ToolDisplayKind::Plan => has_text(tool.input.plan_name.as_deref()),
-        ToolDisplayKind::Answer => true,
-        ToolDisplayKind::Web => {
-            has_text(tool.input.query.as_deref()) || has_text(tool.input.url.as_deref())
-        }
-        ToolDisplayKind::UserRequest => false,
-    }
-}
-
-fn has_text(value: Option<&str>) -> bool {
-    value.is_some_and(|value| !value.trim().is_empty())
+    tool.status != ToolStatus::Preparing || !tool.presentation.title.trim().is_empty()
 }
 
 impl Default for TranscriptState {
@@ -1767,6 +1733,7 @@ impl ProgressingTranscript {
             self.ids.track(&finished.id);
             let mut tool = ToolCall::from_started(ToolStartedUpdate {
                 id: finished.id.clone(),
+                invocation_id: Some(finished.invocation_id.clone()),
                 name: finished.name.clone(),
                 input: ToolInput::default(),
                 presentation: finished.presentation.clone(),

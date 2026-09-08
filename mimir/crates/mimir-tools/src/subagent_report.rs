@@ -62,12 +62,8 @@ impl Tool for ReportSubagentResultTool {
         crate::tool_names::REPORT_SUBAGENT_RESULT
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Generic
-    }
-
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::Generic)
+        ToolPresentation::new(ToolDisplayKind::Agent, "Report findings")
     }
 
     fn input_schema(&self) -> Value {

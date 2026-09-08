@@ -11,9 +11,7 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
-
         agent.prompt_context.snapshot(),
-
     );
     let mut goal = StreamingRunState::new(
         &agent,
@@ -21,9 +19,7 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
-
         agent.prompt_context.snapshot(),
-
     );
 
     for _ in 0..3 {
@@ -39,8 +35,6 @@ fn max_tokens_uses_the_shared_retry_policy_for_goals() {
     assert_eq!(handle_max_tokens_stop(&mut ordinary), TurnAction::Break);
     assert_eq!(handle_max_tokens_stop(&mut goal), TurnAction::Break);
 }
-
-
 
 #[tokio::test]
 async fn completed_run_preparation_changes_the_next_provider_request() {
@@ -177,7 +171,8 @@ async fn accepted_plan_intent_is_request_local_system_text() {
 
     let requests = captured.requests();
     let system = requests[0]
-        .instructions.request_local
+        .instructions
+        .request_local
         .as_deref()
         .expect("accepted plan intent should be system text");
     assert!(system.contains("base"));
@@ -250,7 +245,8 @@ async fn max_tokens_continuation_is_request_local_system_text() {
     assert_eq!(requests.len(), 2);
     assert!(
         requests[1]
-            .instructions.request_local
+            .instructions
+            .request_local
             .as_deref()
             .is_some_and(|system| system.contains("Continue from exactly where you stopped."))
     );
@@ -273,7 +269,6 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
 
     let events = collect_stream_events(agent, "hello").await;
 
-
     let snapshots = events
         .iter()
         .filter_map(|event| match event {
@@ -281,10 +276,15 @@ async fn model_request_events_include_context_snapshot_and_token_estimate() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert!(snapshots.len() >= 3, "user, request, and assistant mutations emit usage");
-    assert!(snapshots.windows(2).all(|pair| {
-        pair[1].usage.used_prompt_tokens >= pair[0].usage.used_prompt_tokens
-    }));
+    assert!(
+        snapshots.len() >= 3,
+        "user, request, and assistant mutations emit usage"
+    );
+    assert!(
+        snapshots
+            .windows(2)
+            .all(|pair| { pair[1].usage.used_prompt_tokens >= pair[0].usage.used_prompt_tokens })
+    );
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -374,7 +374,6 @@ fn request_pressure_uses_input_only_at_the_ninety_percent_threshold() {
     ));
 }
 
-
 #[tokio::test]
 async fn stream_context_overflow_after_output_is_not_replayed() {
     let (result, provider, memory) =
@@ -438,15 +437,18 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     let handler_retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&handler_retries);
     let broker = crate::SessionObservationBroker::new();
-    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
-        let recorded_retries = Arc::clone(&recorded_retries);
-        async move {
-            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
-                recorded_retries.lock().unwrap().push(retry);
+    let _observer = broker.observe(
+        crate::ObservationOwner::native("retry-test"),
+        move |observation| {
+            let recorded_retries = Arc::clone(&recorded_retries);
+            async move {
+                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                    recorded_retries.lock().unwrap().push(retry);
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+    );
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
@@ -466,8 +468,16 @@ async fn retryable_stream_error_before_model_progress_retries_model_turn() {
     assert_eq!(captured.requests().len(), 2);
 
     let requests = captured.requests();
-    let first_state = requests[0].instructions.request_local.as_deref().unwrap_or_default();
-    let retry_state = requests[1].instructions.request_local.as_deref().unwrap_or_default();
+    let first_state = requests[0]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
+    let retry_state = requests[1]
+        .instructions
+        .request_local
+        .as_deref()
+        .unwrap_or_default();
     assert!(first_state.contains("0s elapsed"));
     assert_eq!(first_state, retry_state);
     assert!(events.iter().any(|event| {
@@ -503,15 +513,18 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
     let retries = Arc::new(Mutex::new(Vec::new()));
     let recorded_retries = Arc::clone(&retries);
     let broker = crate::SessionObservationBroker::new();
-    let _observer = broker.observe(crate::ObservationOwner::native("retry-test"), move |observation| {
-        let recorded_retries = Arc::clone(&recorded_retries);
-        async move {
-            if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
-                recorded_retries.lock().unwrap().push(retry);
+    let _observer = broker.observe(
+        crate::ObservationOwner::native("retry-test"),
+        move |observation| {
+            let recorded_retries = Arc::clone(&recorded_retries);
+            async move {
+                if let SessionEvent::Run(RunEvent::ModelRetryScheduled(retry)) = observation.event {
+                    recorded_retries.lock().unwrap().push(retry);
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+    );
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
@@ -549,12 +562,15 @@ async fn silent_stream_error_is_retried_once_then_persisted() {
         panic!("expected final failed assistant message");
     };
     assert_eq!(assistant.stop_reason, Some(StopReason::Error));
-    assert!(stored[1].display_text().contains("transient provider outage"));
+    assert!(
+        stored[1]
+            .display_text()
+            .contains("transient provider outage")
+    );
 }
 
 #[tokio::test]
 async fn retryable_stream_error_after_model_progress_resets_and_replays() {
-
     let temp = tempfile::tempdir().expect("usage journal tempdir");
     let journal = Arc::new(mimir_memory::UsageJournal::new(
         temp.path().join("usage.jsonl"),
@@ -564,7 +580,6 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
     let agent = Arc::new(
         Agent::builder()
             .provider(provider)
-
             .shared_usage_journal(Arc::clone(&journal))
             .root_session_id("root-session")
             .session_id("retry-session")
@@ -576,7 +591,6 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
     let observed = agent.clone();
 
     let events = collect_stream_events(agent, "hello").await;
-
 
     let usage = observed.usage();
     assert_eq!(usage.input_tokens, 40);
@@ -590,12 +604,16 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
             SessionEvent::Stream(crate::events::StreamEvent::TextDelta { text, .. }) if text == "partial"
         )
     }));
-    assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Run(RunEvent::ModelAttemptReset(_)))
-    }));
-    assert!(events.iter().any(|event| {
-        matches!(event, SessionEvent::Run(RunEvent::ModelRetryScheduled(_)))
-    }));
+    assert!(
+        events
+            .iter()
+            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::ModelAttemptReset(_))) })
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| { matches!(event, SessionEvent::Run(RunEvent::ModelRetryScheduled(_))) })
+    );
     assert!(events.iter().any(|event| {
         matches!(
             event,
@@ -624,7 +642,6 @@ async fn retryable_stream_error_after_model_progress_resets_and_replays() {
     assert_eq!(records[1].usage.input_tokens, 10);
     assert_eq!(records[1].usage.output_tokens, 5);
     assert_eq!(records[1].usage.cache_read_tokens, 0);
-
 }
 
 #[tokio::test]
@@ -681,7 +698,6 @@ async fn hard_deadline_preserves_complete_prose_and_reports_deadline() {
         Some(StopReason::Deadline)
     );
 }
-
 
 #[tokio::test(start_paused = true)]
 async fn silent_model_stream_is_retried_once_then_terminates() {
@@ -814,6 +830,7 @@ async fn admitted_tool_use_executes_and_continues() {
         .expect("agent should build");
     let response = CompletionResponse {
         message: Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            invocation: None,
             id: "boundary-tool".to_string(),
             name: "FastTool".to_string(),
             arguments: serde_json::json!({}),
@@ -831,9 +848,7 @@ async fn admitted_tool_use_executes_and_continues() {
         CancellationToken::new(),
         active_code_selection(),
         crate::events::SteeringGate::default(),
-
         agent.prompt_context.snapshot(),
-
     );
 
     assert_eq!(
@@ -845,9 +860,11 @@ async fn admitted_tool_use_executes_and_continues() {
     assert_eq!(state.tool_calls.len(), 1);
 }
 
-
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
+)]
 async fn streaming_request_executes_its_pinned_generation_after_replacement_and_suppression() {
     let provider = CatalogStreamingProvider::new();
     let catalog = mimir_tools::ToolCatalog::new();
@@ -889,16 +906,16 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
         Agent::builder()
             .provider(provider.clone())
             .tool_catalog(catalog.view())
-
             .prompt_context_registry(prompt_context.clone())
             .build()
             .expect("agent should build"),
     );
 
     let running_agent = Arc::clone(&agent);
-    let run = tokio::spawn(async move {
-        collect_stream_events(running_agent, "use the catalog tool").await
-    });
+    let run =
+        tokio::spawn(
+            async move { collect_stream_events(running_agent, "use the catalog tool").await },
+        );
     tokio::time::timeout(Duration::from_secs(1), provider.started.notified())
         .await
         .expect("provider stream should start");
@@ -911,11 +928,7 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
         )
         .expect("live generation should replace");
     catalog
-        .suppress(
-            mimir_tools::ToolOwner::new("policy"),
-            "CatalogTool",
-            None,
-        )
+        .suppress(mimir_tools::ToolOwner::new("policy"), "CatalogTool", None)
         .unwrap();
     assert!(catalog.view().snapshot().get("CatalogTool").is_none());
 
@@ -963,11 +976,29 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
     }));
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].tools.iter().any(|tool| tool.name == "CatalogTool"));
-    assert!(!requests[1].tools.iter().any(|tool| tool.name == "CatalogTool"));
+    assert!(
+        requests[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "CatalogTool")
+    );
+    assert!(
+        !requests[1]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "CatalogTool")
+    );
 
-    let first_stable = requests[0].instructions.stable.as_deref().unwrap_or_default();
-    let second_stable = requests[1].instructions.stable.as_deref().unwrap_or_default();
+    let first_stable = requests[0]
+        .instructions
+        .stable
+        .as_deref()
+        .unwrap_or_default();
+    let second_stable = requests[1]
+        .instructions
+        .stable
+        .as_deref()
+        .unwrap_or_default();
     assert!(first_stable.contains("stable prompt generation one"));
     assert!(!first_stable.contains("stable prompt generation two"));
     assert!(second_stable.contains("stable prompt generation two"));
@@ -987,8 +1018,6 @@ async fn streaming_request_executes_its_pinned_generation_after_replacement_and_
     assert!(second_local.contains("local prompt generation two"));
     assert!(!second_local.contains("local prompt generation one"));
 }
-
-
 
 #[tokio::test(start_paused = true)]
 async fn retry_refusal_reports_hard_deadline_boundary() {
@@ -1017,7 +1046,6 @@ async fn retry_refusal_reports_hard_deadline_boundary() {
         "stream attempts must still honor the execution boundary"
     );
 }
-
 
 #[tokio::test]
 async fn concrete_parent_and_child_inferences_share_root_lineage_without_duplicates() {
@@ -1061,7 +1089,6 @@ async fn concrete_parent_and_child_inferences_share_root_lineage_without_duplica
         assert_eq!(record.usage.output_tokens, 5);
     }
 }
-
 
 #[tokio::test]
 async fn clean_eof_main_stream_records_one_zero_usage_fact() {

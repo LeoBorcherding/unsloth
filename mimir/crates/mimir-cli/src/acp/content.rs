@@ -6,13 +6,9 @@ use std::{
 
 use base64::Engine as _;
 
-use super::{error::invalid_params, tools};
-use agent_client_protocol::{
-    Client, ConnectionTo,
-    schema::v1::{
-        ContentBlock, ContentChunk, EmbeddedResourceResource, SessionId, SessionNotification,
-        SessionUpdate, TextContent,
-    },
+use super::error::invalid_params;
+use agent_client_protocol::schema::v1::{
+    ContentBlock, ContentChunk, EmbeddedResourceResource, SessionUpdate, TextContent,
 };
 use mimir_agent::{FinishedTool, RunImage, RunInput, RunReference, RunReferenceKind};
 use mimir_memory::{
@@ -219,91 +215,149 @@ fn resource_path(cwd: &Path, uri: &str) -> agent_client_protocol::Result<Option<
     Ok(Some(path))
 }
 
-/// Replays display-safe messages in active-branch projection order.
-pub(crate) fn replay_visible(
-    connection: &ConnectionTo<Client>,
-    session_id: &SessionId,
-    cwd: &Path,
-    projection: &SessionProjectionSnapshot,
-) -> agent_client_protocol::Result<()> {
-    for update in replay_updates(cwd, projection) {
-        connection.send_notification(SessionNotification::new(session_id.clone(), update))?;
-    }
-    Ok(())
+/// The attachment's public transcript cursor and its single activity reducer.
+/// Journal entry IDs, not text equality, identify committed messages.
+pub(crate) struct Transcript {
+    seen: std::collections::HashSet<String>,
+    tools: HashMap<String, SavedTool>,
+    pub(crate) activity: super::events::EventTranslator,
+    lifecycle: Option<SessionPlanLifecycle>,
 }
 
-/// Purely translates durable active-branch display items into stable ACP v1 updates.
-pub(crate) fn replay_updates(
-    cwd: &Path,
-    projection: &SessionProjectionSnapshot,
-) -> Vec<SessionUpdate> {
-    translate_display_items(cwd, &projection.display_items)
-}
-
-fn translate_display_items(cwd: &Path, items: &[SessionDisplayItem]) -> Vec<SessionUpdate> {
-    let mut translator = ReplayTranslator::new(cwd);
-    let mut updates = Vec::new();
-    for item in items {
-        translator.translate_item(item, &mut updates);
-    }
-    updates
-}
-
-#[derive(Debug, Clone)]
-struct ReplayTool {
+struct SavedTool {
     name: String,
     input: serde_json::Value,
+    presentation: ToolPresentation,
 }
 
-struct ReplayTranslator {
-    tools: HashMap<String, ReplayTool>,
-    activity: super::events::EventTranslator,
-}
-
-impl ReplayTranslator {
-    fn new(cwd: &Path) -> Self {
+impl Transcript {
+    pub(crate) fn new(cwd: &Path, context_window: u64) -> Self {
         Self {
+            seen: std::collections::HashSet::new(),
             tools: HashMap::new(),
-            activity: super::events::EventTranslator::new(cwd, 0),
+            activity: super::events::EventTranslator::new(cwd, context_window),
+            lifecycle: None,
         }
     }
-}
 
-impl ReplayTranslator {
-    fn translate_item(&mut self, item: &SessionDisplayItem, updates: &mut Vec<SessionUpdate>) {
+    pub(crate) fn reconcile(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        replay: bool,
+    ) -> Vec<SessionUpdate> {
+        self.reconcile_entries(&projection.display_items, replay)
+    }
+
+    /// A queued event can only publish the durable prefix committed at its
+    /// emission, never a later result or answer found in the latest journal.
+    pub(crate) fn reconcile_through(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        entry_id: &str,
+    ) -> Vec<SessionUpdate> {
+        let Some(end) = projection
+            .display_items
+            .iter()
+            .position(|entry| entry.entry_id == entry_id)
+        else {
+            return Vec::new();
+        };
+        self.reconcile_entries(&projection.display_items[..=end], false)
+    }
+
+    fn reconcile_entries(
+        &mut self,
+        entries: &[mimir_memory::SessionDisplayEntry],
+        replay: bool,
+    ) -> Vec<SessionUpdate> {
+        let mut updates = Vec::new();
+        for entry in entries {
+            if self.seen.insert(entry.entry_id.clone()) {
+                self.translate_item(&entry.item, replay, &mut updates);
+            }
+        }
+        updates
+    }
+
+    /// Recover in journal order, attaching live handles after their own admission
+    /// and before their result. Replay deliberately never receives these handles.
+    pub(super) fn recover(
+        &mut self,
+        projection: &SessionProjectionSnapshot,
+        bindings: &[super::terminal::TerminalBinding],
+    ) -> Vec<SessionUpdate> {
+        let mut updates = Vec::new();
+        for binding in bindings {
+            updates.extend(
+                self.activity
+                    .bind_terminal(&binding.invocation_id, &binding.terminal_id),
+            );
+        }
+        for entry in &projection.display_items {
+            if self.seen.insert(entry.entry_id.clone()) {
+                self.translate_item(&entry.item, false, &mut updates);
+                for binding in bindings {
+                    updates.extend(
+                        self.activity
+                            .bind_terminal(&binding.invocation_id, &binding.terminal_id),
+                    );
+                }
+            }
+        }
+        updates
+    }
+
+    pub(crate) fn plan_lifecycle(
+        &mut self,
+        lifecycle: &SessionPlanLifecycle,
+    ) -> Vec<SessionUpdate> {
+        if self.lifecycle.as_ref() == Some(lifecycle) {
+            return Vec::new();
+        }
+        self.lifecycle = Some(lifecycle.clone());
+        let mut updates = self.activity.plan_lifecycle(lifecycle.status);
+        if lifecycle.status != PlanLifecycleStatus::ReviewPending
+            || lifecycle.source_tool_id.is_none()
+        {
+            push_agent_text(&mut updates, plan_lifecycle_text(lifecycle));
+        }
+        updates
+    }
+
+    fn translate_item(
+        &mut self,
+        item: &SessionDisplayItem,
+        replay: bool,
+        updates: &mut Vec<SessionUpdate>,
+    ) {
         match item {
-            SessionDisplayItem::Message(message) => self.translate_message(message, updates),
+            SessionDisplayItem::Message(message) => match message {
+                Message::User(message) if replay => {
+                    self.translate_content(&message.content, true, updates)
+                }
+                Message::Assistant(message) => {
+                    self.translate_content(&message.content, false, updates)
+                }
+                Message::ToolResult(result) => self.translate_tool_result(result, updates),
+                Message::User(_) | Message::System(_) => {}
+            },
             SessionDisplayItem::SubagentCompletions(completions) => {
                 for completion in completions {
                     updates.extend(self.activity.subagent_completion(completion));
                 }
             }
             SessionDisplayItem::PlanLifecycle(lifecycle) => {
-                if lifecycle.status != PlanLifecycleStatus::ReviewPending
-                    || lifecycle.source_tool_id.is_none()
-                {
-                    push_agent_text(updates, plan_lifecycle_text(lifecycle));
-                }
+                updates.extend(self.plan_lifecycle(lifecycle))
             }
-            SessionDisplayItem::Compaction(compaction) => {
-                if compaction.trigger == SessionCompactionTrigger::Manual {
-                    push_agent_text(updates, "Manual history checkpoint applied.");
-                }
+            SessionDisplayItem::Compaction(compaction) if replay => {
+                let text = if compaction.trigger == SessionCompactionTrigger::Manual {
+                    "Manual history checkpoint applied."
+                } else {
+                    "History checkpoint applied."
+                };
+                push_agent_text(updates, text);
             }
-            SessionDisplayItem::BranchSummary(_) => {}
-        }
-    }
-
-    fn translate_message(&mut self, message: &Message, updates: &mut Vec<SessionUpdate>) {
-        match message {
-            Message::User(message) => {
-                self.translate_content(&message.content, true, updates);
-            }
-            Message::Assistant(message) => {
-                self.translate_content(&message.content, false, updates);
-            }
-            Message::ToolResult(result) => self.translate_tool_result(result, updates),
-            Message::System(_) => {}
+            SessionDisplayItem::Compaction(_) | SessionDisplayItem::BranchSummary(_) => {}
         }
     }
 
@@ -320,22 +374,36 @@ impl ReplayTranslator {
                     match block {
                         PersistedContentBlock::Text { text, .. }
                         | PersistedContentBlock::DisplayText { text } => {
-                            push_message_text(updates, user, text);
+                            push_message_text(updates, user, text)
                         }
                         PersistedContentBlock::ToolCall {
                             id,
                             name,
                             arguments,
+                            invocation: Some(invocation),
                             ..
-                        } if !user => self.translate_tool_start(id, name, arguments, updates),
+                        } if !user => {
+                            self.tools
+                                .entry(invocation.id.clone())
+                                .or_insert_with(|| SavedTool {
+                                    name: name.clone(),
+                                    input: arguments.clone(),
+                                    presentation: invocation.start.clone(),
+                                });
+                            updates.extend(self.activity.translate(
+                                &mimir_agent::SessionEvent::Tool(mimir_agent::ToolEvent::Started {
+                                    name: name.clone(),
+                                    id: id.clone(),
+                                    invocation_id: invocation.id.clone(),
+                                    input: arguments.clone(),
+                                    presentation: invocation.start.clone(),
+                                }),
+                            ));
+                        }
                         PersistedContentBlock::Image { .. } => push_message_text(
                             updates,
                             user,
-                            if user {
-                                "A saved user image is unavailable for ACP replay."
-                            } else {
-                                "A saved assistant image is unavailable for ACP replay."
-                            },
+                            "A saved image is unavailable for ACP replay.",
                         ),
                         PersistedContentBlock::ModelContext { .. }
                         | PersistedContentBlock::ToolCall { .. }
@@ -347,63 +415,52 @@ impl ReplayTranslator {
         }
     }
 
-    fn translate_tool_start(
-        &mut self,
-        id: &str,
-        name: &str,
-        arguments: &serde_json::Value,
-        updates: &mut Vec<SessionUpdate>,
-    ) {
-        if self.tools.contains_key(id) {
-            return;
-        }
-        let presentation = tools::inferred_presentation(name);
-        self.tools.insert(
-            id.to_string(),
-            ReplayTool {
-                name: name.to_string(),
-                input: arguments.clone(),
-            },
-        );
-        updates.extend(
-            self.activity
-                .tool_started(name, id, arguments, &presentation),
-        );
-    }
-
     fn translate_tool_result(
         &mut self,
         result: &ToolResultMessage,
         updates: &mut Vec<SessionUpdate>,
     ) {
-        let Some(saved) = self.tools.remove(&result.tool_call_id) else {
+        let Some(invocation_id) = &result.invocation_id else {
             return;
         };
-        let presentation = ToolPresentation::from_details(&result.details)
-            .unwrap_or_else(|| tools::inferred_presentation(&saved.name));
+        let Some(saved) = self.tools.remove(invocation_id) else {
+            return;
+        };
         let output_profile = ToolOutputProfile::from_details(&result.details).unwrap_or_default();
         let finished = FinishedTool {
             name: saved.name,
             id: result.tool_call_id.clone(),
+            invocation_id: invocation_id.clone(),
             input: saved.input,
             result: visible_tool_result_text(result),
             model_result: String::new(),
             is_error: result.is_error,
             details: result.details.clone(),
             output_profile,
-            presentation,
+            presentation: result.presentation.clone().unwrap_or(saved.presentation),
+            display_content: result.display_content.clone(),
             duration: Duration::ZERO,
         };
         updates.extend(self.activity.tool_finished(&finished));
-
         if !result.is_error
             && let Some(proposal) = mimir_tools::submit::proposal_from_details(&result.details)
         {
-            let snapshot = super::plans::proposal_snapshot(&proposal);
-            updates.push(SessionUpdate::Plan(snapshot));
-            push_agent_text(updates, super::plans::proposal_acknowledgment(&proposal));
+            updates.extend(
+                self.activity
+                    .plan_update(super::plans::proposal_snapshot(&proposal)),
+            );
         }
     }
+}
+
+#[cfg(test)]
+fn translate_display_items(cwd: &Path, items: &[SessionDisplayItem]) -> Vec<SessionUpdate> {
+    let mut transcript = Transcript::new(cwd, 0);
+    let mut updates = Vec::new();
+    for item in items {
+        transcript.translate_item(item, true, &mut updates);
+    }
+    updates
 }
 
 fn visible_tool_result_text(result: &ToolResultMessage) -> String {
@@ -438,54 +495,24 @@ fn plan_lifecycle_text(lifecycle: &SessionPlanLifecycle) -> String {
 }
 
 fn push_message_text(updates: &mut Vec<SessionUpdate>, user: bool, text: &str) {
-    if text.is_empty() {
-        return;
+    let redacted = redact_text(text);
+    let mut remaining = redacted.as_str();
+    // Bound individual wire frames without discarding public history.
+    while !remaining.is_empty() {
+        let chunk =
+            mimir_types::text::prefix_bytes_on_char_boundary(remaining, MAX_REPLAY_TEXT_BYTES);
+        remaining = &remaining[chunk.len()..];
+        let chunk = text_chunk(chunk);
+        updates.push(if user {
+            SessionUpdate::UserMessageChunk(chunk)
+        } else {
+            SessionUpdate::AgentMessageChunk(chunk)
+        });
     }
-    let chunk = text_chunk(bounded_replay_text(&redact_text(text)));
-    updates.push(if user {
-        SessionUpdate::UserMessageChunk(chunk)
-    } else {
-        SessionUpdate::AgentMessageChunk(chunk)
-    });
 }
 
 fn push_agent_text(updates: &mut Vec<SessionUpdate>, text: impl AsRef<str>) {
-    let text = text.as_ref();
-    if !text.is_empty() {
-        updates.push(SessionUpdate::AgentMessageChunk(text_chunk(
-            bounded_replay_text(&redact_text(text)),
-        )));
-    }
-}
-
-fn bounded_replay_text(value: &str) -> String {
-    bounded_bytes(value, MAX_REPLAY_TEXT_BYTES)
-}
-
-fn bounded_bytes(value: &str, max_bytes: usize) -> String {
-    const MARKER: &str = "\n…[replay truncated]";
-
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-
-    let end = max_bytes.saturating_sub(MARKER.len());
-    format!(
-        "{}{}",
-        mimir_types::text::prefix_bytes_on_char_boundary(value, end),
-        MARKER
-    )
-}
-
-pub(crate) fn send_agent_text(
-    connection: &ConnectionTo<Client>,
-    session_id: &SessionId,
-    text: impl Into<String>,
-) -> agent_client_protocol::Result<()> {
-    connection.send_notification(SessionNotification::new(
-        session_id.clone(),
-        SessionUpdate::AgentMessageChunk(text_chunk(text)),
-    ))
+    push_message_text(updates, false, &format!("{}\n\n", text.as_ref()));
 }
 
 fn text_chunk(text: impl Into<String>) -> ContentChunk {
@@ -495,6 +522,7 @@ fn text_chunk(text: impl Into<String>) -> ContentChunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::tools;
     use agent_client_protocol::schema::v1::{
         BlobResourceContents, EmbeddedResource, ImageContent, ResourceLink, TextResourceContents,
     };
@@ -641,17 +669,31 @@ mod tests {
                     arguments: serde_json::json!({"api_key": "input-secret"}),
                     provider_data: serde_json::json!({"opaque": "provider-secret"}),
                     provider_metadata: ProviderMetadata::default(),
+                    invocation: Some(mimir_types::ToolInvocation {
+                        id: "submit-1".into(),
+                        start: ToolPresentation::new(
+                            mimir_tools::ToolDisplayKind::Plan,
+                            "Submit implementation plan",
+                        ),
+                    }),
                 },
                 PersistedContentBlock::DisplayText {
                     text: "Waiting for review.".to_string(),
                 },
             ])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
-                "submit-1",
-                mimir_tools::tool_names::SUBMIT,
-                ToolResultContent::Text("Plan submitted.".to_string()),
-                false,
-                proposal,
+            SessionDisplayItem::Message(saved_result(
+                Message::tool_result_with_details(
+                    "submit-1",
+                    mimir_tools::tool_names::SUBMIT,
+                    ToolResultContent::Text("Plan submitted.".to_string()),
+                    false,
+                    proposal,
+                ),
+                ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::Plan,
+                    "Submit implementation plan",
+                ),
+                Vec::new(),
             )),
             SessionDisplayItem::PlanLifecycle(SessionPlanLifecycle {
                 artifact: PlanArtifactIdentity::new("plan-1", "ship-feature", "Ship feature"),
@@ -665,7 +707,7 @@ mod tests {
 
         let updates = translate_display_items(Path::new("/repo"), &items);
 
-        assert_eq!(updates.len(), 5);
+        assert_eq!(updates.len(), 6);
         assert!(matches!(
             &updates[0],
             SessionUpdate::UserMessageChunk(chunk) if chunk_text(chunk) == "Please ship it."
@@ -675,19 +717,19 @@ mod tests {
             SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "I will prepare the plan."
         ));
         assert!(matches!(
-            &updates[2],
+            &updates[3],
             SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "Waiting for review."
         ));
-        assert!(matches!(&updates[3], SessionUpdate::Plan(plan) if plan.entries.len() == 2));
-        assert!(matches!(
-            &updates[4],
-            SessionUpdate::AgentMessageChunk(chunk)
-                if chunk_text(chunk) == "Plan “ship-feature” is ready (1 step)."
-        ));
-        assert!(updates.iter().all(|update| !matches!(
-            update,
-            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_)
-        )));
+        assert!(matches!(&updates[5], SessionUpdate::Plan(plan) if plan.entries.len() == 1));
+        assert!(matches!(&updates[2], SessionUpdate::ToolCall(_)));
+        assert!(matches!(&updates[4], SessionUpdate::ToolCallUpdate(_)));
+        assert_eq!(
+            updates
+                .iter()
+                .filter(|update| matches!(update, SessionUpdate::AgentMessageChunk(_)))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -700,14 +742,25 @@ mod tests {
                     arguments: serde_json::json!({"server": "docs", "action": "list_tools"}),
                     provider_data: serde_json::Value::Null,
                     provider_metadata: ProviderMetadata::default(),
+                    invocation: Some(mimir_types::ToolInvocation {
+                        id: "mcp-1".into(),
+                        start: ToolPresentation::new(
+                            mimir_tools::ToolDisplayKind::Mcp,
+                            "MCP docs: list_tools",
+                        ),
+                    }),
                 },
             ])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
-                "mcp-1",
-                "mcp",
-                ToolResultContent::Text("listed".to_string()),
-                false,
-                serde_json::Value::Null,
+            SessionDisplayItem::Message(saved_result(
+                Message::tool_result_with_details(
+                    "mcp-1",
+                    "mcp",
+                    ToolResultContent::Text("listed".to_string()),
+                    false,
+                    serde_json::Value::Null,
+                ),
+                ToolPresentation::new(mimir_tools::ToolDisplayKind::Mcp, "MCP docs: list_tools"),
+                Vec::new(),
             )),
         ];
 
@@ -724,14 +777,15 @@ mod tests {
     }
     #[test]
     fn replayed_mcp_rich_card_matches_live_terminal_content() {
-        let details = serde_json::json!({
-            "mcp_server": "fixture",
-            "mcp_tool": "rich",
-            "mcp_display_content": [
-                {"type": "text", "text": "ACP_REPLAY_SENTINEL"},
-                {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}
-            ]
-        });
+        let details = serde_json::json!({"mcp_server":"fixture", "mcp_tool":"rich"});
+        let display_content = vec![
+            mimir_types::DisplayContent::Text {
+                text: "ACP_REPLAY_SENTINEL".into(),
+            },
+            mimir_types::DisplayContent::Image {
+                source: ImageSource::base64("image/png", test_png_base64(), None),
+            },
+        ];
         let input = serde_json::json!({
             "action": "call_tool",
             "server": "fixture",
@@ -742,15 +796,21 @@ mod tests {
             &FinishedTool {
                 name: "mcp".to_string(),
                 id: "mcp-rich".to_string(),
+                invocation_id: "mcp-rich".into(),
+                display_content: display_content.clone(),
                 input: input.clone(),
                 result: "ACP_REPLAY_SENTINEL\n\n[image: image/png]".to_string(),
                 model_result: String::new(),
                 is_error: false,
                 details: details.clone(),
                 output_profile: ToolOutputProfile::default(),
-                presentation: tools::inferred_presentation("mcp"),
+                presentation: ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::Mcp,
+                    "Call rich fixture",
+                ),
                 duration: Duration::ZERO,
             },
+            None,
         );
         let items = vec![
             SessionDisplayItem::Message(Message::assistant_blocks(vec![
@@ -760,14 +820,27 @@ mod tests {
                     arguments: input,
                     provider_data: serde_json::Value::Null,
                     provider_metadata: ProviderMetadata::default(),
+                    invocation: Some(mimir_types::ToolInvocation {
+                        id: "mcp-rich".into(),
+                        start: ToolPresentation::new(
+                            mimir_tools::ToolDisplayKind::Mcp,
+                            "Call rich fixture",
+                        ),
+                    }),
                 },
             ])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
-                "mcp-rich",
-                "mcp",
-                ToolResultContent::Text("ACP_REPLAY_SENTINEL\n\n[image: image/png]".to_string()),
-                false,
-                details,
+            SessionDisplayItem::Message(saved_result(
+                Message::tool_result_with_details(
+                    "mcp-rich",
+                    "mcp",
+                    ToolResultContent::Text(
+                        "ACP_REPLAY_SENTINEL\n\n[image: image/png]".to_string(),
+                    ),
+                    false,
+                    details,
+                ),
+                ToolPresentation::new(mimir_tools::ToolDisplayKind::Mcp, "Call rich fixture"),
+                display_content,
             )),
         ];
 
@@ -778,8 +851,11 @@ mod tests {
         assert_eq!(replayed.fields.content, live.fields.content);
         assert_eq!(replayed.fields.status, live.fields.status);
         assert_eq!(replayed.fields.raw_output, live.fields.raw_output);
-        let encoded = serde_json::to_string(replayed).expect("replay should serialize");
-        assert_eq!(encoded.matches("ACP_REPLAY_SENTINEL").count(), 1);
+        let visible = serde_json::to_string(&replayed.fields.content).expect("content serializes");
+        assert_eq!(visible.matches("ACP_REPLAY_SENTINEL").count(), 1);
+        let raw =
+            serde_json::to_string(&replayed.fields.raw_output).expect("raw result serializes");
+        assert_eq!(raw.matches("ACP_REPLAY_SENTINEL").count(), 1);
     }
 
     #[test]
@@ -815,22 +891,36 @@ mod tests {
                     arguments: serde_json::json!({"token": "tool-input-secret"}),
                     provider_data: serde_json::json!({"id": "tool-provider-secret"}),
                     provider_metadata: metadata.clone(),
+                    invocation: Some(mimir_types::ToolInvocation {
+                        id: "read-1".into(),
+                        start: ToolPresentation::new(
+                            mimir_tools::ToolDisplayKind::FileRead,
+                            "Read private fixture",
+                        ),
+                    }),
                 },
             ])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
-                "read-1",
-                "read_file",
-                ToolResultContent::Blocks(vec![
-                    PersistedContentBlock::Text {
-                        text: r#"{"password":"result-text-secret"}"#.to_string(),
-                        provider_metadata: metadata,
-                    },
-                    PersistedContentBlock::ModelContext {
-                        text: "result-model-secret".to_string(),
-                    },
-                ]),
-                false,
-                serde_json::json!({"credential": "result-details-secret"}),
+            SessionDisplayItem::Message(saved_result(
+                Message::tool_result_with_details(
+                    "read-1",
+                    "read_file",
+                    ToolResultContent::Blocks(vec![
+                        PersistedContentBlock::Text {
+                            text: r#"{"password":"result-text-secret"}"#.to_string(),
+                            provider_metadata: metadata,
+                        },
+                        PersistedContentBlock::ModelContext {
+                            text: "result-model-secret".to_string(),
+                        },
+                    ]),
+                    false,
+                    serde_json::json!({"credential": "result-details-secret"}),
+                ),
+                ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::FileRead,
+                    "Read private fixture",
+                ),
+                Vec::new(),
             )),
             SessionDisplayItem::Compaction(SessionCompactionDisplay {
                 trigger: SessionCompactionTrigger::Automatic,
@@ -854,17 +944,351 @@ mod tests {
             panic!("expected bounded assistant text");
         };
         let text = chunk_text(first);
-        assert!(text.ends_with("…[replay truncated]"));
-        assert!(text.len() <= MAX_REPLAY_TEXT_BYTES);
-        let SessionUpdate::ToolCall(started) = &updates[1] else {
-            panic!("expected sanitized tool start");
-        };
+        assert_eq!(text.len(), MAX_REPLAY_TEXT_BYTES);
+        let visible = updates
+            .iter()
+            .filter_map(|update| match update {
+                SessionUpdate::AgentMessageChunk(chunk) => Some(chunk_text(chunk)),
+                _ => None,
+            })
+            .collect::<String>();
+        assert!(
+            visible.starts_with(&oversized),
+            "replay must not discard the tail of a public message"
+        );
+        let started = updates
+            .iter()
+            .find_map(|update| match update {
+                SessionUpdate::ToolCall(tool) => Some(tool),
+                _ => None,
+            })
+            .expect("sanitized tool start");
         assert!(started.raw_input.is_some());
         assert!(
             !serde_json::to_string(&started.raw_input)
                 .unwrap()
                 .contains("secret")
         );
+    }
+
+    fn projection(messages: Vec<Message>) -> SessionProjectionSnapshot {
+        let entries = messages
+            .into_iter()
+            .enumerate()
+            .map(|(index, message)| {
+                mimir_memory::SessionEntry::new_message(
+                    format!("entry-{index}"),
+                    index.checked_sub(1).map(|parent| format!("entry-{parent}")),
+                    String::new(),
+                    message,
+                )
+            })
+            .collect();
+        let transcript = mimir_memory::SessionTranscript {
+            entries,
+            ..Default::default()
+        };
+        SessionProjectionSnapshot::from_transcript(
+            "session",
+            0,
+            &transcript,
+            &mimir_memory::SessionLeafTarget::Default,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn reconciliation_uses_journal_identity_not_equal_answer_text() {
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let first = projection(vec![
+            Message::user("first"),
+            Message::assistant("same answer"),
+        ]);
+        let initial = transcript.reconcile(&first, true);
+        assert_eq!(initial.len(), 2);
+        assert!(transcript.reconcile(&first, false).is_empty());
+        let next = projection(vec![
+            Message::user("first"),
+            Message::assistant("same answer"),
+            Message::user("second"),
+            Message::assistant("same answer"),
+        ]);
+        let live = transcript.reconcile(&next, false);
+        assert_eq!(
+            live.len(),
+            1,
+            "same text in a new committed message is a new answer; user prompt must not echo"
+        );
+        assert!(
+            matches!(&live[0], SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "same answer")
+        );
+        assert!(transcript.reconcile(&next, false).is_empty());
+    }
+
+    #[test]
+    fn replay_seeds_the_same_reducer_used_for_live_invocations() {
+        let start =
+            ToolPresentation::new(mimir_tools::ToolDisplayKind::Web, "Plugin-owned research");
+        let history = projection(vec![Message::assistant_blocks(vec![
+            PersistedContentBlock::ToolCall {
+                id: "reused-provider-id".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({}),
+                provider_data: serde_json::Value::Null,
+                provider_metadata: ProviderMetadata::default(),
+                invocation: Some(mimir_types::ToolInvocation {
+                    id: "durable-first".into(),
+                    start: start.clone(),
+                }),
+            },
+        ])]);
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let replay = transcript.reconcile(&history, true);
+        assert!(
+            matches!(&replay[0], SessionUpdate::ToolCall(tool) if tool.tool_call_id.to_string() == "durable-first" && tool.title == "Plugin-owned research")
+        );
+        let live = transcript
+            .activity
+            .translate(&mimir_agent::SessionEvent::Tool(
+                mimir_agent::ToolEvent::Started {
+                    id: "reused-provider-id".into(),
+                    invocation_id: "durable-second".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({}),
+                    presentation: start,
+                },
+            ));
+        assert!(
+            matches!(&live[0], SessionUpdate::ToolCall(tool) if tool.tool_call_id.to_string() == "durable-second")
+        );
+        assert!(transcript.reconcile(&history, false).is_empty());
+    }
+
+    #[test]
+    fn a_committed_boundary_does_not_publish_a_future_answer() {
+        let history = projection(vec![
+            Message::assistant("first"),
+            Message::assistant("second"),
+        ]);
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let first = transcript.reconcile_through(&history, "entry-0");
+        assert_eq!(first.len(), 1);
+        assert!(
+            matches!(&first[0], SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "first")
+        );
+        assert!(transcript.reconcile_through(&history, "entry-0").is_empty());
+        let second = transcript.reconcile_through(&history, "entry-1");
+        assert_eq!(second.len(), 1);
+        assert!(
+            matches!(&second[0], SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "second")
+        );
+        assert!(transcript.reconcile(&history, false).is_empty());
+    }
+
+    #[test]
+    fn recovered_admission_keeps_progress_and_terminal_correlation() {
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell, "Run checks");
+        let start = mimir_types::ToolInvocationStart {
+            tool_call_id: "provider".into(),
+            tool_name: "shell".into(),
+            input: serde_json::json!({}),
+            invocation: mimir_types::ToolInvocation {
+                id: "host".into(),
+                start: presentation.clone(),
+            },
+        }
+        .message();
+        let mut result = saved_result(
+            Message::tool_result("host", "shell", "saved output", false),
+            presentation,
+            vec![],
+        );
+        let Message::ToolResult(saved) = &mut result else {
+            unreachable!()
+        };
+        saved.tool_call_id = "provider".into();
+        let pending = projection(vec![start.clone()]);
+        let history = projection(vec![start, result]);
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let starts = transcript.recover(&pending, &[]);
+        assert_eq!(starts.len(), 1);
+        let progress = transcript
+            .activity
+            .translate(&mimir_agent::SessionEvent::Tool(
+                mimir_agent::ToolEvent::Progress {
+                    id: "provider".into(),
+                    text: "Running tests".into(),
+                },
+            ));
+        assert_eq!(
+            progress.len(),
+            1,
+            "evicting Started must not freeze a recovered card"
+        );
+        let recovered = transcript.recover(
+            &history,
+            &[super::super::terminal::TerminalBinding {
+                invocation_id: "host".into(),
+                terminal_id: "terminal".into(),
+            }],
+        );
+        assert_eq!(recovered.len(), 2);
+        let finished = &recovered[1..];
+        assert_eq!(finished.len(), 1);
+        let SessionUpdate::ToolCallUpdate(update) = &finished[0] else {
+            panic!("final update")
+        };
+        assert_eq!(
+            update.fields.status,
+            Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed)
+        );
+        assert!(matches!(
+            &update.fields.content.as_ref().unwrap()[0],
+            agent_client_protocol::schema::v1::ToolCallContent::Terminal(_)
+        ));
+        assert!(transcript.reconcile(&history, false).is_empty());
+    }
+
+    #[test]
+    fn recovery_associates_launch_result_before_control_admission() {
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent, "Explore");
+        let mut running = mimir_types::SubagentRunPresentation::new(
+            "child",
+            "explore",
+            "Trace callers",
+            SubagentRunStatus::Running,
+        );
+        running.background = true;
+        let mut completed = running.clone();
+        completed.status = SubagentRunStatus::Completed;
+        let history = projection(vec![
+            recovery_start(
+                "launch",
+                "agent",
+                serde_json::json!({"operation":{"kind":"launch","agent":"explore"},"run_in_background":true}),
+                presentation.clone(),
+            ),
+            saved_result(
+                Message::tool_result("launch", "agent", "started", false),
+                presentation.clone().with_subagent(running),
+                vec![],
+            ),
+            recovery_start(
+                "control",
+                "get_subagent_result",
+                serde_json::json!({"agent_id":"child","wait":true}),
+                presentation.clone(),
+            ),
+            saved_result(
+                Message::tool_result("control", "get_subagent_result", "done", false),
+                presentation.with_subagent(completed),
+                vec![],
+            ),
+        ]);
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let updates = transcript.recover(&history, &[]);
+        assert_eq!(
+            updates.len(),
+            3,
+            "one launch create, running update, completion"
+        );
+        assert!(
+            matches!(&updates[0], SessionUpdate::ToolCall(tool) if tool.tool_call_id.to_string() == "launch")
+        );
+        assert!(
+            matches!(&updates[1], SessionUpdate::ToolCallUpdate(update) if update.tool_call_id.to_string() == "launch")
+        );
+        assert!(
+            matches!(&updates[2], SessionUpdate::ToolCallUpdate(update) if update.tool_call_id.to_string() == "launch" && update.fields.status == Some(agent_client_protocol::schema::v1::ToolCallStatus::Completed))
+        );
+        assert!(transcript.recover(&history, &[]).is_empty());
+    }
+
+    #[test]
+    fn recovery_terminal_uses_host_identity_when_provider_id_is_reused() {
+        let presentation = ToolPresentation::new(mimir_tools::ToolDisplayKind::Shell, "Run checks");
+        let history = projection(vec![
+            recovery_start("old", "shell", serde_json::json!({}), presentation.clone()),
+            saved_result(
+                Message::tool_result("old", "shell", "old output", false),
+                presentation.clone(),
+                vec![],
+            ),
+            recovery_start("new", "shell", serde_json::json!({}), presentation.clone()),
+            saved_result(
+                Message::tool_result("new", "shell", "new output", false),
+                presentation,
+                vec![],
+            ),
+        ]);
+        let bindings = [super::super::terminal::TerminalBinding {
+            invocation_id: "new".into(),
+            terminal_id: "current-terminal".into(),
+        }];
+        let mut transcript = Transcript::new(Path::new("/repo"), 100);
+        let updates = transcript.recover(&history, &bindings);
+        assert_eq!(updates.len(), 5);
+        assert!(
+            matches!(&updates[0], SessionUpdate::ToolCall(tool) if tool.tool_call_id.to_string() == "old")
+        );
+        assert!(
+            matches!(&updates[2], SessionUpdate::ToolCall(tool) if tool.tool_call_id.to_string() == "new")
+        );
+        for (index, update) in updates.iter().enumerate() {
+            if let SessionUpdate::ToolCallUpdate(update) = update {
+                let has_terminal = update.fields.content.as_ref().is_some_and(|content| {
+                    content.iter().any(|item| {
+                        matches!(
+                            item,
+                            agent_client_protocol::schema::v1::ToolCallContent::Terminal(_)
+                        )
+                    })
+                });
+                assert_eq!(has_terminal, index == 3 || index == 4);
+                if has_terminal {
+                    assert_eq!(update.tool_call_id.to_string(), "new");
+                }
+            }
+        }
+        assert!(transcript.recover(&history, &bindings).is_empty());
+        let replay = Transcript::new(Path::new("/repo"), 100).reconcile(&history, true);
+        assert!(
+            !serde_json::to_string(&replay)
+                .unwrap()
+                .contains("current-terminal")
+        );
+    }
+
+    fn recovery_start(
+        id: &str,
+        name: &str,
+        input: serde_json::Value,
+        presentation: ToolPresentation,
+    ) -> Message {
+        mimir_types::ToolInvocationStart {
+            tool_call_id: "reused-provider".into(),
+            tool_name: name.into(),
+            input,
+            invocation: mimir_types::ToolInvocation {
+                id: id.into(),
+                start: presentation,
+            },
+        }
+        .message()
+    }
+
+    fn saved_result(
+        mut message: Message,
+        presentation: ToolPresentation,
+        display_content: Vec<mimir_types::DisplayContent>,
+    ) -> Message {
+        let Message::ToolResult(result) = &mut message else {
+            panic!("tool result fixture");
+        };
+        result.invocation_id = Some(result.tool_call_id.clone());
+        result.presentation = Some(presentation);
+        result.display_content = display_content;
+        message
     }
 
     fn chunk_text(chunk: &ContentChunk) -> &str {

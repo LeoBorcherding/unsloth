@@ -3,7 +3,8 @@
 use crate::tool_primitives::search as psearch;
 use crate::{
     PermissionLevel, RetrievalAnchor, RetrievalProfile, Tool, ToolContext, ToolDisplayKind,
-    ToolDisplayLabels, ToolOutputProfile, ToolPresentation, ToolResult, ToolUseScope,
+    ToolOutputProfile, ToolPresentation, ToolPresentationOverride, ToolResult, ToolResultState,
+    ToolUseScope,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -18,16 +19,18 @@ impl Tool for GlobTool {
         crate::tool_names::GLOB
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::FilePathSearch
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Matched files for")
-                .no_matches("No files matched")
-                .error("File match failed"),
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::files(
+            ToolDisplayKind::FilePathSearch,
+            "Find files",
+            input,
+            "path",
+        )
+        .with_summary(
+            input
+                .get("pattern")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
         )
     }
 
@@ -105,8 +108,11 @@ impl Tool for GlobTool {
                         base_dir.display()
                     ))
                     .with_presentation(
-                        ToolPresentation::no_matches(ToolDisplayKind::FilePathSearch)
-                            .with_summary(input.pattern),
+                        ToolPresentationOverride {
+                            result_state: Some(ToolResultState::NoMatches),
+                            summary: Some(input.pattern),
+                            ..ToolPresentationOverride::default()
+                        },
                     )
                 } else {
                     let total = paths.len();
@@ -134,8 +140,7 @@ impl Tool for GlobTool {
                             &shown_paths,
                         ))
                         .with_presentation(
-                            ToolPresentation::new(ToolDisplayKind::FilePathSearch)
-                                .with_summary(input.pattern),
+                            ToolPresentationOverride::default().with_summary(input.pattern),
                         )
                 }
             }
@@ -277,9 +282,11 @@ mod tests {
     #[tokio::test]
     async fn no_matches_sets_presentation_state() {
         let temp = tempfile::tempdir().expect("tempdir should be created");
+        let input = serde_json::json!({ "pattern": "*.rs", "path": "." });
+        let start = GlobTool.presentation(&input);
         let result = GlobTool
             .execute(
-                serde_json::json!({ "pattern": "*.rs" }),
+                input,
                 &crate::test_support::tool_context(temp.path().to_path_buf()),
             )
             .await;
@@ -295,13 +302,25 @@ mod tests {
             result
                 .presentation
                 .as_ref()
-                .map(|presentation| presentation.result_state),
+                .and_then(|presentation| presentation.result_state),
             Some(ToolResultState::NoMatches)
         );
-        assert_eq!(
-            result.details()["presentation"]["result_state"].as_str(),
-            Some("no_matches")
+        let resolved = result.presentation.as_ref().unwrap().resolve(start.clone());
+        assert_eq!(resolved.result_state, ToolResultState::NoMatches);
+        assert_eq!(resolved.display_kind, ToolDisplayKind::FilePathSearch);
+        assert_eq!(resolved.title, start.title);
+        assert_eq!(resolved.summary.as_deref(), Some("*.rs"));
+        assert_eq!(resolved.locations, start.locations);
+        assert_eq!(resolved.locations.len(), 1);
+        assert_eq!(resolved.locations[0].path, ".");
+        assert_eq!(resolved.locations[0].line, None);
+        assert!(
+            result.details()["model_guidance"]
+                .as_str()
+                .unwrap()
+                .contains(&temp.path().display().to_string())
         );
+        assert!(result.details().get("presentation").is_none());
     }
 
     #[tokio::test]

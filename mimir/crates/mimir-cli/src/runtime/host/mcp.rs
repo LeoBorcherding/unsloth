@@ -56,6 +56,7 @@ pub(super) fn mcp_runtime_service(
                     session_id,
                     cancel_token: cancel,
                     tool_call_id: Some(operation_id),
+                    invocation_id: None,
                     invocation_deadline: deadline.map(mimir_tools::InvocationDeadline::new),
                     session_mode: SessionMode::Build,
                     tool_runtime: mimir_tools::ToolRuntimeState::default(),

@@ -22,7 +22,7 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
             .unwrap_err();
         assert_eq!(
             error,
-            format!("registration requires callback export `mimir:plugin-runtime/{name}@5.0.0`")
+            format!("registration requires callback export `mimir:plugin-runtime/{name}@6.0.0`")
         );
     }
     let value = agent_types::JsonValue {
@@ -38,7 +38,15 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
         recovery: String::new(),
         permission_level: tool_catalog::PermissionLevel::ReadOnly,
         use_scope: tool_catalog::UseScope::AllModes,
-        presentation: value,
+        presentation: agent_types::ToolPresentation {
+            title: "Fixture".into(),
+            display_kind: agent_types::ToolDisplayKind::Generic,
+            summary: None,
+            locations: vec![],
+            result_state: agent_types::ToolResultState::Normal,
+            preview: agent_types::ToolPreviewPolicy::Compact,
+            subagent: None,
+        },
     };
     let callback = store.new_agent_callback("add".into());
     let add = bindings::mimir::plugin_runtime::tool_catalog::Host::add(
@@ -53,11 +61,11 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
     )
     .unwrap_err();
     assert_eq!(add, takeover);
-    assert!(add.contains("tool-execution-handler@5.0.0"));
+    assert!(add.contains("tool-execution-handler@6.0.0"));
 
     store
         .callback_exports
-        .insert("mimir:plugin-runtime/tool-execution-handler@5.0.0");
+        .insert("mimir:plugin-runtime/tool-execution-handler@6.0.0");
     assert!(
         store
             .require_interceptor_export(Point::ToolExecution)

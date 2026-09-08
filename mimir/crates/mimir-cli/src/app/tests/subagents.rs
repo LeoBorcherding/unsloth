@@ -275,8 +275,9 @@ async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
         if overlay_open {
             app.open_command_menu();
         }
-        app.state
-            .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+        app.state.start_tool(crate::state::ToolStartedUpdate {
+            invocation_id: Some("parent-agent-call".into()),
+            ..crate::state::ToolStartedUpdate::from_arguments(
                 "parent-agent-call",
                 "agent",
                 &serde_json::json!({
@@ -285,15 +286,16 @@ async fn foreground_agent_inline_progress_matches_actual_widget_visibility() {
                     "description": "Find auth files",
                     "run_in_background": false
                 }),
-                ToolPresentation::new(ToolDisplayKind::Agent),
-            ));
+                ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
+            )
+        });
         let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
         snapshot.status = crate::subagents::runs::SubagentStatus::Running;
         snapshot.background = false;
         snapshot.turns = 4;
         snapshot.tool_uses = 3;
         snapshot.activity = "searching".to_string();
-        snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+        snapshot.parent_invocation_id = Some("parent-agent-call".to_string());
         app.subagents.insert_snapshot_for_test(snapshot);
 
         app.refresh_scheduled_state();
@@ -325,8 +327,9 @@ async fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_a
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Background;
     app.state.view.root_area = Some(ratatui::layout::Rect::new(0, 0, 100, 24));
-    app.state
-        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+    app.state.start_tool(crate::state::ToolStartedUpdate {
+        invocation_id: Some("parent-agent-call".into()),
+        ..crate::state::ToolStartedUpdate::from_arguments(
             "parent-agent-call",
             "agent",
             &serde_json::json!({
@@ -335,12 +338,13 @@ async fn terminal_foreground_refresh_uses_retained_result_instead_of_completed_a
                 "description": "Research subscription flow",
                 "run_in_background": false
             }),
-            ToolPresentation::new(ToolDisplayKind::Agent),
-        ));
+            ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
+        )
+    });
     let mut snapshot =
         completed_subagent_snapshot("foreground-agent", "Research subscription flow");
     snapshot.background = false;
-    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    snapshot.parent_invocation_id = Some("parent-agent-call".to_string());
     snapshot.activity = "completed".to_string();
     app.subagents.insert_snapshot_for_test(snapshot);
     let result = "First finding\nSecond finding\nThird finding\nFourth finding";
@@ -374,7 +378,7 @@ async fn terminal_background_outcome_updates_the_committed_task_card() {
                 "description": "Find auth files",
                 "run_in_background": true
             }),
-            ToolPresentation::new(ToolDisplayKind::Agent),
+            ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
         ));
     let mut launch = mimir_types::SubagentRunPresentation::new(
         "agent-terminal",
@@ -390,13 +394,13 @@ async fn terminal_background_outcome_updates_the_committed_task_card() {
         "Subagent started in background.",
         false,
         ToolOutputProfile::default(),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(launch),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Run agent").with_subagent(launch),
         None,
     ));
     assert!(app.state.commit_assistant());
 
     let mut snapshot = completed_subagent_snapshot("agent-terminal", "Find auth files");
-    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    snapshot.parent_invocation_id = Some("parent-agent-call".to_string());
     snapshot.turns = 8;
     snapshot.tool_uses = 5;
     app.subagents.insert_snapshot_for_test(snapshot);
@@ -963,8 +967,9 @@ async fn foreground_inline_agent_ticks_while_parent_is_idle() {
 async fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     app.session.config.subagents.widget_mode = crate::config::AgentWidgetMode::Off;
-    app.state
-        .start_tool(crate::state::ToolStartedUpdate::from_arguments(
+    app.state.start_tool(crate::state::ToolStartedUpdate {
+        invocation_id: Some("parent-agent-call".into()),
+        ..crate::state::ToolStartedUpdate::from_arguments(
             "parent-agent-call",
             "agent",
             &serde_json::json!({
@@ -973,11 +978,12 @@ async fn terminal_foreground_snapshot_updates_inline_launch_when_widget_is_off()
                 "description": "Find auth files",
                 "run_in_background": false
             }),
-            ToolPresentation::new(ToolDisplayKind::Agent),
-        ));
+            ToolPresentation::new(ToolDisplayKind::Agent, "Run agent"),
+        )
+    });
     let mut snapshot = completed_subagent_snapshot("foreground-agent", "Find auth files");
     snapshot.background = false;
-    snapshot.parent_tool_call_id = Some("parent-agent-call".to_string());
+    snapshot.parent_invocation_id = Some("parent-agent-call".to_string());
     app.subagents.insert_snapshot_for_test(snapshot);
 
     app.refresh_scheduled_state();
@@ -1055,7 +1061,7 @@ async fn failed_background_session_resume_keeps_current_session_and_prompt() {
             "{}\n",
             json!({
                 "type": "session",
-                "version": 8,
+                "version": 9,
                 "id": "other-session",
                 "timestamp": "2026-06-08T10:00:00Z",
                 "cwd": "/workspace/app"

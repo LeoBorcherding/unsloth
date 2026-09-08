@@ -46,25 +46,9 @@ impl Tool for ViewImageTool {
         crate::tool_names::VIEW_IMAGE
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::ImageView
-    }
-
     fn presentation(&self, input: &Value) -> crate::ToolPresentation {
-        let basename = input
-            .get("path")
-            .and_then(Value::as_str)
-            .and_then(|path| Path::new(path).file_name())
-            .and_then(std::ffi::OsStr::to_str)
-            .filter(|name| !name.is_empty());
-        let presentation = crate::ToolPresentation::new(ToolDisplayKind::ImageView)
-            .with_labels(
-                crate::ToolDisplayLabels::new()
-                    .success("Viewed Image")
-                    .error("View Image Failed"),
-            )
-            .with_preview(crate::ToolPreviewPolicy::Compact);
-        basename.map_or(presentation.clone(), |name| presentation.with_summary(name))
+        crate::tool_presentation::files(ToolDisplayKind::ImageView, "View image", input, "path")
+            .with_preview(crate::ToolPreviewPolicy::Compact)
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -122,6 +106,9 @@ impl Tool for ViewImageTool {
             image.width, image.height, image.media_type, image.bytes
         );
         ToolResult::success(content)
+            .with_display_content(vec![mimir_types::DisplayContent::Image {
+                source: ImageSource::local_path(path.to_string_lossy(), input.detail),
+            }])
             .with_metadata(serde_json::json!({
                 "path": path.to_string_lossy(),
                 "media_type": image.media_type,
@@ -240,11 +227,17 @@ mod tests {
             "path": "artifacts/screenshots/dashboard.webp"
         }));
 
-        assert_eq!(presentation.summary.as_deref(), Some("dashboard.webp"));
-        assert_eq!(presentation.labels.success.as_deref(), Some("Viewed Image"));
         assert_eq!(
-            presentation.labels.error.as_deref(),
-            Some("View Image Failed")
+            presentation.summary.as_deref(),
+            Some("artifacts/screenshots/dashboard.webp")
+        );
+        assert_eq!(
+            presentation.title,
+            "View image: artifacts/screenshots/dashboard.webp"
+        );
+        assert_eq!(
+            presentation.locations[0].path,
+            "artifacts/screenshots/dashboard.webp"
         );
     }
 

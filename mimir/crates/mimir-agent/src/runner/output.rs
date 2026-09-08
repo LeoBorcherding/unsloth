@@ -2,24 +2,16 @@ use mimir_types::{Message, Role, StopReason};
 
 use crate::{Agent, AgentOutput, ExecutionSummary, FinishedTool};
 
-pub(super) fn build_output(
+pub(super) async fn finalize_output(
     agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
     stop_reason: StopReason,
     turns: u32,
     tool_calls: Vec<FinishedTool>,
     execution: ExecutionSummary,
     goal_closing_interruption: Option<String>,
-) -> AgentOutput {
-    let goal_completion = agent
-        .runtime
-        .tool_extensions
-        .get::<mimir_types::GoalContext>()
-        .and_then(|goal| goal.controller.snapshot())
-        .and_then(|record| {
-            (record.phase == mimir_types::GoalPhase::Complete)
-                .then_some(record.completion)
-                .flatten()
-        });
+) -> mimir_types::Result<AgentOutput> {
+    let goal_completion = accepted_goal_completion(agent);
     let last_assistant = agent
         .conversation
         .messages
@@ -39,16 +31,21 @@ pub(super) fn build_output(
             })
             .map(|_| "the closing response was empty".to_string())
     });
-    let last_message = fallback_reason
-        .as_deref()
-        .and_then(|error| {
-            goal_completion
-                .as_ref()
-                .map(|completion| Message::assistant(goal_closing_fallback(completion, error)))
-        })
-        .unwrap_or(last_assistant);
+    let last_message = if let (Some(error), Some(completion)) =
+        (fallback_reason.as_deref(), goal_completion.as_ref())
+    {
+        let message = Message::assistant(goal_closing_fallback(completion, error));
+        // The authoritative closing is public history, not an output-only suffix.
+        // Append once and announce its exact durable identity before Run::Complete.
+        super::history::append_messages_with_outcome(agent, vec![message.clone()], event_tx)
+            .await
+            .map_err(|error| error.source)?;
+        message
+    } else {
+        last_assistant
+    };
 
-    AgentOutput {
+    Ok(AgentOutput {
         message: last_message,
         usage: agent.conversation.cumulative_usage.lock().clone(),
         stop_reason,
@@ -57,7 +54,20 @@ pub(super) fn build_output(
         execution,
 
         goal_completion,
-    }
+    })
+}
+
+pub(super) fn accepted_goal_completion(agent: &Agent) -> Option<mimir_types::GoalCompletion> {
+    agent
+        .runtime
+        .tool_extensions
+        .get::<mimir_types::GoalContext>()
+        .and_then(|goal| goal.controller.snapshot())
+        .and_then(|record| {
+            (record.phase == mimir_types::GoalPhase::Complete)
+                .then_some(record.completion)
+                .flatten()
+        })
 }
 
 fn goal_closing_fallback(completion: &mimir_types::GoalCompletion, error: &str) -> String {

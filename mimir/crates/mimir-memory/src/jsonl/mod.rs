@@ -1300,6 +1300,7 @@ struct SessionSummaryEntry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionSummaryEntryKind {
+    ToolActivity,
     Message,
     Compaction,
     BranchSummary,
@@ -1503,6 +1504,13 @@ impl SessionSummaryParser {
                 timestamp,
                 SessionSummaryEntryKind::SelectedMode,
             ),
+            SessionEntryPayload::ToolStarted(_) | SessionEntryPayload::ToolFinished(_) => self
+                .push_non_projected(
+                    id,
+                    parent_id,
+                    timestamp,
+                    SessionSummaryEntryKind::ToolActivity,
+                ),
             SessionEntryPayload::RunLifecycle(_) => self.push_non_projected(
                 id,
                 parent_id,

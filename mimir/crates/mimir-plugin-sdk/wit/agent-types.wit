@@ -56,7 +56,44 @@ interface agent-types {
         url: option<string>,
         detail: option<image-detail>,
     }
+    enum tool-display-kind { generic, shell, file-read, image-view, file-change, file-content-search, file-path-search, status, plan, answer, user-request, web, agent, mcp }
+    enum tool-preview-policy { full, compact }
+    enum tool-result-state { normal, empty, no-matches }
+    record tool-location { path: string, line: option<u32> }
+    enum subagent-run-status { queued, running, completed, failed, deadline, stopped, interrupted }
+    record subagent-run-presentation {
+        attempt: option<u32>, agent-id: string, agent: string, model: option<string>,
+        description: string, status: subagent-run-status, continued: bool, background: bool,
+        turns: u32, timeout-ms: option<u64>, remaining-ms: option<u64>, phase: string,
+        tool-uses: u32, tokens: u64, context-percent: option<u8>, compactions: u32, elapsed-ms: u64,
+    }
+    /// Resolved display semantics. Never part of a model-facing tool definition.
+    record tool-presentation {
+        title: string, display-kind: tool-display-kind, summary: option<string>,
+        locations: list<tool-location>, result-state: tool-result-state,
+        preview: tool-preview-policy, subagent: option<subagent-run-presentation>,
+    }
+    /// Explicit final overrides; generic/full are values, not missing-field sentinels.
+    record tool-presentation-override {
+        title: option<string>, display-kind: option<tool-display-kind>, summary: option<string>,
+        locations: option<list<tool-location>>, result-state: option<tool-result-state>,
+        preview: option<tool-preview-policy>, subagent: option<subagent-run-presentation>,
+    }
+    record tool-invocation { id: string, start: tool-presentation }
+    record display-audio { data: string, mime-type: string }
+    record display-resource-text { uri: string, mime-type: option<string>, text: string }
+    record display-resource-blob { uri: string, mime-type: option<string>, blob: string }
+    record display-resource-link {
+        uri: string, name: string, title: option<string>, description: option<string>,
+        mime-type: option<string>, size: option<u64>,
+    }
+    variant display-content {
+        text(string), image(image-source), audio(display-audio),
+        resource-text(display-resource-text), resource-blob(display-resource-blob), resource-link(display-resource-link),
+    }
+
     record tool-call-block {
+        invocation: option<tool-invocation>,
         id: string,
         name: string,
         arguments: json-value,
@@ -106,6 +143,9 @@ interface agent-types {
     }
     record system-message { content: message-content }
     record tool-result-message {
+        invocation-id: option<string>,
+        presentation: option<tool-presentation>,
+        display-content: list<display-content>,
         tool-call-id: string,
         tool-name: string,
         content: tool-result-content,
@@ -253,7 +293,8 @@ interface agent-types {
         metadata: option<json-value>,
 
         output-profile: json-value,
-        presentation: option<json-value>,
+        presentation: option<tool-presentation-override>,
+        display-content: list<display-content>,
         retry-policy: tool-retry-policy,
         model-guidance: option<string>,
     }

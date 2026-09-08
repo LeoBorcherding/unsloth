@@ -386,6 +386,7 @@ mod tests {
         request
             .messages
             .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                invocation: None,
                 id: "call-1".to_string(),
                 name: "Search-Files.v2".to_string(),
                 arguments: serde_json::json!({"query": "needle"}),
@@ -478,6 +479,7 @@ mod tests {
         let mut request = CompletionRequest::new("gemini");
         request.messages.push(Message::assistant_blocks(vec![
             ContentBlock::ToolCall {
+                invocation: None,
                 id: "call-1".to_string(),
                 name: "read_file".to_string(),
                 arguments: serde_json::json!({"path": "a.rs"}),
@@ -486,6 +488,7 @@ mod tests {
                 provider_metadata: ProviderMetadata::default(),
             },
             ContentBlock::ToolCall {
+                invocation: None,
                 id: "call-2".to_string(),
                 name: "grep".to_string(),
                 arguments: serde_json::json!({"pattern": "needle"}),

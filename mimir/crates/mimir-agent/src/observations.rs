@@ -34,6 +34,8 @@ pub struct SessionObservationSource {
     pub run_id: String,
     pub agent_id: String,
     pub parent_agent_id: Option<String>,
+    /// Host-only routing identity; distinct from the plugin/agent owner.
+    pub command_invocation: Option<Arc<str>>,
     pub turn: Option<u32>,
     pub model_attempt: Option<u32>,
     pub tool_call_id: Option<String>,
@@ -650,6 +652,7 @@ pub(crate) struct ObservationPublisher {
     session_id: Arc<str>,
     agent_id: Arc<str>,
     parent_agent_id: Option<Arc<str>>,
+    command_invocation: Option<Arc<str>>,
     isolated_activity: bool,
     state: Arc<Mutex<PublisherState>>,
 }
@@ -666,6 +669,7 @@ impl ObservationPublisher {
             session_id: session_id.into(),
             agent_id: agent_id.into(),
             parent_agent_id: parent_agent_id.map(Into::into),
+            command_invocation: None,
             isolated_activity: false,
             state: Arc::new(Mutex::new(PublisherState::default())),
         }
@@ -685,6 +689,7 @@ impl ObservationPublisher {
             session_id: Arc::clone(&self.session_id),
             agent_id: Arc::clone(&self.agent_id),
             parent_agent_id: self.parent_agent_id.clone(),
+            command_invocation: self.command_invocation.clone(),
             isolated_activity: true,
             state: Arc::new(Mutex::new(PublisherState {
                 run_id: self.broker.allocate_run_id(&self.agent_id),
@@ -770,6 +775,7 @@ impl ObservationPublisher {
             run_id: state.run_id.clone(),
             agent_id: self.agent_id.to_string(),
             parent_agent_id: self.parent_agent_id.as_ref().map(ToString::to_string),
+            command_invocation: self.command_invocation.clone(),
             turn: state.turn,
             model_attempt: state.model_attempt,
             tool_call_id,
@@ -813,6 +819,19 @@ pub struct SessionEventEmitter {
 }
 
 impl SessionEventEmitter {
+    /// Retains command attribution when a callback acquires another tool snapshot.
+    #[must_use]
+    pub fn command_invocation(&self) -> Option<Arc<str>> {
+        self.publisher.command_invocation.clone()
+    }
+
+    /// Attributes this activity and its nested tools to an accepted command.
+    #[must_use]
+    pub fn with_command_invocation(mut self, invocation: Option<Arc<str>>) -> Self {
+        self.publisher.command_invocation = invocation;
+        self
+    }
+
     /// Publishes an isolated non-model activity on the existing session broker.
     #[must_use]
     pub fn activity(broker: SessionObservationBroker, session_id: String, owner: String) -> Self {
@@ -871,12 +890,34 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
+    fn command_provenance_survives_nested_activities_without_changing_owner() {
+        let broker = SessionObservationBroker::new();
+        let plain = SessionEventEmitter::activity(broker, "session".into(), "plugin".into());
+        let first = plain
+            .clone()
+            .with_command_invocation(Some("command-first".into()));
+        let second = plain
+            .clone()
+            .with_command_invocation(Some("command-second".into()));
+        let event = SessionEvent::Turn(TurnEvent::Started { turn: 1 });
+        let nested = first.new_activity().publisher.source_for(&event);
+        assert_eq!(nested.agent_id, "plugin");
+        assert_eq!(nested.command_invocation.as_deref(), Some("command-first"));
+        assert_eq!(
+            second.new_activity().command_invocation().as_deref(),
+            Some("command-second")
+        );
+        assert!(plain.new_activity().command_invocation().is_none());
+    }
+
     fn source(run: &str) -> SessionObservationSource {
         SessionObservationSource {
             session_id: "session".to_string(),
             run_id: run.to_string(),
             agent_id: "agent".to_string(),
             parent_agent_id: None,
+            command_invocation: None,
             turn: Some(1),
             model_attempt: Some(1),
             tool_call_id: None,

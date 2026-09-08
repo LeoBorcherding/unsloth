@@ -18,6 +18,7 @@ pub(crate) enum InputDelivery {
 
 pub(crate) struct InputReceipt {
     pub(crate) id: String,
+    pub(crate) completion: super::commands::RequestCompletion,
 }
 
 impl SessionController {
@@ -58,7 +59,17 @@ impl SessionController {
         input: RunInput,
         delivery: InputDelivery,
     ) -> Result<InputReceipt, String> {
+        self.submit_observed(input, delivery, None).await
+    }
+
+    pub(super) async fn submit_observed(
+        self: &Arc<Self>,
+        input: RunInput,
+        delivery: InputDelivery,
+        observer: Option<&super::commands::RequestObserver>,
+    ) -> Result<InputReceipt, String> {
         let id = format!("prompt-{}", mimir_memory::new_session_id());
+        let completion = self.observe_request_completion(&id);
         let mut input = input.with_prompt_command_id(&id);
         let mut captured_cancel = None;
         let mut steered = false;
@@ -106,18 +117,8 @@ impl SessionController {
         };
         drop(realtime_host);
         if steered {
-            self.persist_request(&input, PromptCommandStatus::Completed)
-                .await?;
-            self.publish_update(SessionUpdate::FollowUpAccepted {
-                input: Arc::new(input.clone()),
-                steered: true,
-            });
-            self.publish_completion(
-                &id,
-                &Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn)),
-                None,
-            );
-            return Ok(InputReceipt { id });
+            self.complete_steered_request(&id, &input).await?;
+            return Ok(InputReceipt { id, completion });
         }
         let mut acceptance = QueuedAcceptance {
             actor: self.clone(),
@@ -140,6 +141,9 @@ impl SessionController {
         if let Some(captured) = captured_cancel {
             captured.cancel();
         }
+        if let Some(observer) = observer {
+            observer(id.clone(), completion.clone());
+        }
         if let Some(lease) = lease {
             lease.spawn(input, None, None);
         } else {
@@ -153,7 +157,22 @@ impl SessionController {
             }
         }
         acceptance.pending = false;
-        Ok(InputReceipt { id })
+        Ok(InputReceipt { id, completion })
+    }
+
+    async fn complete_steered_request(&self, id: &str, input: &RunInput) -> Result<(), String> {
+        self.persist_request(input, PromptCommandStatus::Completed)
+            .await?;
+        self.publish_update(SessionUpdate::FollowUpAccepted {
+            input: Arc::new(input.clone()),
+            steered: true,
+        });
+        self.publish_completion(
+            id,
+            &Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn)),
+            None,
+        );
+        Ok(())
     }
 
     fn start_next(self: &Arc<Self>) {
@@ -197,6 +216,42 @@ impl SessionController {
         ids
     }
 
+    /// Cancel one admitted request without touching its queued successors.
+    pub(crate) async fn cancel_request(&self, id: &str) -> Result<bool, String> {
+        let cancelled = {
+            // Match native cancellation's lock order. Keep admission locked while
+            // stopping children so a successor can never inherit this cancellation.
+            let subagents = self
+                .subagents
+                .lock()
+                .expect("Session subagent mutex poisoned");
+            let lifecycle = self
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            lifecycle.ensure_active()?;
+            if lifecycle.active_request.as_deref() == Some(id) {
+                let token = self
+                    .prompt_cancel
+                    .lock()
+                    .expect("prompt cancellation mutex poisoned");
+                if token.is_cancelled() {
+                    false
+                } else {
+                    subagents.stop_all();
+                    token.cancel();
+                    true
+                }
+            } else {
+                self.follow_ups.cancel_request(id)
+            }
+        };
+        // Retry any previously interrupted flush as well. Unpersisted requests
+        // remain retained until their acceptance appends the queued record.
+        self.flush_cancelled_requests().await?;
+        Ok(cancelled)
+    }
+
     pub(super) fn cancel_requests(&self) {
         let _lifecycle = self
             .lifecycle
@@ -235,6 +290,7 @@ impl SessionController {
             return Err(format!("failed to persist cancelled requests: {error}"));
         }
         for follow_up in queued {
+            self.end_request_observer(follow_up.command_id(), self.request_boundary().await?);
             self.follow_ups.remove(follow_up.command_id());
             self.publish_completion(
                 follow_up.command_id(),
@@ -313,13 +369,14 @@ impl SessionController {
             Err(error) => ("error", Some(error.to_string())),
         };
         if let Some(update) = terminal_update {
-            let _ = self.updates.send((Some(id.to_string()), update));
+            self.updates.send((Some(id.to_string()), update));
         }
         let _ = self.api_updates.send(Event::Completed(Completion {
             request_id: id.to_string(),
             stop_reason: reason.to_string(),
             error,
         }));
+        self.complete_request_observer(id, outcome);
     }
 }
 
@@ -381,12 +438,12 @@ impl Drop for PromptCompletion {
 }
 
 impl PromptLease {
-    pub(crate) fn id(&self) -> &str {
-        &self.id
-    }
-
     pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.token.clone()
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
     }
 
     pub(crate) async fn run(self, input: RunInput) -> Result<PromptCompletion, PromptError> {
@@ -396,6 +453,45 @@ impl PromptLease {
         self.spawn(input, None, None)
             .await
             .map_err(|_| PromptError::Failed("session request driver stopped".into()))
+    }
+
+    async fn drain_outcome(
+        &self,
+        outcome: Result<PromptOutcome, PromptError>,
+    ) -> Result<PromptOutcome, PromptError> {
+        // Linearize exact cancellation before capturing stopped children. An
+        // accepted cancellation has finished stop_all under this lifecycle lock;
+        // a later one sees the sealed token and cannot enlarge the drain set.
+        // Admission stays held by the lease through cleanup and publication.
+        let cancelled = {
+            let subagents = self
+                .actor
+                .subagents
+                .lock()
+                .expect("Session subagent mutex poisoned");
+            let _lifecycle = self
+                .actor
+                .lifecycle
+                .lock()
+                .expect("session lifecycle mutex poisoned");
+            let cancelled = self.token.is_cancelled();
+            // Frontends may cancel this token directly without controller.cancel.
+            // Stop their independent child tokens before sealing/snapshotting,
+            // using the same subagents -> lifecycle ordering as exact cancel.
+            if cancelled {
+                subagents.stop_all();
+            }
+            self.token.cancel();
+            cancelled
+        };
+        let outcome = match self.actor.subagents().wait_for_stopped().await {
+            Ok(()) => outcome,
+            Err(error) => Err(PromptError::Failed(error)),
+        };
+        match outcome {
+            Ok(_) if cancelled => Ok(PromptOutcome::new(mimir_types::StopReason::Cancelled)),
+            other => other,
+        }
     }
 
     pub(crate) fn spawn(
@@ -408,6 +504,12 @@ impl PromptLease {
         tokio::spawn(async move {
             let input = input.with_prompt_command_id(&self.id);
             let outcome = async {
+                let boundary = self
+                    .actor
+                    .request_boundary()
+                    .await
+                    .map_err(PromptError::Failed)?;
+                self.actor.start_request_observer(&self.id, boundary);
                 if let Some(configuration) = configuration {
                     self.actor
                         .configure(configuration)
@@ -419,12 +521,17 @@ impl PromptLease {
                     .await
             }
             .await;
-            let outcome = match self.actor.subagents().wait_for_stopped().await {
+            let outcome = self.drain_outcome(outcome).await;
+
+            let outcome = match self.actor.settle_request(&input, &outcome).await {
                 Ok(()) => outcome,
                 Err(error) => Err(PromptError::Failed(error)),
             };
-            let outcome = match self.actor.settle_request(&input, &outcome).await {
-                Ok(()) => outcome,
+            let outcome = match self.actor.request_boundary().await {
+                Ok(boundary) => {
+                    self.actor.end_request_observer(&self.id, boundary);
+                    outcome
+                }
                 Err(error) => Err(PromptError::Failed(error)),
             };
             // Deliver accepted tool observations before the request's completion.
@@ -484,6 +591,409 @@ impl Drop for QueuedAcceptance {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn exact_cancellation_preserves_other_requests_and_late_persistence() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "exact-cancellation");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let host = crate::runtime::SessionHost::for_test(config);
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            host,
+            Arc::new(std::sync::Mutex::new(CancellationToken::new())),
+        ));
+        let active = controller.acquire_prompt().unwrap();
+        let queued = controller
+            .submit(RunInput::new("queued"), InputDelivery::FollowUp)
+            .await
+            .unwrap()
+            .id;
+        let successor = controller
+            .submit(RunInput::new("successor"), InputDelivery::FollowUp)
+            .await
+            .unwrap()
+            .id;
+        let mut events = controller.api_updates.subscribe();
+        assert!(!controller.cancel_request("unknown").await.unwrap());
+        assert!(controller.cancel_request(&queued).await.unwrap());
+        assert!(!active.token.is_cancelled());
+        assert_eq!(controller.follow_ups.ids(), vec![successor.clone()]);
+        assert!(!controller.cancel_request(&queued).await.unwrap());
+        let Event::Completed(completion) = events.try_recv().unwrap() else {
+            panic!("terminal cancellation");
+        };
+        assert_eq!(completion.request_id, queued);
+        assert_eq!(completion.stop_reason, "cancelled");
+        assert!(
+            events.try_recv().is_err(),
+            "exactly one terminal notification"
+        );
+
+        let late = RunInput::new("persisting").with_prompt_command_id("late");
+        controller
+            .follow_ups
+            .push(QueuedFollowUp::new("late".into(), late.clone()));
+        assert!(controller.cancel_request("late").await.unwrap());
+        assert!(
+            events.try_recv().is_err(),
+            "no terminal before acceptance persistence"
+        );
+        controller
+            .persist_request(&late, PromptCommandStatus::Queued)
+            .await
+            .unwrap();
+        assert!(matches!(
+            controller.follow_ups.mark_persisted("late"),
+            Some(QueuedFollowUpPersistence::CancelAfterPersist)
+        ));
+        controller.flush_cancelled_requests().await.unwrap();
+        let Event::Completed(completion) = events.try_recv().unwrap() else {
+            panic!("late terminal cancellation");
+        };
+        assert_eq!(completion.request_id, "late");
+        assert_eq!(completion.stop_reason, "cancelled");
+        assert_eq!(controller.follow_ups.ids(), vec![successor]);
+        assert!(controller.cancel_request(active.id()).await.unwrap());
+        assert!(active.token.is_cancelled());
+        assert!(!controller.cancel_request(active.id()).await.unwrap());
+        let old_id = active.id().to_string();
+        controller.cancel_queued_inputs();
+        controller.flush_cancelled_requests().await.unwrap();
+        drop(active);
+        let next = controller.acquire_prompt().unwrap();
+        assert!(!controller.cancel_request(&old_id).await.unwrap());
+        assert!(
+            !next.token.is_cancelled(),
+            "a stale cancellation must not cancel a successor"
+        );
+        drop(next);
+        controller.retire();
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_active_cancellation_drains_before_starting_an_uncancelled_successor() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "exact-active");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let mut host = crate::runtime::SessionHost::for_test(config.clone());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let drained = CancellationToken::new();
+        host.session.attach_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(WaitingProvider {
+                    started: started.clone(),
+                    drained: drained.clone(),
+                })
+                .session_id(&config.id)
+                .shared_memory(host.memory.clone())
+                .build()
+                .unwrap(),
+        ));
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            host,
+            Arc::new(std::sync::Mutex::new(CancellationToken::new())),
+        ));
+        let owner = runtime
+            .sessions
+            .reserve(&config.id)
+            .unwrap()
+            .attach(controller.clone());
+        let mut events = controller.api_updates.subscribe();
+        let first = controller
+            .submit(RunInput::new("first"), InputDelivery::Start)
+            .await
+            .unwrap()
+            .id;
+        tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+            .await
+            .unwrap();
+        let next = controller
+            .submit(RunInput::new("next"), InputDelivery::FollowUp)
+            .await
+            .unwrap()
+            .id;
+        assert!(controller.cancel_request(&first).await.unwrap());
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if let Event::Completed(completion) = events.recv().await.unwrap() {
+                    break completion;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(completion.request_id, first);
+        assert_eq!(completion.stop_reason, "cancelled");
+        assert!(drained.is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            controller
+                .lifecycle
+                .lock()
+                .unwrap()
+                .active_request
+                .as_deref(),
+            Some(next.as_str())
+        );
+        assert!(!controller.cancel_request(&first).await.unwrap());
+        assert!(!controller.prompt_cancel.lock().unwrap().is_cancelled());
+        assert!(controller.cancel_request(&next).await.unwrap());
+        owner.release().await.unwrap();
+        let projection = controller.projection().await.unwrap();
+        for id in [first, next] {
+            assert!(
+                projection
+                    .prompt_commands
+                    .iter()
+                    .any(|entry| entry.command_id == id
+                        && entry.status == PromptCommandStatus::Cancelled)
+            );
+        }
+        runtime.shutdown().await.unwrap();
+    }
+
+    fn child_drain_controller(
+        temp: &std::path::Path,
+    ) -> (Arc<SessionController>, crate::runtime::RuntimeHost) {
+        let mut config = crate::session::SessionConfig::with_id(temp, "child-drain");
+        config.dir = temp.join("sessions");
+        config.agent_dir = temp.join("agent");
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+            crate::runtime::SessionFrontend::Headless,
+        );
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            crate::runtime::SessionHost::for_test(config),
+            Arc::new(std::sync::Mutex::new(CancellationToken::new())),
+        ));
+        (controller, runtime)
+    }
+
+    async fn child_drain_boundary(cancel_before_seal: bool) {
+        use crate::subagents::runs::{CleanupBarrier, SubagentStatus};
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let lease = controller.acquire_prompt().unwrap();
+        let input = RunInput::new("parent finished").with_prompt_command_id(lease.id());
+        controller
+            .persist_request(&input, PromptCommandStatus::Queued)
+            .await
+            .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let child_started = started.clone();
+        let runs = controller.subagents();
+        runs.set_builder(move |_| {
+            let started = child_started.clone();
+            async move {
+                mimir_agent::Agent::builder()
+                    .provider(WaitingProvider {
+                        started,
+                        drained: CancellationToken::new(),
+                    })
+                    .build()
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            }
+        });
+        let barrier = CleanupBarrier::default();
+        let _release_on_failure = barrier.release.clone().drop_guard();
+        let child = runs.launch_with_cleanup_barrier(barrier.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        if cancel_before_seal {
+            assert!(controller.cancel_request(lease.id()).await.unwrap());
+        } else {
+            runs.stop(&child).unwrap();
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            barrier.entered.cancelled(),
+        )
+        .await
+        .unwrap();
+        let mut events = controller.api_updates.subscribe();
+        let mut settling =
+            Box::pin(lease.drain_outcome(Ok(PromptOutcome::new(mimir_types::StopReason::EndTurn))));
+        assert!(futures::poll!(&mut settling).is_pending());
+        // The stopped-child set is already captured here. Exact cancellation
+        // must not now accept additional stop_all work outside that set.
+        assert!(
+            !controller.cancel_request(lease.id()).await.unwrap(),
+            "cancellation must be sealed before the drain snapshot"
+        );
+        assert!(
+            controller.acquire_prompt().is_err(),
+            "child cleanup retains admission"
+        );
+        assert!(events.try_recv().is_err(), "no early terminal publication");
+        assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
+        barrier.release.cancel();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), settling)
+            .await
+            .unwrap();
+        assert_eq!(
+            runs.snapshot(&child).unwrap().status,
+            SubagentStatus::Stopped
+        );
+        assert_eq!(
+            outcome.as_ref().unwrap().stop_reason,
+            if cancel_before_seal {
+                mimir_types::StopReason::Cancelled
+            } else {
+                mimir_types::StopReason::EndTurn
+            }
+        );
+        controller.settle_request(&input, &outcome).await.unwrap();
+        let old_id = lease.id().to_string();
+        drop(PromptCompletion {
+            lease,
+            outcome,
+            terminal_update: None,
+        });
+        let Event::Completed(completion) = events.try_recv().unwrap() else {
+            panic!("terminal event");
+        };
+        assert_eq!(completion.request_id, old_id);
+        assert!(events.try_recv().is_err());
+        let successor = controller.acquire_prompt().unwrap();
+        assert!(!controller.cancel_request(&old_id).await.unwrap());
+        assert!(!successor.token.is_cancelled());
+        drop(successor);
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_exact_cancel_is_sealed_before_blocked_child_drain() {
+        child_drain_boundary(false).await;
+    }
+
+    #[tokio::test]
+    async fn accepted_exact_cancel_drains_child_before_terminal_and_successor() {
+        child_drain_boundary(true).await;
+    }
+
+    #[tokio::test]
+    async fn raw_frontend_cancellation_drains_live_child_before_completion() {
+        use crate::subagents::runs::{CleanupBarrier, SubagentStatus};
+        let temp = tempfile::tempdir().unwrap();
+        let (controller, runtime) = child_drain_controller(temp.path());
+        let parent_started = Arc::new(tokio::sync::Notify::new());
+        let agent = mimir_agent::Agent::builder()
+            .provider(WaitingProvider {
+                started: parent_started.clone(),
+                drained: CancellationToken::new(),
+            })
+            .session_id(&controller.session_id)
+            .shared_memory(Arc::new(controller.memory.clone()))
+            .build()
+            .unwrap();
+        controller
+            .host
+            .lock()
+            .await
+            .as_mut()
+            .unwrap()
+            .session
+            .attach_agent(Arc::new(agent));
+        let request = controller
+            .prepare_frontend_input(RunInput::new("parent with live child"))
+            .unwrap();
+        let token = request.cancellation_token();
+        let (output, _updates) = tokio::sync::mpsc::unbounded_channel();
+        let mut running = tokio::spawn(request.run(output));
+        tokio::time::timeout(std::time::Duration::from_secs(2), parent_started.notified())
+            .await
+            .unwrap();
+        let runs = controller.subagents();
+        let child_started = Arc::new(tokio::sync::Notify::new());
+        let started = child_started.clone();
+        runs.set_builder(move |_| {
+            let started = started.clone();
+            async move {
+                mimir_agent::Agent::builder()
+                    .provider(WaitingProvider {
+                        started,
+                        drained: CancellationToken::new(),
+                    })
+                    .build()
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
+            }
+        });
+        let barrier = CleanupBarrier::default();
+        let _release_on_failure = barrier.release.clone().drop_guard();
+        let child = runs.launch_with_cleanup_barrier(barrier.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(2), child_started.notified())
+            .await
+            .unwrap();
+        let mut events = controller.api_updates.subscribe();
+        // This is the exact frontend Ctrl+C/disconnect path: no controller cancel.
+        token.cancel();
+        tokio::select! {
+            () = barrier.entered.cancelled() => {},
+            result = &mut running => panic!("parent completed before stopping live child: {}", result.is_ok()),
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("child cancellation did not reach cleanup"),
+        }
+        assert!(!running.is_finished());
+        assert!(controller.acquire_prompt().is_err());
+        assert!(!runs.snapshot(&child).unwrap().status.is_terminal());
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, Event::Completed(_)),
+                "no terminal before child cleanup"
+            );
+        }
+        barrier.release.cancel();
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            runs.snapshot(&child).unwrap().status,
+            SubagentStatus::Stopped
+        );
+        assert_eq!(
+            completion.outcome.as_ref().unwrap().stop_reason,
+            mimir_types::StopReason::Cancelled
+        );
+        let id = completion.id.clone();
+        drop(completion);
+        let terminal = loop {
+            if let Event::Completed(completion) = events.try_recv().unwrap() {
+                break completion;
+            }
+        };
+        assert_eq!(terminal.request_id, id);
+        assert_eq!(terminal.stop_reason, "cancelled");
+        assert!(events.try_recv().is_err());
+        let successor = controller.acquire_prompt().unwrap();
+        token.cancel();
+        assert!(!controller.cancel_request(&id).await.unwrap());
+        assert!(!successor.token.is_cancelled());
+        drop(successor);
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
 
     struct WaitingProvider {
         started: Arc<tokio::sync::Notify>,
@@ -637,6 +1147,109 @@ mod tests {
         );
         drop(occupied);
         controller.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn retained_boundaries_survive_delayed_out_of_order_receipts_and_semantic_lag() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::session::SessionConfig::with_id(temp.path(), "receipt-boundaries");
+        config.dir = temp.path().join("sessions");
+        config.agent_dir = temp.path().join("agent");
+        let runtime = crate::runtime::RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(&config.agent_dir),
+            crate::runtime::SessionFrontend::Acp,
+        );
+        let mut host = crate::runtime::SessionHost::for_test(config.clone());
+        let calls = Arc::new(AtomicUsize::new(0));
+        host.session.attach_agent(Arc::new(
+            mimir_agent::Agent::builder()
+                .provider(AnswerProvider(calls.clone()))
+                .session_id(&config.id)
+                .shared_memory(host.memory.clone())
+                .build()
+                .unwrap(),
+        ));
+        let controller = Arc::new(SessionController::new(
+            runtime.clone(),
+            host,
+            Arc::new(std::sync::Mutex::new(CancellationToken::new())),
+        ));
+        let active = controller.acquire_prompt().unwrap();
+        let receipts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = receipts.clone();
+        let observer: super::super::commands::RequestObserver = Arc::new(move |id, receipt| {
+            assert!(
+                receipt.snapshot().start.is_none(),
+                "registered before execution"
+            );
+            captured.lock().unwrap().push((id, receipt));
+        });
+        let mut b = controller
+            .submit_observed(
+                RunInput::new("only-b"),
+                InputDelivery::FollowUp,
+                Some(&observer),
+            )
+            .await
+            .unwrap();
+        let mut c = controller
+            .submit_observed(
+                RunInput::new("only-c"),
+                InputDelivery::FollowUp,
+                Some(&observer),
+            )
+            .await
+            .unwrap();
+        assert!(
+            b.completion.snapshot().start.is_none(),
+            "queue acceptance is not execution start"
+        );
+        assert_eq!(receipts.lock().unwrap().len(), 2);
+        drop(active);
+        // Await C first: retaining B's receipt must not hold controller admission.
+        tokio::time::timeout(std::time::Duration::from_secs(5), c.completion.outcome())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        for _ in 0..300 {
+            controller
+                .updates
+                .send((Some(c.id.clone()), SessionUpdate::State));
+        }
+        let outcome = b.completion.outcome().await.unwrap().unwrap();
+        assert_eq!(outcome.stop_reason, mimir_types::StopReason::EndTurn);
+        let b_state = b.completion.snapshot();
+        let start = b_state.start.unwrap();
+        let end = b_state.end.unwrap();
+        assert!(start.sequence < end.sequence);
+        assert!(end.sequence <= c.completion.snapshot().start.unwrap().sequence);
+        let batch = controller.updates_through(start.sequence, end.sequence);
+        assert!(batch.reconcile, "forced 256-entry semantic eviction");
+        assert_eq!(batch.sequence, end.sequence);
+        assert!(
+            batch.entries.is_empty(),
+            "successor updates cannot leak into B"
+        );
+        let before = controller.projection_at(start.target).await.unwrap();
+        let completed = controller.projection_at(end.target.clone()).await.unwrap();
+        let before_text = format!("{:?}", before.model_messages);
+        let completed_text = format!("{:?}", completed.model_messages);
+        assert!(!before_text.contains("only-b"));
+        assert!(completed_text.contains("only-b"));
+        assert!(!completed_text.contains("only-c"));
+        assert!(
+            format!(
+                "{:?}",
+                controller.projection().await.unwrap().model_messages
+            )
+            .contains("only-c")
+        );
+        assert_eq!(b.completion.snapshot().end.unwrap().target, end.target);
+        receipts.lock().unwrap().clear();
+        controller.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
     }
 
     struct AnswerProvider(Arc<AtomicUsize>);
@@ -830,6 +1443,14 @@ mod tests {
             .id;
         let completed = lease.run(RunInput::new("headless request")).await.unwrap();
         assert!(completed.outcome.is_ok());
+        assert!(
+            !controller
+                .cancel_request(completed.lease.id())
+                .await
+                .unwrap(),
+            "terminal persistence has sealed the request even while publication retains admission"
+        );
+        assert_eq!(controller.follow_ups.ids(), vec![queued.clone()]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         frontend.release().await.unwrap();
         completed

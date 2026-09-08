@@ -616,7 +616,7 @@ async fn ask_user_choices_render_in_prompt_action_chooser() {
                     ]
                 }]
             }),
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
         ));
     let area = Rect::new(0, 0, 100, 9);
     let mut buffer = Buffer::empty(area);
@@ -685,7 +685,7 @@ async fn capability_inline_question_wraps_and_keeps_options_notes_and_footer_sep
                 {"label": "Deny", "description": "Do not run"}
             ]
         }]}),
-        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
     ));
     let mut cache = PromptRenderCache::default();
     let width = 40;
@@ -737,7 +737,7 @@ async fn capability_inline_freeform_uses_wrapped_question_height() {
         &serde_json::json!({"questions": [{
             "id": "details", "prompt": "Explain which exact behavior the next implementation should preserve and which behavior should change."
         }]}),
-        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
     ));
     let mut cache = PromptRenderCache::default();
     let height = prompt_area_height_cached(&app, 40, &mut cache);
@@ -764,7 +764,7 @@ async fn ask_user_freeform_question_renders_as_prompt_placeholder() {
                 "prompt": "What exact behavior should I preserve?"
             }]
         }),
-        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+        mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
     ));
     let area = Rect::new(0, 0, 100, 10);
     let mut buffer = Buffer::empty(area);
@@ -812,7 +812,7 @@ async fn ask_user_multi_question_renders_current_question_and_navigation() {
                     }
                 ]
             }),
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
         ));
     let area = Rect::new(0, 0, 120, 10);
     let mut buffer = Buffer::empty(area);
@@ -859,7 +859,7 @@ async fn ask_user_all_answered_renders_submit_all_state() {
                     }
                 ]
             }),
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
         ));
     app.state.transcript.commit_current_user_request_answer();
     app.state.transcript.move_to_next_user_request_question();
@@ -901,7 +901,7 @@ async fn ask_user_notes_height_stays_compact_for_empty_note() {
                     ]
                 }]
             }),
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
         ));
 
     let width = prompt_area_width(120, true);

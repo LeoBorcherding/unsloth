@@ -223,20 +223,6 @@ impl MimirSession {
         Ok(stream)
     }
 
-    pub async fn compress_context(
-        &self,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<mimir_agent::HistoryCompressionOutcome> {
-        if self.stream_kind.is_some() {
-            return Err(eyre!("an agent stream is already active"));
-        }
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or_else(|| eyre!("no Mimir session agent is attached"))?;
-        Ok(agent.compress_history(cancel).await?)
-    }
-
     pub fn navigate_tree(&mut self, request: TreeNavigationRequest) -> Result<AgentStream> {
         if self.stream_kind.is_some() {
             return Err(eyre!("an agent stream is already active"));

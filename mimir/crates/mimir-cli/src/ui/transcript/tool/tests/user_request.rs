@@ -32,7 +32,7 @@ fn answered_user_request_is_compact_styled_and_lossless() {
     });
     let mut tool = tool_with_input_presentation(
         "ask_user",
-        RuntimeToolPresentation::new(ToolDisplayKind::UserRequest),
+        RuntimeToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user"),
         input,
         Some("User replied"),
     );
@@ -116,8 +116,7 @@ fn answered_user_request_is_compact_styled_and_lossless() {
 
 #[test]
 fn image_view_uses_semantic_exploration_summary() {
-    let presentation = RuntimeToolPresentation::new(ToolDisplayKind::ImageView)
-        .with_labels(ToolDisplayLabels::new().success("Viewed image"));
+    let presentation = RuntimeToolPresentation::new(ToolDisplayKind::ImageView, "Viewed image");
     let tool = tool_with_input_presentation(
         "view_image",
         presentation,
@@ -136,10 +135,17 @@ fn image_view_uses_semantic_exploration_summary() {
 }
 
 #[test]
-fn image_view_presentation_drives_active_and_success_labels() {
+fn image_view_persists_owner_title_across_active_and_success_states() {
     let presentation = mimir_tools::view_image::ViewImageTool
         .presentation(&json!({ "path": "/repo/artifacts/screenshots/image.webp" }));
-    assert_eq!(presentation.summary.as_deref(), Some("image.webp"));
+    assert_eq!(
+        presentation.title,
+        "View image: /repo/artifacts/screenshots/image.webp"
+    );
+    assert_eq!(
+        presentation.summary.as_deref(),
+        Some("/repo/artifacts/screenshots/image.webp")
+    );
 
     let running = ToolCall::running(
         "image-1",
@@ -152,7 +158,10 @@ fn image_view_presentation_drives_active_and_success_labels() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(running_lines, ["◆︎ Viewing Image image.webp"]);
+    assert_eq!(
+        running_lines,
+        ["◆︎ View image: /repo/artifacts/screenshots/image.webp"]
+    );
 
     let completed = tool_with_input_presentation(
         "view_image",
@@ -165,7 +174,10 @@ fn image_view_presentation_drives_active_and_success_labels() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(completed_lines, ["◆︎ Viewed Image image.webp"]);
+    assert_eq!(
+        completed_lines,
+        ["◆︎ View image: /repo/artifacts/screenshots/image.webp"]
+    );
     assert!(
         !completed_lines
             .iter()
@@ -174,7 +186,7 @@ fn image_view_presentation_drives_active_and_success_labels() {
 }
 
 #[test]
-fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
+fn mcp_call_heading_uses_owner_semantics_without_argument_preview() {
     let input = json!({
         "action": "call_tool",
         "server": "ue-mcp",
@@ -187,22 +199,17 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
         tool_with_input_presentation("mcp", presentation.clone(), input.clone(), Some("compiled"));
     let completed_lines = tool_lines(&completed, 80, ToolOutputMode::Preview).lines;
 
+    assert_eq!(line_text(&completed_lines[0]), "◆︎ MCP ue-mcp.blueprint");
     assert_eq!(
-        line_text(&completed_lines[0]),
-        "◆︎ Called ue-mcp.blueprint({\"asset\":\"Hero\"})"
+        span_fg(&completed_lines[0], "MCP ue-mcp.blueprint"),
+        theme::body_style().fg
     );
     assert_eq!(
-        span_fg(&completed_lines[0], "ue-mcp"),
-        theme::tool_name_style().fg
+        completed_lines[0].spans.len(),
+        2,
+        "authored MCP subject appears once"
     );
-    assert_eq!(
-        span_fg(&completed_lines[0], "blueprint"),
-        theme::tool_name_style().fg
-    );
-    assert_eq!(
-        span_fg(&completed_lines[0], r#"{"asset":"Hero"}"#),
-        theme::muted_style().fg
-    );
+    assert!(!line_text(&completed_lines[0]).contains("Hero"));
     assert_eq!(
         span_fg(&completed_lines[1], "compiled"),
         theme::muted_style().fg
@@ -210,7 +217,7 @@ fn mcp_call_heading_styles_server_and_tool_as_invocation_names() {
 
     let running = ToolCall::running("mcp-2", "mcp", &input, presentation);
     let running_lines = tool_lines(&running, 80, ToolOutputMode::Preview).lines;
-    assert!(line_text(&running_lines[0]).starts_with("◆︎ Calling ue-mcp.blueprint("));
+    assert_eq!(line_text(&running_lines[0]), "◆︎ MCP ue-mcp.blueprint");
 }
 
 #[test]
@@ -219,7 +226,7 @@ fn interrupted_tool_never_renders_as_success() {
         "shell-1",
         "shell",
         &json!({ "command": "echo ok" }),
-        RuntimeToolPresentation::new(ToolDisplayKind::Shell),
+        RuntimeToolPresentation::new(ToolDisplayKind::Shell, "Run echo ok"),
     );
     interrupted.status = ToolStatus::Interrupted;
     interrupted.set_complete_output("Tool interrupted before completion.");
@@ -228,6 +235,6 @@ fn interrupted_tool_never_renders_as_success() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert!(interrupted_lines[0].starts_with("◆︎ Ran"));
+    assert!(interrupted_lines[0].starts_with("◆︎ Run echo ok"));
     assert!(!interrupted_lines[0].contains("success"));
 }

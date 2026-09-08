@@ -14,6 +14,7 @@ pub(crate) fn tool_context_with_session(
         session_id: session_id.into(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
+        invocation_id: None,
 
         session_mode: mimir_types::SessionMode::Build,
         invocation_deadline: None,

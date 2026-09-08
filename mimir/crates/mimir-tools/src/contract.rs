@@ -165,12 +165,9 @@ pub trait Tool: Send + Sync {
     /// Tool name (used by the model to invoke it).
     fn name(&self) -> &str;
 
-    /// Mimir-facing display category for transcript rendering.
-    fn display_kind(&self) -> ToolDisplayKind;
-
-    /// Mimir-facing presentation metadata for transcript rendering.
+    /// Resolved start semantics, authored by this exact tool generation.
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind())
+        ToolPresentation::new(ToolDisplayKind::Generic, self.name().replace('_', " "))
     }
 
     /// JSON Schema for the tool's input parameters.

@@ -198,10 +198,11 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
         text: "draft text that stays transcript text".to_string(),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Started {
+        invocation_id: "read-invocation-1".into(),
         name: "read_file".to_string(),
         id: "tool-1".to_string(),
         input: json!({ "path": "crates/mimir-cli/src/app/plan_flow.rs" }),
-        presentation: ToolPresentation::new(ToolDisplayKind::FileRead),
+        presentation: ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
     })));
     app.handle_agent_event(Some(SessionEvent::Tool(ToolEvent::Finished(
         crate::state::finished_tool_for_test(
@@ -210,7 +211,7 @@ async fn plan_submission_thin_app_flow_persists_and_opens_review() {
             "plan flow contents",
             false,
             ToolOutputProfile::default(),
-            ToolPresentation::new(ToolDisplayKind::FileRead),
+            ToolPresentation::new(ToolDisplayKind::FileRead, "Read file"),
             Some(Duration::from_millis(12)),
         ),
     ))));
@@ -1546,7 +1547,7 @@ async fn plan_review_completion_records_durably_without_parent_turn() {
         };
         assert!(projection.display_items.iter().any(|item| {
             matches!(
-                item,
+                &item.item,
                 mimir_memory::SessionDisplayItem::SubagentCompletions(completions)
                     if completions.iter().any(|completion| completion.agent_id() == run_id)
             )

@@ -30,6 +30,10 @@ pub enum SessionAppendParent {
 pub enum SessionAppendItem {
     /// Append a conversation message.
     Message(Message),
+    /// Public admission semantics; not a second model tool call.
+    ToolStarted(mimir_types::ToolInvocationStart),
+    /// A public result for a plugin/user invocation outside model history.
+    ToolFinished(mimir_types::ToolResultMessage),
     /// Append a context compaction.
     Compaction(SessionCompaction),
     /// Append a file-context observation.
@@ -218,6 +222,12 @@ fn append_item_entry(
         }
         SessionAppendItem::PlanLifecycle(lifecycle) => {
             SessionEntry::new_plan_lifecycle(id, parent_id, timestamp, lifecycle.clone())
+        }
+        SessionAppendItem::ToolStarted(start) => {
+            SessionEntry::new_tool_started(id, parent_id, timestamp, start.clone())
+        }
+        SessionAppendItem::ToolFinished(result) => {
+            SessionEntry::new_tool_finished(id, parent_id, timestamp, result.clone())
         }
         SessionAppendItem::GoalChange(change) => {
             SessionEntry::new_goal_change(id, parent_id, timestamp, change.clone())

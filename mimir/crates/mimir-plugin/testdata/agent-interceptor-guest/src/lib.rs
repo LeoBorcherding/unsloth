@@ -6,14 +6,14 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@5.0.0;
-            export mimir:plugin-runtime/turn-input-handler@5.0.0;
-            export mimir:plugin-runtime/model-request-handler@5.0.0;
-            export mimir:plugin-runtime/model-response-stream-handler@5.0.0;
-            export mimir:plugin-runtime/tool-pre-execution-handler@5.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@5.0.0;
-            export mimir:plugin-runtime/tool-post-execution-handler@5.0.0;
-            export mimir:plugin-runtime/turn-stopping-handler@5.0.0;
+            include mimir:plugin-runtime/component@6.0.0;
+            export mimir:plugin-runtime/turn-input-handler@6.0.0;
+            export mimir:plugin-runtime/model-request-handler@6.0.0;
+            export mimir:plugin-runtime/model-response-stream-handler@6.0.0;
+            export mimir:plugin-runtime/tool-pre-execution-handler@6.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@6.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@6.0.0;
+            export mimir:plugin-runtime/turn-stopping-handler@6.0.0;
         }
     "#,
     world: "fixture",
@@ -152,6 +152,7 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for AgentInte
             metadata: None,
             output_profile: null_json(),
             presentation: None,
+            display_content: vec![],
             retry_policy: ai::ToolRetryPolicy::Retryable,
             model_guidance: None,
         })

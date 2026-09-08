@@ -1,7 +1,7 @@
 use super::support::*;
 
 #[test]
-fn no_match_search_heading_uses_runtime_kind_and_input_subject() {
+fn no_match_search_heading_uses_authored_title_not_tool_name_or_input_shape() {
     for (name, input) in [
         (
             "search_contents_by_grep",
@@ -16,15 +16,11 @@ fn no_match_search_heading_uses_runtime_kind_and_input_subject() {
         let tool = no_match_tool(
             tool_with_input_presentation(
                 name,
-                labeled_presentation(
-                    ToolDisplayKind::FileContentSearch,
-                    "Searched",
-                    Some("No matches for"),
-                ),
+                RuntimeToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search text"),
                 input,
                 Some("No matches found."),
             ),
-            ToolDisplayKind::FileContentSearch,
+            "No text matches: \"auto dream\"",
         );
         let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .lines
@@ -55,7 +51,9 @@ fn grep_search_lead_shows_path_and_glob_metadata() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Found \"SearchIndex\" in crates · *.rs");
+    assert_eq!(rendered[0], "◆︎ Search file contents: crates: SearchIndex");
+    assert_eq!(tool.presentation.locations[0].path, "crates");
+    assert_eq!(tool.input.glob.as_deref(), Some("*.rs"));
 }
 
 #[test]
@@ -83,7 +81,7 @@ fn grep_search_preview_groups_files_and_shows_more_count() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Found \"def main\"");
+    assert_eq!(rendered[0], "◆︎ Search file contents: def main");
     assert_eq!(rendered[1], "  scripts/file_0.py [10]");
     assert_eq!(lines[0].spans[0].style.fg, theme::tool_name_style().fg);
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
@@ -103,15 +101,11 @@ fn glob_header_describes_pattern_matching() {
     let tool = no_match_tool(
         tool_with_input_presentation(
             "search_paths_by_glob",
-            labeled_presentation(
-                ToolDisplayKind::FilePathSearch,
-                "Matched files for",
-                Some("No files matched"),
-            ),
+            RuntimeToolPresentation::new(ToolDisplayKind::FilePathSearch, "Find files"),
             json!({ "pattern": "**/*.rs" }),
             Some("No files matched."),
         ),
-        ToolDisplayKind::FilePathSearch,
+        "No files matched: \"**/*.rs\"",
     );
 
     let rendered = tool_lines(&tool, 80, ToolOutputMode::Preview)
@@ -149,7 +143,7 @@ fn glob_search_preview_shows_ellipsis_and_more_files() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Found \"**/*.md\"");
+    assert_eq!(rendered[0], "◆︎ Find files: **/*.md");
     assert_eq!(rendered[1], "  docs/page_0.md");
     assert_eq!(lines[1].spans[0].style.fg, theme::block_border_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_lead_style().fg);
@@ -175,7 +169,8 @@ fn web_tools_get_specific_titles() {
 ";
     let fetch = tool_with_input_presentation(
         mimir_tools::tool_names::WEB_FETCH,
-        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
+        RuntimeToolPresentation::new(ToolDisplayKind::Web, "Fetched URL")
+            .with_summary("https://example.com"),
         json!({ "url": "https://example.com" }),
         Some("Example"),
     );
@@ -218,7 +213,7 @@ fn web_tools_get_specific_titles() {
     assert_eq!(
         search_rendered,
         vec![
-            "◆︎ Searched web for \"rust tui\"".to_string(),
+            "◆︎ Search web: rust tui".to_string(),
             "  Found 2 results".to_string()
         ]
     );
@@ -227,12 +222,15 @@ fn web_tools_get_specific_titles() {
         .first()
         .cloned()
         .expect("search header should render");
-    assert_eq!(search_header.spans[1].content.as_ref(), "Searched web for");
-    assert_eq!(search_header.spans[1].style.fg, theme::tool_name_style().fg);
-    assert_eq!(search_header.spans[3].content.as_ref(), "\"rust tui\"");
     assert_eq!(
-        search_header.spans[3].style.fg,
-        theme::tool_activity_detail_style().fg
+        search_header.spans[1].content.as_ref(),
+        "Search web: rust tui"
+    );
+    assert_eq!(search_header.spans[1].style.fg, theme::body_style().fg);
+    assert_eq!(
+        search_header.spans.len(),
+        2,
+        "authored subject appears exactly once"
     );
     assert!(
         search_full
@@ -262,7 +260,7 @@ fn read_skill_uses_semantic_label_and_compact_preview() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(preview, vec!["◆︎ Read skill: find-docs".to_string()]);
+    assert_eq!(preview, vec!["◆︎ Read skill: find-docs", "  find-docs"]);
     assert!(
         full.iter()
             .any(|line| line.contains("# Documentation Lookup"))
@@ -279,7 +277,8 @@ fn adjacent_web_searches_and_fetches_share_an_exploration_group() {
     );
     let fetch = tool_with_input_presentation(
         mimir_tools::tool_names::WEB_FETCH,
-        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
+        RuntimeToolPresentation::new(ToolDisplayKind::Web, "Fetched URL")
+            .with_summary("https://example.com/docs"),
         json!({ "url": "https://example.com/docs" }),
         None,
     );
@@ -323,7 +322,7 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
     assert_eq!(
         rendered,
         vec![
-            "◆︎ Searched web for \"unlikely query\"".to_string(),
+            "◆︎ Search web: unlikely query".to_string(),
             "  No results found".to_string()
         ]
     );
@@ -333,7 +332,8 @@ fn web_search_no_results_preview_keeps_semantic_lead() {
 fn fetch_url_full_output_keeps_body() {
     let fetch = tool_with_input_presentation(
         mimir_tools::tool_names::WEB_FETCH,
-        labeled_presentation(ToolDisplayKind::Web, "Fetched URL", None),
+        RuntimeToolPresentation::new(ToolDisplayKind::Web, "Fetched URL")
+            .with_summary("https://example.com"),
         json!({ "url": "https://example.com" }),
         Some("Example body"),
     );

@@ -160,6 +160,14 @@ pub const HUMAN_COMMANDS_SERVICE: ServiceKey<HumanCommandsService> =
 
 pub use human_commands::{Argument as HumanCommandArgument, Descriptor as HumanCommandDescriptor};
 
+/// Host-assigned identity and authority for one accepted command callback.
+#[derive(Clone, Debug)]
+pub struct HumanCommandInvocation {
+    pub id: Arc<str>,
+    pub session_id: Option<Arc<str>>,
+    pub deadline: Option<tokio::time::Instant>,
+}
+
 type CommandRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type CommandRegistrar = Arc<
     dyn Fn(

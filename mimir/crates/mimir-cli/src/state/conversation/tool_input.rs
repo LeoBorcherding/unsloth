@@ -1,12 +1,11 @@
 use mimir_tools::ask_user::AskUserQuestion;
 use mimir_tools::status_update::StatusItem;
-use mimir_types::text::{take_chars, truncate_end_with_marker};
+use mimir_types::text::take_chars;
 use serde_json::Value;
 
-use super::{McpInvocation, SubagentToolInput, ToolInput};
+use super::{SubagentToolInput, ToolInput};
 
 const TOOL_INPUT_PREVIEW_CHARS: usize = 80;
-const MCP_ARGUMENT_PREVIEW_CHARS: usize = 200;
 
 impl ToolInput {
     pub(crate) fn from_arguments(arguments: &Value) -> Self {
@@ -33,7 +32,6 @@ impl ToolInput {
         let plan_name = string_argument(arguments, "name");
         let status_items = status_items_argument(arguments);
         let subagent = subagent_argument(arguments);
-        let mcp_invocation = mcp_invocation_argument(arguments);
         let summary = patch
             .as_deref()
             .and_then(summarize_patch_input)
@@ -82,30 +80,10 @@ impl ToolInput {
             status_items,
             plan_name,
             subagent,
-            mcp_invocation,
             offset: usize_argument(arguments, "offset"),
             limit: usize_argument(arguments, "limit"),
         }
     }
-}
-
-fn mcp_invocation_argument(arguments: &Value) -> Option<McpInvocation> {
-    if arguments.get("action").and_then(Value::as_str) != Some("call_tool") {
-        return None;
-    }
-    Some(McpInvocation {
-        server: string_argument(arguments, "server")?,
-        tool: string_argument(arguments, "tool")?,
-        arguments: mcp_arguments_preview(arguments.get("arguments")),
-    })
-}
-
-fn mcp_arguments_preview(arguments: Option<&Value>) -> String {
-    let rendered = match arguments {
-        None | Some(Value::Null) => "{}".to_string(),
-        Some(arguments) => arguments.to_string(),
-    };
-    truncate_end_with_marker(&rendered, MCP_ARGUMENT_PREVIEW_CHARS, "...")
 }
 
 fn subagent_argument(arguments: &Value) -> Option<SubagentToolInput> {

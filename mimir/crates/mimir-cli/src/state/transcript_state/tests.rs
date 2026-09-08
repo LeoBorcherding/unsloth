@@ -1,5 +1,5 @@
 use mimir_agent::events::{StreamEvent, ToolResultCompaction, ToolResultCompactionStage};
-use mimir_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 
 use std::time::Duration;
 
@@ -44,7 +44,9 @@ fn started(
     input: &serde_json::Value,
     presentation: ToolPresentation,
 ) -> ToolStartedUpdate {
-    ToolStartedUpdate::from_arguments(id, name, input, presentation)
+    let mut update = ToolStartedUpdate::from_arguments(id, name, input, presentation);
+    update.invocation_id = Some(id.into());
+    update
 }
 
 fn finished(
@@ -172,14 +174,14 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     ));
     stream_text(&mut transcript, 2, "after");
 
@@ -200,7 +202,7 @@ fn commit_assistant_moves_progressing_parts_to_ready_turn() {
 #[test]
 fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::Plan);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Plan, "Submit plan");
     transcript.start_tool(started(
         "plan-1",
         mimir_tools::tool_names::SUBMIT,
@@ -244,10 +246,10 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
 #[test]
 fn stream_tool_block_prepares_updates_and_transitions_to_running() {
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run shell");
 
     assert!(
-        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
@@ -256,7 +258,11 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
             provider_data: serde_json::Value::Null,
         })
     );
-    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0]).status,
+        ToolStatus::Preparing
+    );
 
     assert!(
         !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
@@ -264,7 +270,11 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
             partial_json: "{\"command\"".to_string(),
         })
     );
-    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0]).input.command,
+        None
+    );
 
     assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
         index: 0,
@@ -292,7 +302,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
         "shell",
         "ok",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     )));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
@@ -302,7 +312,7 @@ fn stream_tool_block_prepares_updates_and_transitions_to_running() {
 #[test]
 fn done_background_agent_launch_becomes_the_live_task_card() {
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::Agent);
+    let presentation = ToolPresentation::new(ToolDisplayKind::Agent, "Explore project");
     transcript.start_tool(started(
         "agent-call",
         "agent",
@@ -319,7 +329,7 @@ fn done_background_agent_launch_becomes_the_live_task_card() {
         "agent",
         "Subagent started in background.",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
 
     let mut run = mimir_types::SubagentRunPresentation::new(
@@ -373,14 +383,14 @@ fn model_attempt_reset_preserves_concurrent_subagent_completion() {
             "description": "Find auth files",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     transcript.finish_tool(&finished(
         "agent-call",
         "agent",
         "Subagent started in background.",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
@@ -427,7 +437,7 @@ fn background_wait_progress_matches_the_preserved_run_id() {
             "description": "Find auth files",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
@@ -477,7 +487,7 @@ fn subagent_clock_only_ticks_do_not_advance_progress_generation() {
             "description": "Find auth files",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     let mut run = mimir_types::SubagentRunPresentation::new(
         "agent-1",
@@ -546,14 +556,14 @@ fn committed_foreground_agent_progress_invalidates_only_its_render() {
             "description": "Find auth files",
             "run_in_background": false
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     transcript.finish_tool(&finished(
         "agent-call",
         "agent",
         "Subagent started in background.",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     assert!(transcript.commit_assistant());
     transcript.push_system("stable row");
@@ -607,14 +617,16 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
         "launch-call",
         "agent",
         &launch_input,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(initial.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(initial.clone()),
     ));
     transcript.finish_tool(&finished(
         "launch-call",
         "agent",
         "Initial result",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(initial.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(initial.clone()),
     ));
     assert!(transcript.commit_assistant());
 
@@ -632,7 +644,7 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
         "continue-call",
         "agent",
         &continuation_input,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(stale),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project").with_subagent(stale),
     ));
 
     let mut running = mimir_types::SubagentRunPresentation::new(
@@ -690,13 +702,16 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
         latest.subagent_animation_owner(),
         SubagentAnimationOwner::None
     );
-    assert!(transcript.finish_tool(&finished(
-        "continue-call",
-        "agent",
-        "Verification complete",
-        false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed.clone()),
-    )));
+    assert!(
+        transcript.finish_tool(&finished(
+            "continue-call",
+            "agent",
+            "Verification complete",
+            false,
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+                .with_subagent(completed.clone()),
+        ))
+    );
     assert!(transcript.commit_assistant());
 
     transcript.start_tool(started(
@@ -706,14 +721,15 @@ fn continued_agent_progress_updates_the_latest_attempt_card() {
             "agent_id": "agent-1",
             "message": "Check one more edge"
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(completed.clone()),
     ));
     assert!(transcript.finish_tool(&finished(
         "control-call",
         "send_subagent_message",
         "Subagent 'agent-1' is not running",
         true,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(completed),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project").with_subagent(completed),
     )));
 
     let historical = tool_part(&transcript.turns[0].parts[0]);
@@ -745,14 +761,16 @@ fn background_continuation_animates_only_the_latest_attempt() {
             "description": "Inspect background work",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(historical.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(historical.clone()),
     ));
     transcript.finish_tool(&finished(
         "background-launch",
         "agent",
         "Initial result",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(historical.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(historical.clone()),
     ));
     assert!(transcript.commit_assistant());
 
@@ -769,7 +787,8 @@ fn background_continuation_animates_only_the_latest_attempt() {
             "description": "Verify background work",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(running.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(running.clone()),
     ));
     assert!(update_live_subagent(
         &mut transcript,
@@ -801,12 +820,12 @@ fn background_continuation_animates_only_the_latest_attempt() {
 }
 
 #[test]
-fn stream_semantic_tool_waits_for_displayable_arguments() {
+fn stream_semantic_tool_renders_authored_title_before_arguments() {
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read source");
 
     assert!(
-        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("read-1".to_string()),
@@ -815,7 +834,13 @@ fn stream_semantic_tool_waits_for_displayable_arguments() {
             provider_data: serde_json::Value::Null,
         })
     );
-    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .presentation
+            .title,
+        "Read source"
+    );
 
     assert!(
         !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
@@ -823,12 +848,18 @@ fn stream_semantic_tool_waits_for_displayable_arguments() {
             partial_json: "{}".to_string(),
         })
     );
-    assert!(transcript.progressing_parts().is_empty());
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert!(
+        tool_part(&transcript.progressing_parts()[0])
+            .input
+            .file_paths
+            .is_empty()
+    );
 
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead);
+    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read source");
     assert!(
-        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("read-1".to_string()),
@@ -852,12 +883,12 @@ fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns(
     transcript.push_optimistic_user("follow-up", "keep this queued prompt");
 
     assert!(
-        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
             name: Some("shell".to_string()),
-            presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
+            presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell, "Run shell")),
             provider_data: serde_json::Value::Null,
         })
     );
@@ -959,7 +990,7 @@ fn tool_compaction_updates_progressing_then_ready_tool_by_id() {
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileRead, "Read source"),
     ));
     let compaction = ToolResultCompaction::new(
         ToolResultCompactionStage::OutputCap,
@@ -997,13 +1028,13 @@ fn duplicate_tool_start_by_id_is_ignored() {
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileRead, "Read source"),
     ));
     transcript.start_tool(started(
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/lib.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileRead, "Read source"),
     ));
 
     assert_eq!(transcript.progressing_parts().len(), 1);
@@ -1019,7 +1050,7 @@ fn tool_progress_updates_only_the_matching_running_tool() {
         "tool-1",
         "mcp",
         &serde_json::json!({}),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Mcp, "Build MCP assets"),
     ));
 
     assert!(transcript.update_tool_progress("tool-1", "Building assets"));
@@ -1034,7 +1065,7 @@ fn tool_progress_updates_only_the_matching_running_tool() {
         "mcp",
         "complete",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Mcp, "Build MCP assets"),
     ));
     assert!(!transcript.update_tool_progress("tool-1", "late progress"));
     assert_eq!(
@@ -1051,21 +1082,21 @@ fn duplicate_tool_finish_by_id_is_ignored() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
         "shell",
         "first",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     ));
     transcript.finish_tool(&finished(
         "tool-1",
         "shell",
         "second",
         true,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     ));
 
     assert_eq!(transcript.progressing_parts().len(), 1);
@@ -1082,7 +1113,7 @@ fn finish_without_start_records_lifecycle_error() {
         "shell",
         "provider reported success",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
     )));
 
     let tool = tool_part(&transcript.progressing_parts()[0]);
@@ -1107,13 +1138,13 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
         "",
         "Grep",
         &serde_json::json!({ "query": "first" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     ));
     transcript.start_tool(started(
         "",
         "Grep",
         &serde_json::json!({ "query": "second" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     ));
 
     assert!(transcript.finish_tool(&finished(
@@ -1121,7 +1152,7 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
         "Grep",
         "first result",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     )));
 
     let first = tool_part(&transcript.progressing_parts()[0]);
@@ -1136,7 +1167,7 @@ fn empty_tool_ids_finish_same_name_starts_in_order() {
         "Grep",
         "second result",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     )));
 
     let first = tool_part(&transcript.progressing_parts()[0]);
@@ -1155,7 +1186,7 @@ fn provisional_completion_ignores_empty_id_and_canonical_finish_hydrates() {
         "",
         "Grep",
         &serde_json::json!({ "query": "needle" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     ));
 
     assert!(!transcript.update_tool_completion_status("", false));
@@ -1167,7 +1198,7 @@ fn provisional_completion_ignores_empty_id_and_canonical_finish_hydrates() {
         "Grep",
         "canonical result",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::FileContentSearch, "Search source"),
     )));
     let tool = tool_part(&transcript.progressing_parts()[0]);
     assert_eq!(tool.status, ToolStatus::Done);
@@ -1182,7 +1213,7 @@ fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
             id,
             "shell",
             &serde_json::json!({ "command": "sleep 1" }),
-            ToolPresentation::default(),
+            ToolPresentation::new(ToolDisplayKind::Shell, "Run shell"),
         ));
 
         assert!(transcript.update_tool_completion_status(id, is_error));
@@ -1198,11 +1229,7 @@ fn provisional_completion_becomes_interrupted_when_progressing_turn_closes() {
 }
 
 fn user_request_presentation() -> ToolPresentation {
-    ToolPresentation::new(ToolDisplayKind::UserRequest).with_labels(
-        ToolDisplayLabels::new()
-            .success("Asked user")
-            .error("User request failed"),
-    )
+    ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user")
 }
 
 #[test]
@@ -1656,14 +1683,14 @@ fn subagent_explicit_retrieval_keeps_model_result_separate_from_raw_output() {
         "get",
         "get_subagent_result",
         &serde_json::json!({"agent_id":"run", "wait":true}),
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     ));
     let mut result = finished(
         "get",
         "get_subagent_result",
         "Longer retained response never delivered",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project"),
     );
     result.model_result = "Actual delivered response\n".repeat(300);
     assert!(transcript.finish_tool(&result));
@@ -1693,14 +1720,16 @@ fn late_delivery_enriches_its_attempt_without_changing_the_running_continuation(
         "launch",
         "agent",
         &input,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(first.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(first.clone()),
     ));
     transcript.finish_tool(&finished(
         "launch",
         "agent",
         "Started",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(first.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(first.clone()),
     ));
     assert!(transcript.commit_assistant());
     first.status = mimir_types::SubagentRunStatus::Completed;
@@ -1716,14 +1745,16 @@ fn late_delivery_enriches_its_attempt_without_changing_the_running_continuation(
         "continue",
         "agent",
         &input,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(second.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(second.clone()),
     ));
     transcript.finish_tool(&finished(
         "continue",
         "agent",
         "Started",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(second.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+            .with_subagent(second.clone()),
     ));
     first_completion.result_preview = "Exact delivered preview".into();
     transcript.push_subagent_completion(first_completion.clone());
@@ -1763,14 +1794,14 @@ fn explicit_retrieval_enriches_and_reuses_pending_completion() {
         "get",
         "get_subagent_result",
         &serde_json::json!({"agent_id":"worker","wait":true}),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project").with_subagent(run.clone()),
     ));
     transcript.finish_tool(&finished(
         "get",
         "get_subagent_result",
         "Second result",
         false,
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Explore project").with_subagent(run.clone()),
     ));
     assert!(
         transcript
@@ -1819,14 +1850,16 @@ fn repeated_terminal_retrievals_keep_one_completion_without_an_automatic_notice(
             id,
             "get_subagent_result",
             &serde_json::json!({"agent_id":"worker","wait":true}),
-            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+                .with_subagent(run.clone()),
         ));
         transcript.finish_tool(&finished(
             id,
             "get_subagent_result",
             "Result",
             false,
-            ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(run.clone()),
+            ToolPresentation::new(ToolDisplayKind::Agent, "Explore project")
+                .with_subagent(run.clone()),
         ));
         assert_eq!(
             tool_part(transcript.progressing_parts().last().unwrap()).subagent_folded,

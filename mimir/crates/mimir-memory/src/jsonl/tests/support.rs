@@ -42,8 +42,8 @@ pub(super) fn canonical_message(
     })
 }
 
-pub(super) fn display_item_text_len(item: &SessionDisplayItem) -> usize {
-    match item {
+pub(super) fn display_item_text_len(entry: &crate::SessionDisplayEntry) -> usize {
+    match &entry.item {
         SessionDisplayItem::Message(message) => message.display_text().len(),
         SessionDisplayItem::SubagentCompletions(completions) => completions
             .iter()

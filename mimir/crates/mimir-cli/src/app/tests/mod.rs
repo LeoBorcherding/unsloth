@@ -1,3 +1,4 @@
+mod commands;
 mod compression;
 mod input;
 mod models;

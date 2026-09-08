@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation, ToolResult,
 };
 
 /// Environment variable for the Perplexity Search API key.
@@ -163,17 +162,8 @@ impl Tool for WebSearchTool {
         crate::tool_names::WEB_SEARCH
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Web
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Searched web for")
-                .no_matches("No web results for")
-                .error("Web search failed"),
-        )
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::subject(ToolDisplayKind::Web, "Search web", input, "query")
     }
 
     fn permission_level(&self) -> PermissionLevel {

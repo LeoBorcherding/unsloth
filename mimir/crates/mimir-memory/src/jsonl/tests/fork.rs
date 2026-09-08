@@ -344,6 +344,7 @@ async fn tool_result_selection_keeps_a_complete_parallel_round() {
         ["read-a", "read-b", "read-c"]
             .into_iter()
             .map(|id| mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: id.to_string(),
                 name: "read_file".to_string(),
                 arguments: json!({ "paths": [format!("{id}.rs")] }),
@@ -439,6 +440,7 @@ async fn tool_result_selection_does_not_cross_ambiguous_result_branches() {
         ["read-a", "read-b"]
             .into_iter()
             .map(|id| mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: id.to_string(),
                 name: "read_file".to_string(),
                 arguments: json!({}),
@@ -816,6 +818,7 @@ async fn fork_preserves_typed_tool_output_projection_metadata() {
         &memory,
         "source",
         Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+            invocation: None,
             id: "tool-1".to_string(),
             name: "shell".to_string(),
             arguments: json!({ "command": "printf lots" }),

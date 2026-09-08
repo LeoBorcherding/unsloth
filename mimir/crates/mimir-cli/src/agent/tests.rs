@@ -436,7 +436,7 @@ fn build_summary_parent_and_child(
                         mimir_agent::ExecutionBudgetSource::SubagentAllocation,
                     )),
                     run_in_background: false,
-                    parent_tool_call_id: None,
+                    parent_invocation_id: None,
                 },
 
                 role_context: None,

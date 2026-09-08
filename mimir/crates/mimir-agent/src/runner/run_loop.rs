@@ -24,7 +24,7 @@ use super::{
     guidance::GuidanceQueue,
     history,
     model_turn::stream_model_turn,
-    output::build_output,
+    output::finalize_output,
     reference_context, request,
     run_lifecycle::{
         RunLifecycleScope, complete_cancelled_before_turn, configure_plan_artifact_for_run,
@@ -497,16 +497,19 @@ async fn run_turn_loop(
 
     pause_goal_after_interruption(agent, &state.last_stop_reason).await?;
 
-    history::emit_session_saved(agent, event_tx);
     let terminal_cause = terminal_cause_for_stop_reason(&state.last_stop_reason);
-    Ok(build_output(
+    let output = finalize_output(
         agent,
+        event_tx,
         state.last_stop_reason,
         state.turn,
         state.tool_calls,
         execution.finish(terminal_cause),
         state.goal_closing_interruption,
-    ))
+    )
+    .await?;
+    history::emit_session_saved(agent, event_tx);
+    Ok(output)
 }
 
 #[expect(

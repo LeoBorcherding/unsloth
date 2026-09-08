@@ -3,6 +3,7 @@ pub(crate) mod command_interception;
 pub(crate) mod guest_interception;
 
 pub(crate) mod guest_interception_codec;
+pub(crate) mod guest_presentation_codec;
 
 pub(crate) mod guest_tools;
 

@@ -778,6 +778,7 @@ mod tests {
             request
                 .messages
                 .push(Message::assistant_blocks(vec![ContentBlock::ToolCall {
+                    invocation: None,
                     id: "call-1".to_string(),
                     name: "Write".to_string(),
                     arguments,

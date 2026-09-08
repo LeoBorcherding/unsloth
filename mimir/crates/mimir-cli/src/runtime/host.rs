@@ -273,8 +273,7 @@ pub(crate) struct SessionHost {
     plugin_mounts: Vec<MountedPlugin>,
 
     pub(super) tool_extensions: mimir_tools::Extensions,
-    pub(super) updates:
-        tokio::sync::broadcast::Sender<(Option<String>, super::controller::SessionUpdate)>,
+    pub(super) updates: super::controller::updates::SessionUpdates,
     pub(super) completion_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<SubagentCompletion>>>,
     shutdown: bool,
 
@@ -388,14 +387,14 @@ impl SessionHost {
         );
 
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
-        let (updates, _) = tokio::sync::broadcast::channel(256);
+        let updates = super::controller::updates::SessionUpdates::new();
         let completion_updates = updates.clone();
         let subagents = SubagentRuns::new(
             request.session_config.id.clone(),
             request.session_config.subagents.max_concurrent,
             move |completion| {
                 let _ = completion_tx.send(completion.clone());
-                let _ = completion_updates.send((
+                completion_updates.send((
                     None,
                     super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
                 ));
@@ -482,7 +481,12 @@ impl SessionHost {
                     GUEST_OBSERVATION_CAPACITY,
                     move |observation| {
                         let observer = observer.clone();
-                        async move { observer.observe(guest_observation(&observation)).await }
+                        async move {
+                            if let Some(observation) = guest_observation(&observation)? {
+                                observer.observe(observation).await?;
+                            }
+                            Ok(())
+                        }
                     },
                     move |message| overflow.fail(message),
                 );
@@ -780,14 +784,14 @@ impl SessionHost {
     #[cfg(test)]
     pub(crate) fn for_test(session_config: SessionConfig) -> Self {
         let (completion_tx, completion_rx) = mpsc::unbounded_channel();
-        let (updates, _) = tokio::sync::broadcast::channel(256);
+        let updates = super::controller::updates::SessionUpdates::new();
         let completion_updates = updates.clone();
         let subagents = SubagentRuns::new(
             session_config.id.clone(),
             session_config.subagents.max_concurrent,
             move |completion| {
                 let _ = completion_tx.send(completion.clone());
-                let _ = completion_updates.send((
+                completion_updates.send((
                     None,
                     super::controller::SessionUpdate::WorkerCompleted(completion.run_id),
                 ));
@@ -1365,46 +1369,51 @@ pub(crate) async fn next_subagent_follow_up_for(
     session_id: &str,
     execution_window: Option<&ExecutionWindow>,
 ) -> SessionHostFollowUp {
-    let first = match completion_rx.try_recv() {
-        Ok(completion) => completion,
-        Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
-            if let Some(window) = execution_window {
-                let wait = window.remaining();
-                if wait.is_zero() {
-                    return SessionHostFollowUp::Finished;
-                }
-                tokio::select! {
-                    biased;
-                    completion = completion_rx.recv() => {
-                        let Some(completion) = completion else {
+    loop {
+        if execution_window.is_some_and(|window| window.remaining().is_zero()) {
+            return SessionHostFollowUp::Finished;
+        }
+        let first = match completion_rx.try_recv() {
+            Ok(completion) => completion,
+            Err(mpsc::error::TryRecvError::Empty) if subagents.has_background_work() => {
+                let completion = if let Some(window) = execution_window {
+                    tokio::select! {
+                        biased;
+                        () = tokio::time::sleep_until(window.deadline()) => {
                             return SessionHostFollowUp::Finished;
-                        };
-                        completion
+                        }
+                        completion = completion_rx.recv() => completion,
                     }
-                    () = tokio::time::sleep(wait) => return SessionHostFollowUp::Finished,
-                }
-            } else {
-                let Some(completion) = completion_rx.recv().await else {
+                } else {
+                    completion_rx.recv().await
+                };
+                let Some(completion) = completion else {
                     return SessionHostFollowUp::Finished;
                 };
                 completion
             }
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+                return SessionHostFollowUp::Finished;
+            }
+        };
+        let mut completed = vec![first];
+        while completed.len() < COMPLETION_FOLLOW_UP_MAX_ITEMS
+            && let Ok(completion) = completion_rx.try_recv()
+        {
+            completed.push(completion);
         }
-        Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
-            return SessionHostFollowUp::Finished;
+        let completions: Vec<_> = completed
+            .into_iter()
+            .filter_map(|completion| claimed_completion_context(subagents, session_id, &completion))
+            .collect();
+        if !completions.is_empty() {
+            // Do not yield after claiming: cancellation must not lose a consumed result.
+            return SessionHostFollowUp::Ready(completions);
         }
-    };
-    let mut completed = vec![first];
-    while completed.len() < COMPLETION_FOLLOW_UP_MAX_ITEMS
-        && let Ok(completion) = completion_rx.try_recv()
-    {
-        completed.push(completion);
+        // Retrieval or continuation can consume every notification in a batch.
+        // Keep waiting for required work, but let cancellation run between stale batches.
+        tokio::task::yield_now().await;
     }
-    let completions = completed
-        .into_iter()
-        .filter_map(|completion| claimed_completion_context(subagents, session_id, &completion))
-        .collect();
-    SessionHostFollowUp::Ready(completions)
 }
 
 fn claimed_completion_context(

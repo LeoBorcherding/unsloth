@@ -65,6 +65,12 @@ interface lazy-skill-handler {
 interface human-command-handler {
     use plugin-runtime.{call-context};
     use callback-handlers.{human-command};
+    use session-control.{input, delivery};
+
+    record command-submission {
+        input: input,
+        delivery: delivery,
+    }
     record command-request {
         name: string,
         tail: string,
@@ -72,7 +78,10 @@ interface human-command-handler {
 
     variant command-outcome {
         display(string),
-        prompt(string),
+        /// The command already performed its UI or control effects.
+        handled,
+        /// Submit durable session-owned work using explicit admission semantics.
+        submit(command-submission),
     }
 
     get-handler: func() -> human-command;
@@ -81,7 +90,7 @@ interface human-command-handler {
 
 /// Owner-scoped access to the session's sole live Tool Catalog.
 interface tool-catalog {
-    use agent-types.{json-value};
+    use agent-types.{json-value, tool-presentation};
     use callback-handlers.{agent-interceptor};
 
     enum permission-level { none, read-only, write, execute }
@@ -98,7 +107,7 @@ interface tool-catalog {
         recovery: string,
         permission-level: permission-level,
         use-scope: use-scope,
-        presentation: json-value,
+        presentation: tool-presentation,
     }
 
     record inspection {

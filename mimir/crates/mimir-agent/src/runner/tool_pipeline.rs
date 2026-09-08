@@ -5,7 +5,7 @@ use crate::{
     events::SessionEvent,
     turn_mode::{ModeSelectionOrigin, SelectedMode},
 };
-use mimir_tools::{ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation};
+use mimir_tools::{ToolDisplayKind, ToolOutputProfile, ToolPresentation};
 use mimir_types::{Message, Result};
 
 use super::{
@@ -113,6 +113,8 @@ pub(super) async fn execute_tool_once(
 
     let Some(result) = results.pop() else {
         let finished = FinishedTool {
+            invocation_id: uuid::Uuid::new_v4().to_string(),
+            display_content: Vec::new(),
             name: tool_name,
             id: tool_id,
             input: tool_input,
@@ -121,8 +123,7 @@ pub(super) async fn execute_tool_once(
             is_error: true,
             details: serde_json::Value::Null,
             output_profile: ToolOutputProfile::default(),
-            presentation: ToolPresentation::new(ToolDisplayKind::Generic)
-                .with_labels(ToolDisplayLabels::new().error("Tool execution failed")),
+            presentation: ToolPresentation::new(ToolDisplayKind::Generic, "Tool execution failed"),
             duration: Duration::default(),
         };
         event_emitter.emit(SessionEvent::Tool(
@@ -137,6 +138,8 @@ pub(super) async fn execute_tool_once(
         return finished;
     };
     let super::tool_invocation::ToolExecutionResult {
+        invocation_id,
+        presentation,
         tool_id,
         tool_name,
         tool_input,
@@ -174,9 +177,9 @@ pub(super) async fn execute_tool_once(
     }
     projection.write_to_details(&mut details);
 
-    let presentation =
-        super::tool_results::write_completed_tool_presentation(&result, &mut details);
     let finished = FinishedTool {
+        invocation_id,
+        display_content: result.display_content,
         name: tool_name,
         id: tool_id,
         input: tool_input,
@@ -188,6 +191,13 @@ pub(super) async fn execute_tool_once(
         presentation,
         duration,
     };
+    if let Err(error) =
+        super::tool_invocation::persist_public_tool_result(&agent.runtime.tools, &finished).await
+    {
+        tracing::error!(%error, "tool result persistence failed");
+        return finished;
+    }
+
     event_emitter.emit(SessionEvent::Tool(crate::events::ToolEvent::Finished(
         finished.clone(),
     )));

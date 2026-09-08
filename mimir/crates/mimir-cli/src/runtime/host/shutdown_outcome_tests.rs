@@ -48,10 +48,6 @@ impl mimir_tools::Tool for CatalogProbe {
         self.name
     }
 
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({ "type": "object" })
     }
@@ -84,10 +80,6 @@ impl mimir_tools::Tool for HostTarget {
         "HostTarget"
     }
 
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({ "type": "object", "additionalProperties": false })
     }
@@ -109,10 +101,6 @@ impl mimir_tools::Tool for HostTarget {
 impl mimir_tools::Tool for HostBlock {
     fn name(&self) -> &'static str {
         "HostBlock"
-    }
-
-    fn display_kind(&self) -> mimir_tools::ToolDisplayKind {
-        mimir_tools::ToolDisplayKind::Generic
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -864,9 +852,11 @@ async fn focused_post_install_plugins_compose_through_every_frontend() {
             .dispatch()
             .await
             .unwrap();
-        let crate::commands::CommandOutcome::Prompt(prompt) = command else {
+        let crate::commands::CommandOutcome::Submit { input, delivery } = command else {
             panic!("unexpected command outcome: {command:?}");
         };
+        assert_eq!(delivery, crate::runtime::controller::InputDelivery::Start);
+        let prompt = input.visible_text();
         assert!(prompt.contains("workspace-scout"), "{prompt}");
         assert!(
             prompt.contains(&frontend.as_str().to_ascii_lowercase()),
@@ -1094,7 +1084,10 @@ async fn guest_commands_share_short_names_and_typed_outcomes_in_every_frontend()
             ),
             (
                 "/ask task",
-                crate::commands::CommandOutcome::Prompt("prompt:task".into()),
+                crate::commands::CommandOutcome::Submit {
+                    input: Box::new(mimir_agent::RunInput::new("prompt:task")),
+                    delivery: crate::runtime::controller::InputDelivery::Start,
+                },
             ),
         ] {
             assert_eq!(
@@ -1611,7 +1604,7 @@ async fn real_guest_tool_is_model_invoked_by_parent_and_subagent() {
                         mimir_agent::ExecutionBudgetSource::SubagentAllocation,
                     )),
                     run_in_background: false,
-                    parent_tool_call_id: None,
+                    parent_invocation_id: None,
                 },
                 role_context: None,
                 working_dir: host.session_config.cwd.clone(),

@@ -6,8 +6,8 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@5.0.0;
-            export mimir:plugin-runtime/human-command-handler@5.0.0;
+            include mimir:plugin-runtime/component@6.0.0;
+            export mimir:plugin-runtime/human-command-handler@6.0.0;
         }
     "#,
     world: "fixture",
@@ -92,10 +92,16 @@ impl human_command_handler::Guest for HumanCommandGuest {
                 "guest:{}",
                 request.tail
             ))),
-            ("ask", _) => Ok(human_command_handler::CommandOutcome::Prompt(format!(
-                "prompt:{}",
-                request.tail
-            ))),
+            ("ask", _) => Ok(human_command_handler::CommandOutcome::Submit(
+                human_command_handler::CommandSubmission {
+                    input: mimir::plugin_runtime::session_control::Input {
+                        text: format!("prompt:{}", request.tail),
+                        images: vec![],
+                        skills: vec![],
+                    },
+                    delivery: mimir::plugin_runtime::session_control::Delivery::Start,
+                },
+            )),
             ("context", _) => {
                 let frontend = match context.snapshot().unwrap().frontend {
                     runtime::Frontend::Tui => "tui",

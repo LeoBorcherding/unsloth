@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::path::{Component, Path};
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolPreviewPolicy, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
+    ToolPreviewPolicy, ToolResult,
 };
 pub struct SkillTool;
 
@@ -29,17 +29,8 @@ impl Tool for SkillTool {
         crate::tool_names::SKILL
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Generic
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind())
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Read skill")
-                    .error("Skill read failed"),
-            )
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::subject(ToolDisplayKind::FileRead, "Read skill", input, "name")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -263,11 +254,7 @@ mod tests {
                     assert_eq!(tool.name(), crate::tool_names::SKILL, "{label}");
                     let presentation = tool.presentation(&Value::Null);
                     assert_eq!(presentation.preview, ToolPreviewPolicy::Compact, "{label}");
-                    assert_eq!(
-                        presentation.labels.success.as_deref(),
-                        Some("Read skill"),
-                        "{label}"
-                    );
+                    assert_eq!(presentation.title, "Read skill", "{label}");
                 }
                 _ => unreachable!(),
             }

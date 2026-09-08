@@ -5,7 +5,7 @@ use std::{
 };
 
 use agent_client_protocol::schema::v1::{
-    BlobResourceContents, ContentBlock as AcpContentBlock, Diff,
+    AudioContent, BlobResourceContents, ContentBlock as AcpContentBlock, Diff,
     EmbeddedResource as AcpEmbeddedResource, EmbeddedResourceResource, ImageContent,
     ResourceLink as AcpResourceLink, TextResourceContents, ToolCall, ToolCallContent,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
@@ -15,32 +15,31 @@ use mimir_tools::{
     FileChangeFile, FileChangeLineKind, FileChangeStatus, MAX_FILE_CHANGE_CONTENT_BYTES,
     ToolDisplayKind, ToolOutputProfile, ToolPresentation,
 };
-use rmcp::model::{ContentBlock as McpContentBlock, ResourceContents as McpResourceContents};
+use mimir_types::{DisplayContent, ToolLocation, ToolPreviewPolicy};
 
 const TRUNCATION_NOTICE: &str = "\n…[truncated]";
 
 use crate::observability::{redact_text, redact_value};
 const MAX_TEXT: usize = MAX_FILE_CHANGE_CONTENT_BYTES;
-const MAX_TITLE: usize = 512;
-
-const MAX_SHELL_PREVIEW_LINES: usize = 3;
-const MAX_SHELL_PREVIEW_CHARS: usize = 120;
+const MAX_TITLE: usize = 256;
+const MAX_PREVIEW: usize = 4 * 1024;
+const MAX_COMPACT_PREVIEW: usize = 512;
+const MAX_DIAGNOSTIC: usize = 8 * 1024;
+const PREVIEW_NOTICE: &str = "\n…[preview truncated; inspect raw output or the retained artifact]";
 
 const MAX_LOCATIONS: usize = 128;
 const MAX_LOCATION_BYTES: usize = MAX_TEXT / 4;
 
 pub(crate) fn started_tool(
     cwd: &Path,
-    name: &str,
     id: &str,
     input: &serde_json::Value,
     presentation: &ToolPresentation,
 ) -> ToolCall {
-    ToolCall::new(id.to_string(), semantic_title(name, input, presentation))
+    ToolCall::new(id.to_string(), semantic_title(presentation))
         .kind(tool_kind(presentation.display_kind))
         .status(ToolCallStatus::InProgress)
-        .content(vec![ToolCallContent::from("In progress")])
-        .locations(input_locations(cwd, input))
+        .locations(presentation_locations(cwd, &presentation.locations))
         .raw_input(external_raw_value(input))
 }
 
@@ -58,9 +57,10 @@ pub(crate) fn interrupted_tool(id: &str, reason: &str) -> ToolCallUpdate {
         id.to_string(),
         ToolCallUpdateFields::new()
             .status(ToolCallStatus::Failed)
-            .content(vec![ToolCallContent::from(bounded(
-                &redact_text(reason),
-                MAX_TEXT,
+            .content(vec![ToolCallContent::from(preview_text(
+                reason,
+                MAX_DIAGNOSTIC,
+                32,
             ))]),
     )
 }
@@ -83,15 +83,18 @@ pub(crate) fn subagent_update(
     };
     let mut fields = ToolCallUpdateFields::new()
         .title(subagent_title(run))
+        .kind(ToolKind::Other)
         .status(status);
     if let Some(completion) = completion {
-        let mut result = redact_text(&completion.result_preview);
-        if completion.result_truncated && !result.ends_with(TRUNCATION_NOTICE) {
-            result.push_str(TRUNCATION_NOTICE);
+        let mut result = if status == ToolCallStatus::Failed {
+            diagnostic_preview(&completion.result_preview, true)
+        } else {
+            preview_text(&completion.result_preview, MAX_PREVIEW, 12)
+        };
+        if completion.result_truncated && !result.contains("truncated") {
+            result = bounded(&format!("{result}{TRUNCATION_NOTICE}"), MAX_PREVIEW);
         }
-        if !result.is_empty() {
-            fields = fields.content(vec![ToolCallContent::from(bounded(&result, MAX_TEXT))]);
-        }
+        fields = fields.content(vec![ToolCallContent::from(result)]);
         fields = fields.locations(bounded_locations(
             completion
                 .changed_files
@@ -102,6 +105,15 @@ pub(crate) fn subagent_update(
             &serde_json::to_value(completion).unwrap_or(serde_json::Value::Null),
         ));
     } else {
+        let progress = format!(
+            "{} · {} turns · {} tool calls",
+            single_line(&run.phase, MAX_TITLE),
+            run.turns,
+            run.tool_uses
+        );
+        fields = fields.content(vec![ToolCallContent::from(
+            progress.trim_start_matches(" · ").to_string(),
+        )]);
         fields = fields.raw_output(external_raw_value(
             &serde_json::to_value(run).unwrap_or(serde_json::Value::Null),
         ));
@@ -111,10 +123,7 @@ pub(crate) fn subagent_update(
 
 fn subagent_title(run: &mimir_types::SubagentRunPresentation) -> String {
     let role = display_role(&run.agent);
-    bounded(
-        &redact_text(&format!("{role}: {}", run.description.trim())),
-        MAX_TITLE,
-    )
+    single_line(&format!("{role}: {}", run.description.trim()), MAX_TITLE)
 }
 
 fn display_role(role: &str) -> String {
@@ -126,330 +135,276 @@ fn display_role(role: &str) -> String {
     first.to_uppercase().chain(chars).collect()
 }
 
-pub(crate) fn finished_tool(cwd: &Path, tool: &FinishedTool) -> ToolCallUpdate {
-    let mut remaining = MAX_TEXT;
-    let (mut content, fully_structured_change) =
-        file_diffs(cwd, &tool.output_profile, &mut remaining);
-    if tool.name == crate::mcp::TOOL_NAME {
-        content = mcp_result_content(&tool.details);
+pub(crate) fn finished_tool(
+    cwd: &Path,
+    tool: &FinishedTool,
+    terminal_id: Option<&str>,
+) -> ToolCallUpdate {
+    // Reserve diagnostic space before projecting a large diff or rich result.
+    let summary = tool
+        .presentation
+        .summary
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let diagnostic_source = if tool.result.trim().is_empty() {
+        summary.unwrap_or_default()
+    } else {
+        &tool.result
+    };
+    let diagnostic = diagnostic_preview(diagnostic_source, tool.is_error);
+    let mut remaining = MAX_TEXT.saturating_sub(diagnostic.len());
+    let preview_limit = match tool.presentation.preview {
+        ToolPreviewPolicy::Full => MAX_PREVIEW,
+        ToolPreviewPolicy::Compact => MAX_COMPACT_PREVIEW,
+    };
+    let mut content = if let Some(terminal_id) = terminal_id {
+        vec![ToolCallContent::Terminal(
+            agent_client_protocol::schema::v1::Terminal::new(terminal_id.to_string()),
+        )]
+    } else {
+        let mut content = file_diffs(cwd, &tool.output_profile, &mut remaining);
+        if content.is_empty() {
+            content = display_content(&tool.display_content, &mut remaining, preview_limit);
+        }
+        if content.is_empty() && diagnostic.is_empty() {
+            let result = summary.unwrap_or(&tool.result);
+            let preview = preview_text(result, preview_limit, 12);
+            if !preview.is_empty() {
+                content.push(ToolCallContent::from(preview));
+            }
+        }
+        content
+    };
+    if !diagnostic.is_empty()
+        && !content.iter().any(|item| {
+            matches!(item, ToolCallContent::Content(content)
+            if matches!(&content.content, AcpContentBlock::Text(text) if text.text == diagnostic))
+        })
+    {
+        content.push(ToolCallContent::from(diagnostic));
     }
-    let has_rich_mcp_content = tool.name == crate::mcp::TOOL_NAME && !content.is_empty();
-    let retain_result = !tool.result.is_empty()
-        && remaining > 0
-        && !has_rich_mcp_content
-        && (!fully_structured_change || tool.is_error || has_diagnostic_text(&tool.result));
-    if retain_result {
-        let result = bounded(&redact_text(&tool.result), remaining);
-        if !result.is_empty() {
-            content.push(ToolCallContent::from(result));
+    if !tool.is_error
+        && tool.presentation.display_kind == ToolDisplayKind::Plan
+        && let Some(proposal) = mimir_tools::submit::proposal_from_details(&tool.details)
+    {
+        // This embedded document belongs to the real submit call. Its stable URI
+        // identifies the saved invocation; clients need no custom document API.
+        content = super::plans::proposal_content(
+            &proposal,
+            &format!("urn:mimir:proposal:{}", tool.invocation_id),
+        );
+    }
+
+    let mut details = tool.details.clone();
+    if let Some(details) = details.as_object_mut() {
+        // Raw inspection is still a public view, not the model's recovery context.
+        for key in [
+            mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY,
+            "context_visibility",
+            "transcript_group_id",
+            "tool_output_projection",
+        ] {
+            details.remove(key);
         }
     }
-    let title = if tool.name == mimir_tools::tool_names::SHELL {
-        completed_shell_title(tool)
-    } else if tool.presentation.display_kind == ToolDisplayKind::Generic
-        && let Some(label) = tool.presentation.completion_label(tool.is_error)
-    {
-        let title = match tool
-            .presentation
-            .summary
-            .as_deref()
-            .filter(|text| !text.is_empty())
-        {
-            Some(summary) => format!("{label}: {summary}"),
-            None => label.to_owned(),
-        };
-        bounded(&redact_text(&title), MAX_TITLE)
-    } else {
-        semantic_title(&tool.name, &tool.input, &tool.presentation)
-    };
-    let mut fields = ToolCallUpdateFields::new()
-        .title(title)
+
+    let fields = ToolCallUpdateFields::new()
+        .title(semantic_title(&tool.presentation))
+        .kind(tool_kind(tool.presentation.display_kind))
         .status(if tool.is_error {
             ToolCallStatus::Failed
         } else {
             ToolCallStatus::Completed
         })
         .content(content)
-        .locations(combined_locations(cwd, &tool.input, &tool.output_profile));
-    if tool.name == mimir_tools::tool_names::SHELL {
-        fields = fields.raw_output(external_raw_value(&tool.details));
-    } else if tool.name == crate::mcp::TOOL_NAME {
-        fields = fields.raw_output(external_raw_value(&crate::mcp::diagnostic_details(
-            &tool.details,
-        )));
-    }
-    ToolCallUpdate::new(tool.id.clone(), fields)
+        .locations(presentation_locations(cwd, &tool.presentation.locations))
+        .raw_output(external_raw_value(&serde_json::json!({
+            "result": tool.result,
+            "details": details,
+        })));
+    ToolCallUpdate::new(tool.invocation_id.clone(), fields)
 }
 
-fn mcp_result_content(details: &serde_json::Value) -> Vec<ToolCallContent> {
-    crate::mcp::display_content_from_details(details)
+fn display_content(
+    blocks: &[DisplayContent],
+    remaining: &mut usize,
+    preview_limit: usize,
+) -> Vec<ToolCallContent> {
+    let blocks = mimir_types::bounded_display_content(blocks.to_vec());
+    let visible_bytes = blocks
+        .iter()
+        .map(|block| match block {
+            DisplayContent::Text { text } => public_text(text).len(),
+            DisplayContent::ResourceLink {
+                description: Some(text),
+                ..
+            } => public_text(text).len(),
+            _ => 0,
+        })
+        .sum::<usize>();
+    let truncated = visible_bytes > preview_limit;
+    let mut preview_remaining =
+        preview_limit.saturating_sub(if truncated { PREVIEW_NOTICE.len() } else { 0 });
+    let mut content: Vec<_> = blocks
         .into_iter()
-        .filter_map(mcp_content_block)
-        .collect()
+        .filter_map(|block| display_block(block, remaining, &mut preview_remaining))
+        .collect();
+    if truncated {
+        content.push(ToolCallContent::from(
+            PREVIEW_NOTICE.trim_start().to_string(),
+        ));
+    }
+    content
 }
 
-fn mcp_content_block(block: McpContentBlock) -> Option<ToolCallContent> {
+fn display_block(
+    block: DisplayContent,
+    remaining: &mut usize,
+    preview_remaining: &mut usize,
+) -> Option<ToolCallContent> {
     let block = match block {
-        McpContentBlock::Text(content) => {
-            AcpContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(
-                bounded(&redact_text(&content.text), MAX_TEXT),
-            ))
+        DisplayContent::Text { text } => {
+            let text = preview_text(&text, (*remaining).min(*preview_remaining), 12);
+            *preview_remaining = preview_remaining.saturating_sub(text.len());
+            *remaining = remaining.saturating_sub(text.len());
+            if text.is_empty() {
+                return None;
+            }
+            AcpContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(text))
         }
-        McpContentBlock::Image(image) => {
-            AcpContentBlock::Image(ImageContent::new(image.data, image.mime_type))
+        DisplayContent::Image { source } => match (source.data, source.media_type, source.url) {
+            (Some(data), Some(mime), url) => AcpContentBlock::Image(
+                ImageContent::new(data, redact_text(&mime)).uri(url.map(|url| redact_text(&url))),
+            ),
+            (_, _, Some(url)) => {
+                AcpContentBlock::ResourceLink(AcpResourceLink::new("Image", redact_text(&url)))
+            }
+            _ => return None,
+        },
+        DisplayContent::Audio { data, mime_type } => {
+            AcpContentBlock::Audio(AudioContent::new(data, redact_text(&mime_type)))
         }
-        McpContentBlock::Resource(resource) => {
-            let resource = match resource.resource {
-                McpResourceContents::TextResourceContents {
-                    uri,
-                    mime_type,
-                    text,
-                    ..
-                } => EmbeddedResourceResource::TextResourceContents(
-                    TextResourceContents::new(
-                        bounded(&redact_text(&text), MAX_TEXT),
-                        redact_text(&uri),
-                    )
-                    .mime_type(mime_type.map(|value| redact_text(&value))),
-                ),
-                McpResourceContents::BlobResourceContents {
-                    uri,
-                    mime_type,
-                    blob,
-                    ..
-                } => EmbeddedResourceResource::BlobResourceContents(
-                    BlobResourceContents::new(blob, redact_text(&uri))
+        DisplayContent::ResourceText {
+            uri,
+            mime_type,
+            text,
+        } => {
+            let text = bounded(&public_text(&text), *remaining);
+            *remaining = remaining.saturating_sub(text.len());
+            AcpContentBlock::Resource(AcpEmbeddedResource::new(
+                EmbeddedResourceResource::TextResourceContents(
+                    TextResourceContents::new(text, redact_text(&uri))
                         .mime_type(mime_type.map(|value| redact_text(&value))),
                 ),
-                _ => return None,
-            };
-            AcpContentBlock::Resource(AcpEmbeddedResource::new(resource))
+            ))
         }
-        McpContentBlock::ResourceLink(resource) => {
-            let mut link =
-                AcpResourceLink::new(redact_text(&resource.name), redact_text(&resource.uri))
-                    .title(resource.title.map(|value| redact_text(&value)))
-                    .description(
-                        resource
-                            .description
-                            .map(|value| bounded(&redact_text(&value), MAX_TEXT)),
-                    )
-                    .mime_type(resource.mime_type.map(|value| redact_text(&value)));
-            link.size = resource.size.and_then(|size| i64::try_from(size).ok());
+        DisplayContent::ResourceBlob {
+            uri,
+            mime_type,
+            blob,
+        } => AcpContentBlock::Resource(AcpEmbeddedResource::new(
+            EmbeddedResourceResource::BlobResourceContents(
+                BlobResourceContents::new(blob, redact_text(&uri))
+                    .mime_type(mime_type.map(|value| redact_text(&value))),
+            ),
+        )),
+        DisplayContent::ResourceLink {
+            uri,
+            name,
+            title,
+            description,
+            mime_type,
+            size,
+        } => {
+            let description = description.map(|value| {
+                let text = preview_text(
+                    &value,
+                    (*remaining)
+                        .min(*preview_remaining)
+                        .min(MAX_COMPACT_PREVIEW),
+                    3,
+                );
+                *preview_remaining = preview_remaining.saturating_sub(text.len());
+                *remaining = remaining.saturating_sub(text.len());
+                text
+            });
+            let mut link = AcpResourceLink::new(redact_text(&name), redact_text(&uri))
+                .title(title.map(|value| single_line(&value, MAX_TITLE)))
+                .description(description)
+                .mime_type(mime_type.map(|value| redact_text(&value)));
+            link.size = size.and_then(|size| i64::try_from(size).ok());
             AcpContentBlock::ResourceLink(link)
         }
-        McpContentBlock::Audio(_) | _ => return None,
     };
     Some(ToolCallContent::from(block))
 }
 
-pub(crate) fn semantic_title(
-    name: &str,
-    input: &serde_json::Value,
-    presentation: &ToolPresentation,
-) -> String {
-    let value = semantic_title_unbounded(name, input, presentation);
-    bounded(&redact_text(&value), MAX_TITLE)
+pub(crate) fn semantic_title(presentation: &ToolPresentation) -> String {
+    single_line(&presentation.title, MAX_TITLE)
 }
 
-fn semantic_title_unbounded(
-    name: &str,
-    input: &serde_json::Value,
-    presentation: &ToolPresentation,
-) -> String {
-    use mimir_tools::tool_names;
-
-    if presentation.display_kind == ToolDisplayKind::Agent
-        && let Some(run) = presentation.subagent.as_ref()
-    {
-        return subagent_title(run);
-    }
-
-    let string = |key: &str| input.get(key).and_then(serde_json::Value::as_str);
-    let paths = input_paths(input);
-    match name {
-        tool_names::SHELL => string("command").map_or_else(
-            || "Run command".to_string(),
-            |command| shell_lifecycle_title("Run", command),
-        ),
-        tool_names::READ_FILE => path_title("Read", &paths, "files"),
-        tool_names::GREP => string("pattern").map_or_else(
-            || "Search file contents".to_string(),
-            |pattern| format!("Search contents: {pattern}"),
-        ),
-        tool_names::GLOB => string("pattern").map_or_else(
-            || "Find files".to_string(),
-            |pattern| format!("Find files: {pattern}"),
-        ),
-        tool_names::EDIT_FILE => path_title("Edit", &paths, "files"),
-        tool_names::WRITE_FILE => path_title("Write", &paths, "files"),
-        tool_names::WEB_SEARCH => string("query").map_or_else(
-            || "Search web".to_string(),
-            |query| format!("Search web: {query}"),
-        ),
-        tool_names::WEB_FETCH => string("url").map_or_else(
-            || "Fetch URL".to_string(),
-            |url| format!("Fetch URL: {url}"),
-        ),
-        "agent" => {
-            let agent = input
-                .pointer("/operation/agent")
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| presentation.subagent.as_ref().map(|run| run.agent.as_str()))
-                .unwrap_or("agent");
-            let description = string("description")
-                .or_else(|| {
-                    presentation
-                        .subagent
-                        .as_ref()
-                        .map(|run| run.description.as_str())
-                })
-                .or(presentation.summary.as_deref());
-            let agent = display_role(agent);
-            description.map_or_else(
-                || format!("Delegate to {agent}"),
-                |description| format!("{agent}: {description}"),
-            )
-        }
-        _ if presentation.display_kind == ToolDisplayKind::Mcp || name == "mcp" => {
-            match (string("server"), string("tool"), string("action")) {
-                (Some(server), Some(tool), _) => format!("MCP {server}.{tool}"),
-                (Some(server), None, Some(action)) => format!("MCP {server}: {action}"),
-                (None, None, Some(action)) => format!("MCP {action}"),
-                _ => presentation.summary.clone().map_or_else(
-                    || "Call MCP tool".to_string(),
-                    |summary| format!("MCP {summary}"),
-                ),
-            }
-        }
-        _ => presentation.summary.clone().unwrap_or_else(|| {
-            format!(
-                "{}: {name}",
-                presentation.display_kind.active_summary(input)
-            )
-        }),
-    }
-}
-
-fn completed_shell_title(tool: &FinishedTool) -> String {
-    let metadata = mimir_tools::ShellExecutionMetadata::from_details(&tool.details);
-    let command = tool
-        .input
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .filter(|command| !command.is_empty())
-        .or_else(|| metadata.as_ref().map(|metadata| metadata.command.as_str()))
-        .unwrap_or_default();
-    let metadata = mimir_tools::ShellExecutionMetadata::from_details(&tool.details);
-    let termination_reason = tool
-        .details
-        .get("terminationReason")
-        .and_then(serde_json::Value::as_str);
-    let label = match metadata.as_ref() {
-        Some(metadata) if metadata.timed_out || termination_reason == Some("timeout") => {
-            "Timed out".to_string()
-        }
-        Some(metadata) if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Running) => {
-            "Still running".to_string()
-        }
-        Some(_) if termination_reason == Some("cancelled") => "Cancelled".to_string(),
-        Some(metadata) if let Some(exit_code) = metadata.exit_code => {
-            if exit_code == 0 {
-                "Exited 0".to_string()
-            } else {
-                format!("Failed (exit {exit_code})")
-            }
-        }
-        Some(metadata)
-            if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Terminated) =>
-        {
-            "Terminated".to_string()
-        }
-        Some(metadata) if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Failed) => {
-            "Failed (signal)".to_string()
-        }
-        Some(metadata)
-            if metadata.status == Some(mimir_tools::RetainedTerminalStatus::Completed) =>
-        {
-            "Completed".to_string()
-        }
-        _ if tool.is_error => tool
-            .presentation
-            .completion_label(true)
-            .unwrap_or("Command failed")
-            .to_string(),
-        _ => "Command completed".to_string(),
-    };
+fn single_line(text: &str, max: usize) -> String {
     bounded(
-        &redact_text(&shell_lifecycle_title(&label, command)),
-        MAX_TITLE,
+        &redact_text(text)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        max,
     )
+    .replace('\n', " ")
 }
 
-fn shell_lifecycle_title(label: &str, command: &str) -> String {
-    let preview = shell_command_preview(command);
-    if preview.is_empty() {
-        label.to_string()
+/// Redact structured secrets as a unit, but do not hide an entire diagnostic
+/// report just because one of its lines contains a credential.
+pub(super) fn public_text(text: &str) -> String {
+    if serde_json::from_str::<serde_json::Value>(text).is_ok() {
+        redact_text(text)
     } else {
-        format!("{label}: {preview}")
+        text.split('\n')
+            .map(redact_text)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
-fn shell_command_preview(command: &str) -> String {
-    let normalized = command.replace("\r\n", "\n").replace('\r', "\n");
-    let lines = normalized.split('\n').collect::<Vec<_>>();
-    let mut preview = lines
-        .iter()
-        .take(MAX_SHELL_PREVIEW_LINES)
-        .map(|line| bounded_chars(line, MAX_SHELL_PREVIEW_CHARS))
-        .collect::<Vec<_>>();
-    if lines.len() > MAX_SHELL_PREVIEW_LINES {
-        preview.push(format!(
-            "… +{} lines",
-            lines.len() - MAX_SHELL_PREVIEW_LINES
-        ));
+fn preview_text(text: &str, max: usize, max_lines: usize) -> String {
+    let text = public_text(text);
+    let mut lines = text.lines();
+    let preview = lines
+        .by_ref()
+        .take(max_lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if preview.len() <= max && lines.next().is_none() {
+        return preview;
     }
-    preview.join("\n")
+    if max <= PREVIEW_NOTICE.len() {
+        return bounded(&preview, max);
+    }
+    let end =
+        mimir_types::text::prefix_bytes_on_char_boundary(&preview, max - PREVIEW_NOTICE.len())
+            .len();
+    format!("{}{PREVIEW_NOTICE}", &preview[..end])
 }
 
-fn bounded_chars(value: &str, max_chars: usize) -> String {
-    let mut chars = value.chars();
-    let prefix = chars.by_ref().take(max_chars).collect::<String>();
-    if chars.next().is_none() {
-        return prefix;
+fn diagnostic_preview(result: &str, is_error: bool) -> String {
+    let diagnostics = result
+        .lines()
+        .filter(|line| has_diagnostic_text(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !diagnostics.is_empty() {
+        preview_text(&diagnostics, MAX_DIAGNOSTIC, 32)
+    } else if is_error {
+        let preview = preview_text(result, MAX_DIAGNOSTIC, 32);
+        if preview.is_empty() {
+            "Tool failed without a diagnostic message.".into()
+        } else {
+            preview
+        }
+    } else {
+        String::new()
     }
-    if max_chars == 0 {
-        return String::new();
-    }
-    prefix
-        .chars()
-        .take(max_chars - 1)
-        .chain(std::iter::once('…'))
-        .collect()
-}
-
-fn path_title(action: &str, paths: &[&str], plural: &str) -> String {
-    match paths {
-        [] => format!("{action} {plural}"),
-        [path] => format!("{action}: {path}"),
-        _ => format!("{action} {} {plural}", paths.len()),
-    }
-}
-
-pub(crate) fn inferred_presentation(name: &str) -> ToolPresentation {
-    use mimir_tools::tool_names;
-    let kind = match name {
-        tool_names::SHELL => ToolDisplayKind::Shell,
-        tool_names::READ_FILE => ToolDisplayKind::FileRead,
-        tool_names::WRITE_FILE | tool_names::EDIT_FILE => ToolDisplayKind::FileChange,
-        tool_names::GREP => ToolDisplayKind::FileContentSearch,
-        tool_names::GLOB => ToolDisplayKind::FilePathSearch,
-        tool_names::WEB_FETCH | tool_names::WEB_SEARCH => ToolDisplayKind::Web,
-        "agent" | "get_subagent_result" | "send_subagent_message" => ToolDisplayKind::Agent,
-        "mcp" => ToolDisplayKind::Mcp,
-        _ => ToolDisplayKind::Generic,
-    };
-    ToolPresentation::new(kind)
 }
 
 fn tool_kind(kind: ToolDisplayKind) -> ToolKind {
@@ -469,77 +424,12 @@ fn tool_kind(kind: ToolDisplayKind) -> ToolKind {
     }
 }
 
-fn input_locations(cwd: &Path, input: &serde_json::Value) -> Vec<ToolCallLocation> {
-    let line = input.get("start_line").and_then(serde_json::Value::as_u64);
+fn presentation_locations(cwd: &Path, locations: &[ToolLocation]) -> Vec<ToolCallLocation> {
     bounded_locations(
-        input_paths(input)
-            .into_iter()
-            .map(|path| (absolute(cwd, path), line)),
+        locations
+            .iter()
+            .map(|location| (absolute(cwd, &location.path), location.line.map(u64::from))),
     )
-}
-
-fn input_paths(input: &serde_json::Value) -> Vec<&str> {
-    let mut paths = Vec::new();
-    for key in ["path", "file_path"] {
-        if let Some(path) = input.get(key).and_then(serde_json::Value::as_str) {
-            paths.push(path);
-        }
-    }
-    if let Some(values) = input.get("paths").and_then(serde_json::Value::as_array) {
-        paths.extend(values.iter().filter_map(serde_json::Value::as_str));
-    }
-    if let Some(files) = input.get("files").and_then(serde_json::Value::as_array) {
-        paths.extend(
-            files
-                .iter()
-                .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str)),
-        );
-    }
-    paths
-}
-
-fn output_locations(cwd: &Path, profile: &ToolOutputProfile) -> Vec<ToolCallLocation> {
-    let locations = match profile {
-        ToolOutputProfile::FileChange(profile) => profile
-            .files
-            .iter()
-            .map(|file| (absolute(cwd, &file.path), None))
-            .collect(),
-        ToolOutputProfile::FileRead(profile) => profile
-            .files
-            .iter()
-            .map(|file| (absolute(cwd, &file.path), file.start_line))
-            .collect(),
-        ToolOutputProfile::Retrieval(profile) => profile
-            .anchors
-            .iter()
-            .filter_map(|anchor| {
-                anchor
-                    .read_path
-                    .as_deref()
-                    .map(|path| (absolute(cwd, path), anchor.start_line))
-            })
-            .collect(),
-        ToolOutputProfile::Generic => Vec::new(),
-    };
-    bounded_locations(locations)
-}
-
-fn combined_locations(
-    cwd: &Path,
-    input: &serde_json::Value,
-    profile: &ToolOutputProfile,
-) -> Vec<ToolCallLocation> {
-    let locations = input_locations(cwd, input)
-        .into_iter()
-        .chain(output_locations(cwd, profile))
-        .map(|location| {
-            (
-                location.path,
-                location.line.map(|line| u64::from(line).saturating_add(1)),
-            )
-        });
-    bounded_locations(locations)
 }
 
 fn bounded_locations(
@@ -580,15 +470,13 @@ fn file_diffs(
     cwd: &Path,
     profile: &ToolOutputProfile,
     remaining: &mut usize,
-) -> (Vec<ToolCallContent>, bool) {
+) -> Vec<ToolCallContent> {
     let ToolOutputProfile::FileChange(profile) = profile else {
-        return (Vec::new(), false);
+        return Vec::new();
     };
     let mut content = Vec::new();
-    let mut fully_structured = !profile.files.is_empty();
     for file in &profile.files {
         if *remaining == 0 {
-            fully_structured = false;
             break;
         }
         let path = absolute(cwd, &file.path);
@@ -604,21 +492,22 @@ fn file_diffs(
                 continue;
             }
         }
-        fully_structured = false;
-        let patch = bounded(&redact_text(&render_patch_hunks(cwd, file)), *remaining);
+        let patch = bounded(&public_text(&render_patch_hunks(cwd, file)), *remaining);
         *remaining = remaining.saturating_sub(patch.len());
         if !patch.is_empty() {
             content.push(ToolCallContent::from(patch));
         }
     }
-    (content, fully_structured)
+    content
 }
 
 fn has_diagnostic_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    ["warning", "error", "failed", "partial", "note:"]
-        .iter()
-        .any(|marker| lower.contains(marker))
+    let lower = text.trim_start().to_ascii_lowercase();
+    [
+        "warning:", "warning[", "error:", "error[", "failed:", "partial:", "note:",
+    ]
+    .iter()
+    .any(|marker| lower.starts_with(marker))
 }
 
 fn complete_file_diff(file: &FileChangeFile) -> Option<(Option<String>, String)> {
@@ -747,20 +636,93 @@ mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::ContentBlock;
     use mimir_tools::{FileChangeFile, FileChangeProfile};
+    use mimir_types::{ImageSource, ToolPresentationOverride};
 
-    fn finished_file_change(file: FileChangeFile) -> FinishedTool {
+    fn finished(presentation: ToolPresentation) -> FinishedTool {
         FinishedTool {
-            name: "edit_file".into(),
-            id: "call".into(),
+            name: "diagnostics".into(),
+            id: "provider-call".into(),
+            invocation_id: "host-invocation".into(),
+            display_content: Vec::new(),
             input: serde_json::json!({}),
-            result: "done".into(),
-            model_result: "done".into(),
+            result: "No diagnostics".into(),
+            model_result: "No diagnostics".into(),
             is_error: false,
             details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileChange),
+            output_profile: ToolOutputProfile::Generic,
+            presentation,
             duration: std::time::Duration::ZERO,
         }
+    }
+
+    #[test]
+    fn raw_result_excludes_model_guidance_and_host_bookkeeping() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Generic,
+            "Checked project",
+        ));
+        tool.details = serde_json::json!({
+            "model_guidance": "PRIVATE_MODEL_INSTRUCTIONS",
+            "context_visibility": "internal",
+            "transcript_group_id": "private-group",
+            "tool_output_projection": {"model_text": "PRIVATE_MODEL_TEXT"},
+            "exit_code": 2,
+            "diagnostic": "Useful failure detail"
+        });
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        let raw = update.fields.raw_output.expect("inspectable raw output");
+        assert_eq!(raw["result"], "No diagnostics");
+        assert_eq!(
+            raw["details"],
+            serde_json::json!({
+                "exit_code": 2, "diagnostic": "Useful failure detail"
+            })
+        );
+        assert!(
+            tool.details.get("model_guidance").is_some(),
+            "model source stays intact"
+        );
+    }
+
+    #[test]
+    fn submitted_document_is_attached_to_the_actual_invocation() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Plan,
+            "Review proposal",
+        ));
+        tool.details = serde_json::json!({"plan": {
+            "name": "semantic-ux",
+            "tabs": [{"title": "Design", "body": "Detailed proposal prose"}],
+            "delivery_steps": [{"title": "Ship", "body": "Verify the change"}]
+        }});
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(update.tool_call_id.to_string(), tool.invocation_id);
+        let content = update.fields.content.expect("document content");
+        assert_eq!(content.len(), 2);
+        assert!(
+            !text_content(&content[0])
+                .unwrap()
+                .contains("Detailed proposal prose")
+        );
+        let rendered = serde_json::to_value(&content[1]).unwrap().to_string();
+        assert!(rendered.contains("Detailed proposal prose"));
+        assert!(rendered.contains("urn:mimir:proposal:host-invocation"));
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
+    }
+
+    fn finished_file_change(file: FileChangeFile) -> FinishedTool {
+        let mut tool = finished(
+            ToolPresentation::new(ToolDisplayKind::FileChange, "Edited source").with_locations(
+                vec![ToolLocation {
+                    path: file.path.clone(),
+                    line: None,
+                }],
+            ),
+        );
+        tool.name = "edit_file".into();
+        tool.result = "done".into();
+        tool.output_profile = ToolOutputProfile::FileChange(FileChangeProfile::single(file));
+        tool
     }
 
     fn text_content(content: &ToolCallContent) -> Option<&str> {
@@ -773,88 +735,150 @@ mod tests {
         Some(&text.text)
     }
 
-    #[test]
-    fn capability_guest_completion_labels_reach_acp_without_native_tool_aliases() {
-        let mut tool = FinishedTool {
-            name: "diagnostics".into(),
-            id: "call".into(),
-            input: serde_json::json!({}),
-            result: "No diagnostics".into(),
-            model_result: "No diagnostics".into(),
-            is_error: false,
-            details: serde_json::Value::Null,
-            output_profile: ToolOutputProfile::Generic,
-            presentation: ToolPresentation::new(ToolDisplayKind::Generic)
-                .with_labels(
-                    mimir_tools::ToolDisplayLabels::new()
-                        .success("Diagnosed")
-                        .error("Diagnosis failed"),
-                )
-                .with_summary("src/main.rs"),
-            duration: std::time::Duration::ZERO,
-        };
-        assert_eq!(
-            finished_tool(Path::new("/repo"), &tool)
-                .fields
-                .title
-                .as_deref(),
-            Some("Diagnosed: src/main.rs")
-        );
-        tool.is_error = true;
-        assert_eq!(
-            finished_tool(Path::new("/repo"), &tool)
-                .fields
-                .title
-                .as_deref(),
-            Some("Diagnosis failed: src/main.rs")
-        );
-        tool.name = "shell".into();
-        tool.input = serde_json::json!({"command":"printf denied"});
-        tool.presentation = ToolPresentation::new(ToolDisplayKind::Shell)
-            .with_labels(mimir_tools::ToolDisplayLabels::new().error("Blocked"));
-        assert_eq!(completed_shell_title(&tool), "Blocked: printf denied");
+    fn content_text(update: &ToolCallUpdate) -> String {
+        update
+            .fields
+            .content
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(text_content)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
-    fn finished_shell(
-        command: &str,
-        status: mimir_tools::RetainedTerminalStatus,
-        exit_code: Option<i32>,
-        timed_out: bool,
-        termination_reason: &str,
-    ) -> FinishedTool {
-        let execution = mimir_tools::ShellExecutionMetadata {
-            command: command.to_string(),
-            exit_code,
-            timed_out,
-            requested_timeout_seconds: Some(120),
-            cwd: Some("/repo".to_string()),
-            new_cwd: None,
-            duration_ms: Some(1),
-            session_id: None,
-            status: Some(status),
-            wait_outcome: Some(mimir_tools::ShellWaitOutcome::ProcessExited),
-            requested_yield_time_ms: Some(10_000),
-            effective_yield_time_ms: Some(10_000),
-        };
-        let mut details = serde_json::json!({"terminationReason": termination_reason});
-        execution.write_to_details(&mut details);
-        FinishedTool {
-            name: mimir_tools::tool_names::SHELL.into(),
-            id: "shell-call".into(),
-            input: serde_json::json!({"command": command}),
-            result: "output".into(),
-            model_result: "output".into(),
-            is_error: status == mimir_tools::RetainedTerminalStatus::Failed,
-            details,
-            output_profile: ToolOutputProfile::Generic,
-            presentation: ToolPresentation::new(ToolDisplayKind::Shell),
-            duration: std::time::Duration::ZERO,
+    #[test]
+    fn authored_metadata_wins_even_when_a_plugin_takes_over_a_native_name() {
+        for name in [
+            "shell",
+            "read_file",
+            "edit_file",
+            "write_file",
+            "search_contents_by_grep",
+            "search_paths_by_glob",
+            "fetch_url",
+            "web_search",
+            "agent",
+            "mcp",
+            "diagnostics",
+        ] {
+            let mut tool = finished(ToolPresentation::new(
+                ToolDisplayKind::Generic,
+                "Diagnose source",
+            ));
+            tool.name = name.into();
+            tool.input = serde_json::json!({"command": "cargo test", "path": "not-a-location",
+                "paths": ["ignored.rs"], "pattern": "needle", "query": "ignored", "server": "ignored"});
+            let started = started_tool(
+                Path::new("/repo"),
+                &tool.invocation_id,
+                &tool.input,
+                &tool.presentation,
+            );
+            assert_eq!(started.title, "Diagnose source", "{name}");
+            assert_eq!(started.kind, ToolKind::Other);
+            assert!(started.locations.is_empty());
+            assert!(started.content.is_empty(), "no redundant In progress body");
+            let update = finished_tool(Path::new("/repo"), &tool, None);
+            assert_eq!(update.tool_call_id.to_string(), "host-invocation");
+            assert_eq!(update.fields.title.as_deref(), Some("Diagnose source"));
+            assert_eq!(update.fields.kind, Some(ToolKind::Other));
+            assert_eq!(content_text(&update), "No diagnostics");
         }
     }
 
     #[test]
+    fn completion_replaces_title_kind_and_locations_including_explicit_empty_locations() {
+        let start = ToolPresentation::new(ToolDisplayKind::FileRead, "Inspect source")
+            .with_locations(vec![ToolLocation {
+                path: "old.rs".into(),
+                line: Some(10),
+            }]);
+        let started = started_tool(
+            Path::new("/repo"),
+            "host-invocation",
+            &serde_json::json!({}),
+            &start,
+        );
+        assert_eq!(started.kind, ToolKind::Read);
+        assert_eq!(started.locations[0].path, Path::new("/repo/old.rs"));
+        assert_eq!(started.locations[0].line, Some(9));
+        let final_presentation = ToolPresentationOverride {
+            title: Some("Updated generated file".into()),
+            display_kind: Some(ToolDisplayKind::FileChange),
+            locations: Some(vec![ToolLocation {
+                path: "new.rs".into(),
+                line: Some(3),
+            }]),
+            ..ToolPresentationOverride::default()
+        }
+        .resolve(start);
+        let mut tool = finished(final_presentation);
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(update.fields.kind, Some(ToolKind::Edit));
+        assert_eq!(
+            update.fields.title.as_deref(),
+            Some("Updated generated file")
+        );
+        let locations = update.fields.locations.unwrap();
+        assert_eq!(locations.len(), 1);
+        assert_eq!(locations[0].path, Path::new("/repo/new.rs"));
+        assert_eq!(locations[0].line, Some(2));
+        tool.presentation = ToolPresentationOverride {
+            display_kind: Some(ToolDisplayKind::Generic),
+            locations: Some(Vec::new()),
+            ..ToolPresentationOverride::default()
+        }
+        .resolve(tool.presentation);
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(update.fields.kind, Some(ToolKind::Other));
+        assert!(update.fields.locations.unwrap().is_empty());
+    }
+
+    #[test]
+    fn titles_are_bounded_single_line_utf8_without_changing_raw_input() {
+        let title = format!("Inspect\r\n\t{}", "界".repeat(MAX_TITLE));
+        let input = serde_json::json!({"command": "first\nsecond\nthird"});
+        let started = started_tool(
+            Path::new("/repo"),
+            "host",
+            &input,
+            &ToolPresentation::new(ToolDisplayKind::Shell, title),
+        );
+        assert!(started.title.len() <= MAX_TITLE);
+        assert!(!started.title.contains(['\r', '\n', '\t']));
+        assert!(started.title.ends_with("…[truncated]"));
+        assert_eq!(started.raw_input.unwrap(), input);
+    }
+
+    #[test]
+    fn success_previews_are_concise_and_raw_details_remain_bounded_and_redacted() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Generic,
+            "Read diagnostics",
+        ));
+        tool.result = format!("password=output-secret\n{}", "界".repeat(MAX_TEXT));
+        tool.details = serde_json::json!({"api_key": "detail-secret", "provider_data": {"opaque": "private"}, "padding": "x".repeat(MAX_TEXT)});
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        let preview = content_text(&update);
+        assert!(preview.len() <= MAX_PREVIEW);
+        assert!(preview.ends_with(PREVIEW_NOTICE));
+        let raw = serde_json::to_string(update.fields.raw_output.as_ref().unwrap()).unwrap();
+        assert!(raw.len() <= MAX_TEXT);
+        assert!(raw.contains("_mimir_truncated"));
+        let wire = serde_json::to_string(&update).unwrap();
+        for secret in ["output-secret", "detail-secret", "private"] {
+            assert!(!wire.contains(secret));
+        }
+        tool.presentation.preview = ToolPreviewPolicy::Compact;
+        assert!(
+            content_text(&finished_tool(Path::new("/repo"), &tool, None)).len()
+                <= MAX_COMPACT_PREVIEW
+        );
+    }
+
+    #[test]
     fn complete_created_file_has_absolute_structured_diff() {
-        let cwd = Path::new("/repo");
         let file = FileChangeFile::from_text_diff(
             "src/lib.rs",
             FileChangeStatus::Created,
@@ -864,19 +888,19 @@ mod tests {
             1,
         );
         let mut tool = finished_file_change(file);
-        let update = finished_tool(cwd, &tool);
+        let update = finished_tool(Path::new("/repo"), &tool, None);
         assert_eq!(update.fields.status, Some(ToolCallStatus::Completed));
-        assert!(matches!(
-            update.fields.content.as_ref().unwrap()[0],
-            ToolCallContent::Diff(ref diff)
-                if diff.path == Path::new("/repo/src/lib.rs")
-                    && diff.old_text.is_none()
-                    && diff.new_text == "new\n"
-        ));
-
+        let content = update.fields.content.unwrap();
+        assert_eq!(
+            content.len(),
+            1,
+            "do not repeat the result beside a complete diff"
+        );
+        assert!(matches!(&content[0], ToolCallContent::Diff(diff)
+            if diff.path == Path::new("/repo/src/lib.rs") && diff.old_text.is_none() && diff.new_text == "new\n"));
         tool.is_error = true;
         assert_eq!(
-            finished_tool(cwd, &tool).fields.status,
+            finished_tool(Path::new("/repo"), &tool, None).fields.status,
             Some(ToolCallStatus::Failed)
         );
     }
@@ -891,15 +915,11 @@ mod tests {
             Some(1),
             1,
         );
-
-        let update = finished_tool(Path::new("/repo"), &finished_file_change(file));
-        assert!(matches!(
-            update.fields.content.as_ref().unwrap()[0],
-            ToolCallContent::Diff(ref diff)
-                if diff.path == Path::new("/repo/src/lib.rs")
-                    && diff.old_text.as_deref() == Some("old\n")
-                    && diff.new_text == "new\n"
-        ));
+        let update = finished_tool(Path::new("/repo"), &finished_file_change(file), None);
+        assert!(
+            matches!(&update.fields.content.unwrap()[0], ToolCallContent::Diff(diff)
+            if diff.path == Path::new("/repo/src/lib.rs") && diff.old_text.as_deref() == Some("old\n") && diff.new_text == "new\n")
+        );
     }
 
     #[test]
@@ -916,24 +936,28 @@ mod tests {
         );
         file.complete = None;
         assert_eq!(file.hunks.len(), 2, "fixture must produce sparse hunks");
-
-        let update = finished_tool(Path::new("/repo"), &finished_file_change(file));
-        let content = update.fields.content.as_ref().unwrap();
+        let update = finished_tool(Path::new("/repo"), &finished_file_change(file), None);
         assert!(
-            content
+            update
+                .fields
+                .content
+                .as_ref()
+                .unwrap()
                 .iter()
                 .all(|item| !matches!(item, ToolCallContent::Diff(_)))
         );
-        let patch = content
-            .iter()
-            .filter_map(text_content)
-            .find(|text| text.contains("Reported patch hunks"))
-            .expect("sparse changes should retain a textual patch");
-        assert!(patch.contains("/repo/src/lib.rs"));
-        assert!(patch.contains("old-a"));
-        assert!(patch.contains("new-b"));
-        assert!(patch.contains("hunk 2"));
+        let patch = content_text(&update);
+        for expected in [
+            "Reported patch hunks",
+            "/repo/src/lib.rs",
+            "old-a",
+            "new-b",
+            "hunk 2",
+        ] {
+            assert!(patch.contains(expected));
+        }
     }
+
     #[test]
     fn complete_deleted_file_has_absolute_structured_diff() {
         let file = FileChangeFile::from_text_diff(
@@ -944,30 +968,27 @@ mod tests {
             None,
             1,
         );
-
-        let update = finished_tool(Path::new("/elsewhere"), &finished_file_change(file));
-        assert!(matches!(
-            update.fields.content.as_ref().unwrap()[0],
-            ToolCallContent::Diff(ref diff)
-                if diff.path == Path::new("/repo/old.txt")
-                    && diff.old_text.as_deref() == Some("old\n")
-                    && diff.new_text.is_empty()
-        ));
+        let update = finished_tool(Path::new("/elsewhere"), &finished_file_change(file), None);
+        assert!(
+            matches!(&update.fields.content.unwrap()[0], ToolCallContent::Diff(diff)
+            if diff.path == Path::new("/repo/old.txt") && diff.old_text.as_deref() == Some("old\n") && diff.new_text.is_empty())
+        );
     }
 
     #[test]
-    fn oversized_whole_file_change_uses_bounded_text_patch_instead_of_diff() {
-        let new = "x".repeat(MAX_TEXT + 1);
+    fn oversized_whole_file_change_retains_patch_and_failure_diagnostics() {
         let file = FileChangeFile::from_text_diff(
             "large.txt",
             FileChangeStatus::Created,
             "",
-            &new,
+            &"界".repeat(MAX_TEXT),
             None,
             1,
         );
-
-        let update = finished_tool(Path::new("/repo"), &finished_file_change(file));
+        let mut tool = finished_file_change(file);
+        tool.is_error = true;
+        tool.result = "Error: only part of the change was applied".into();
+        let update = finished_tool(Path::new("/repo"), &tool, None);
         let content = update.fields.content.as_ref().unwrap();
         assert!(
             content
@@ -978,364 +999,192 @@ mod tests {
             .iter()
             .filter_map(text_content)
             .find(|text| text.contains("Reported patch hunks"))
-            .expect("oversized changes should retain a textual patch");
+            .unwrap();
         assert!(patch.ends_with("…[truncated]"));
-        assert!(patch.len() <= MAX_TEXT);
-    }
-    #[test]
-    fn shell_titles_use_bounded_source_line_previews_without_changing_raw_input() {
-        let command = format!(
-            "first\r\n\r\n{}suffix\nfourth\nfifth",
-            "界".repeat(MAX_SHELL_PREVIEW_CHARS)
-        );
-        let started = started_tool(
-            Path::new("/repo"),
-            mimir_tools::tool_names::SHELL,
-            "shell-call",
-            &serde_json::json!({"command": command}),
-            &ToolPresentation::new(ToolDisplayKind::Shell),
-        );
-        let expected_third = format!("{}…", "界".repeat(MAX_SHELL_PREVIEW_CHARS - 1));
-        assert_eq!(
-            started.title,
-            format!("Run: first\n\n{expected_third}\n… +2 lines")
-        );
-        assert_eq!(
-            started.raw_input.as_ref().unwrap()["command"],
-            serde_json::Value::String(command.clone())
-        );
-        assert_eq!(started.title.chars().filter(|ch| *ch == '界').count(), 119);
-
-        let huge = "界".repeat(1_000);
-        let title = semantic_title(
-            mimir_tools::tool_names::SHELL,
-            &serde_json::json!({"command": huge}),
-            &ToolPresentation::new(ToolDisplayKind::Shell),
-        );
-        assert_eq!(title.chars().count(), "Run: ".chars().count() + 120);
-        assert!(title.ends_with('…'));
-    }
-
-    #[test]
-    fn shell_completion_titles_report_terminal_outcomes() {
-        let cases = [
-            (
-                finished_shell(
-                    "echo ok",
-                    mimir_tools::RetainedTerminalStatus::Completed,
-                    Some(0),
-                    false,
-                    "completed",
-                ),
-                "Exited 0: echo ok",
-            ),
-            (
-                finished_shell(
-                    "exit 7",
-                    mimir_tools::RetainedTerminalStatus::Failed,
-                    Some(7),
-                    false,
-                    "failed",
-                ),
-                "Failed (exit 7): exit 7",
-            ),
-            (
-                finished_shell(
-                    "sleep 30",
-                    mimir_tools::RetainedTerminalStatus::Terminated,
-                    None,
-                    true,
-                    "timeout",
-                ),
-                "Timed out: sleep 30",
-            ),
-            (
-                finished_shell(
-                    "sleep 30",
-                    mimir_tools::RetainedTerminalStatus::Terminated,
-                    None,
-                    false,
-                    "cancelled",
-                ),
-                "Cancelled: sleep 30",
-            ),
-            (
-                finished_shell(
-                    "sleep 30",
-                    mimir_tools::RetainedTerminalStatus::Running,
-                    None,
-                    false,
-                    "running",
-                ),
-                "Still running: sleep 30",
-            ),
-            (
-                finished_shell(
-                    "kill -9 $$",
-                    mimir_tools::RetainedTerminalStatus::Failed,
-                    None,
-                    false,
-                    "failed",
-                ),
-                "Failed (signal): kill -9 $$",
-            ),
-        ];
-        for (tool, expected) in cases {
-            let update = finished_tool(Path::new("/repo"), &tool);
-            assert_eq!(update.fields.title.as_deref(), Some(expected));
-            assert_eq!(
-                update.fields.status,
-                Some(if tool.is_error {
-                    ToolCallStatus::Failed
-                } else {
-                    ToolCallStatus::Completed
-                })
-            );
-            assert_eq!(
-                update
-                    .fields
-                    .content
-                    .as_ref()
-                    .and_then(|content| content.first())
-                    .and_then(text_content),
-                Some("output")
-            );
-        }
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "this regression keeps its setup, lifecycle transitions, and observable assertions together"
-    )]
-    fn semantic_titles_and_locations_are_stable_across_lifecycle() {
-        let cases = [
-            (
-                "shell",
-                serde_json::json!({"command": "cargo test"}),
-                "Run: cargo test",
-            ),
-            (
-                "read_file",
-                serde_json::json!({"paths": ["src/lib.rs"]}),
-                "Read: src/lib.rs",
-            ),
-            (
-                "search_contents_by_grep",
-                serde_json::json!({"pattern": "needle"}),
-                "Search contents: needle",
-            ),
-            (
-                "search_paths_by_glob",
-                serde_json::json!({"pattern": "**/*.rs"}),
-                "Find files: **/*.rs",
-            ),
-            (
-                "fetch_url",
-                serde_json::json!({"url": "https://example.com"}),
-                "Fetch URL: https://example.com",
-            ),
-            (
-                "web_search",
-                serde_json::json!({"query": "rust ACP"}),
-                "Search web: rust ACP",
-            ),
-            (
-                "mcp",
-                serde_json::json!({"server": "docs", "tool": "lookup"}),
-                "MCP docs.lookup",
-            ),
-            (
-                "mcp",
-                serde_json::json!({"server": "docs", "action": "list_tools"}),
-                "MCP docs: list_tools",
-            ),
-            (
-                "agent",
-                serde_json::json!({"operation": {"kind": "launch", "agent": "explore"}, "description": "Trace callers"}),
-                "Explore: Trace callers",
-            ),
-        ];
-        for (name, input, expected) in cases {
-            let presentation = inferred_presentation(name);
-            let started = started_tool(Path::new("/repo"), name, "call", &input, &presentation);
-            assert_eq!(started.title, expected);
-
-            assert_eq!(
-                started.content.first().and_then(text_content),
-                Some("In progress")
-            );
-            assert_ne!(started.title, "In progress");
-            let tool = FinishedTool {
-                name: name.into(),
-                id: "call".into(),
-                input,
-                result: "done".into(),
-                model_result: "done".into(),
-                is_error: false,
-                details: serde_json::Value::Null,
-                output_profile: ToolOutputProfile::Generic,
-                presentation,
-                duration: std::time::Duration::ZERO,
-            };
-            let completed_title = if name == mimir_tools::tool_names::SHELL {
-                "Command completed: cargo test"
-            } else {
-                expected
-            };
-            assert_eq!(
-                finished_tool(Path::new("/repo"), &tool)
-                    .fields
-                    .title
-                    .as_deref(),
-                Some(completed_title)
-            );
-        }
-
-        let edit = started_tool(
-            Path::new("/repo"),
-            "edit_file",
-            "edit",
-            &serde_json::json!({"files": [{"path": "src/lib.rs", "edits": []}, {"path": "src/lib.rs", "edits": []}, {"path": "src/main.rs", "edits": []}]}),
-            &inferred_presentation("edit_file"),
-        );
-        assert_eq!(edit.title, "Edit 3 files");
-        assert_eq!(edit.locations.len(), 2);
         assert!(
-            edit.locations
+            content
                 .iter()
-                .all(|location| location.path.is_absolute())
+                .filter_map(text_content)
+                .map(str::len)
+                .sum::<usize>()
+                <= MAX_TEXT
         );
-
-        let read = started_tool(
-            Path::new("/repo"),
-            "read_file",
-            "read",
-            &serde_json::json!({"paths": ["src/lib.rs"], "start_line": 10}),
-            &inferred_presentation("read_file"),
-        );
-        assert_eq!(read.locations[0].line, Some(9));
-
-        let secret = started_tool(
-            Path::new("/repo"),
-            "read_file",
-            "secret-read",
-            &serde_json::json!({"paths": ["token=sk-private/file.rs"]}),
-            &inferred_presentation("read_file"),
-        );
-        assert!(secret.locations[0].path.is_absolute());
-        assert_eq!(
-            secret.locations[0].path,
-            Path::new("/repo/[redacted]/file.rs")
-        );
-        assert!(!secret.title.contains("sk-private"));
+        assert!(content_text(&update).contains("Error: only part of the change was applied"));
     }
 
     #[test]
-    fn live_payloads_redact_and_bound_aggregate_content() {
-        let input = serde_json::json!({
-            "path": "src/lib.rs",
-            "api_key": "input-secret",
-            "provider_data": {"opaque": "provider-secret"},
-            "nested": {"value": "Bearer token-secret"},
-            "padding": "x".repeat(MAX_TEXT),
-        });
-        let started = started_tool(
-            Path::new("/repo"),
-            "read_file",
-            "call",
-            &input,
-            &ToolPresentation::new(ToolDisplayKind::FileRead),
-        );
-        let raw = started
-            .raw_input
-            .expect("live starts should retain inspectable input");
-        let serialized = serde_json::to_string(&raw).expect("raw input should serialize");
-        assert!(serialized.len() <= MAX_TEXT);
-        assert!(!serialized.contains("input-secret"));
-        assert!(!serialized.contains("provider-secret"));
-        assert!(!serialized.contains("token-secret"));
-        assert!(serialized.contains("[redacted]") || serialized.contains("redacted"));
-
-        let mut tool = finished_file_change(FileChangeFile::from_text_diff(
-            "src/lib.rs",
-            FileChangeStatus::Created,
-            "",
-            &"x".repeat(MAX_TEXT + 1),
-            None,
-            1,
-        ));
-        tool.result = serde_json::json!({"password": "output-secret"}).to_string();
-        let update = finished_tool(Path::new("/repo"), &tool);
-        let content = update.fields.content.as_ref().expect("finished content");
-        let aggregate = content
-            .iter()
-            .map(|item| match item {
-                ToolCallContent::Diff(diff) => {
-                    diff.path.to_string_lossy().len()
-                        + diff.old_text.as_ref().map_or(0, String::len)
-                        + diff.new_text.len()
-                }
-                item => text_content(item).map_or(0, str::len),
-            })
-            .sum::<usize>();
-        assert!(aggregate <= MAX_TEXT);
-        let serialized = serde_json::to_string(content).expect("content should serialize");
-        assert!(!serialized.contains("output-secret"));
-        let many_paths = (0..(MAX_LOCATIONS + 20))
-            .map(|index| format!("src/{index:04}-{}.rs", "x".repeat(200)))
-            .collect::<Vec<_>>();
-        let started = started_tool(
-            Path::new("/repo"),
-            "read_file",
-            "many-locations",
-            &serde_json::json!({"paths": many_paths}),
-            &ToolPresentation::new(ToolDisplayKind::FileRead),
-        );
-        let locations = started.locations;
-        assert!(locations.len() <= MAX_LOCATIONS);
+    fn terminal_is_primary_and_failures_remain_visible_without_repeated_stdout() {
+        let mut tool = finished(ToolPresentation::new(ToolDisplayKind::Shell, "Exited 0"));
+        tool.result = "ordinary stdout".into();
+        tool.details = serde_json::json!({"exitCode": 0, "terminationReason": "completed", "password": "secret-value"});
+        let update = finished_tool(Path::new("/repo"), &tool, Some("terminal"));
+        let content = update.fields.content.as_ref().unwrap();
+        assert_eq!(content.len(), 1);
         assert!(
-            locations
+            matches!(&content[0], ToolCallContent::Terminal(terminal) if terminal.terminal_id.to_string() == "terminal")
+        );
+        let raw = update.fields.raw_output.unwrap();
+        assert_eq!(raw["details"]["exitCode"], 0);
+        assert_eq!(raw["details"]["terminationReason"], "completed");
+        assert_eq!(raw["details"]["password"], "[redacted]");
+        tool.is_error = true;
+        tool.presentation.title = "Command failed".into();
+        tool.result = "ordinary stdout\nError: command exceeded its deadline".into();
+        let update = finished_tool(Path::new("/repo"), &tool, Some("terminal"));
+        assert_eq!(update.fields.status, Some(ToolCallStatus::Failed));
+        assert!(content_text(&update).contains("deadline"));
+        assert!(!content_text(&update).contains("ordinary stdout"));
+        let replay = finished_tool(Path::new("/repo"), &tool, None);
+        assert!(
+            replay
+                .fields
+                .content
+                .unwrap()
+                .iter()
+                .all(|item| !matches!(item, ToolCallContent::Terminal(_)))
+        );
+    }
+
+    #[test]
+    fn rich_content_is_typed_and_not_duplicated_by_model_result_text() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Mcp,
+            "Retrieved rich result",
+        ));
+        tool.result = "MODEL RESULT MUST NOT BE REPEATED".into();
+        tool.display_content = vec![
+            DisplayContent::text("Useful summary"),
+            DisplayContent::Image {
+                source: ImageSource::base64("image/png", "aW1hZ2U=", None),
+            },
+            DisplayContent::Audio {
+                data: "YXVkaW8=".into(),
+                mime_type: "audio/wav".into(),
+            },
+            DisplayContent::ResourceText {
+                uri: "file:///repo/report.md".into(),
+                mime_type: Some("text/markdown".into()),
+                text: "password=resource-secret".into(),
+            },
+            DisplayContent::ResourceBlob {
+                uri: "file:///repo/report.bin".into(),
+                mime_type: Some("application/octet-stream".into()),
+                blob: "YmxvYg==".into(),
+            },
+            DisplayContent::ResourceLink {
+                uri: "https://example.com/report".into(),
+                name: "Report".into(),
+                title: None,
+                description: Some("Readable resource".into()),
+                mime_type: None,
+                size: Some(42),
+            },
+        ];
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        let content = update.fields.content.as_ref().unwrap();
+        assert_eq!(content.len(), 6);
+        assert_eq!(content_text(&update), "Useful summary");
+        let wire = serde_json::to_value(content).unwrap();
+        assert_eq!(wire[1]["content"]["type"], "image");
+        assert_eq!(wire[1]["content"]["data"], "aW1hZ2U=");
+        assert_eq!(wire[2]["content"]["type"], "audio");
+        assert_eq!(wire[4]["content"]["resource"]["blob"], "YmxvYg==");
+        assert_eq!(wire[5]["content"]["size"], 42);
+        assert!(!wire.to_string().contains("resource-secret"));
+        assert!(!wire.to_string().contains("MODEL RESULT"));
+    }
+
+    #[test]
+    fn oversized_rich_content_has_explicit_truncation_without_partial_binary() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Generic,
+            "Media result",
+        ));
+        tool.display_content = vec![
+            DisplayContent::text("界".repeat(MAX_TEXT)),
+            DisplayContent::Audio {
+                data: "A".repeat(mimir_types::MAX_DISPLAY_BYTES),
+                mime_type: "audio/wav".into(),
+            },
+        ];
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        let content = serde_json::to_string(update.fields.content.as_ref().unwrap()).unwrap();
+        assert!(content.contains("truncated"));
+        assert!(!content.contains("audio/wav"));
+        assert!(content.len() < MAX_TEXT);
+    }
+
+    #[test]
+    fn errors_beyond_the_success_preview_and_empty_failures_are_visible() {
+        let mut tool = finished(ToolPresentation::new(
+            ToolDisplayKind::Generic,
+            "Check failed",
+        ));
+        tool.is_error = true;
+        tool.result = format!(
+            "{}Error: retained tail diagnostic",
+            "chatter\n".repeat(MAX_PREVIEW)
+        );
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert!(content_text(&update).contains("retained tail diagnostic"));
+        assert!(content_text(&update).len() <= MAX_DIAGNOSTIC);
+        tool.result.clear();
+        assert_eq!(
+            content_text(&finished_tool(Path::new("/repo"), &tool, None)),
+            "Tool failed without a diagnostic message."
+        );
+    }
+
+    #[test]
+    fn input_and_location_payloads_are_redacted_bounded_and_deduplicated() {
+        let input = serde_json::json!({"api_key": "input-secret", "provider_data": {"opaque": "provider-secret"},
+            "nested": {"value": "Bearer token-secret"}, "padding": "x".repeat(MAX_TEXT)});
+        let mut locations = vec![
+            ToolLocation {
+                path: "token=sk-private/file.rs".into(),
+                line: None,
+            },
+            ToolLocation {
+                path: "token=sk-private/file.rs".into(),
+                line: Some(10),
+            },
+        ];
+        locations.extend((0..MAX_LOCATIONS + 20).map(|index| ToolLocation {
+            path: format!("src/{index:04}-{}.rs", "x".repeat(200)),
+            line: None,
+        }));
+        let presentation =
+            ToolPresentation::new(ToolDisplayKind::FileRead, "Inspect token=sk-private")
+                .with_locations(locations);
+        let started = started_tool(Path::new("/repo"), "host", &input, &presentation);
+        let raw = serde_json::to_string(started.raw_input.as_ref().unwrap()).unwrap();
+        assert!(raw.len() <= MAX_TEXT);
+        let wire = serde_json::to_string(&started).unwrap();
+        for secret in [
+            "input-secret",
+            "provider-secret",
+            "token-secret",
+            "sk-private",
+        ] {
+            assert!(!wire.contains(secret));
+        }
+        assert!(started.locations.len() <= MAX_LOCATIONS);
+        assert!(
+            started
+                .locations
                 .iter()
                 .map(|location| location.path.to_string_lossy().len())
                 .sum::<usize>()
                 <= MAX_LOCATION_BYTES
         );
-
-        tool.output_profile = ToolOutputProfile::Generic;
-        let update = finished_tool(Path::new("/repo"), &tool);
-        let content = update.fields.content.as_ref().expect("redacted result");
         assert_eq!(
-            content.first().and_then(text_content),
-            Some("{\"password\":\"[redacted]\"}")
+            started
+                .locations
+                .iter()
+                .filter(|location| location.path == Path::new("/repo/[redacted]/file.rs"))
+                .count(),
+            1
         );
-    }
-
-    #[test]
-    fn shell_completion_exposes_redacted_authoritative_raw_output() {
-        let tool = FinishedTool {
-            name: mimir_tools::tool_names::SHELL.into(),
-            id: "shell-call".into(),
-            input: serde_json::json!({"command": "echo ok"}),
-            result: "ok".into(),
-            model_result: "ok".into(),
-            is_error: false,
-            details: serde_json::json!({
-                "exitCode": 0,
-                "terminationReason": "completed",
-                "password": "secret-value"
-            }),
-            output_profile: ToolOutputProfile::Generic,
-            presentation: ToolPresentation::new(ToolDisplayKind::Shell),
-            duration: std::time::Duration::ZERO,
-        };
-
-        let output = finished_tool(Path::new("/repo"), &tool)
-            .fields
-            .raw_output
-            .expect("shell raw output");
-        assert_eq!(output["exitCode"], 0);
-        assert_eq!(output["terminationReason"], "completed");
-        assert_eq!(output["password"], "[redacted]");
+        assert_eq!(started.locations[0].line, Some(9));
     }
 }

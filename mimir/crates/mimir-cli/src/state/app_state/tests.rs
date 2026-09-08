@@ -115,14 +115,14 @@ fn tool_finish_matches_by_id() {
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
     ));
     state.finish_tool(&finished(
         "tool-1",
         "OtherName",
         "done",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
         Some(Duration::from_millis(12)),
     ));
 
@@ -142,7 +142,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
         block_type: "tool_use".to_string(),
         id: Some("tool-1".to_string()),
         name: Some("shell".to_string()),
-        presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell)),
+        presentation: Some(ToolPresentation::new(ToolDisplayKind::Shell, "Run command")),
         provider_data: serde_json::Value::Null,
     });
     state.apply_stream_event(&StreamEvent::InputJsonDelta {
@@ -161,7 +161,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::new(ToolDisplayKind::Shell),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Run command"),
     ));
 
     assert_eq!(state.stats.tool_count, 1);
@@ -180,13 +180,13 @@ fn duplicate_tool_start_by_id_does_not_increment_stats() {
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/main.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
     ));
     state.start_tool(started(
         "tool-1",
         "Read",
         &serde_json::json!({ "file_path": "src/lib.rs" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
     ));
 
     assert_eq!(state.transcript.progressing_parts().len(), 1);
@@ -209,7 +209,7 @@ fn cancel_stream_clears_active_user_request_and_draft() {
                 ]
             }]
         }),
-        ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+        ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
     ));
     state.insert_str("draft notes");
 
@@ -234,14 +234,14 @@ fn progressing_parts_preserve_text_tool_text_order() {
         "tool-1",
         "shell",
         &serde_json::json!({ "command": "echo ok" }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
     ));
     state.finish_tool(&finished(
         "tool-1",
         "shell",
         "ok",
         false,
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Generic, "Test tool"),
         None,
     ));
     stream_text(&mut state, 2, "after");
@@ -484,6 +484,7 @@ fn replace_history_restores_status_snapshot() {
 
     state.replace_history(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            invocation: None,
             id: "status-1".to_string(),
             name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
             arguments: serde_json::json!({

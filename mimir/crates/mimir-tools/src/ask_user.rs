@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolDisplayLabels,
-    ToolPresentation, ToolPreviewPolicy, ToolResult,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayKind, ToolPresentation,
+    ToolPreviewPolicy, ToolResult,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -98,18 +98,8 @@ impl Tool for AskUserQuestionTool {
         crate::tool_names::ASK_USER
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::UserRequest
-    }
-
     fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(ToolDisplayKind::UserRequest)
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Asked user")
-                    .error("User request failed")
-                    .empty("Asked user"),
-            )
+        ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -178,7 +168,7 @@ impl Tool for AskUserQuestionTool {
         let response_rx = match ctx.tool_runtime.begin_ask_user(input.questions.clone()) {
             Ok(response_rx) => response_rx,
             Err(error) => {
-                return ToolResult::error(error).with_presentation(self.presentation(&Value::Null));
+                return ToolResult::error(error);
             }
         };
         if let Some(publisher) = ctx.extensions.get::<RequestPublisher>() {
@@ -193,12 +183,9 @@ impl Tool for AskUserQuestionTool {
                 let content = format_response_for_model(&input.questions, &response);
                 let mut details = Value::Null;
                 response.write_to_details(&mut details);
-                ToolResult::success(format!("User replied:\n{content}"))
-                    .with_metadata(details)
-                    .with_presentation(self.presentation(&Value::Null))
+                ToolResult::success(format!("User replied:\n{content}")).with_metadata(details)
             }
-            Err(_) => ToolResult::error("ask_user was cancelled before the user replied")
-                .with_presentation(self.presentation(&Value::Null)),
+            Err(_) => ToolResult::error("ask_user was cancelled before the user replied"),
         }
     }
 }
@@ -414,13 +401,17 @@ mod tests {
                 .as_ref()
                 .is_some_and(|metadata| metadata.get("questions").is_none())
         );
-        assert_eq!(
-            result
-                .presentation
-                .as_ref()
-                .map(|presentation| presentation.display_kind),
-            Some(ToolDisplayKind::UserRequest)
+        let start = AskUserQuestionTool.presentation(&serde_json::json!({}));
+        assert_eq!(start.display_kind, ToolDisplayKind::UserRequest);
+        assert_eq!(start.preview, ToolPreviewPolicy::Compact);
+        let resolved = result.presentation.as_ref().map_or_else(
+            || start.clone(),
+            |presentation| presentation.resolve(start.clone()),
         );
+        assert_eq!(resolved.display_kind, start.display_kind);
+        assert_eq!(resolved.title, start.title);
+        assert_eq!(resolved.preview, start.preview);
+        assert!(result.details().get("presentation").is_none());
     }
 
     #[test]

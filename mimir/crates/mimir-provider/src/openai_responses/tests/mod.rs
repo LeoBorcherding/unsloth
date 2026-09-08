@@ -294,6 +294,7 @@ fn assistant_replay_preserves_responses_items_in_block_order() {
     let mut request = CompletionRequest::new("gpt-5.5");
     request.messages.push(Message::assistant_blocks(vec![
         ContentBlock::ToolCall {
+            invocation: None,
             id: "call-1".to_string(),
             name: "read_file".to_string(),
             arguments: serde_json::json!({ "file_path": "a.rs" }),
@@ -309,6 +310,7 @@ fn assistant_replay_preserves_responses_items_in_block_order() {
             provider_metadata: ProviderMetadata::openai_responses("rs_1", None),
         },
         ContentBlock::ToolCall {
+            invocation: None,
             id: "call-2".to_string(),
             name: "read_file".to_string(),
             arguments: serde_json::json!({ "file_path": "b.rs" }),
@@ -344,6 +346,7 @@ fn standard_responses_clamps_small_output_budget_to_sixteen() {
 fn cross_model_replay_omits_paired_function_call_item_id() {
     let message = Message::assistant_with_metadata(
         MessageContent::Blocks(vec![ContentBlock::ToolCall {
+            invocation: None,
             id: "call_1".to_string(),
             name: "read_file".to_string(),
             arguments: serde_json::json!({"path": "a.rs"}),

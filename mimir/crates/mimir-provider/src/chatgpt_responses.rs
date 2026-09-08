@@ -1645,6 +1645,7 @@ mod tests {
                 ),
             },
             ContentBlock::ToolCall {
+                invocation: None,
                 id: "call_1".to_string(),
                 name: "read_file".to_string(),
                 arguments: serde_json::json!({"path": "src/lib.rs"}),

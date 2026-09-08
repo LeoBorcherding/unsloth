@@ -1,5 +1,7 @@
 /// Immutable event currently being delivered to a guest observer.
 interface session-observation {
+    use agent-types.{message, usage, thinking-kind, tool-presentation, display-content};
+
     record question-option {
         label: string,
         description: string,
@@ -31,40 +33,7 @@ interface session-observation {
 
     record indexed-value { index: u64, value: string }
     record indexed { index: u64 }
-    enum thinking-kind { hidden, summary }
     record thinking-delta { index: u64, value: string, kind: thinking-kind }
-    record display-labels {
-        success: option<string>,
-        error: option<string>,
-        empty: option<string>,
-        no-matches: option<string>,
-    }
-    record subagent-presentation {
-        agent-id: string,
-        agent: string,
-        model: option<string>,
-        description: string,
-        status: string,
-        continued: bool,
-        background: bool,
-        turns: u32,
-        timeout-ms: option<u64>,
-        remaining-ms: option<u64>,
-        phase: string,
-        tool-uses: u32,
-        tokens: u64,
-        context-percent: option<u8>,
-        compactions: u32,
-        elapsed-ms: u64,
-    }
-    record tool-presentation {
-        display-kind: string,
-        result-state: string,
-        preview: string,
-        labels: display-labels,
-        summary: option<string>,
-        subagent: option<subagent-presentation>,
-    }
     record content-block-start {
         index: u64,
         block-type: string,
@@ -73,7 +42,7 @@ interface session-observation {
         presentation: option<tool-presentation>,
         provider-data-json: string,
     }
-    record tool-started { name: string, id: string, input-json: string, presentation: tool-presentation }
+    record tool-started { name: string, id: string, invocation-id: string, input-json: string, presentation: tool-presentation }
     record approval-choice { label: string, description: string }
     record approval-question { id: string, prompt: string, choices: list<approval-choice> }
     record tool-approval { id: string, name: string, questions: list<approval-question> }
@@ -137,6 +106,8 @@ interface session-observation {
         details-json: string,
         output-profile: tool-output-profile,
         presentation: tool-presentation,
+        invocation-id: string,
+        display-content: list<display-content>,
         duration-ms: u64,
     }
     record tool-status { id: string, is-error: bool }
@@ -169,77 +140,6 @@ interface session-observation {
 
     record input-accepted { text: string }
     record turn-started { turn: u32 }
-    record usage { input-tokens: u64, output-tokens: u64, reasoning-tokens: u64, cache-read-tokens: u64, cache-write-tokens: u64 }
-
-    enum openai-responses-phase { commentary, final-answer }
-    record openai-responses-metadata {
-        item-id: string,
-        phase: option<openai-responses-phase>,
-    }
-    record provider-metadata {
-        openai-responses: option<openai-responses-metadata>,
-    }
-    record text-block { text: string, provider-metadata: provider-metadata }
-    record image-source {
-        source-type: string,
-        media-type: option<string>,
-        data: option<string>,
-        url: option<string>,
-        detail: option<string>,
-    }
-    record tool-call-block {
-        id: string,
-        name: string,
-        arguments-json: string,
-        provider-data-json: string,
-        provider-metadata: provider-metadata,
-    }
-    record thinking-block {
-        thinking: string,
-        signature: string,
-        kind: thinking-kind,
-        duration-ms: u64,
-        provider-metadata: provider-metadata,
-    }
-    variant content-block {
-        text(text-block),
-        display-text(string),
-        model-context(string),
-        image(image-source),
-        tool-call(tool-call-block),
-        thinking(thinking-block),
-        redacted-thinking(string),
-    }
-    variant message-content { text(string), blocks(list<content-block>) }
-    record request-token-anchor {
-        confirmed-prompt-tokens: u64,
-        local-prompt-tokens: u64,
-        local-messages-tokens: u64,
-    }
-    record user-message { content: message-content, details-json: string }
-    record assistant-message {
-        content: message-content,
-        model: option<string>,
-        usage: option<usage>,
-        request-token-anchor: option<request-token-anchor>,
-        stop-reason: option<string>,
-        provider-data-json: string,
-    }
-    record system-message { content: message-content }
-    variant tool-result-content { text(string), blocks(list<content-block>) }
-    record tool-result-message {
-        tool-call-id: string,
-        tool-name: string,
-        content: tool-result-content,
-        is-error: bool,
-        details-json: string,
-    }
-    variant message {
-        user(user-message),
-        assistant(assistant-message),
-        system(system-message),
-        tool-result(tool-result-message),
-    }
     record prompt-token-usage {
         used-prompt-tokens: u64,
         confirmed-prompt-tokens: u64,

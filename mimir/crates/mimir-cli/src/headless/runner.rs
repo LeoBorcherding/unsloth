@@ -182,23 +182,24 @@ async fn run_prepared_headless(
         .connected_context()
         .await
         .map_err(|error| eyre!(error))?;
-    let lease = controller.acquire_prompt().map_err(|error| eyre!(error))?;
-    let request_id = lease.id().to_string();
-    let mut updates = controller.subscribe();
     let mut state = RunState::new();
     let mut output = RunOutput::new(args.output, args.mode, &session, &connection);
-    if *interrupted {
-        state.request_cancel();
-        controller.cancel();
-    }
     let input = RunInput::new(prompt);
     let input = match execution_window {
         Some(window) => input.with_execution_window(window),
         None => input,
     };
-    let run = lease.run(input);
+    let request = controller
+        .prepare_frontend_input(input)
+        .map_err(|error| eyre!(error))?;
+    let cancel = request.cancellation_token();
+    let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    if *interrupted {
+        state.request_cancel();
+        cancel.cancel();
+    }
+    let run = request.run(sender);
     tokio::pin!(run);
-    let mut drain_error = None;
     let completed = loop {
         tokio::select! {
             biased;
@@ -206,24 +207,19 @@ async fn run_prepared_headless(
                 signal.wrap_err("failed to listen for Ctrl+C")?;
                 *interrupted = true;
                 state.request_cancel();
-                controller.cancel();
+                cancel.cancel();
             }
-            update = updates.recv() => match update {
-                Ok((id, update)) if id.as_ref().is_none_or(|id| id == &request_id) => output.observe_update(update, &mut state)?,
-                Ok(_) => {},
-                Err(error) => {
-                    drain_error = Some(error.to_string());
-                    controller.cancel();
-                    break run.await;
-                }
-            },
+            Some(update) = updates.recv() => output.observe_update(update, &mut state)?,
             result = &mut run => break result,
         }
-    }.map_err(|error| eyre!(error.to_string()))?;
-    while let Ok((id, update)) = updates.try_recv() {
-        if id.is_none_or(|id| id == request_id) {
-            output.observe_update(update, &mut state)?;
-        }
+    }
+    .map_err(|error| eyre!(error.to_string()))?;
+    while let Ok(update) = updates.try_recv() {
+        output.observe_update(update, &mut state)?;
+    }
+    let request_id = completed.id.clone();
+    if let Ok(outcome) = &completed.outcome {
+        state.complete(outcome.stop_reason.clone());
     }
     if let Err(error) = &completed.outcome {
         if state.error().is_none() {
@@ -233,7 +229,13 @@ async fn run_prepared_headless(
                 None,
             );
         }
-    } else if output.displayed && !output.started {
+    } else if (output.displayed || completed.id.is_empty())
+        && !output.started
+        && completed
+            .outcome
+            .as_ref()
+            .is_ok_and(|outcome| outcome.stop_reason == mimir_types::StopReason::EndTurn)
+    {
         return Ok(());
     }
     if args.output != OutputFormat::Text {
@@ -255,11 +257,9 @@ async fn run_prepared_headless(
         summary["interaction"] =
             json!({ "kind": kind, "question": question, "command": "/goal resume" });
     }
-    if let Some(error) = drain_error {
-        summary["drain_error"] = Value::String(error);
-    }
-    // The completion retains request admission through this observation barrier
-    // and output write. Queued work begins only after the result is presented.
+    // Native completion retains admission through presentation. Submitted
+    // completion retains the exact controller and records its own receipt result
+    // without holding up other session-owned work.
     let trace = completed.record_run_finished(&summary).await;
     if let Err(error) = &trace {
         summary["cleanup_error"] = Value::String(error.to_string());
@@ -702,6 +702,19 @@ mod cancellation_tests {
 
     #[tokio::test]
     async fn interruption_drains_real_agent_completion_and_records_one_terminal_before_close() {
+        interruption_case(false).await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_native_command_is_not_reported_as_success() {
+        interruption_case(true).await;
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shared real-agent cancellation fixture keeps setup and terminal-trace assertions together"
+    )]
+    async fn interruption_case(command: bool) {
         use mimir_provider::registry::*;
         let temp = tempfile::tempdir().unwrap();
         let mut config = SessionConfig::with_id(temp.path(), "headless-cancellation");
@@ -765,6 +778,33 @@ mod cancellation_tests {
             )),
         ));
         let attachment = opening.attach(controller.clone());
+        if command {
+            let mut command_interrupted = true;
+            let command_result = run_prepared_headless(
+                &args,
+                None,
+                "/help".into(),
+                &controller,
+                &mut std::future::pending(),
+                &mut command_interrupted,
+            )
+            .await;
+            assert_eq!(
+                command_result.unwrap_err().to_string(),
+                "run cancelled",
+                "cancelled command is not a successful handled result"
+            );
+            attachment.release().await.unwrap();
+            let records = std::fs::read_to_string(config.trace_path()).unwrap();
+            let terminals = records
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|record| record["event"] == "run_finished")
+                .collect::<Vec<_>>();
+            assert_eq!(terminals.len(), 1);
+            assert_eq!(terminals[0]["payload"]["outcome"], "cancelled");
+            return;
+        }
         let mut interrupted = false;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(10),

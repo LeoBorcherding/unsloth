@@ -1,7 +1,12 @@
+use crate::agent::guest_interception_codec::{message_to_wit, usage_to_wit};
+
 pub(crate) fn guest_observation(
     observation: &mimir_agent::SessionObservation,
-) -> mimir_plugin::GuestObservation {
-    mimir_plugin::GuestObservation {
+) -> Result<Option<mimir_plugin::GuestObservation>, String> {
+    let Some(event) = guest_observation_event(&observation.event)? else {
+        return Ok(None);
+    };
+    Ok(Some(mimir_plugin::GuestObservation {
         sequence: observation.sequence,
         source: mimir_plugin::GuestObservationSource {
             session_id: observation.source.session_id.clone(),
@@ -12,8 +17,8 @@ pub(crate) fn guest_observation(
             model_attempt: observation.source.model_attempt,
             tool_call_id: observation.source.tool_call_id.clone(),
         },
-        event: guest_observation_event(&observation.event),
-    }
+        event,
+    }))
 }
 
 #[expect(
@@ -22,14 +27,14 @@ pub(crate) fn guest_observation(
 )]
 pub(super) fn guest_observation_event(
     event: &mimir_agent::events::SessionEvent,
-) -> mimir_plugin::session_observation::Event {
+) -> Result<Option<mimir_plugin::session_observation::Event>, String> {
     use mimir_agent::events::{
         ContextEvent, LifecycleEvent, PlanEvent, RunEvent, SessionEvent, StreamEvent, ToolEvent,
         TreeEvent, TreeNavigationOutcome, TurnEvent, UsageEvent,
     };
     use mimir_plugin::session_observation as guest;
 
-    match event {
+    Ok(Some(match event {
         SessionEvent::Stream(event) => match event {
             StreamEvent::ContentBlockStart {
                 index,
@@ -112,11 +117,13 @@ pub(super) fn guest_observation_event(
             ToolEvent::Started {
                 name,
                 id,
+                invocation_id,
                 input,
                 presentation,
             } => guest::Event::ToolStarted(guest::ToolStarted {
                 name: name.clone(),
                 id: id.clone(),
+                invocation_id: invocation_id.clone(),
                 input_json: json_value(input),
                 presentation: guest_tool_presentation(presentation),
             }),
@@ -205,7 +212,7 @@ pub(super) fn guest_observation_event(
             } => guest::Event::TurnCompleted(guest::TurnCompleted {
                 turn: *turn,
                 stop_reason: guest_stop_reason(stop_reason).to_string(),
-                usage: guest_usage(usage),
+                usage: usage_to_wit(usage)?,
             }),
             TurnEvent::ModelRequestStarted {
                 turn,
@@ -305,7 +312,7 @@ pub(super) fn guest_observation_event(
                 usage,
                 context_window,
             } => guest::Event::ContextProjection(guest::ContextProjection {
-                projection: guest_projection_snapshot(projection),
+                projection: guest_projection_snapshot(projection)?,
                 context_window: *context_window,
                 prompt_usage: guest_prompt_usage(usage),
             }),
@@ -328,7 +335,7 @@ pub(super) fn guest_observation_event(
                     editor_text,
                 } => guest::TreeNavigation {
                     outcome: "succeeded".to_string(),
-                    projection: Some(guest_projection_snapshot(projection)),
+                    projection: Some(guest_projection_snapshot(projection)?),
                     editor_text: editor_text.clone(),
                     error: None,
                 },
@@ -350,8 +357,8 @@ pub(super) fn guest_observation_event(
             request,
             cumulative,
         }) => guest::Event::CumulativeUsage(guest::CumulativeUsage {
-            request: guest_usage(request),
-            cumulative: guest_usage(cumulative),
+            request: usage_to_wit(request)?,
+            cumulative: usage_to_wit(cumulative)?,
         }),
         SessionEvent::Cache(decision) => guest::Event::CacheDecision(guest::CacheDecision {
             decision: guest_cache_decision(decision),
@@ -371,6 +378,8 @@ pub(super) fn guest_observation_event(
             }
         },
         SessionEvent::Run(event) => match event {
+            // Journal projection triggers are host-internal, not plugin transcript events.
+            RunEvent::MessageCommitted { .. } => return Ok(None),
             RunEvent::Status(text) => guest::Event::Status(guest::Status { text: text.clone() }),
             RunEvent::ModelAttemptReset(reset) => {
                 guest::Event::ModelAttemptReset(guest::ModelAttemptReset { turn: reset.turn })
@@ -395,8 +404,8 @@ pub(super) fn guest_observation_event(
             }),
             RunEvent::Complete(output) => guest::Event::RunComplete(guest::RunComplete {
                 stop_reason: guest_stop_reason(&output.stop_reason).to_string(),
-                message: guest_message(&output.message),
-                usage: guest_usage(&output.usage),
+                message: message_to_wit(&output.message)?,
+                usage: usage_to_wit(&output.usage)?,
                 turns: output.turns,
                 tool_calls: output.tool_calls.iter().map(guest_finished_tool).collect(),
                 execution: guest_execution_summary(&output.execution),
@@ -408,7 +417,7 @@ pub(super) fn guest_observation_event(
                 }),
             }),
         },
-    }
+    }))
 }
 
 pub(super) fn guest_plan(
@@ -439,16 +448,6 @@ pub(super) fn guest_plan(
     }
 }
 
-pub(super) fn guest_usage(usage: &mimir_types::Usage) -> mimir_plugin::session_observation::Usage {
-    mimir_plugin::session_observation::Usage {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        reasoning_tokens: usage.reasoning_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-    }
-}
-
 pub(super) fn guest_prompt_usage(
     usage: &mimir_agent::context_analyzer::PromptTokenUsage,
 ) -> mimir_plugin::session_observation::PromptTokenUsage {
@@ -471,8 +470,8 @@ pub(super) fn guest_selected_mode(
 
 pub(super) fn guest_projection_snapshot(
     projection: &mimir_memory::SessionProjectionSnapshot,
-) -> mimir_plugin::session_observation::ProjectionSnapshot {
-    mimir_plugin::session_observation::ProjectionSnapshot {
+) -> Result<mimir_plugin::session_observation::ProjectionSnapshot, String> {
+    Ok(mimir_plugin::session_observation::ProjectionSnapshot {
         session_id: projection.session_id.clone(),
         generation: projection.generation,
         active_leaf: guest_leaf(&projection.active_leaf),
@@ -480,169 +479,12 @@ pub(super) fn guest_projection_snapshot(
         model_messages: projection
             .model_messages
             .iter()
-            .map(guest_message)
-            .collect(),
+            .map(message_to_wit)
+            .collect::<Result<_, _>>()?,
         display_item_count: usize_to_u64(projection.display_items.len()),
         selected_mode: projection.selected_mode.map(guest_selected_mode),
-        cumulative_usage: guest_usage(&projection.usage),
-    }
-}
-
-pub(super) fn guest_provider_metadata(
-    metadata: &mimir_types::ProviderMetadata,
-) -> mimir_plugin::session_observation::ProviderMetadata {
-    mimir_plugin::session_observation::ProviderMetadata {
-        openai_responses: metadata.openai_responses.as_ref().map(|openai| {
-            mimir_plugin::session_observation::OpenaiResponsesMetadata {
-                item_id: openai.item_id.clone(),
-                phase: openai.phase.map(|phase| match phase {
-                    mimir_types::OpenAiResponsesPhase::Commentary => {
-                        mimir_plugin::session_observation::OpenaiResponsesPhase::Commentary
-                    }
-                    mimir_types::OpenAiResponsesPhase::FinalAnswer => {
-                        mimir_plugin::session_observation::OpenaiResponsesPhase::FinalAnswer
-                    }
-                }),
-            }
-        }),
-    }
-}
-
-pub(super) fn guest_content_block(
-    block: &mimir_types::ContentBlock,
-) -> mimir_plugin::session_observation::ContentBlock {
-    use mimir_plugin::session_observation as guest;
-
-    match block {
-        mimir_types::ContentBlock::Text {
-            text,
-            provider_metadata,
-        } => guest::ContentBlock::Text(guest::TextBlock {
-            text: text.clone(),
-            provider_metadata: guest_provider_metadata(provider_metadata),
-        }),
-        mimir_types::ContentBlock::DisplayText { text } => {
-            guest::ContentBlock::DisplayText(text.clone())
-        }
-        mimir_types::ContentBlock::ModelContext { text } => {
-            guest::ContentBlock::ModelContext(text.clone())
-        }
-        mimir_types::ContentBlock::Image { source } => {
-            guest::ContentBlock::Image(guest::ImageSource {
-                source_type: source.source_type.clone(),
-                media_type: source.media_type.clone(),
-                data: source.data.clone(),
-                url: source.url.clone(),
-                detail: source.detail.map(|detail| detail.as_str().to_string()),
-            })
-        }
-        mimir_types::ContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            provider_data,
-            provider_metadata,
-        } => guest::ContentBlock::ToolCall(guest::ToolCallBlock {
-            id: id.clone(),
-            name: name.clone(),
-            arguments_json: json_value(arguments),
-            provider_data_json: json_value(provider_data),
-            provider_metadata: guest_provider_metadata(provider_metadata),
-        }),
-        mimir_types::ContentBlock::Thinking {
-            thinking,
-            signature,
-            kind,
-            duration_ms,
-            provider_metadata,
-        } => guest::ContentBlock::Thinking(guest::ThinkingBlock {
-            thinking: thinking.clone(),
-            signature: signature.clone(),
-            kind: match kind {
-                mimir_types::ThinkingKind::Hidden => guest::ThinkingKind::Hidden,
-                mimir_types::ThinkingKind::Summary => guest::ThinkingKind::Summary,
-            },
-            duration_ms: *duration_ms,
-            provider_metadata: guest_provider_metadata(provider_metadata),
-        }),
-        mimir_types::ContentBlock::RedactedThinking { data } => {
-            guest::ContentBlock::RedactedThinking(data.clone())
-        }
-    }
-}
-
-pub(super) fn guest_message_content(
-    content: &mimir_types::MessageContent,
-) -> mimir_plugin::session_observation::MessageContent {
-    match content {
-        mimir_types::MessageContent::Text(text) => {
-            mimir_plugin::session_observation::MessageContent::Text(text.clone())
-        }
-        mimir_types::MessageContent::Blocks(blocks) => {
-            mimir_plugin::session_observation::MessageContent::Blocks(
-                blocks.iter().map(guest_content_block).collect(),
-            )
-        }
-    }
-}
-
-pub(super) fn guest_tool_result_content(
-    content: &mimir_types::ToolResultContent,
-) -> mimir_plugin::session_observation::ToolResultContent {
-    match content {
-        mimir_types::ToolResultContent::Text(text) => {
-            mimir_plugin::session_observation::ToolResultContent::Text(text.clone())
-        }
-        mimir_types::ToolResultContent::Blocks(blocks) => {
-            mimir_plugin::session_observation::ToolResultContent::Blocks(
-                blocks.iter().map(guest_content_block).collect(),
-            )
-        }
-    }
-}
-
-pub(crate) fn guest_message(
-    message: &mimir_types::Message,
-) -> mimir_plugin::session_observation::Message {
-    use mimir_plugin::session_observation as guest;
-
-    match message {
-        mimir_types::Message::User(message) => guest::Message::User(guest::UserMessage {
-            content: guest_message_content(&message.content),
-            details_json: json_value(&message.details),
-        }),
-        mimir_types::Message::Assistant(message) => {
-            guest::Message::Assistant(guest::AssistantMessage {
-                content: guest_message_content(&message.content),
-                model: message.model.clone(),
-                usage: message.usage.as_ref().map(guest_usage),
-                request_token_anchor: message.request_token_anchor.as_ref().map(|anchor| {
-                    guest::RequestTokenAnchor {
-                        confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
-                        local_prompt_tokens: anchor.local_prompt_tokens,
-                        local_messages_tokens: anchor.local_messages_tokens,
-                    }
-                }),
-                stop_reason: message
-                    .stop_reason
-                    .as_ref()
-                    .map(|reason| guest_stop_reason(reason).to_string()),
-                provider_data_json: json_value(&message.provider_data),
-            })
-        }
-        mimir_types::Message::System(message) => guest::Message::System(guest::SystemMessage {
-            content: guest_message_content(&message.content),
-        }),
-        mimir_types::Message::ToolResult(message) => {
-            guest::Message::ToolResult(guest::ToolResultMessage {
-                tool_call_id: message.tool_call_id.clone(),
-                tool_name: message.tool_name.clone(),
-                content: guest_tool_result_content(&message.content),
-                is_error: message.is_error,
-                details_json: json_value(&message.details),
-            })
-        }
-    }
+        cumulative_usage: usage_to_wit(&projection.usage)?,
+    })
 }
 
 pub(crate) fn guest_stop_reason(reason: &mimir_types::StopReason) -> &'static str {
@@ -772,65 +614,7 @@ pub(super) fn guest_cache_decision(decision: &mimir_types::CacheDecision) -> Str
 pub(super) fn guest_tool_presentation(
     presentation: &mimir_tools::ToolPresentation,
 ) -> mimir_plugin::session_observation::ToolPresentation {
-    let display_kind = match presentation.display_kind {
-        mimir_tools::ToolDisplayKind::Generic => "generic",
-        mimir_tools::ToolDisplayKind::Shell => "shell",
-        mimir_tools::ToolDisplayKind::FileRead => "file_read",
-        mimir_tools::ToolDisplayKind::ImageView => "image_view",
-        mimir_tools::ToolDisplayKind::FileChange => "file_change",
-        mimir_tools::ToolDisplayKind::FileContentSearch => "file_content_search",
-        mimir_tools::ToolDisplayKind::FilePathSearch => "file_path_search",
-        mimir_tools::ToolDisplayKind::Status => "status",
-        mimir_tools::ToolDisplayKind::Plan => "plan",
-        mimir_tools::ToolDisplayKind::Answer => "answer",
-        mimir_tools::ToolDisplayKind::UserRequest => "user_request",
-        mimir_tools::ToolDisplayKind::Web => "web",
-        mimir_tools::ToolDisplayKind::Agent => "agent",
-        mimir_tools::ToolDisplayKind::Mcp => "mcp",
-    };
-    let result_state = match presentation.result_state {
-        mimir_tools::ToolResultState::Normal => "normal",
-        mimir_tools::ToolResultState::Empty => "empty",
-        mimir_tools::ToolResultState::NoMatches => "no_matches",
-    };
-    let preview = match presentation.preview {
-        mimir_tools::ToolPreviewPolicy::Auto => "auto",
-        mimir_tools::ToolPreviewPolicy::Compact => "compact",
-    };
-    let subagent = presentation.subagent.as_ref().map(|subagent| {
-        mimir_plugin::session_observation::SubagentPresentation {
-            agent_id: subagent.agent_id.clone(),
-            agent: subagent.agent.clone(),
-            model: subagent.model.clone(),
-            description: subagent.description.clone(),
-            status: subagent.status.as_str().to_string(),
-            continued: subagent.continued,
-            background: subagent.background,
-            turns: subagent.turns,
-            timeout_ms: subagent.timeout_ms,
-            remaining_ms: subagent.remaining_ms,
-            phase: subagent.phase.clone(),
-            tool_uses: subagent.tool_uses,
-            tokens: subagent.tokens,
-            context_percent: subagent.context_percent,
-            compactions: subagent.compactions,
-            elapsed_ms: subagent.elapsed_ms,
-        }
-    });
-
-    mimir_plugin::session_observation::ToolPresentation {
-        display_kind: display_kind.to_string(),
-        result_state: result_state.to_string(),
-        preview: preview.to_string(),
-        labels: mimir_plugin::session_observation::DisplayLabels {
-            success: presentation.labels.success.clone(),
-            error: presentation.labels.error.clone(),
-            empty: presentation.labels.empty.clone(),
-            no_matches: presentation.labels.no_matches.clone(),
-        },
-        summary: presentation.summary.clone(),
-        subagent,
-    }
+    crate::agent::guest_presentation_codec::presentation_to_wit(presentation)
 }
 
 pub(super) fn guest_tool_output_profile(
@@ -942,6 +726,12 @@ pub(super) fn guest_finished_tool(
         details_json: json_value(&finished.details),
         output_profile: guest_tool_output_profile(&finished.output_profile),
         presentation: guest_tool_presentation(&finished.presentation),
+        invocation_id: finished.invocation_id.clone(),
+        display_content: finished
+            .display_content
+            .iter()
+            .map(crate::agent::guest_presentation_codec::display_to_wit)
+            .collect(),
         duration_ms: finished.duration_ms(),
     }
 }
@@ -986,7 +776,7 @@ pub(crate) fn guest_user_request(
 
 #[cfg(test)]
 mod observation_parity_tests {
-    use super::{guest_finished_tool, guest_observation, guest_plan};
+    use super::{guest_finished_tool, guest_observation, guest_observation_event, guest_plan};
     use mimir_agent::{
         SessionObservation, SessionObservationSource,
         events::{SessionEvent, StreamEvent},
@@ -997,6 +787,7 @@ mod observation_parity_tests {
         let native = SessionObservation {
             sequence: 42,
             source: SessionObservationSource {
+                command_invocation: None,
                 session_id: "session-1".to_string(),
                 run_id: "run-2".to_string(),
                 agent_id: "child-3".to_string(),
@@ -1011,7 +802,9 @@ mod observation_parity_tests {
             }),
         };
 
-        let guest = guest_observation(&native);
+        let guest = guest_observation(&native)
+            .expect("encode observation")
+            .expect("public event");
 
         assert_eq!(guest.sequence, native.sequence);
         assert_eq!(guest.source.session_id, native.source.session_id);
@@ -1047,6 +840,7 @@ mod observation_parity_tests {
             let native = SessionObservation {
                 sequence: u64::try_from(index + 1).unwrap(),
                 source: SessionObservationSource {
+                    command_invocation: None,
                     session_id: "session-1".to_string(),
                     run_id: "run-2".to_string(),
                     agent_id: "child-3".to_string(),
@@ -1057,7 +851,9 @@ mod observation_parity_tests {
                 },
                 event,
             };
-            let guest = guest_observation(&native);
+            let guest = guest_observation(&native)
+                .expect("encode observation")
+                .expect("public event");
             assert_eq!(guest.source.tool_call_id.as_deref(), Some("tool-5"));
             match (index, guest.event) {
                 (0, mimir_plugin::session_observation::Event::ToolProgress(progress)) => {
@@ -1074,8 +870,7 @@ mod observation_parity_tests {
         }
     }
 
-    #[test]
-    fn guest_projection_preserves_every_declared_semantic_field() {
+    fn semantic_projection_fixture() -> mimir_memory::SessionProjectionSnapshot {
         let message = mimir_types::Message::user("projected message");
         let mut projection = mimir_memory::SessionProjectionSnapshot::from_transcript(
             "session-projection",
@@ -1092,8 +887,14 @@ mod observation_parity_tests {
         )];
         projection.model_messages = vec![message.clone()];
         projection.display_items = vec![
-            mimir_memory::SessionDisplayItem::Message(message),
-            mimir_memory::SessionDisplayItem::BranchSummary("summary".to_string()),
+            mimir_memory::SessionDisplayEntry {
+                entry_id: "entry-1".into(),
+                item: mimir_memory::SessionDisplayItem::Message(message),
+            },
+            mimir_memory::SessionDisplayEntry {
+                entry_id: "summary-1".into(),
+                item: mimir_memory::SessionDisplayItem::BranchSummary("summary".to_string()),
+            },
         ];
         projection.selected_mode = Some(mimir_types::SelectedMode::new(
             mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
@@ -1105,12 +906,19 @@ mod observation_parity_tests {
             reasoning_tokens: 13,
             cache_read_tokens: 14,
             cache_write_tokens: 15,
-
-            ..mimir_types::Usage::default()
+            total_tokens: 65,
+            provider_usage: serde_json::json!({"cached": [true, 14]}),
         };
+        projection
+    }
+
+    #[test]
+    fn guest_projection_preserves_every_declared_semantic_field() {
+        let projection = semantic_projection_fixture();
         let native = SessionObservation {
             sequence: 1,
             source: SessionObservationSource {
+                command_invocation: None,
                 session_id: "session-projection".to_string(),
                 run_id: "run".to_string(),
                 agent_id: "agent".to_string(),
@@ -1132,7 +940,10 @@ mod observation_parity_tests {
         };
 
         let mimir_plugin::session_observation::Event::ContextProjection(projected) =
-            guest_observation(&native).event
+            guest_observation(&native)
+                .expect("encode observation")
+                .expect("public event")
+                .event
         else {
             panic!("context projection should retain its typed WIT variant");
         };
@@ -1156,12 +967,20 @@ mod observation_parity_tests {
         assert_eq!(snapshot.cumulative_usage.reasoning_tokens, 13);
         assert_eq!(snapshot.cumulative_usage.cache_read_tokens, 14);
         assert_eq!(snapshot.cumulative_usage.cache_write_tokens, 15);
+        assert_eq!(snapshot.cumulative_usage.total_tokens, 65);
+        assert_eq!(
+            crate::agent::guest_interception_codec::json_from_wit(
+                snapshot.cumulative_usage.provider_usage
+            )
+            .unwrap(),
+            serde_json::json!({"cached": [true, 14]})
+        );
         let mimir_plugin::session_observation::Message::User(user) =
             snapshot.model_messages.first().expect("model message")
         else {
             panic!("projected model message should retain its role");
         };
-        let mimir_plugin::session_observation::MessageContent::Text(text) = &user.content else {
+        let mimir_plugin::agent_types::MessageContent::Text(text) = &user.content else {
             panic!("projected model message should retain its content shape");
         };
         assert_eq!(text, "projected message");
@@ -1172,6 +991,7 @@ mod observation_parity_tests {
         let thinking = SessionObservation {
             sequence: 1,
             source: SessionObservationSource {
+                command_invocation: None,
                 session_id: "session".to_string(),
                 run_id: "run".to_string(),
                 agent_id: "agent".to_string(),
@@ -1187,7 +1007,10 @@ mod observation_parity_tests {
             }),
         };
         let mimir_plugin::session_observation::Event::ThinkingDelta(thinking) =
-            guest_observation(&thinking).event
+            guest_observation(&thinking)
+                .expect("encode observation")
+                .expect("public event")
+                .event
         else {
             panic!("thinking delta should retain its typed WIT variant");
         };
@@ -1217,6 +1040,8 @@ mod observation_parity_tests {
         assert_eq!(plan.delivery_steps[0].body, "Verify");
 
         let finished = guest_finished_tool(&mimir_agent::FinishedTool {
+            invocation_id: "read-invocation".into(),
+            display_content: vec![mimir_types::DisplayContent::text("DISPLAY_ONLY_SENTINEL")],
             name: "read_file".to_string(),
             id: "tool".to_string(),
             input: serde_json::json!({"path": "src/lib.rs"}),
@@ -1227,16 +1052,36 @@ mod observation_parity_tests {
             output_profile: mimir_tools::ToolOutputProfile::Generic,
             presentation: mimir_tools::ToolPresentation::new(
                 mimir_tools::ToolDisplayKind::FileRead,
+                "Read file",
             ),
             duration: std::time::Duration::from_millis(17),
         });
         assert_eq!(finished.model_output, "model");
+        assert_eq!(finished.invocation_id, "read-invocation");
+        assert!(matches!(&finished.display_content[0],
+            mimir_plugin::agent_types::DisplayContent::Text(text) if text == "DISPLAY_ONLY_SENTINEL"));
         assert_eq!(finished.details_json, r#"{"reason":"test"}"#);
         assert!(matches!(
             finished.output_profile,
             mimir_plugin::session_observation::ToolOutputProfile::Generic
         ));
-        assert_eq!(finished.presentation.display_kind, "file_read");
+        assert!(matches!(
+            finished.presentation.display_kind,
+            mimir_plugin::agent_types::ToolDisplayKind::FileRead
+        ));
         assert_eq!(finished.duration_ms, 17);
+    }
+
+    #[test]
+    fn journal_commit_trigger_is_not_a_guest_event() {
+        assert!(
+            guest_observation_event(&SessionEvent::Run(
+                mimir_agent::events::RunEvent::MessageCommitted {
+                    entry_id: "durable-entry".into()
+                }
+            ))
+            .expect("internal event is not an encoding error")
+            .is_none()
+        );
     }
 }

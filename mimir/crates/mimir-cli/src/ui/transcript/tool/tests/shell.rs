@@ -9,7 +9,7 @@ fn capability_blocked_shell_uses_error_label_instead_of_ran() {
         Some("Not approved"),
     );
     tool.status = ToolStatus::Error;
-    tool.presentation.labels.error = Some("Blocked".into());
+    tool.presentation.title = "Blocked".into();
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     assert_eq!(line_text(&lines[0]), "◆︎ Blocked printf denied");
 }
@@ -40,7 +40,10 @@ fn shell_exploration_done_shows_activity_without_body() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered, vec!["◆︎ Explored", "  └ List crates"]);
+    assert_eq!(
+        rendered,
+        vec!["◆︎ Run command: ls crates", "  └ List crates"]
+    );
     assert_eq!(lines[0].spans[1].style.fg, theme::body_style().fg);
     assert_eq!(lines[1].spans[1].style.fg, theme::tool_name_style().fg);
     assert_eq!(
@@ -53,7 +56,7 @@ fn shell_exploration_done_shows_activity_without_body() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(grouped, rendered);
+    assert_eq!(grouped, vec!["◆︎ Explored", "  └ List crates"]);
 }
 
 #[test]
@@ -63,14 +66,17 @@ fn shell_exploration_summaries_cover_commands_and_states() {
             "find /home/alice/code/mimir -maxdepth 2 -type d | head -50",
             Some("/home/alice/code/mimir\n/home/alice/code/mimir/crates"),
             ToolStatus::Done,
-            vec!["◆︎ Explored", "  └ List mimir"],
+            vec![
+                "◆︎ Run command: find /home/alice/code/mimir -maxdepth 2 -type d | head -50",
+                "  └ List mimir",
+            ],
         ),
         (
             "rg ToolInput crates/mimir-cli/src",
             None,
             ToolStatus::Running,
             vec![
-                "◆︎ Exploring",
+                "◆︎ Run command: rg ToolInput crates/mimir-cli/src",
                 "  └ Search ToolInput in crates/mimir-cli/src",
             ],
         ),
@@ -78,7 +84,7 @@ fn shell_exploration_summaries_cover_commands_and_states() {
             "rg missing src",
             Some("command failed"),
             ToolStatus::Error,
-            vec!["◆︎ Exploration failed", "  └ Search missing in src"],
+            vec!["◆︎ Run command: rg missing src", "  └ Search missing in src"],
         ),
     ] {
         let mut tool = tool_with_kind(
@@ -113,7 +119,7 @@ fn shell_exploration_full_mode_adds_detail() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Explored");
+    assert_eq!(rendered[0], "◆︎ Run command: cat Cargo.toml");
     assert_eq!(rendered[1], "  └ Read Cargo.toml");
     assert!(
         rendered
@@ -136,7 +142,7 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
     let rendered = lines.iter().map(line_text).collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Ran cargo test");
+    assert_eq!(rendered[0], "◆︎ Run command: cargo test");
     assert_eq!(rendered[1], "  └ stdout line");
     assert_eq!(rendered[2], "    stderr line");
     for (index, text) in [(1, "stdout line"), (2, "stderr line")] {
@@ -148,11 +154,7 @@ fn non_exploring_shell_preserves_command_output_and_styles() {
 fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
     let mut tool = tool_with_input_presentation(
         mimir_tools::tool_names::SUBMIT,
-        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
-            ToolDisplayLabels::new()
-                .success("Submitted plan")
-                .error("Plan submit failed"),
-        ),
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan, "Submitted plan"),
         json!({}),
         None,
     );
@@ -167,11 +169,7 @@ fn successful_plan_resubmission_is_hidden_in_favor_of_plan_ready() {
 fn failed_plan_resubmission_remains_visible() {
     let mut tool = tool_with_input_presentation(
         mimir_tools::tool_names::SUBMIT,
-        RuntimeToolPresentation::new(ToolDisplayKind::Plan).with_labels(
-            ToolDisplayLabels::new()
-                .success("Submitted plan")
-                .error("Plan submit failed"),
-        ),
+        RuntimeToolPresentation::new(ToolDisplayKind::Plan, "Plan submit failed"),
         json!({}),
         Some("Invalid plan"),
     );
@@ -203,11 +201,16 @@ fn non_exploring_shell_wraps_long_command_under_header() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].starts_with("◆︎ Ran if [ -f"));
+    assert!(rendered[0].starts_with("◆︎ Run command: if [ -f"));
     assert!(rendered[0].contains(".firecrawl"));
-    assert!(rendered.iter().any(|line| {
-        line.starts_with("  ") && line.contains("rm .firecrawl/agents-md-guidelines.json")
-    }));
+    assert_eq!(
+        rendered[..3],
+        [
+            "◆︎ Run command: if [ -f .firecrawl/agents-md-",
+            "  guidelines.json ]; then rm .firecrawl/agents-md-",
+            "  guidelines.json; fi",
+        ]
+    );
     assert!(rendered.iter().any(|line| line == "  └ -- final status --"));
     assert!(rendered.iter().any(|line| line == "    M AGENTS.md"));
 }
@@ -227,7 +230,7 @@ fn non_exploring_shell_preserves_multiline_command() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Ran printf one");
+    assert_eq!(rendered[0], "◆︎ Run command: printf one");
     assert!(rendered.iter().any(|line| line == "  printf two"));
     assert!(rendered.iter().any(|line| line == "  └ done"));
 }
@@ -246,7 +249,7 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(preview[0], "◆︎ Ran printf one");
+    assert_eq!(preview[0], "◆︎ Run command: printf one");
     assert_eq!(preview[1], "  printf two");
     assert_eq!(preview[2], "  printf three");
     assert_eq!(preview[3], "  … +2 lines");
@@ -258,7 +261,7 @@ fn non_exploring_shell_caps_multiline_command_only_in_preview() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(full[0], "◆︎ Ran printf one");
+    assert_eq!(full[0], "◆︎ Run command: printf one");
     assert!(full.iter().any(|line| line == "  printf four"));
     assert!(full.iter().any(|line| line == "  printf five"));
     assert!(full.iter().any(|line| line == "  └ done"));
@@ -297,7 +300,7 @@ fn terminal_action_collapses_multiline_command_summary() {
     assert_eq!(
         rendered,
         [
-            "◆︎ Terminated background terminal · set -uo pipefail",
+            "◆︎ Stop command · set -uo pipefail",
             "  mkdir -p /tmp/unsloth-shell-suite",
             "  failed=0",
             "  └ [11] tests/sh/test_linux_deps_gate.sh ... ",
@@ -320,10 +323,10 @@ fn non_exploring_shell_caps_width_wrapped_command_at_three_rows() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Ran one two three");
-    assert_eq!(rendered[1], "  four five six");
-    assert_eq!(rendered[2], "  seven eight nine");
-    assert_eq!(rendered[3], "  … +1 lines");
+    assert_eq!(rendered[0], "◆︎ Run command: one");
+    assert_eq!(rendered[1], "  two three four");
+    assert_eq!(rendered[2], "  five six seven");
+    assert_eq!(rendered[3], "  … +2 lines");
     assert!(!rendered.join("\n").contains("ten eleven twelve"));
 }
 
@@ -344,7 +347,11 @@ fn non_exploring_shell_does_not_add_command_ellipsis_at_three_rows() {
 
     assert_eq!(
         rendered[..3],
-        ["◆︎ Ran printf one", "  printf two", "  printf three"]
+        [
+            "◆︎ Run command: printf one",
+            "  printf two",
+            "  printf three"
+        ]
     );
     assert!(!rendered.iter().any(|line| line.contains("… +")));
 }
@@ -391,7 +398,7 @@ fn powershell_style_command_uses_same_three_row_cap() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert_eq!(rendered[0], "◆︎ Ran Get-ChildItem crates");
+    assert_eq!(rendered[0], "◆︎ Run command: Get-ChildItem crates");
     assert_eq!(rendered[1], "  Where-Object Name -like 'mimir-*'");
     assert_eq!(rendered[2], "  Select-Object -First 5");
     assert_eq!(rendered[3], "  … +2 lines");
@@ -468,8 +475,8 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Checked background terminal"),
-        ("terminate", "◆︎ Terminated background terminal"),
+        ("inspect", "◆︎ Inspect command"),
+        ("terminate", "◆︎ Stop command"),
     ] {
         let tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,
@@ -506,10 +513,7 @@ fn active_terminal_wait_shows_command_not_session_id() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(
-        rendered,
-        ["◆︎ Waiting for background terminal · cargo test --workspace"]
-    );
+    assert_eq!(rendered, ["◆︎ Inspect command: cargo test --workspace"]);
     assert!(!rendered[0].contains("4242"));
 }
 
@@ -534,7 +538,7 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].starts_with("◆︎ Waiting for background terminal · distrobox"));
+    assert!(rendered[0].starts_with("◆︎ Inspect command: distrobox"));
     assert!(rendered[3].starts_with("  … +"), "{rendered:?}");
     assert!(rendered[3].ends_with(" lines"), "{rendered:?}");
     assert_eq!(
@@ -548,7 +552,7 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
 }
 
 #[test]
-fn terminal_waits_show_command_effective_wait_and_process_outcome() {
+fn terminal_metadata_does_not_rewrite_owner_title() {
     let mut running = tool_with_input_kind(
         mimir_tools::tool_names::SHELL,
         ToolDisplayKind::Shell,
@@ -574,7 +578,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Checked background terminal · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
 
     let shell = running
@@ -590,10 +594,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(
-        rendered[0],
-        "◆︎ Background terminal timed out after 10m · rg TODO"
-    );
+    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
 
     running.status = ToolStatus::Error;
     let shell = running
@@ -608,10 +609,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(
-        rendered[0],
-        "◆︎ Background terminal failed after 2s · rg TODO"
-    );
+    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
 
     running.status = ToolStatus::Done;
     let shell = running
@@ -625,10 +623,7 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(
-        rendered[0],
-        "◆︎ Background terminal wait cancelled · rg TODO"
-    );
+    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
 
     let mut failed_run = tool_with_input_kind(
         mimir_tools::tool_names::SHELL,
@@ -649,15 +644,15 @@ fn terminal_waits_show_command_effective_wait_and_process_outcome() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Command failed after 2s");
+    assert_eq!(rendered[0], "◆︎ Run command: rg TODO");
     assert!(!rendered[0].contains("Exploration failed"));
 }
 
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        ("inspect", "◆︎ Background terminal wait interrupted"),
-        ("terminate", "◆︎ Background terminal termination interrupted"),
+        ("inspect", "◆︎ Inspect command"),
+        ("terminate", "◆︎ Stop command"),
     ] {
         let mut tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,

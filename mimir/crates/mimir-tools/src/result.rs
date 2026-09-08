@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::output::{ShellExecutionMetadata, ToolOutputProfile};
-use crate::tool_presentation::ToolPresentation;
+use crate::tool_presentation::ToolPresentationOverride;
 
 #[derive(Debug, Clone)]
 pub struct ToolResult {
@@ -15,7 +15,8 @@ pub struct ToolResult {
     pub output_profile: ToolOutputProfile,
 
     pub shell_execution: Option<ShellExecutionMetadata>,
-    pub presentation: Option<ToolPresentation>,
+    pub presentation: Option<ToolPresentationOverride>,
+    pub display_content: Vec<mimir_types::DisplayContent>,
     pub retry_policy: ToolRetryPolicy,
     pub model_guidance: Option<String>,
 }
@@ -56,6 +57,7 @@ impl ToolResult {
 
             shell_execution: None,
             presentation: None,
+            display_content: Vec::new(),
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
         }
@@ -72,6 +74,7 @@ impl ToolResult {
 
             shell_execution: None,
             presentation: None,
+            display_content: Vec::new(),
             retry_policy: ToolRetryPolicy::Retryable,
             model_guidance: None,
         }
@@ -111,24 +114,15 @@ impl ToolResult {
 
     /// Stores presentation metadata for transcript rendering.
     #[must_use]
-    pub fn with_presentation(mut self, presentation: ToolPresentation) -> Self {
+    pub fn with_presentation(mut self, presentation: ToolPresentationOverride) -> Self {
         self.presentation = Some(presentation);
         self
     }
 
-    /// Returns presentation metadata, defaulting to the tool catalog presentation.
+    /// Stores bounded public rich content without adding it to model content.
     #[must_use]
-    pub fn presentation_or(&self, default: ToolPresentation) -> ToolPresentation {
-        match self.presentation.clone() {
-            Some(presentation) => presentation.merge_defaults(default),
-            None => default,
-        }
-    }
-
-    /// Ensures this result carries presentation metadata.
-    #[must_use]
-    pub fn with_default_presentation(mut self, default: ToolPresentation) -> Self {
-        self.presentation = Some(self.presentation_or(default));
+    pub fn with_display_content(mut self, blocks: Vec<mimir_types::DisplayContent>) -> Self {
+        self.display_content = mimir_types::bounded_display_content(blocks);
         self
     }
 
@@ -155,9 +149,6 @@ impl ToolResult {
 
         if let Some(shell_execution) = &self.shell_execution {
             shell_execution.write_to_details(&mut details);
-        }
-        if let Some(presentation) = &self.presentation {
-            presentation.write_to_details(&mut details);
         }
         if self.is_error && self.retry_policy != ToolRetryPolicy::Retryable {
             if !details.is_object() {

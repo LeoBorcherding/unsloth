@@ -5,6 +5,11 @@ mod builder;
 mod cache_affinity;
 
 pub mod context_analyzer;
+mod context_snapshot;
+pub use context_snapshot::{
+    ContextSelection, MAX_CONTEXT_BYTES, MAX_CONTEXT_MESSAGES, SelectedContext,
+    select_context_messages,
+};
 pub mod contract;
 mod conversation;
 pub mod events;
@@ -408,6 +413,7 @@ impl ToolExecutionRuntime {
             session_id: self.session_id.clone(),
             cancel_token,
             tool_call_id: None,
+            invocation_id: None,
             invocation_deadline: None,
             session_mode: SessionMode::Build,
             tool_runtime: self.tool_runtime.clone(),

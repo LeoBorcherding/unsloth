@@ -63,15 +63,17 @@ pub(super) async fn handle_failed_provider_attempt(
     retry_plan: Option<RetryPlan>,
     error: MimirError,
 ) -> Result<RetryRequest> {
-    let failed_response = request::provider_error_response(model, &error);
-    if error.is_context_limit() {
-        record_completed_model_turn(agent, event_tx, turn, &failed_response, session_mode).await?;
+    if error.is_context_limit() || retry_plan.is_none() {
+        // A failed optional closing must not commit a synthetic provider error as
+        // the answer. Run finalization publishes the accepted goal result instead.
+        if super::output::accepted_goal_completion(agent).is_none() {
+            let failed_response = request::provider_error_response(model, &error);
+            record_completed_model_turn(agent, event_tx, turn, &failed_response, session_mode)
+                .await?;
+        }
         return Err(error);
     }
-    let Some(retry_plan) = retry_plan else {
-        record_completed_model_turn(agent, event_tx, turn, &failed_response, session_mode).await?;
-        return Err(error);
-    };
+    let retry_plan = retry_plan.expect("retry plan checked above");
 
     match retry_plan.request {
         RetryRequest::Unchanged => *stream_attempt_retried = true,

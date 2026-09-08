@@ -13,6 +13,7 @@ pub(in crate::headless) struct RunState {
     run: EventRunState,
     plan: PlanEventState,
     cancel_requested: bool,
+    completion: Option<mimir_types::StopReason>,
 }
 
 impl RunState {
@@ -21,6 +22,7 @@ impl RunState {
             run: EventRunState::new(),
             plan: PlanEventState::default(),
             cancel_requested: false,
+            completion: None,
         }
     }
 
@@ -35,6 +37,18 @@ impl RunState {
         if let Some(document) = plan_document {
             self.plan.update(document);
         }
+    }
+
+    /// Receipt completion is authoritative even when presentation events lag,
+    /// or when queued cancellation/steering never produced an agent output.
+    pub(in crate::headless) fn complete(&mut self, reason: mimir_types::StopReason) {
+        self.completion = Some(reason);
+    }
+
+    pub(in crate::headless) fn stop_reason(&self) -> Option<&mimir_types::StopReason> {
+        self.completion
+            .as_ref()
+            .or_else(|| self.output().map(|output| &output.stop_reason))
     }
 
     pub(in crate::headless) fn pin_primary_result(&mut self) {
@@ -93,9 +107,10 @@ impl RunState {
             if self.is_cancelled() {
                 return Some("run cancelled");
             }
-            let deadline = self
-                .output()
-                .is_some_and(|output| output.stop_reason == mimir_types::StopReason::Deadline)
+            if self.stop_reason() == Some(&mimir_types::StopReason::Error) {
+                return Some("agent run failed");
+            }
+            let deadline = self.stop_reason() == Some(&mimir_types::StopReason::Deadline)
                 || self.execution().is_some_and(|execution| {
                     execution.terminal_cause == mimir_types::ExecutionTerminalCause::Deadline
                 });
@@ -108,6 +123,9 @@ impl RunState {
     }
 
     pub(in crate::headless) fn is_cancelled(&self) -> bool {
+        if let Some(reason) = &self.completion {
+            return *reason == mimir_types::StopReason::Cancelled;
+        }
         // A signal may arrive after a deadline/provider failure was observed.
         // Preserve that authoritative cause instead of relabelling it.
         if self.error().is_some()
@@ -142,7 +160,7 @@ impl RunState {
     }
 
     pub(in crate::headless) fn is_complete(&self) -> bool {
-        self.run.is_complete()
+        self.completion.is_some() || self.run.is_complete()
     }
 
     pub(in crate::headless) fn tools(&self) -> &[EventToolSummary] {

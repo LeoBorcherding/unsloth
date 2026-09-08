@@ -8,8 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    PermissionLevel, Tool, ToolContext, ToolContract, ToolDisplayLabels, ToolPresentation,
-    ToolResult, ToolUseScope,
+    PermissionLevel, Tool, ToolContext, ToolContract, ToolPresentation, ToolResult, ToolUseScope,
 };
 
 /// Model-facing `submit` input.
@@ -45,15 +44,12 @@ impl Tool for SubmitTool {
         crate::tool_names::SUBMIT
     }
 
-    fn display_kind(&self) -> crate::ToolDisplayKind {
-        crate::ToolDisplayKind::Plan
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind()).with_labels(
-            ToolDisplayLabels::new()
-                .success("Submitted plan")
-                .error("Plan submit failed"),
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::subject(
+            crate::ToolDisplayKind::Plan,
+            "Submit plan",
+            input,
+            "name",
         )
     }
 
@@ -671,7 +667,10 @@ mod tests {
 
         assert_eq!(tool.permission_level(), PermissionLevel::None);
         assert_eq!(tool.use_scope(), ToolUseScope::PlanOnly);
-        assert_eq!(tool.display_kind(), crate::ToolDisplayKind::Plan);
+        assert_eq!(
+            tool.presentation(&Value::Null).display_kind,
+            crate::ToolDisplayKind::Plan
+        );
     }
 
     #[test]

@@ -2676,6 +2676,7 @@ dependencies = [
  "futures",
  "mimir-runtime",
  "mimir-tools",
+ "mimir-types",
  "nix 0.31.3",
  "semver",
  "serde",
@@ -2696,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "mimir-plugin-sdk"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "schemars 1.2.2",
  "serde",

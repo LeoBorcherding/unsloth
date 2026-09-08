@@ -97,6 +97,8 @@ pub struct ToolContext {
     // Rust guideline compliant 2026-02-21
     /// Parent model tool-call identifier for this specific invocation.
     pub tool_call_id: Option<String>,
+    /// Session-unique host identity, independent of provider call IDs.
+    pub invocation_id: Option<String>,
 
     /// Deadline granted to this invocation, when the parent run is bounded.
     pub invocation_deadline: Option<InvocationDeadline>,

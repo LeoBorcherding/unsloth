@@ -2,8 +2,8 @@
 
 use crate::{
     FileChangeFile, FileChangeProfile, FileChangeStatus, FileContextSource, PermissionLevel, Tool,
-    ToolContext, ToolDisplayKind, ToolDisplayLabels, ToolOutputProfile, ToolPresentation,
-    ToolPreviewPolicy, ToolResult, ToolRetryPolicy, tool_primitives::fs as pfs,
+    ToolContext, ToolDisplayKind, ToolOutputProfile, ToolPresentation, ToolPreviewPolicy,
+    ToolResult, ToolRetryPolicy, tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -20,17 +20,8 @@ impl Tool for WriteFileTool {
         crate::tool_names::WRITE_FILE
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::FileChange
-    }
-
-    fn presentation(&self, _input: &Value) -> ToolPresentation {
-        ToolPresentation::new(self.display_kind())
-            .with_labels(
-                ToolDisplayLabels::new()
-                    .success("Wrote file")
-                    .error("File write failed"),
-            )
+    fn presentation(&self, input: &Value) -> ToolPresentation {
+        crate::tool_presentation::files(ToolDisplayKind::FileChange, "Write", input, "path")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -74,7 +65,7 @@ impl Tool for WriteFileTool {
             Ok(metadata) if !metadata.is_file() => {
                 return ToolResult::error("write_file requires a regular text file; target is a directory or other non-regular file.")
                     .with_retry_policy(ToolRetryPolicy::ContractRejected)
-                    .with_presentation(self.presentation(&Value::Null));
+                    ;
             }
             Ok(_) => match tokio::fs::read_to_string(&path).await {
                 Ok(content) => Some(content),
@@ -110,7 +101,6 @@ impl Tool for WriteFileTool {
                     FileContextSource::MimirEdited,
                 );
                 ToolResult::success(format!("{action} file: {}", path.display()))
-                    .with_presentation(self.presentation(&Value::Null))
                     .with_output_profile(ToolOutputProfile::FileChange(FileChangeProfile::single(
                         FileChangeFile::from_text_diff(
                             &input.path,
@@ -129,8 +119,7 @@ impl Tool for WriteFileTool {
                 &input.path,
                 &path,
                 &ctx.working_dir,
-            ))
-            .with_presentation(self.presentation(&Value::Null)),
+            )),
         }
     }
 }

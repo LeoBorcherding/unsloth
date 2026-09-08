@@ -370,7 +370,7 @@ fn started_subagent_completion_projects_one_typed_display_notice() {
     let notices = projection
         .display_items
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|entry| match &entry.item {
             SessionDisplayItem::SubagentCompletions(completions) => Some(completions),
             SessionDisplayItem::Message(_)
             | SessionDisplayItem::PlanLifecycle(_)
@@ -769,7 +769,7 @@ fn compaction_projects_embedded_messages_then_incoming_messages() {
     let notice = projection
         .display_items
         .iter()
-        .find_map(|item| match item {
+        .find_map(|entry| match &entry.item {
             SessionDisplayItem::Compaction(notice) => Some(notice),
             _ => None,
         })
@@ -1225,6 +1225,7 @@ fn tool_call_message(calls: &[(&str, &str)]) -> Message {
         calls
             .iter()
             .map(|(id, name)| mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: (*id).to_string(),
                 name: (*name).to_string(),
                 arguments: serde_json::json!({}),

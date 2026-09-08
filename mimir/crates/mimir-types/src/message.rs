@@ -89,6 +89,7 @@ pub enum ContentBlock {
         source: ImageSource,
     },
     ToolCall {
+        invocation: Option<crate::ToolInvocation>,
         id: String,
         name: String,
         arguments: Value,
@@ -146,6 +147,7 @@ impl Serialize for ContentBlock {
                 );
             }
             Self::ToolCall {
+                invocation,
                 id,
                 name,
                 arguments,
@@ -156,6 +158,12 @@ impl Serialize for ContentBlock {
                 map.insert("id".into(), Value::String(id.clone()));
                 map.insert("name".into(), Value::String(name.clone()));
                 map.insert("arguments".into(), arguments.clone());
+                if let Some(invocation) = invocation {
+                    map.insert(
+                        "invocation".into(),
+                        serde_json::to_value(invocation).map_err(serde::ser::Error::custom)?,
+                    );
+                }
                 if !provider_data.is_null() {
                     map.insert("providerData".into(), provider_data.clone());
                 }
@@ -235,6 +243,7 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 source: take_value(&mut map, "source")?,
             }),
             "toolCall" => Ok(Self::ToolCall {
+                invocation: optional_value(&mut map, "invocation")?,
                 id: take_string(&mut map, "id")?,
                 name: take_string(&mut map, "name")?,
                 arguments: map.remove("arguments").unwrap_or(Value::Null),
@@ -456,6 +465,12 @@ pub struct ToolResultMessage {
     pub tool_call_id: String,
     #[serde(rename = "toolName")]
     pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::ToolPresentation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_content: Vec<crate::DisplayContent>,
     pub content: ToolResultContent,
     #[serde(rename = "isError")]
     pub is_error: bool,
@@ -612,6 +627,9 @@ impl Message {
         Self::ToolResult(ToolResultMessage {
             tool_call_id: tool_call_id.into(),
             tool_name: tool_name.into(),
+            invocation_id: None,
+            presentation: None,
+            display_content: Vec::new(),
             content: ToolResultContent::Text(content.into()),
             is_error,
             details: Value::Null,
@@ -629,6 +647,9 @@ impl Message {
         Self::ToolResult(ToolResultMessage {
             tool_call_id: tool_call_id.into(),
             tool_name: tool_name.into(),
+            invocation_id: None,
+            presentation: None,
+            display_content: Vec::new(),
             content,
             is_error,
             details,

@@ -392,11 +392,13 @@ mod tests {
     fn record_read_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
             mimir_agent::events::ToolEvent::Started {
+                invocation_id: "read-invocation".into(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 id: "tool-1".to_string(),
                 input: json!({ "paths": ["src/lib.rs"] }),
                 presentation: mimir_tools::ToolPresentation::new(
                     mimir_tools::ToolDisplayKind::FileRead,
+                    "Read file",
                 ),
             },
         ));
@@ -407,7 +409,10 @@ mod tests {
                 "hello",
                 false,
                 mimir_tools::ToolOutputProfile::default(),
-                mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::FileRead),
+                mimir_tools::ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::FileRead,
+                    "Read file",
+                ),
                 Some(Duration::from_millis(12)),
             )),
         ));
@@ -416,6 +421,7 @@ mod tests {
     fn record_grep_tool_fixture(recorder: &AgentTraceRecorder) {
         recorder.record(&SessionEvent::Tool(
             mimir_agent::events::ToolEvent::Started {
+                invocation_id: "search-invocation".into(),
                 name: mimir_tools::tool_names::GREP.to_string(),
                 id: "tool-2".to_string(),
                 input: json!({
@@ -425,6 +431,7 @@ mod tests {
                 }),
                 presentation: mimir_tools::ToolPresentation::new(
                     mimir_tools::ToolDisplayKind::FileContentSearch,
+                    "Search contents",
                 ),
             },
         ));
@@ -438,6 +445,7 @@ mod tests {
                     mimir_tools::ToolOutputProfile::default(),
                     mimir_tools::ToolPresentation::new(
                         mimir_tools::ToolDisplayKind::FileContentSearch,
+                        "Search contents",
                     ),
                     Some(Duration::from_millis(8)),
                 );

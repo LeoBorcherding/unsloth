@@ -587,6 +587,13 @@ mod tests {
                         id: "call-1".to_string(),
                         name: "search_contents_by_grep".to_string(),
                         arguments: serde_json::json!({"query": "dream"}),
+                        invocation: Some(mimir_types::ToolInvocation {
+                            id: "invocation-1".into(),
+                            start: mimir_tools::ToolPresentation::new(
+                                mimir_tools::ToolDisplayKind::FileContentSearch,
+                                "Search file contents",
+                            ),
+                        }),
                         provider_data: serde_json::Value::Null,
 
                         provider_metadata: mimir_types::ProviderMetadata::default(),

@@ -16,7 +16,7 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const TREE_SESSION_VERSION: u8 = 8;
+pub(crate) const TREE_SESSION_VERSION: u8 = 9;
 
 pub use leaf::{SessionLeafTarget, SessionRevision, SessionRevisionLeaf};
 pub(crate) use parse::{parse_entry_line, parse_tree};
@@ -33,8 +33,9 @@ pub use schema::{
 };
 pub(crate) use snapshot::session_usage;
 pub use snapshot::{
-    CompletedRun, SessionCompactionDisplay, SessionDisplayItem, SessionMoveOutcome,
-    SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts, SessionTreeSnapshot,
+    CompletedRun, SessionCompactionDisplay, SessionDisplayEntry, SessionDisplayItem,
+    SessionMoveOutcome, SessionProjectionSnapshot, SessionSelection, SessionTranscriptCounts,
+    SessionTreeSnapshot,
 };
 pub use transcript::SessionTranscript;
 pub use tree_rows::{

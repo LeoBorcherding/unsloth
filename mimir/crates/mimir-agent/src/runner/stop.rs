@@ -193,6 +193,8 @@ mod tests {
         is_error: bool,
     ) -> FinishedTool {
         FinishedTool {
+            invocation_id: "invocation-1".into(),
+            display_content: vec![],
             name: name.to_string(),
             id: "tool-1".to_string(),
             input,
@@ -203,7 +205,10 @@ mod tests {
             is_error,
             details: serde_json::Value::Null,
             output_profile: mimir_tools::ToolOutputProfile::default(),
-            presentation: mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::Generic),
+            presentation: mimir_tools::ToolPresentation::new(
+                mimir_tools::ToolDisplayKind::Generic,
+                name,
+            ),
             duration: Duration::ZERO,
         }
     }

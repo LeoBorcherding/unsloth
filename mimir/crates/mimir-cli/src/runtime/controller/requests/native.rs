@@ -13,8 +13,7 @@ impl PromptLease {
     pub(crate) fn spawn_compression(self, cancellation: CancellationToken) {
         tokio::spawn(async move {
             let result = async {
-                let agent = self.actor.host.lock().await.as_ref().and_then(|host| host.session().agent()).ok_or("no agent is connected")?;
-                let compression = agent.compress_history(&self.token);
+                let compression = self.actor.compress_history(&self.token);
                 tokio::pin!(compression);
                 tokio::select! {
                     result = &mut compression => result.map_err(|error| error.to_string()),
@@ -221,7 +220,7 @@ impl super::SessionController {
                         let _ = finished.send(tool);
                     }
                 } else {
-                    let _ = updates.send((
+                    updates.send((
                         id.clone(),
                         SessionUpdate::Event {
                             event: Arc::new(observation.event),

@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@5.0.0;
-            export mimir:plugin-runtime/turn-input-handler@5.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@5.0.0;
+            include mimir:plugin-runtime/component@6.0.0;
+            export mimir:plugin-runtime/turn-input-handler@6.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@6.0.0;
         }
     "#,
     world: "fixture",
@@ -50,6 +50,7 @@ fn tool_result(content: impl Into<String>, is_error: bool) -> ai::ToolResult {
         metadata: None,
         output_profile: exported_generic_profile(),
         presentation: None,
+        display_content: vec![],
         retry_policy: ai::ToolRetryPolicy::Retryable,
         model_guidance: None,
     }
@@ -91,10 +92,15 @@ fn descriptor(name: &str) -> tool_catalog::Descriptor {
             agent_types::JsonNode::Boolean(false),
         ],
     );
-    let presentation = object(
-        vec![("display_kind", 1)],
-        vec![agent_types::JsonNode::StringValue("generic".into())],
-    );
+    let presentation = agent_types::ToolPresentation {
+        title: format!("Guest {name}"),
+        display_kind: agent_types::ToolDisplayKind::Generic,
+        summary: None,
+        locations: vec![],
+        result_state: agent_types::ToolResultState::Normal,
+        preview: agent_types::ToolPreviewPolicy::Full,
+        subagent: None,
+    };
     tool_catalog::Descriptor {
         name: name.into(),
         summary: format!("{name} summary"),

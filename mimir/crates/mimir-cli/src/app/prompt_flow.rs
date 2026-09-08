@@ -378,6 +378,27 @@ impl App {
         prompt: Option<SubmittedPrompt>,
     ) {
         self.sync_tui_input();
+        if !command.is_native() {
+            let controller = self.controller().clone();
+            let session = std::sync::Arc::downgrade(&controller);
+            let token = controller.command_token();
+            let id = mimir_memory::new_session_id();
+            self.pending_human_commands
+                .insert(id.clone(), token.clone().drop_guard());
+            let sender = self.events.sender();
+            tokio::spawn(async move {
+                let result = controller
+                    .execute_human_command(command, &token, None)
+                    .await;
+                let _ = sender.send(super::Event::App(AppEvent::HumanCommandFinished {
+                    id,
+                    session,
+                    result,
+                }));
+            });
+            return;
+        }
+
         match command.dispatch().await {
             Ok(CommandOutcome::Native(command)) => {
                 let allowed_while_streaming = matches!(
@@ -385,7 +406,12 @@ impl App {
                     TuiCommand::Session(SessionCommand::Goal(_) | SessionCommand::Plan { .. })
                             if self.has_active_goal()
                 );
-                if self.controller().is_busy() && !allowed_while_streaming {
+                // Only session commands can become queued agent input. Frontend actions
+                // retain their native behavior regardless of who started the active turn.
+                if matches!(command, TuiCommand::Session(_))
+                    && self.controller().is_busy()
+                    && !allowed_while_streaming
+                {
                     if let Some(prompt) = prompt {
                         self.enqueue_realtime_follow_up(prompt);
                     } else {
@@ -399,13 +425,43 @@ impl App {
                 self.state.push_system(message);
                 self.state.set_status("Command completed");
             }
-            Ok(CommandOutcome::Prompt(text)) => {
-                let prompt = SubmittedPrompt::new(text, Vec::new(), Vec::new());
-                if self.controller().is_busy() {
-                    self.enqueue_realtime_follow_up(prompt);
-                } else {
-                    self.start_agent_prompt(prompt);
-                }
+            Ok(CommandOutcome::Handled) => {}
+            Ok(CommandOutcome::Submit { .. }) => {
+                self.state
+                    .push_system("Native command returned a guest submission");
+            }
+            Err(message) => {
+                self.state.push_system(message);
+                self.state.set_status("Command rejected");
+            }
+        }
+    }
+
+    pub(super) fn finish_human_command(
+        &mut self,
+        id: &str,
+        session: &std::sync::Weak<crate::runtime::controller::SessionController>,
+        result: Result<crate::runtime::controller::CommandCompletion, String>,
+    ) {
+        use crate::runtime::controller::CommandCompletion;
+        let Some(guard) = self.pending_human_commands.remove(id) else {
+            return;
+        };
+        drop(guard);
+        if !session
+            .upgrade()
+            .is_some_and(|session| std::sync::Arc::ptr_eq(&session, self.controller()))
+        {
+            return;
+        }
+        match result {
+            Ok(CommandCompletion::Handled) => {}
+            Ok(CommandCompletion::Display(message)) => {
+                self.state.push_system(message);
+                self.state.set_status("Command completed");
+            }
+            Ok(CommandCompletion::Submitted { id, .. }) => {
+                self.state.set_status(format!("Command submitted: {id}"));
             }
             Err(message) => {
                 self.state.push_system(message);

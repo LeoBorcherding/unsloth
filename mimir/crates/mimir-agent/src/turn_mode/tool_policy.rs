@@ -49,9 +49,7 @@ pub fn model_tool_invocation_allowed(
 mod tests {
     use crate::turn_mode::{BuildSubmode, ModeSelectionOrigin, TurnMode};
     use async_trait::async_trait;
-    use mimir_tools::{
-        PermissionLevel, ToolContext, ToolDisplayKind, ToolResult, ToolUseScope, tool_names,
-    };
+    use mimir_tools::{PermissionLevel, ToolContext, ToolResult, ToolUseScope, tool_names};
     use serde_json::Value;
 
     use super::*;
@@ -71,9 +69,6 @@ mod tests {
     impl Tool for NamedTool {
         fn name(&self) -> &str {
             self.name
-        }
-        fn display_kind(&self) -> ToolDisplayKind {
-            ToolDisplayKind::Generic
         }
         fn input_schema(&self) -> Value {
             serde_json::json!({"type": "object"})

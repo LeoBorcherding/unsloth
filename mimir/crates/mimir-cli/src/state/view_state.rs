@@ -279,7 +279,7 @@ mod tests {
                     ]
                 }]
             }),
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest),
+            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::UserRequest, "Ask user"),
         ));
 
         assert_eq!(

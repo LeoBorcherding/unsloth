@@ -106,7 +106,7 @@ pub(super) fn guest_agent_attempt(
         relations: crate::subagents::assignment::DelegationRelations::default(),
         run_in_background: background,
         parent_invocation_deadline: context.deadline.map(mimir_tools::InvocationDeadline::new),
-        parent_tool_call_id: Some(context.operation_id.clone()),
+        parent_invocation_id: Some(context.operation_id.clone()),
     }
 }
 

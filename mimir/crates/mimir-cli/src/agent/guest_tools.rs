@@ -10,9 +10,8 @@ use mimir_plugin::{
 };
 use mimir_runtime::UseGate;
 use mimir_tools::{
-    PermissionLevel, PinnedTool, Tool, ToolCatalog, ToolContext, ToolContract, ToolResult,
-    ToolUseScope,
-    tool_presentation::{ToolDisplayKind, ToolPresentation},
+    PermissionLevel, PinnedTool, Tool, ToolCatalog, ToolContext, ToolContract, ToolPresentation,
+    ToolResult, ToolUseScope,
 };
 use serde_json::Value;
 
@@ -109,8 +108,11 @@ impl GuestTool {
         predecessor: Arc<Mutex<Option<PinnedTool>>>,
     ) -> Result<Self, String> {
         let schema = json_from_wit(descriptor.input_schema)?;
-        let presentation = serde_json::from_value(json_from_wit(descriptor.presentation)?)
-            .map_err(|error| format!("invalid guest tool presentation: {error}"))?;
+        let presentation =
+            super::guest_presentation_codec::presentation_from_wit(descriptor.presentation);
+        if presentation.title.trim().is_empty() {
+            return Err("guest tool presentation requires a nonempty title".to_string());
+        }
         Ok(Self {
             callback,
             contract: ToolContract {
@@ -145,10 +147,6 @@ impl GuestTool {
 impl Tool for GuestTool {
     fn name(&self) -> &str {
         &self.contract.name
-    }
-
-    fn display_kind(&self) -> ToolDisplayKind {
-        self.presentation.display_kind
     }
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {

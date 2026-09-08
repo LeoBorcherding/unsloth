@@ -117,6 +117,7 @@ impl OperationContextService {
         OperationContext {
             frontend: self.frontend,
             session_id: self.session_id.clone(),
+            command_invocation: None,
             workspace_id: self.workspace_id.clone(),
             operation_id: opaque_id(
                 "operation",
@@ -138,6 +139,7 @@ impl OperationContextService {
 pub(crate) struct OperationContext {
     frontend: Frontend,
     session_id: Option<Arc<str>>,
+    command_invocation: Option<Arc<str>>,
     workspace_id: Arc<str>,
     operation_id: Arc<str>,
     plugin_id: Arc<str>,
@@ -160,6 +162,7 @@ impl OperationContext {
         Self {
             frontend: Frontend::Headless,
             session_id: None,
+            command_invocation: None,
             workspace_id: "workspace-unavailable".into(),
             operation_id: opaque_id(
                 "operation",
@@ -194,8 +197,13 @@ impl OperationContext {
         context.deadline = deadline;
         context
     }
-    pub(crate) fn with_session(mut self, session_id: Option<Arc<str>>) -> Self {
+    pub(crate) fn with_command(
+        mut self,
+        session_id: Option<Arc<str>>,
+        invocation: Option<Arc<str>>,
+    ) -> Self {
         self.session_id = session_id;
+        self.command_invocation = invocation;
         self
     }
 
@@ -205,6 +213,7 @@ impl OperationContext {
     ) -> crate::ToolCallContext {
         crate::ToolCallContext {
             plugin_id: self.plugin_id.to_string(),
+            command_invocation: self.command_invocation.clone(),
             cancellation: self.cancelled.clone().unwrap_or_default(),
             deadline: self.deadline,
             parent,

@@ -3,6 +3,30 @@ use super::*;
 use mimir_memory::{JsonlSessionStore, SessionAppendItem, SessionAppendParent};
 use mimir_types::{ThinkingKind, ToolResultContent};
 
+fn recorded_result(
+    id: &str,
+    name: &str,
+    content: ToolResultContent,
+    is_error: bool,
+    details: serde_json::Value,
+    presentation: Option<ToolPresentation>,
+) -> Message {
+    let mut message = Message::tool_result_with_details(id, name, content, is_error, details);
+    let Message::ToolResult(result) = &mut message else {
+        unreachable!()
+    };
+    result.invocation_id = Some(id.to_string());
+    result.presentation = presentation;
+    message
+}
+
+fn invocation(id: &str, start: ToolPresentation) -> Option<mimir_types::ToolInvocation> {
+    Some(mimir_types::ToolInvocation {
+        id: id.to_string(),
+        start,
+    })
+}
+
 #[test]
 fn live_output_is_exact_before_the_cap() {
     let mut output = OutputState::live();
@@ -221,34 +245,32 @@ fn turns_from_messages_restores_structured_mcp_invocation() {
         "arguments": { "action": "get_status" }
     });
     let presentation = crate::mcp::McpTool::presentation_for_input(&arguments);
-    let mut details = serde_json::Value::Null;
-    presentation.write_to_details(&mut details);
+    let mut details = serde_json::json!({"duration_ms": 0});
+    ToolOutputProfile::Generic.write_to_details(&mut details);
+    persisted_projection("connected", "connected", None).write_to_details(&mut details);
     let turns = turns_from_messages(&[
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
             id: "mcp-1".to_string(),
             name: crate::mcp::TOOL_NAME.to_string(),
             arguments,
+            invocation: invocation("mcp-1", presentation.clone()),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
-        Message::tool_result_with_details(
+        recorded_result(
             "mcp-1",
             crate::mcp::TOOL_NAME,
             ToolResultContent::Text("connected".to_string()),
             false,
             details,
+            Some(presentation.clone()),
         ),
     ]);
 
     let tool = tool_part(&turns[0].parts[0]);
-    let invocation = tool
-        .input
-        .mcp_invocation
-        .as_ref()
-        .expect("MCP invocation should restore from persisted arguments");
-    assert_eq!(invocation.server, "ue-mcp");
-    assert_eq!(invocation.tool, "project");
-    assert_eq!(invocation.arguments, r#"{"action":"get_status"}"#);
+    assert_eq!(tool.presentation, presentation);
+    assert_eq!(tool.presentation.summary.as_deref(), Some("ue-mcp.project"));
+    assert!(!tool.presentation.title.contains("get_status"));
     assert_eq!(tool.presentation.display_kind, ToolDisplayKind::Mcp);
 }
 
@@ -286,10 +308,9 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
             },
         ],
     };
-    let presentation = ToolPresentation::new(ToolDisplayKind::UserRequest);
+    let presentation = ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user");
     let mut details = serde_json::Value::Null;
     response.write_to_details(&mut details);
-    presentation.write_to_details(&mut details);
     ToolOutputProfile::Generic.write_to_details(&mut details);
     persisted_projection("User replied", "User replied", None).write_to_details(&mut details);
     details["duration_ms"] = serde_json::json!(0);
@@ -299,15 +320,17 @@ fn turns_from_messages_restores_ask_user_response_verbatim() {
             id: "ask-1".to_string(),
             name: mimir_tools::tool_names::ASK_USER.to_string(),
             arguments,
+            invocation: invocation("ask-1", presentation.clone()),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
-        Message::tool_result_with_details(
+        recorded_result(
             "ask-1",
             mimir_tools::tool_names::ASK_USER,
             ToolResultContent::Text("User replied".to_string()),
             false,
             details,
+            Some(presentation),
         ),
     ]);
 
@@ -325,6 +348,11 @@ fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "mcp-1".to_string(),
         name: crate::mcp::TOOL_NAME.to_string(),
+        invocation: invocation(
+            "mcp-1",
+            ToolPresentation::new(ToolDisplayKind::Mcp, "Call MCP tool")
+                .with_summary("ue-mcp.project"),
+        ),
         arguments: serde_json::json!({
             "action": "call_tool",
             "server": "ue-mcp",
@@ -336,34 +364,25 @@ fn turns_from_messages_restores_dangling_mcp_invocation_as_interrupted() {
     }])]);
 
     let tool = tool_part(&turns[0].parts[0]);
-    let invocation = tool
-        .input
-        .mcp_invocation
-        .as_ref()
-        .expect("dangling MCP invocation should retain typed input");
     assert_eq!(tool.status, ToolStatus::Interrupted);
     assert_eq!(tool.presentation.display_kind, ToolDisplayKind::Mcp);
-    assert_eq!(invocation.server, "ue-mcp");
-    assert_eq!(invocation.tool, "project");
-    assert_eq!(invocation.arguments, "{}");
+    assert_eq!(tool.presentation.title, "Call MCP tool");
+    assert_eq!(tool.presentation.summary.as_deref(), Some("ue-mcp.project"));
 }
 
 #[test]
-fn mcp_invocation_argument_preview_is_bounded() {
-    let input = ToolInput::from_arguments(&serde_json::json!({
+fn mcp_authored_heading_omits_arbitrary_argument_preview() {
+    let arguments = serde_json::json!({
         "action": "call_tool",
         "server": "ue-mcp",
         "tool": "editor",
         "arguments": { "script": "x".repeat(400) }
-    }));
-    let preview = &input
-        .mcp_invocation
-        .expect("MCP invocation should parse")
-        .arguments;
-
-    assert!(preview.chars().count() <= 200);
-    assert!(preview.ends_with("..."));
-    assert!(!preview.contains(&"x".repeat(300)));
+    });
+    let presentation = crate::mcp::McpTool::presentation_for_input(&arguments);
+    assert!(presentation.title.chars().count() <= 200);
+    assert_eq!(presentation.summary.as_deref(), Some("ue-mcp.editor"));
+    assert!(!presentation.title.contains(&"x".repeat(300)));
+    assert_eq!(arguments["arguments"]["script"], "x".repeat(400));
 }
 
 #[test]
@@ -372,6 +391,10 @@ fn turns_from_messages_marks_unfinished_tool_calls_interrupted() {
         id: "read-1".to_string(),
         name: mimir_tools::tool_names::READ_FILE.to_string(),
         arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
+        invocation: invocation(
+            "read-1",
+            ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/lib.rs"),
+        ),
         provider_data: serde_json::Value::Null,
         provider_metadata: mimir_types::ProviderMetadata::default(),
     }])]);
@@ -395,6 +418,13 @@ async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
                 id: id.to_string(),
                 name: mimir_tools::tool_names::READ_FILE.to_string(),
                 arguments: serde_json::json!({ "paths": [format!("{id}.rs")] }),
+                invocation: invocation(
+                    id,
+                    ToolPresentation::new(
+                        ToolDisplayKind::FileRead,
+                        format!("Read files: {id}.rs"),
+                    ),
+                ),
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             })
@@ -403,18 +433,20 @@ async fn mid_round_tree_selection_restores_completed_parallel_tool_statuses() {
 
     let result = |id: &str, text: &str, is_error: bool| {
         let mut details = serde_json::Value::Null;
-        ToolPresentation::new(ToolDisplayKind::FileRead).write_to_details(&mut details);
+        let presentation =
+            ToolPresentation::new(ToolDisplayKind::FileRead, format!("Read files: {id}.rs"));
         ToolOutputProfile::Generic.write_to_details(&mut details);
         persisted_projection(text, text, None).write_to_details(&mut details);
         details["duration_ms"] = serde_json::json!(0);
 
         details["transcript_group_id"] = serde_json::json!("tool-round-test");
-        Message::tool_result_with_details(
+        recorded_result(
             id,
             mimir_tools::tool_names::READ_FILE,
             ToolResultContent::Text(text.to_string()),
             is_error,
             details,
+            Some(presentation),
         )
     };
     let appended = memory
@@ -456,15 +488,20 @@ fn turns_from_messages_marks_invalid_presentation_metadata_unavailable() {
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/lib.rs"] }),
+            invocation: invocation(
+                "read-1",
+                ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/lib.rs"),
+            ),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
-        Message::tool_result_with_details(
+        recorded_result(
             "read-1",
             mimir_tools::tool_names::READ_FILE,
             ToolResultContent::Text("content".to_string()),
             false,
             serde_json::json!({ "presentation": { "display_kind": 42 } }),
+            None,
         ),
     ]);
 
@@ -480,6 +517,10 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             id: "read-1".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/a.rs"] }),
+            invocation: invocation(
+                "read-1",
+                ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/a.rs"),
+            ),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -501,6 +542,10 @@ fn turns_from_messages_keeps_signed_hidden_thinking_as_group_boundary() {
             id: "read-2".to_string(),
             name: mimir_tools::tool_names::READ_FILE.to_string(),
             arguments: serde_json::json!({ "paths": ["src/b.rs"] }),
+            invocation: invocation(
+                "read-2",
+                ToolPresentation::new(ToolDisplayKind::FileRead, "Read files: src/b.rs"),
+            ),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
@@ -585,15 +630,23 @@ fn projection_messages(mut details: serde_json::Value, model_text: &str) -> Vec<
             id: "tool-1".to_string(),
             name: mimir_tools::tool_names::SHELL.to_string(),
             arguments: serde_json::json!({ "command": "cargo test" }),
+            invocation: invocation(
+                "tool-1",
+                ToolPresentation::new(ToolDisplayKind::Shell, "Run command: cargo test"),
+            ),
             provider_data: serde_json::Value::Null,
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
-        Message::tool_result_with_details(
+        recorded_result(
             "tool-1",
             mimir_tools::tool_names::SHELL,
             ToolResultContent::Text(model_text.to_string()),
             true,
             details,
+            Some(ToolPresentation::new(
+                ToolDisplayKind::Shell,
+                "Run command: cargo test",
+            )),
         ),
     ]
 }
@@ -613,9 +666,7 @@ fn restore_prefers_verified_raw_artifact_and_falls_back_explicitly() {
         bytes: u64::try_from(raw.len()).unwrap(),
         publication_id: String::new(),
     };
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
     let mut details = serde_json::Value::Null;
-    presentation.write_to_details(&mut details);
     ToolOutputProfile::Generic.write_to_details(&mut details);
     persisted_projection(
         "persisted display fallback",
@@ -686,9 +737,7 @@ fn live_tool_update_exposes_only_a_verified_raw_artifact_path() {
 
 #[test]
 fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
-    let presentation = ToolPresentation::new(ToolDisplayKind::Shell);
     let mut details = serde_json::Value::Null;
-    presentation.write_to_details(&mut details);
     ToolOutputProfile::Generic.write_to_details(&mut details);
     persisted_projection("", "reduced model", None).write_to_details(&mut details);
 
@@ -706,7 +755,7 @@ fn restore_falls_back_to_persisted_model_when_display_projection_is_empty() {
 
 #[test]
 fn turns_from_messages_restores_persisted_tool_metadata() {
-    let presentation = ToolPresentation::new(ToolDisplayKind::FilePathSearch)
+    let presentation = ToolPresentation::new(ToolDisplayKind::FilePathSearch, "Find Rust files")
         .with_summary("Listed Rust source files");
     let profile = ToolOutputProfile::Retrieval(mimir_tools::RetrievalProfile {
         subject: "glob=\"*.rs\"; path=\"src\"".to_string(),
@@ -728,7 +777,6 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
             "anchors_available": false
         }
     });
-    presentation.write_to_details(&mut details);
     profile.write_to_details(&mut details);
     persisted_projection("src/lib.rs", "src/lib.rs", None).write_to_details(&mut details);
 
@@ -737,16 +785,18 @@ fn turns_from_messages_restores_persisted_tool_metadata() {
             id: "glob-1".to_string(),
             name: mimir_tools::tool_names::GLOB.to_string(),
             arguments: serde_json::json!({ "path": "src", "pattern": "*.rs" }),
+            invocation: invocation("glob-1", presentation.clone()),
             provider_data: serde_json::Value::Null,
 
             provider_metadata: mimir_types::ProviderMetadata::default(),
         }]),
-        Message::tool_result_with_details(
+        recorded_result(
             "glob-1",
             mimir_tools::tool_names::GLOB,
             ToolResultContent::Text("src/lib.rs".to_string()),
             false,
             details,
+            Some(presentation.clone()),
         ),
     ]);
 
@@ -770,6 +820,10 @@ fn tool_input_keeps_structured_status_preview() {
     let turns = turns_from_messages(&[Message::assistant_blocks(vec![ContentBlock::ToolCall {
         id: "status-1".to_string(),
         name: mimir_tools::tool_names::UPDATE_STATUS.to_string(),
+        invocation: invocation(
+            "status-1",
+            ToolPresentation::new(ToolDisplayKind::Status, "Update status"),
+        ),
         arguments: serde_json::json!({
             "items": [
                 {"step": "Inspect Python package", "active_form": "Inspecting the Python package", "status": "in_progress", "blocked_by": []}
@@ -955,9 +1009,8 @@ fn typed_completion_updates_the_existing_background_launch() {
     );
     launch.background = true;
     let mut launch_details = serde_json::Value::Null;
-    ToolPresentation::new(ToolDisplayKind::Agent)
-        .with_subagent(launch)
-        .write_to_details(&mut launch_details);
+    let launch_presentation =
+        ToolPresentation::new(ToolDisplayKind::Agent, "Trace auth callers").with_subagent(launch);
     ToolOutputProfile::Generic.write_to_details(&mut launch_details);
     persisted_projection(
         "Subagent started in background.",
@@ -992,6 +1045,7 @@ fn typed_completion_updates_the_existing_background_launch() {
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
+                invocation: invocation("launch-call", launch_presentation.clone()),
                 arguments: serde_json::json!({
                     "agent": "explore",
                     "brief": {"objective": "Trace auth"},
@@ -1001,12 +1055,13 @@ fn typed_completion_updates_the_existing_background_launch() {
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
+            SessionDisplayItem::Message(recorded_result(
                 "launch-call",
                 "agent",
                 ToolResultContent::Text("Subagent started in background.".to_string()),
                 false,
                 launch_details,
+                Some(launch_presentation),
             )),
             SessionDisplayItem::SubagentCompletions(vec![completion]),
         ],
@@ -1042,9 +1097,6 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
         } else {
             "running"
         };
-        ToolPresentation::new(ToolDisplayKind::Agent)
-            .with_subagent(run)
-            .write_to_details(&mut details);
         ToolOutputProfile::Generic.write_to_details(&mut details);
         persisted_projection(output, output, None).write_to_details(&mut details);
         details["duration_ms"] = serde_json::json!(0);
@@ -1085,6 +1137,11 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "launch-call".to_string(),
                 name: "agent".to_string(),
+                invocation: invocation(
+                    "launch-call",
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Trace auth callers")
+                        .with_subagent(initial.clone()),
+                ),
                 arguments: serde_json::json!({
                     "operation": {"kind": "launch", "agent": "explore"},
                     "brief": {"objective": "Trace auth"},
@@ -1094,17 +1151,26 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
+            SessionDisplayItem::Message(recorded_result(
                 "launch-call",
                 "agent",
                 ToolResultContent::Text("completed".to_string()),
                 false,
                 details(initial.clone()),
+                Some(
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Trace auth callers")
+                        .with_subagent(initial.clone()),
+                ),
             )),
             SessionDisplayItem::SubagentCompletions(vec![initial_completion.clone()]),
             SessionDisplayItem::Message(Message::assistant_blocks(vec![ContentBlock::ToolCall {
                 id: "continue-call".to_string(),
                 name: "agent".to_string(),
+                invocation: invocation(
+                    "continue-call",
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Verify restore path")
+                        .with_subagent(continued.clone()),
+                ),
                 arguments: serde_json::json!({
                     "operation": {"kind": "continue", "handle": "agent-42"},
                     "brief": {"objective": "Verify restore"},
@@ -1114,12 +1180,16 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
+            SessionDisplayItem::Message(recorded_result(
                 "continue-call",
                 "agent",
                 ToolResultContent::Text("running".to_string()),
                 false,
                 details(continued.clone()),
+                Some(
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Verify restore path")
+                        .with_subagent(continued.clone()),
+                ),
             )),
             SessionDisplayItem::SubagentCompletions(vec![initial_completion]),
             SessionDisplayItem::SubagentCompletions(vec![completion]),
@@ -1127,15 +1197,24 @@ fn restored_continuation_completion_updates_the_latest_attempt() {
                 id: "get-result".to_string(),
                 name: "get_subagent_result".to_string(),
                 arguments: serde_json::json!({"agent_id": "agent-42", "wait": true}),
+                invocation: invocation(
+                    "get-result",
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")
+                        .with_subagent(completed.clone()),
+                ),
                 provider_data: serde_json::Value::Null,
                 provider_metadata: mimir_types::ProviderMetadata::default(),
             }])),
-            SessionDisplayItem::Message(Message::tool_result_with_details(
+            SessionDisplayItem::Message(recorded_result(
                 "get-result",
                 "get_subagent_result",
                 ToolResultContent::Text("completed".into()),
                 false,
                 details(completed.clone()),
+                Some(
+                    ToolPresentation::new(ToolDisplayKind::Agent, "Check agent result")
+                        .with_subagent(completed.clone()),
+                ),
             )),
         ],
     );
@@ -1223,7 +1302,8 @@ fn restored_completion_does_not_attach_to_unidentified_launches() {
             "description": "Verify restore path",
             "run_in_background": true
         }),
-        ToolPresentation::new(ToolDisplayKind::Agent).with_subagent(continued.clone()),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Verify restore path")
+            .with_subagent(continued.clone()),
     );
     let legacy = ToolCall::running(
         "legacy-call",
@@ -1234,7 +1314,7 @@ fn restored_completion_does_not_attach_to_unidentified_launches() {
             "description": "Unrelated legacy work",
             "run_in_background": true
         }),
-        ToolPresentation::default(),
+        ToolPresentation::new(ToolDisplayKind::Agent, "Unidentified work"),
     );
     let mut turns = vec![
         Turn {
@@ -1284,7 +1364,10 @@ fn plan_ready_lifecycle_renders_saved_artifact() {
 
     let turns = turns_from_display_items_with_artifact_root(
         "session-a",
-        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        &[mimir_memory::SessionDisplayEntry {
+            entry_id: "plan-ready".into(),
+            item: SessionDisplayItem::PlanLifecycle(lifecycle),
+        }],
         None,
         Some(&plan_root),
     );
@@ -1313,7 +1396,10 @@ fn plan_ready_lifecycle_renders_missing_artifact_error() {
 
     let turns = turns_from_display_items_with_artifact_root(
         "session-a",
-        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        &[mimir_memory::SessionDisplayEntry {
+            entry_id: "plan-missing".into(),
+            item: SessionDisplayItem::PlanLifecycle(lifecycle),
+        }],
         None,
         Some(std::path::Path::new("/missing")),
     );
@@ -1347,7 +1433,10 @@ fn plan_ready_lifecycle_renders_corrupt_artifact_error() {
 
     let turns = turns_from_display_items_with_artifact_root(
         "session-a",
-        &[SessionDisplayItem::PlanLifecycle(lifecycle)],
+        &[mimir_memory::SessionDisplayEntry {
+            entry_id: "plan-corrupt".into(),
+            item: SessionDisplayItem::PlanLifecycle(lifecycle),
+        }],
         None,
         Some(&plan_root),
     );

@@ -43,6 +43,8 @@ pub struct SessionEntry {
 #[derive(Debug, Clone)]
 pub(crate) enum SessionEntryPayload {
     Message(Message),
+    ToolStarted(mimir_types::ToolInvocationStart),
+    ToolFinished(mimir_types::ToolResultMessage),
     Compaction(SessionCompaction),
     FileContext(SessionFileContextRecord),
     BranchSummary(SessionBranchSummary),
@@ -60,6 +62,8 @@ pub(crate) enum SessionEntryPayload {
 #[serde(rename_all = "snake_case")]
 enum SessionEntryKind {
     Message,
+    ToolStarted,
+    ToolFinished,
     Compaction,
     FileContext,
     BranchSummary,
@@ -101,6 +105,12 @@ impl Serialize for SessionEntry {
         S: serde::Serializer,
     {
         let (kind, payload) = match &self.payload {
+            SessionEntryPayload::ToolStarted(value) => {
+                (SessionEntryKind::ToolStarted, serde_json::to_value(value))
+            }
+            SessionEntryPayload::ToolFinished(value) => {
+                (SessionEntryKind::ToolFinished, serde_json::to_value(value))
+            }
             SessionEntryPayload::Message(value) => {
                 (SessionEntryKind::Message, serde_json::to_value(value))
             }
@@ -155,6 +165,12 @@ impl<'de> Deserialize<'de> for SessionEntry {
     {
         let wire = SessionEntryWire::deserialize(deserializer)?;
         let payload = match wire.kind {
+            SessionEntryKind::ToolStarted => SessionEntryPayload::ToolStarted(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
+            SessionEntryKind::ToolFinished => SessionEntryPayload::ToolFinished(
+                serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
+            ),
             SessionEntryKind::Message => SessionEntryPayload::Message(
                 serde_json::from_value(wire.payload).map_err(serde::de::Error::custom)?,
             ),
@@ -200,6 +216,52 @@ impl<'de> Deserialize<'de> for SessionEntry {
 }
 
 impl SessionEntry {
+    #[must_use]
+    pub fn new_tool_started(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        start: mimir_types::ToolInvocationStart,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::ToolStarted(start),
+        }
+    }
+
+    #[must_use]
+    pub fn new_tool_finished(
+        id: String,
+        parent_id: Option<String>,
+        timestamp: String,
+        result: mimir_types::ToolResultMessage,
+    ) -> Self {
+        Self {
+            id,
+            parent_id,
+            timestamp,
+            payload: SessionEntryPayload::ToolFinished(result),
+        }
+    }
+
+    #[must_use]
+    pub fn tool_started(&self) -> Option<&mimir_types::ToolInvocationStart> {
+        match &self.payload {
+            SessionEntryPayload::ToolStarted(start) => Some(start),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn tool_finished(&self) -> Option<&mimir_types::ToolResultMessage> {
+        match &self.payload {
+            SessionEntryPayload::ToolFinished(result) => Some(result),
+            _ => None,
+        }
+    }
+
     /// Creates a message entry.
     #[must_use]
     pub fn new_message(

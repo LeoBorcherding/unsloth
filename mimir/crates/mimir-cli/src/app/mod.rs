@@ -237,6 +237,7 @@ pub(crate) struct App {
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     pending_shell_command: Option<PendingShellCommand>,
     pending_mcp_command: Option<PendingMcpCommand>,
+    pending_human_commands: std::collections::HashMap<String, tokio_util::sync::DropGuard>,
 
     pending_compression: Option<PendingCompression>,
 
@@ -471,6 +472,7 @@ impl App {
             prepared_transcript_cache: None,
             pending_shell_command: None,
             pending_mcp_command: None,
+            pending_human_commands: std::collections::HashMap::new(),
             pending_compression: None,
             pending_clipboard_paste: None,
             pending_chatgpt_oauth: None,
@@ -940,6 +942,13 @@ impl App {
                 .state
                 .push_system(format!("Session cleanup failed: {error}")),
 
+            AppEvent::HumanCommandFinished {
+                id,
+                session,
+                result,
+            } => {
+                self.finish_human_command(&id, &session, result);
+            }
             AppEvent::SubmitInput(prompt) => {
                 self.disarm_quit();
                 self.submit_prompt(prompt).await;
@@ -1062,6 +1071,11 @@ impl App {
     }
 
     async fn handle_cancel_app_event(&mut self) -> color_eyre::Result<()> {
+        if !self.pending_human_commands.is_empty() {
+            self.pending_human_commands.clear();
+            self.state.set_status("Commands cancelled");
+            return Ok(());
+        }
         self.disarm_quit();
         if self.pending_compression.is_some() {
             self.cancel_pending_compression();
@@ -1216,7 +1230,7 @@ impl App {
                     crate::state::SubagentAnimationOwner::None
                 };
             self.state.update_live_subagent(
-                snapshot.parent_tool_call_id.as_deref(),
+                snapshot.parent_invocation_id.as_deref(),
                 &output,
                 &snapshot.presentation(),
                 animation_owner,

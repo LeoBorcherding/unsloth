@@ -109,6 +109,9 @@ pub(crate) enum EventOutcome<'a> {
     TreeNavigationFinished(&'a TreeNavigationOutcome),
     TokenWarning,
     CumulativeUsage(CumulativeUsage),
+    MessageCommitted {
+        entry_id: &'a str,
+    },
     RunStatus(&'a str),
     ModelAttemptReset(&'a ModelAttemptReset),
 
@@ -202,11 +205,13 @@ impl<'a> EventOutcome<'a> {
             ToolEvent::Started {
                 name,
                 id,
+                invocation_id,
                 input,
                 presentation,
             } => Self::ToolStarted(ToolStarted {
                 name,
                 id,
+                invocation_id,
                 input,
                 presentation,
             }),
@@ -371,6 +376,7 @@ impl<'a> EventOutcome<'a> {
 
     fn from_run(event: &'a RunEvent) -> Self {
         match event {
+            RunEvent::MessageCommitted { entry_id } => Self::MessageCommitted { entry_id },
             RunEvent::Status(status) => Self::RunStatus(status),
 
             RunEvent::ModelAttemptReset(reset) => Self::ModelAttemptReset(reset),
@@ -420,6 +426,7 @@ impl<'a> EventOutcome<'a> {
             | Self::TreeNavigationFinished(_)
             | Self::TokenWarning
             | Self::CumulativeUsage(_)
+            | Self::MessageCommitted { .. }
             | Self::RunStatus(_)
             | Self::ModelRetryScheduled(_)
             | Self::ExecutionStarted(_)
@@ -435,6 +442,7 @@ impl<'a> EventOutcome<'a> {
 pub(crate) struct ToolStarted<'a> {
     pub(crate) name: &'a str,
     pub(crate) id: &'a str,
+    pub(crate) invocation_id: &'a str,
     pub(crate) input: &'a serde_json::Value,
     pub(crate) presentation: &'a ToolPresentation,
 }
@@ -606,6 +614,7 @@ impl EventRunState {
             | EventOutcome::ContextProjection { .. }
             | EventOutcome::TreeNavigationFinished(_)
             | EventOutcome::TokenWarning
+            | EventOutcome::MessageCommitted { .. }
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelRetryScheduled(_)
             | EventOutcome::ExecutionStarted(_)
@@ -820,6 +829,7 @@ impl EventRunStats {
             | EventOutcome::ModelResponseStarted { .. }
             | EventOutcome::TokenWarning
             | EventOutcome::CumulativeUsage(_)
+            | EventOutcome::MessageCommitted { .. }
             | EventOutcome::RunStatus(_)
             | EventOutcome::ModelAttemptReset(_)
             | EventOutcome::ModelRetryScheduled(_)
@@ -988,10 +998,14 @@ mod tests {
                 text: "hello ".to_string(),
             }),
             SessionEvent::Tool(ToolEvent::Started {
+                invocation_id: "read-invocation".into(),
                 name: "read_file".to_string(),
                 id: "tool-1".to_string(),
                 input: json!({ "paths": ["src/main.rs"] }),
-                presentation: ToolPresentation::default(),
+                presentation: ToolPresentation::new(
+                    mimir_types::ToolDisplayKind::Generic,
+                    "Read file",
+                ),
             }),
             SessionEvent::Tool(ToolEvent::Finished({
                 let mut tool = crate::state::finished_tool_for_test(
@@ -1000,7 +1014,7 @@ mod tests {
                     "content",
                     false,
                     mimir_tools::ToolOutputProfile::default(),
-                    ToolPresentation::default(),
+                    ToolPresentation::new(mimir_types::ToolDisplayKind::Generic, "Read file"),
                     Some(std::time::Duration::from_millis(15)),
                 );
                 tool.details["anchor_count"] = json!(2);

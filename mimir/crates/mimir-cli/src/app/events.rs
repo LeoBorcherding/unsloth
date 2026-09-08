@@ -25,6 +25,11 @@ pub enum Event {
 
 #[derive(Debug)]
 pub enum AppEvent {
+    HumanCommandFinished {
+        id: String,
+        session: std::sync::Weak<crate::runtime::controller::SessionController>,
+        result: Result<crate::runtime::controller::CommandCompletion, String>,
+    },
     SubmitInput(SubmittedPrompt),
 
     ClipboardPasteFinished {

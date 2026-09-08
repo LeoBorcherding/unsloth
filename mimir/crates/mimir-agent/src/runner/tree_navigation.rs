@@ -732,6 +732,7 @@ mod tests {
             ["call-a", "call-b"]
                 .into_iter()
                 .map(|id| ContentBlock::ToolCall {
+                    invocation: None,
                     id: id.to_string(),
                     name: "read_file".to_string(),
                     arguments: serde_json::json!({}),

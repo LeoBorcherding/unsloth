@@ -574,8 +574,8 @@ async fn rejects_previous_mimir_version_explicitly() {
         .await
         .expect_err("previous Mimir version must be rejected");
 
-    assert!(error.to_string().contains("version 7 is not supported"));
-    assert!(error.to_string().contains("expected Mimir version 8"));
+    assert!(error.to_string().contains("version 8 is not supported"));
+    assert!(error.to_string().contains("expected Mimir version 9"));
 }
 #[tokio::test]
 async fn session_write_lock_releases_and_recovers_across_stores() {

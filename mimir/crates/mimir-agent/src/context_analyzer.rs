@@ -183,6 +183,7 @@ mod tests {
                     provider_metadata: mimir_types::ProviderMetadata::default(),
                 },
                 ContentBlock::ToolCall {
+                    invocation: None,
                     id: "t1".into(),
                     name: "Read".into(),
                     arguments: serde_json::json!({"file_path": "src/main.rs"}),

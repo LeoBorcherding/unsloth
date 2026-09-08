@@ -37,12 +37,13 @@ pub use session_tree::{
     CompletedRun, PlanLifecycleStatus, PlanNoticeKind, ProjectedCompaction, ProjectedMessage,
     ProjectedSessionEntry, PromptCommandImage, PromptCommandStatus, RunLifecycleStatus,
     SessionBranchSummary, SessionBranchSummaryRef, SessionCompaction, SessionCompactionDisplay,
-    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayItem, SessionEntry,
-    SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin, SessionHeader,
-    SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle, SessionProjectionSnapshot,
-    SessionPromptCommand, SessionRevision, SessionRevisionLeaf, SessionRunLifecycle,
-    SessionSelection, SessionTranscript, SessionTranscriptCounts, SessionTreeRow,
-    SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot, SessionTreeToolInvocation,
+    SessionCompactionRef, SessionCompactionTrigger, SessionDisplayEntry, SessionDisplayItem,
+    SessionEntry, SessionFileContextRecord, SessionFileContextSource, SessionForkOrigin,
+    SessionHeader, SessionLeafTarget, SessionMoveOutcome, SessionPlanLifecycle,
+    SessionProjectionSnapshot, SessionPromptCommand, SessionRevision, SessionRevisionLeaf,
+    SessionRunLifecycle, SessionSelection, SessionTranscript, SessionTranscriptCounts,
+    SessionTreeRow, SessionTreeRowContent, SessionTreeRowKind, SessionTreeSnapshot,
+    SessionTreeToolInvocation,
 };
 #[doc(inline)]
 pub use usage_journal::{

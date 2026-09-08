@@ -6,10 +6,10 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@5.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@5.0.0;
-            export mimir:plugin-runtime/human-command-handler@5.0.0;
-            export mimir:plugin-runtime/lazy-skill-handler@5.0.0;
+            include mimir:plugin-runtime/component@6.0.0;
+            export mimir:plugin-runtime/tool-execution-handler@6.0.0;
+            export mimir:plugin-runtime/human-command-handler@6.0.0;
+            export mimir:plugin-runtime/lazy-skill-handler@6.0.0;
         }
     "#,
     world: "fixture",
@@ -100,16 +100,15 @@ fn descriptor_schema() -> agent_types::JsonValue {
     }
 }
 
-fn presentation() -> agent_types::JsonValue {
-    agent_types::JsonValue {
-        root: 0,
-        nodes: vec![
-            agent_types::JsonNode::Object(vec![agent_types::JsonField {
-                key: "display_kind".into(),
-                value: 1,
-            }]),
-            agent_types::JsonNode::StringValue("generic".into()),
-        ],
+fn presentation() -> agent_types::ToolPresentation {
+    agent_types::ToolPresentation {
+        title: "Inspect workflow".into(),
+        display_kind: agent_types::ToolDisplayKind::FileRead,
+        summary: None,
+        locations: vec![],
+        result_state: agent_types::ToolResultState::Normal,
+        preview: agent_types::ToolPreviewPolicy::Full,
+        subagent: None,
     }
 }
 
@@ -306,9 +305,18 @@ impl human_command_handler::Guest for WorkspaceScout {
         } else {
             request.tail.trim()
         };
-        Ok(human_command_handler::CommandOutcome::Prompt(format!(
-            "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
-        )))
+        Ok(human_command_handler::CommandOutcome::Submit(
+            human_command_handler::CommandSubmission {
+                input: mimir::plugin_runtime::session_control::Input {
+                    text: format!(
+                        "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
+                    ),
+                    images: vec![],
+                    skills: vec![],
+                },
+                delivery: mimir::plugin_runtime::session_control::Delivery::Start,
+            },
+        ))
     }
 }
 
@@ -367,6 +375,7 @@ impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for Workspace
             metadata: None,
             output_profile: generic_profile(),
             presentation: None,
+            display_content: vec![],
             retry_policy: ai::ToolRetryPolicy::Retryable,
             model_guidance: Some("Use both the read and search evidence in the response.".into()),
         })

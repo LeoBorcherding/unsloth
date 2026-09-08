@@ -88,6 +88,7 @@ async fn web_search_setting_replaces_the_live_generation_without_retargeting_pin
         session_id: "web-search-generation".to_string(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         tool_call_id: None,
+        invocation_id: None,
         invocation_deadline: None,
         session_mode: mimir_agent::SessionMode::Build,
         tool_runtime: mimir_tools::ToolRuntimeState::new(),

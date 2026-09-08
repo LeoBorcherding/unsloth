@@ -1234,8 +1234,8 @@ impl CheckpointFacts {
                     let projection =
                         ToolOutputProjection::from_details(&result.details, text.clone());
                     let outcome = summaries.next().flatten();
-                    let presentation = mimir_tools::ToolPresentation::from_details(&result.details);
-                    let tool_label = presentation
+                    let tool_label = result
+                        .presentation
                         .as_ref()
                         .and_then(|presentation| presentation.summary.as_deref())
                         .filter(|summary| !summary.trim().is_empty())
@@ -1391,8 +1391,7 @@ impl CheckpointFacts {
             let Message::ToolResult(result) = entry.message() else {
                 return None;
             };
-            let presentation = mimir_tools::ToolPresentation::from_details(&result.details)?;
-            let run = presentation.subagent?;
+            let run = result.presentation.as_ref()?.subagent.as_ref()?;
             if result.tool_name == "agent" && run.background && !run.status.is_terminal() {
                 return Some(SubagentFact::from_run(&run));
             }
@@ -2375,19 +2374,23 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, run)| {
-                let mut details = serde_json::Value::Null;
-                mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent)
-                    .with_subagent(run)
-                    .write_to_details(&mut details);
+                let presentation = mimir_types::ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::Agent,
+                    "Run agent",
+                )
+                .with_subagent(run);
                 ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {
                     entry_id: format!("launch-{index}"),
-                    message: Message::tool_result_with_details(
-                        format!("call-{index}"),
-                        "agent",
-                        mimir_types::ToolResultContent::Text("started".to_string()),
-                        false,
-                        details,
-                    ),
+                    message: Message::ToolResult(mimir_types::ToolResultMessage {
+                        tool_call_id: format!("call-{index}"),
+                        tool_name: "agent".into(),
+                        invocation_id: Some(format!("invocation-{index}")),
+                        presentation: Some(presentation),
+                        display_content: vec![],
+                        content: mimir_types::ToolResultContent::Text("started".into()),
+                        is_error: false,
+                        details: serde_json::Value::Null,
+                    }),
                 })
             })
             .collect::<Vec<_>>();
@@ -2497,19 +2500,23 @@ mod tests {
         .into_iter()
         .enumerate()
         .map(|(index, (tool_name, run, content))| {
-            let mut details = serde_json::Value::Null;
-            mimir_tools::ToolPresentation::new(mimir_tools::ToolDisplayKind::Agent)
-                .with_subagent(run)
-                .write_to_details(&mut details);
+            let presentation = mimir_types::ToolPresentation::new(
+                mimir_tools::ToolDisplayKind::Agent,
+                "Run agent",
+            )
+            .with_subagent(run);
             ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {
                 entry_id: format!("retrieval-{index}"),
-                message: Message::tool_result_with_details(
-                    format!("call-{index}"),
-                    tool_name,
-                    mimir_types::ToolResultContent::Text(content),
-                    false,
-                    details,
-                ),
+                message: Message::ToolResult(mimir_types::ToolResultMessage {
+                    tool_call_id: format!("call-{index}"),
+                    tool_name: tool_name.into(),
+                    invocation_id: Some(format!("invocation-{index}")),
+                    presentation: Some(presentation),
+                    display_content: vec![],
+                    content: mimir_types::ToolResultContent::Text(content),
+                    is_error: false,
+                    details: serde_json::Value::Null,
+                }),
             })
         })
         .collect::<Vec<_>>();
@@ -2748,18 +2755,23 @@ mod tests {
             .map(|(index, summary)| {
                 let mut details = serde_json::Value::Null;
                 projection.write_to_details(&mut details);
-                mimir_tools::ToolPresentation::default()
-                    .with_summary(summary)
-                    .write_to_details(&mut details);
+                let presentation = mimir_types::ToolPresentation::new(
+                    mimir_tools::ToolDisplayKind::Mcp,
+                    "Call remote tool",
+                )
+                .with_summary(summary);
                 ProjectedSessionEntry::Message(mimir_memory::ProjectedMessage {
                     entry_id: format!("result-{index}"),
-                    message: Message::tool_result_with_details(
-                        format!("call-{index}"),
-                        "mcp",
-                        mimir_types::ToolResultContent::Text("completed".to_string()),
-                        false,
+                    message: Message::ToolResult(mimir_types::ToolResultMessage {
+                        tool_call_id: format!("call-{index}"),
+                        tool_name: "mcp".into(),
+                        invocation_id: Some(format!("invocation-{index}")),
+                        presentation: Some(presentation),
+                        display_content: vec![],
+                        content: mimir_types::ToolResultContent::Text("completed".into()),
+                        is_error: false,
                         details,
-                    ),
+                    }),
                 })
             })
             .collect::<Vec<_>>();
@@ -3641,6 +3653,7 @@ mod tests {
                         provider_metadata: ProviderMetadata::default(),
                     },
                     ContentBlock::ToolCall {
+                        invocation: None,
                         id: "call-2".to_string(),
                         name: "shell".to_string(),
                         arguments: serde_json::Value::Null,
@@ -3836,6 +3849,7 @@ mod tests {
 
     fn tool_call_message(id: &str, name: &str) -> Message {
         Message::assistant_blocks(vec![ContentBlock::ToolCall {
+            invocation: None,
             id: id.to_string(),
             name: name.to_string(),
             arguments: serde_json::Value::Null,

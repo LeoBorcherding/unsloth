@@ -35,6 +35,7 @@ pub(super) struct Driver {
 #[derive(Default)]
 pub(super) struct Invocation {
     pub(super) command_generation: Option<u64>,
+    pub(super) command_id: Option<Arc<str>>,
     pub(super) session_id: Option<Arc<str>>,
     pub(super) point: &'static str,
     pub(super) model_next: Option<GuestModelStreamNext>,
@@ -280,7 +281,7 @@ impl AccessorTask<GuestStore> for Task {
             deadline,
         );
         let operation = if call.command_generation.is_some() {
-            operation.with_session(call.session_id)
+            operation.with_command(call.session_id, call.command_id)
         } else {
             operation
         };

@@ -24,6 +24,12 @@ use mimir_types::{
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
+
+#[path = "continuation_tests.rs"]
+mod continuation;
+#[path = "progress_tests.rs"]
+mod progress;
+
 use crate::{
     agent::{MimirAgentBuilder, ParentAgentBuild},
     llm::connection::{Connection, connection_for_saved_model},
@@ -865,10 +871,6 @@ impl Tool for BoundaryTool {
         "BoundaryTool"
     }
 
-    fn display_kind(&self) -> ToolDisplayKind {
-        ToolDisplayKind::Generic
-    }
-
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({"type": "object"})
     }
@@ -1038,7 +1040,7 @@ fn test_connection() -> Connection {
     .expect("test connection should resolve")
 }
 
-fn launch(description: &str, background: bool, timeout_seconds: u32) -> SubagentLaunch {
+pub(super) fn launch(description: &str, background: bool, timeout_seconds: u32) -> SubagentLaunch {
     SubagentLaunch {
         agent: "general-purpose".to_string(),
         role: None,
@@ -1075,7 +1077,7 @@ fn launch(description: &str, background: bool, timeout_seconds: u32) -> Subagent
             )
             .expect("test execution window should resolve"),
             run_in_background: background,
-            parent_tool_call_id: None,
+            parent_invocation_id: None,
         },
 
         role_context: None,
@@ -1104,7 +1106,7 @@ fn continuation_request(launch: SubagentLaunch) -> SubagentAttemptRequest {
         relations: attempt.relations,
         run_in_background: attempt.run_in_background,
         parent_invocation_deadline: None,
-        parent_tool_call_id: attempt.parent_tool_call_id,
+        parent_invocation_id: attempt.parent_invocation_id,
     }
 }
 
@@ -1119,7 +1121,7 @@ fn running_snapshot(id: &str, background: bool) -> SubagentSnapshot {
         continued: false,
         status: SubagentStatus::Running,
         background,
-        parent_tool_call_id: None,
+        parent_invocation_id: None,
         turns: 1,
         timeout: Some(Duration::from_mins(1)),
         remaining: Some(Duration::from_mins(1)),
@@ -1350,6 +1352,7 @@ async fn foreground_agent_tool_calls_overlap_and_results_keep_call_order() {
             session_id: session.id.clone(),
             cancel_token: tokio_util::sync::CancellationToken::new(),
             tool_call_id: Some(tool_call_id.to_string()),
+            invocation_id: Some(format!("invocation-{tool_call_id}")),
             invocation_deadline: None,
             session_mode: SessionMode::Build,
             tool_runtime: ToolRuntimeState::new(),
@@ -3295,17 +3298,21 @@ fn file_change_events_become_typed_completion_facts() {
         &SessionEvent::Tool(mimir_agent::ToolEvent::Started {
             name: "edit_file".to_string(),
             id: "edit-1".to_string(),
+            invocation_id: "invocation-edit-1".to_string(),
             input: serde_json::json!({
                 "files": [{"path": "src/auth.rs"}, {"path": "src/session.rs"}]
             }),
-            presentation: ToolPresentation::new(ToolDisplayKind::FileChange),
+            presentation: ToolPresentation::new(
+                ToolDisplayKind::FileChange,
+                "Edit authentication files",
+            ),
         }),
     );
     assert_eq!(
         runs.snapshot("agent-change")
             .expect("active snapshot")
             .activity,
-        "editing 2 files"
+        "Edit authentication files"
     );
     runs.observe_event(
         "agent-change",
@@ -3316,7 +3323,7 @@ fn file_change_events_become_typed_completion_facts() {
                 "updated",
                 false,
                 ToolOutputProfile::FileChange(FileChangeProfile::single(file)),
-                ToolPresentation::new(ToolDisplayKind::FileChange),
+                ToolPresentation::new(ToolDisplayKind::FileChange, "Edit authentication files"),
                 Some(Duration::from_millis(5)),
             ),
         )),

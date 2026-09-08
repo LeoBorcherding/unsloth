@@ -280,10 +280,7 @@ pub(crate) async fn run(
                         responder: Responder<PromptResponse>,
                         connection: ConnectionTo<Client>| {
                 prompt_state.require_initialized()?;
-                let prompt = prompt_state
-                    .sessions
-                    .acquire_prompt(&request.session_id)
-                    .await?;
+                let prompt = prompt_state.sessions.acquire_prompt(&request).await?;
                 let response_slot = Arc::new(StdMutex::new(Some(responder)));
                 let task_response_slot = Arc::clone(&response_slot);
                 let task_connection = connection.clone();

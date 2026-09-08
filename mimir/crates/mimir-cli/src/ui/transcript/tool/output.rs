@@ -28,7 +28,7 @@ pub(super) fn display_text(
     kind: ToolDisplayKind,
     output_mode: ToolOutputMode,
 ) -> DisplayText {
-    let raw = source_text(tool, kind);
+    let raw = source_text(tool, kind, output_mode);
     match output_mode {
         ToolOutputMode::Preview if kind == ToolDisplayKind::Shell => shell_preview_text(&raw),
         ToolOutputMode::Preview => {
@@ -58,7 +58,7 @@ fn preview_bounds(kind: ToolDisplayKind) -> (usize, usize) {
     (PREVIEW_MAX_CHARS, PREVIEW_MAX_LINES)
 }
 
-fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
+fn source_text(tool: &ToolCall, kind: ToolDisplayKind, output_mode: ToolOutputMode) -> String {
     if kind == ToolDisplayKind::Agent
         && tool.status.is_finished()
         && let Some(projection) = &tool.output_projection
@@ -66,6 +66,7 @@ fn source_text(tool: &ToolCall, kind: ToolDisplayKind) -> String {
         return projection.model_text.clone();
     }
     if kind == ToolDisplayKind::Status
+        && output_mode == ToolOutputMode::Preview
         && let Some(text) = status_update_text(tool)
     {
         return text;

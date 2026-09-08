@@ -263,7 +263,7 @@ impl Commands for Probe {
                 json!({"answered": true})
             }
             Action::Cancel { name } => {
-                self.session(&name)?.cancel();
+                self.session(&name)?.cancel_all();
                 json!({"cancelled": true})
             }
         };

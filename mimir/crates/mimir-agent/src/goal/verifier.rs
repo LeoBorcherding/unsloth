@@ -453,6 +453,7 @@ mod tests {
     fn verifier_evidence_keeps_correlated_tool_identity() {
         let messages = vec![
             Message::assistant_blocks(vec![mimir_types::ContentBlock::ToolCall {
+                invocation: None,
                 id: "call-7".to_string(),
                 name: "shell".to_string(),
                 arguments: serde_json::json!({"command": "cargo test"}),

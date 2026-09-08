@@ -1,8 +1,11 @@
 //! Plugin access to the same owned sessions and prompt driver used by frontends.
 
 #[cfg(test)]
+mod access_tests;
+#[cfg(test)]
 mod catalog_tests;
 
+mod context;
 mod mcp;
 #[cfg(test)]
 mod skill_tests;
@@ -11,8 +14,7 @@ use api::PluginMcpAttachment as _;
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use base64::Engine as _;
-use mimir_agent::{RunImage, RunInput, RunSkill, SessionMode};
+use mimir_agent::{RunSkill, SessionMode};
 use mimir_memory::JsonlSessionStore;
 use mimir_plugin::session_control::{self as api, PluginSession, SessionControl};
 use tokio::sync::{broadcast, mpsc};
@@ -40,7 +42,7 @@ fn skill_descriptions(
         .collect()
 }
 
-fn selected_skill_from_selection(
+pub(super) fn selected_skill_from_selection(
     text: &str,
     selection: api::SkillSelection,
 ) -> Result<RunSkill, String> {
@@ -75,13 +77,49 @@ fn selected_skill_from_selection(
     ))
 }
 
+/// One adapter for explicitly owned and non-owning live session access.
+pub(crate) enum SessionAccess {
+    Owned(Arc<SessionAttachment>),
+    Ambient(std::sync::Weak<super::SessionController>),
+}
+
+impl SessionAccess {
+    fn controller(&self) -> Result<Arc<super::SessionController>, String> {
+        let controller = match self {
+            Self::Owned(attachment) => attachment.controller.clone(),
+            Self::Ambient(controller) => controller.upgrade().ok_or("session has retired")?,
+        };
+        controller
+            .lifecycle
+            .lock()
+            .expect("session lifecycle mutex poisoned")
+            .ensure_active()?;
+        Ok(controller)
+    }
+
+    fn owner(&self) -> Result<Arc<SessionAttachment>, String> {
+        match self {
+            Self::Owned(owner) => Ok(owner.clone()),
+            Self::Ambient(_) => {
+                let controller = self.controller()?;
+                controller
+                    .runtime
+                    .sessions
+                    .get(&controller.session_id)
+                    .filter(|owner| Arc::ptr_eq(&owner.controller, &controller))
+                    .ok_or_else(|| "session has retired".into())
+            }
+        }
+    }
+}
+
 #[async_trait]
-impl PluginSession for SessionAttachment {
+impl PluginSession for SessionAccess {
     async fn tools(
         self: Arc<Self>,
         call: mimir_plugin::ToolCallContext,
     ) -> Result<mimir_plugin::ToolInvocation, String> {
-        let controller = &self.controller;
+        let controller = self.controller()?;
         controller
             .lifecycle
             .lock()
@@ -108,6 +146,12 @@ impl PluginSession for SessionAttachment {
                     mimir_agent::turn_mode::ModeSelectionOrigin::Requested,
                 )
             });
+        let command_invocation = call.command_invocation.or_else(|| {
+            call.parent
+                .as_ref()
+                .and_then(|parent| parent.extensions.get::<mimir_agent::SessionEventEmitter>())
+                .and_then(|events| events.command_invocation())
+        });
         let mut context = controller
             .tool_runtime
             .context(call.cancellation, controller.tool_extensions.fork());
@@ -147,6 +191,7 @@ impl PluginSession for SessionAttachment {
             controller.session_id.clone(),
             call.plugin_id,
         )
+        .with_command_invocation(command_invocation)
         .attach(&context);
         crate::agent::guest_tools::invocation(context, Some(self))
     }
@@ -156,11 +201,8 @@ impl PluginSession for SessionAttachment {
         servers: Vec<api::McpServer>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Option<Arc<dyn api::PluginMcpAttachment>>, String> {
-        self.controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
+        let owner = self.owner()?;
+        let controller = self.controller()?;
         let servers = crate::mcp::SessionMcpServer::validate(servers.into_iter().map(|server| {
             use crate::mcp::SessionMcpTransport as Transport;
             let transport = match server.transport {
@@ -186,8 +228,7 @@ impl PluginSession for SessionAttachment {
         // guest callback is cancelled. Cancellation stops connection attempts;
         // the task then drains staged connections before releasing the session.
         tokio::spawn(async move {
-            let controller = self.controller.clone();
-            let grant = mcp::McpGrant::new(self);
+            let grant = mcp::McpGrant::new(owner);
             match controller
                 .mcp
                 .attach_servers(&grant.owner, servers, &cancel)
@@ -212,14 +253,25 @@ impl PluginSession for SessionAttachment {
         plan_id: String,
         decision: api::PlanDecision,
     ) -> Result<Option<String>, String> {
-        self.controller.decide_plan(&plan_id, decision).await
+        self.controller()?.decide_plan(&plan_id, decision).await
     }
     async fn release(self: Arc<Self>) -> Result<(), String> {
-        SessionAttachment::release_plugin(self).await
+        if let Some(Self::Owned(owner)) = Arc::into_inner(self) {
+            SessionAttachment::release_plugin(owner).await?;
+        }
+        Ok(())
+    }
+
+    async fn context_snapshot(
+        &self,
+        selection: api::ContextSelection,
+    ) -> Result<api::ContextSnapshot, String> {
+        let controller = self.controller()?;
+        context::snapshot(&controller, selection).await
     }
 
     async fn snapshot(&self) -> Result<api::Snapshot, String> {
-        let controller = &self.controller;
+        let controller = self.controller()?;
         let projection = controller.projection().await?;
         let plan = snapshot_plan(
             &controller.cwd,
@@ -278,13 +330,13 @@ impl PluginSession for SessionAttachment {
             messages: projection
                 .display_items
                 .iter()
-                .filter_map(|item| match item {
-                    mimir_memory::SessionDisplayItem::Message(message) => {
-                        Some(crate::runtime::host::observation::guest_message(message))
-                    }
+                .filter_map(|entry| match &entry.item {
+                    mimir_memory::SessionDisplayItem::Message(message) => Some(
+                        crate::agent::guest_interception_codec::message_to_wit(message),
+                    ),
                     _ => None,
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, _>>()?,
 
             skills,
             plan,
@@ -295,12 +347,8 @@ impl PluginSession for SessionAttachment {
     }
 
     fn subscribe(&self) -> Result<mpsc::Receiver<api::Event>, String> {
-        self.controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
-        let mut updates = self.controller.api_updates.subscribe();
+        let controller = self.controller()?;
+        let mut updates = controller.api_updates.subscribe();
         let (sender, receiver) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
@@ -321,33 +369,15 @@ impl PluginSession for SessionAttachment {
     }
 
     async fn prompt(&self, input: api::Input, delivery: api::Delivery) -> Result<String, String> {
-        let (_, supports_images) = self.controller.input_context()?;
+        let controller = self.controller()?;
+        let (_, supports_images) = controller.input_context()?;
         if !supports_images && !input.images.is_empty() {
             return Err("selected model does not accept image input".into());
         }
-        if input.text.trim().is_empty() && input.images.is_empty() {
-            return Err("prompt is empty".into());
-        }
-        let skills = input
-            .skills
-            .into_iter()
-            .map(|selection| selected_skill_from_selection(&input.text, selection))
-            .collect::<Result<Vec<_>, _>>()?;
-        let images = input.images.into_iter().enumerate().map(|(index, image)| {
-            RunImage::new(
-                format!("[Image #{}]", index + 1),
-                mimir_types::ImageSource::base64(
-                    image.media_type,
-                    base64::engine::general_purpose::STANDARD.encode(image.data),
-                    None,
-                ),
-            )
-        });
-        self.controller
+        let input = super::plugin_input(input)?;
+        controller
             .submit(
-                RunInput::new(input.text)
-                    .with_images(images)
-                    .with_skills(skills),
+                input,
                 match delivery {
                     api::Delivery::Start => super::InputDelivery::Start,
                     api::Delivery::FollowUp => super::InputDelivery::FollowUp,
@@ -358,15 +388,11 @@ impl PluginSession for SessionAttachment {
     }
 
     fn steer(&self, text: String) -> Result<(), String> {
-        self.controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
+        let controller = self.controller()?;
         if text.trim().is_empty() {
             return Err("steering text is empty".into());
         }
-        self.controller
+        controller
             .stream_control
             .lock()
             .expect("session stream control mutex poisoned")
@@ -381,18 +407,14 @@ impl PluginSession for SessionAttachment {
         change: api::ConfigurationChange,
     ) -> Result<api::Configuration, String> {
         let selected = self
-            .controller
+            .controller()?
             .configure(configuration_change(change)?)
             .await?;
         Ok(configuration(&selected))
     }
 
     fn answer(&self, request_id: &str, answers: Vec<api::Answer>) -> Result<(), String> {
-        self.controller
-            .lifecycle
-            .lock()
-            .expect("session lifecycle mutex poisoned")
-            .ensure_active()?;
+        let controller = self.controller()?;
         let response = mimir_tools::ask_user::AskUserResponse {
             answers: answers
                 .into_iter()
@@ -404,14 +426,20 @@ impl PluginSession for SessionAttachment {
                 })
                 .collect(),
         };
-        self.controller
+        controller
             .answer_user_request(request_id, response)
             .then_some(())
             .ok_or_else(|| "question request is no longer pending".into())
     }
 
-    fn cancel(&self) {
-        self.controller.cancel();
+    async fn cancel_request(&self, id: &str) -> Result<bool, String> {
+        self.controller()?.cancel_request(id).await
+    }
+
+    fn cancel_all(&self) {
+        if let Ok(controller) = self.controller() {
+            controller.cancel();
+        }
     }
 }
 
@@ -453,6 +481,10 @@ pub(super) fn snapshot_plan(
 
 #[async_trait]
 impl SessionControl for RuntimeHost {
+    fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, String> {
+        Ok(Arc::new(SessionAccess::Ambient(self.sessions.current(id)?)))
+    }
+
     fn catalog(&self) -> Vec<api::ProviderChoice> {
         let (config, _) = SessionConfig::for_cwd_with_launch_options(
             self.config_store(),
@@ -553,7 +585,7 @@ impl SessionControl for RuntimeHost {
 
     async fn open(&self, id: String) -> Result<Arc<dyn PluginSession>, String> {
         if let Some(attachment) = self.sessions.get(&id) {
-            return Ok(attachment);
+            return Ok(Arc::new(SessionAccess::Owned(attachment)));
         }
         let info = JsonlSessionStore::discover_session(mimir_memory::sessions_root(), &id, None)
             .await
@@ -662,7 +694,7 @@ impl RuntimeHost {
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session initialization");
             }
-            Ok(attachment as Arc<dyn PluginSession>)
+            Ok(Arc::new(SessionAccess::Owned(attachment)) as Arc<dyn PluginSession>)
         })
     }
 }

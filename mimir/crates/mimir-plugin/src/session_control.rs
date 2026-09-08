@@ -7,10 +7,11 @@ use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
 pub use crate::carrier::bindings::mimir::plugin_runtime::session_control::{
-    Answer, Completion, Configuration, ConfigurationChange, Delivery, Event, Image, Input,
-    McpRemote, McpServer, McpStdio, McpTransport, Mode, ModelChoice, PlanArtifact, PlanDecision,
-    PlanStatus, ProviderChoice, Question, QuestionOption, RequestInfo, RequestStatus, SessionInfo,
-    SessionPage, SkillDescription, SkillSelection, Snapshot, TextRange, UserRequest,
+    Answer, Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
+    ContextSnapshot, Delivery, Event, Image, Input, McpRemote, McpServer, McpStdio, McpTransport,
+    Mode, ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question,
+    QuestionOption, RequestInfo, RequestStatus, SessionInfo, SessionPage, SkillDescription,
+    SkillSelection, Snapshot, TextRange, UserRequest,
 };
 
 pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
@@ -22,8 +23,8 @@ pub trait PluginMcpAttachment: Send + Sync {
     async fn close(&self) -> Result<(), String>;
 }
 
-/// One owned attachment to a live session. Dropping the last attachment retires
-/// its runtime resources while retaining its persisted conversation.
+/// Access to one live session incarnation, either owning or ambient.
+/// Only dropping the last owning attachment retires its runtime resources.
 #[async_trait]
 pub trait PluginSession: Send + Sync {
     /// Pins tools and execution state without starting a model turn.
@@ -47,6 +48,11 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the session has retired or storage cannot be read.
     async fn snapshot(&self) -> Result<Snapshot, String>;
+    /// Read a bounded committed model conversation without mutating it.
+    async fn context_snapshot(
+        &self,
+        selection: ContextSelection,
+    ) -> Result<ContextSnapshot, String>;
     /// Subscribe to changes while this attachment remains live.
     ///
     /// # Errors
@@ -69,13 +75,20 @@ pub trait PluginSession: Send + Sync {
     /// # Errors
     /// Returns an error if the request expired or the answer is invalid.
     fn answer(&self, request_id: &str, answers: Vec<Answer>) -> Result<(), String>;
-    fn cancel(&self);
+    async fn cancel_request(&self, id: &str) -> Result<bool, String>;
+    fn cancel_all(&self);
 }
 
 /// Shared session creation and restoration. Implementations reuse one live
 /// controller per session identity, including sessions attached by a frontend.
 #[async_trait]
 pub trait SessionControl: Send + Sync {
+    /// Live-only access; implementations must not acquire an owning attachment.
+    ///
+    /// # Errors
+    /// Returns an error if the requested incarnation is unavailable, not ready,
+    /// or retiring.
+    fn current(&self, id: &str) -> Result<Arc<dyn PluginSession>, String>;
     fn catalog(&self) -> Vec<ProviderChoice>;
     async fn list(
         &self,

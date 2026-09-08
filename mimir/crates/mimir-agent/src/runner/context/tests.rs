@@ -199,6 +199,7 @@ fn file_change_message(tool_call_id: &str, path: &str, content: String) -> Messa
 
 fn tool_call_message(id: &str, name: &str) -> Message {
     Message::assistant_blocks(vec![ContentBlock::ToolCall {
+        invocation: None,
         id: id.to_string(),
         name: name.to_string(),
         arguments: serde_json::json!({}),

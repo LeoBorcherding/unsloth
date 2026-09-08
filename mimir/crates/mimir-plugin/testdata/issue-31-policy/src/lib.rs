@@ -7,10 +7,10 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component-observer@5.0.0;
-            export mimir:plugin-runtime/turn-input-handler@5.0.0;
-            export mimir:plugin-runtime/model-request-handler@5.0.0;
-            export mimir:plugin-runtime/tool-post-execution-handler@5.0.0;
+            include mimir:plugin-runtime/component-observer@6.0.0;
+            export mimir:plugin-runtime/turn-input-handler@6.0.0;
+            export mimir:plugin-runtime/model-request-handler@6.0.0;
+            export mimir:plugin-runtime/tool-post-execution-handler@6.0.0;
         }
     "#,
     world: "fixture",

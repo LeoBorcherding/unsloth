@@ -103,21 +103,20 @@ impl CommandDescriptor {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CommandOutcome {
     Native(TuiCommand),
     Display(String),
-    Prompt(String),
+    Handled,
+    Submit {
+        input: Box<mimir_agent::RunInput>,
+        delivery: crate::runtime::controller::InputDelivery,
+    },
 }
 
 type CommandFuture = Pin<Box<dyn Future<Output = Result<CommandOutcome, String>> + Send + 'static>>;
 type CommandCallback = Arc<
-    dyn Fn(
-            CommandGeneration,
-            String,
-            Option<Arc<str>>,
-            Option<tokio::time::Instant>,
-        ) -> CommandFuture
+    dyn Fn(CommandGeneration, String, mimir_plugin::HumanCommandInvocation) -> CommandFuture
         + Send
         + Sync
         + 'static,
@@ -380,7 +379,7 @@ impl HumanCommandRegistry {
             owner,
             descriptor,
             None,
-            move |_, tail, _, _| callback(tail),
+            move |_, tail, _| callback(tail),
             None,
             None,
         )
@@ -396,7 +395,7 @@ impl HumanCommandRegistry {
         publication: Arc<AtomicBool>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
-        F: Fn(CommandGeneration, String, Option<Arc<str>>, Option<tokio::time::Instant>) -> Fut
+        F: Fn(CommandGeneration, String, mimir_plugin::HumanCommandInvocation) -> Fut
             + Send
             + Sync
             + 'static,
@@ -426,7 +425,7 @@ impl HumanCommandRegistry {
         publication: Option<Arc<AtomicBool>>,
     ) -> Result<CommandContribution, CommandRegistryError>
     where
-        F: Fn(CommandGeneration, String, Option<Arc<str>>, Option<tokio::time::Instant>) -> Fut
+        F: Fn(CommandGeneration, String, mimir_plugin::HumanCommandInvocation) -> Fut
             + Send
             + Sync
             + 'static,
@@ -489,8 +488,8 @@ impl HumanCommandRegistry {
             generation,
             descriptor,
             effective_aliases,
-            callback: Arc::new(move |generation, tail, session, deadline| {
-                Box::pin(callback(generation, tail, session, deadline))
+            callback: Arc::new(move |generation, tail, invocation| {
+                Box::pin(callback(generation, tail, invocation))
             }),
             gate: Arc::new(UseGate::new()),
             activation_gate,
@@ -741,6 +740,7 @@ impl CommandSnapshot {
         Some(Ok(AcceptedCommand {
             entry: Arc::clone(entry),
             session_id: self.session_id.clone(),
+            invocation_id: format!("command-{}", mimir_memory::new_session_id()).into(),
             name: name.to_string(),
             tail: tail.to_string(),
             _lease: lease,
@@ -765,6 +765,7 @@ impl CommandSnapshot {
         Ok(AcceptedCommand {
             entry: Arc::clone(entry),
             session_id: self.session_id.clone(),
+            invocation_id: format!("command-{}", mimir_memory::new_session_id()).into(),
             name: descriptor.name.clone(),
             tail: tail.into(),
             _lease: lease,
@@ -777,6 +778,7 @@ impl CommandSnapshot {
 #[derive(Clone)]
 pub(crate) struct AcceptedCommand {
     session_id: Option<Arc<str>>,
+    invocation_id: Arc<str>,
     entry: Arc<CommandEntry>,
     name: String,
     tail: String,
@@ -786,6 +788,14 @@ pub(crate) struct AcceptedCommand {
 }
 
 impl AcceptedCommand {
+    pub(crate) fn invocation_id(&self) -> &str {
+        &self.invocation_id
+    }
+
+    pub(crate) fn is_native(&self) -> bool {
+        self.entry.owner.namespace.is_none()
+    }
+
     pub(crate) async fn dispatch(self) -> Result<CommandOutcome, String> {
         self.dispatch_with_deadline(None).await
     }
@@ -801,7 +811,16 @@ impl AcceptedCommand {
                 self.name
             ));
         }
-        (self.entry.callback)(self.entry.generation, self.tail, self.session_id, deadline).await
+        (self.entry.callback)(
+            self.entry.generation,
+            self.tail,
+            mimir_plugin::HumanCommandInvocation {
+                id: self.invocation_id,
+                session_id: self.session_id,
+                deadline,
+            },
+        )
+        .await
     }
 }
 
@@ -901,9 +920,9 @@ mod tests {
                 CommandOwner::guest("example.remote", "activation"),
                 descriptor("remote"),
                 None,
-                |_, _, session, _| async move {
+                |_, _, invocation| async move {
                     Ok(CommandOutcome::Display(
-                        session.expect("invoking session").to_string(),
+                        invocation.session_id.expect("invoking session").to_string(),
                     ))
                 },
                 None,
@@ -939,6 +958,16 @@ mod tests {
         assert!(runtime.snapshot().accept("/new").is_none());
         let first_snapshot = first.snapshot();
         let accepted = first_snapshot.accept("/remote").unwrap().unwrap();
+        assert_eq!(accepted.invocation_id(), accepted.clone().invocation_id());
+        assert_ne!(
+            accepted.invocation_id(),
+            first_snapshot
+                .accept("/remote")
+                .unwrap()
+                .unwrap()
+                .invocation_id(),
+            "separate acceptances of the same registration need separate event ownership"
+        );
         assert_eq!(
             second
                 .snapshot()
@@ -1173,7 +1202,7 @@ mod tests {
                 CommandOwner::guest("com.example.staged", "activation-1"),
                 descriptor("staged"),
                 None,
-                |_, _, _, _| async { Ok(CommandOutcome::Display("committed".to_string())) },
+                |_, _, _| async { Ok(CommandOutcome::Display("committed".to_string())) },
                 None,
                 Some(Arc::clone(&publication)),
             )
@@ -1216,7 +1245,7 @@ mod tests {
                 owner.clone(),
                 descriptor("replace"),
                 Some(first.generation()),
-                |_, _, _, _| async { Ok(CommandOutcome::Display("new".to_string())) },
+                |_, _, _| async { Ok(CommandOutcome::Display("new".to_string())) },
                 None,
                 None,
             )
@@ -1312,7 +1341,7 @@ mod tests {
                 owner.clone(),
                 descriptor("layered"),
                 Some(first.generation()),
-                |_, _, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                |_, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
                 None,
                 None,
             )
@@ -1322,7 +1351,7 @@ mod tests {
                 owner.clone(),
                 descriptor("layered"),
                 Some(second.generation()),
-                |_, _, _, _| async { Ok(CommandOutcome::Display("third".to_string())) },
+                |_, _, _| async { Ok(CommandOutcome::Display("third".to_string())) },
                 None,
                 None,
             )
@@ -1377,7 +1406,7 @@ mod tests {
                 owner.clone(),
                 descriptor("live"),
                 Some(first.generation()),
-                |_, _, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
+                |_, _, _| async { Ok(CommandOutcome::Display("second".to_string())) },
                 None,
                 None,
             )

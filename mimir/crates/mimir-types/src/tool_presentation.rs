@@ -1,0 +1,237 @@
+//! Owner-authored tool semantics. These values are public display data, never model input.
+
+use serde::{Deserialize, Serialize};
+
+use crate::SubagentRunPresentation;
+
+/// Host identity and resolved semantics of one admitted invocation.
+/// The provider's call ID remains on the enclosing tool-call block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolInvocation {
+    pub id: String,
+    pub start: ToolPresentation,
+}
+
+/// Durable admission record, written after interception and before execution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolInvocationStart {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub input: serde_json::Value,
+    pub invocation: ToolInvocation,
+}
+
+impl ToolInvocationStart {
+    #[must_use]
+    pub fn message(&self) -> crate::Message {
+        crate::Message::assistant_blocks(vec![crate::ContentBlock::ToolCall {
+            id: self.tool_call_id.clone(),
+            name: self.tool_name.clone(),
+            arguments: self.input.clone(),
+            invocation: Some(self.invocation.clone()),
+            provider_data: serde_json::Value::Null,
+            provider_metadata: crate::ProviderMetadata::default(),
+        }])
+    }
+}
+
+/// A resolved, durable presentation shared by live and replay consumers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPresentation {
+    pub title: String,
+    pub display_kind: ToolDisplayKind,
+    pub summary: Option<String>,
+    pub locations: Vec<ToolLocation>,
+    pub result_state: ToolResultState,
+    pub preview: ToolPreviewPolicy,
+    pub subagent: Option<SubagentRunPresentation>,
+}
+
+impl ToolPresentation {
+    #[must_use]
+    pub fn new(display_kind: ToolDisplayKind, title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            display_kind,
+            summary: None,
+            locations: Vec::new(),
+            result_state: ToolResultState::Normal,
+            preview: ToolPreviewPolicy::Full,
+            subagent: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_locations(mut self, locations: Vec<ToolLocation>) -> Self {
+        self.locations = locations;
+        self
+    }
+
+    #[must_use]
+    pub fn with_subagent(mut self, subagent: SubagentRunPresentation) -> Self {
+        self.subagent = Some(subagent);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_preview(mut self, preview: ToolPreviewPolicy) -> Self {
+        self.preview = preview;
+        self
+    }
+}
+
+/// Only absent fields inherit start semantics. Generic and Full are real values,
+/// so a plugin can deliberately override a native kind or compact preview.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPresentationOverride {
+    pub title: Option<String>,
+    pub display_kind: Option<ToolDisplayKind>,
+    pub summary: Option<String>,
+    pub locations: Option<Vec<ToolLocation>>,
+    pub result_state: Option<ToolResultState>,
+    pub preview: Option<ToolPreviewPolicy>,
+    pub subagent: Option<SubagentRunPresentation>,
+}
+
+impl ToolPresentationOverride {
+    #[must_use]
+    pub fn resolve(&self, mut start: ToolPresentation) -> ToolPresentation {
+        if let Some(value) = &self.title {
+            start.title.clone_from(value);
+        }
+        if let Some(value) = self.display_kind {
+            start.display_kind = value;
+        }
+        if let Some(value) = &self.summary {
+            start.summary = Some(value.clone());
+        }
+        if let Some(value) = &self.locations {
+            start.locations.clone_from(value);
+        }
+        if let Some(value) = self.result_state {
+            start.result_state = value;
+        }
+        if let Some(value) = self.preview {
+            start.preview = value;
+        }
+        if let Some(value) = &self.subagent {
+            start.subagent = Some(value.clone());
+        }
+        start
+    }
+
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_subagent(mut self, subagent: SubagentRunPresentation) -> Self {
+        self.subagent = Some(subagent);
+        self
+    }
+}
+
+impl From<ToolPresentation> for ToolPresentationOverride {
+    fn from(value: ToolPresentation) -> Self {
+        Self {
+            title: Some(value.title),
+            display_kind: Some(value.display_kind),
+            summary: value.summary,
+            locations: Some(value.locations),
+            result_state: Some(value.result_state),
+            preview: Some(value.preview),
+            subagent: value.subagent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolLocation {
+    pub path: String,
+    /// One-based source line, if known.
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolDisplayKind {
+    #[default]
+    Generic,
+    Shell,
+    FileRead,
+    ImageView,
+    FileChange,
+    FileContentSearch,
+    FilePathSearch,
+    Status,
+    Plan,
+    Answer,
+    UserRequest,
+    Web,
+    Agent,
+    Mcp,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultState {
+    #[default]
+    Normal,
+    Empty,
+    NoMatches,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolPreviewPolicy {
+    #[default]
+    Full,
+    Compact,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_generic_and_full_overrides_do_not_inherit() {
+        let start = ToolPresentation::new(ToolDisplayKind::FileRead, "Inspect source")
+            .with_preview(ToolPreviewPolicy::Compact)
+            .with_locations(vec![ToolLocation {
+                path: "old.rs".into(),
+                line: Some(2),
+            }]);
+        let final_value = ToolPresentationOverride {
+            title: Some("Check finished".into()),
+            display_kind: Some(ToolDisplayKind::Generic),
+            preview: Some(ToolPreviewPolicy::Full),
+            locations: Some(Vec::new()),
+            ..ToolPresentationOverride::default()
+        }
+        .resolve(start);
+        assert_eq!(final_value.display_kind, ToolDisplayKind::Generic);
+        assert_eq!(final_value.preview, ToolPreviewPolicy::Full);
+        assert!(final_value.locations.is_empty());
+        assert_eq!(final_value.title, "Check finished");
+    }
+}
