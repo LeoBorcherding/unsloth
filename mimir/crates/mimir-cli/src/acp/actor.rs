@@ -150,6 +150,10 @@ pub(super) struct PromptLease {
 }
 
 impl PromptLease {
+    pub(super) fn cancellation_token(&self) -> tokio_util::sync::CancellationToken {
+        self.lease.cancellation_token()
+    }
+
     pub(super) async fn run(
         self,
         request: PromptRequest,

@@ -83,9 +83,22 @@ impl Drop for RequestCompletion {
     }
 }
 
-pub(crate) type RequestObserver = Arc<dyn Fn(String, RequestCompletion) + Send + Sync>;
+pub(super) type RequestObserverCallback = dyn Fn(String, RequestCompletion) + Send + Sync;
+pub(crate) type RequestObserver = Arc<RequestObserverCallback>;
 
 impl SessionController {
+    /// Observe model intervals regardless of which frontend or plugin admitted them.
+    /// Keeping the returned callback alive retains observation, never session ownership.
+    pub(crate) fn observe_model_requests(&self, observer: RequestObserver) -> RequestObserver {
+        let mut observers = self
+            .model_observers
+            .lock()
+            .expect("model observers mutex poisoned");
+        observers.retain(|observer| observer.strong_count() != 0);
+        observers.push(Arc::downgrade(&observer));
+        observer
+    }
+
     pub(super) fn observe_request_completion(self: &Arc<Self>, id: &str) -> RequestCompletion {
         let mut observers = self
             .request_completions
@@ -114,7 +127,21 @@ impl SessionController {
         })
     }
 
-    pub(super) fn start_request_observer(&self, id: &str, boundary: RequestBoundary) {
+    pub(super) fn start_request_observer(self: &Arc<Self>, id: &str, boundary: RequestBoundary) {
+        let observers = {
+            let mut observers = self
+                .model_observers
+                .lock()
+                .expect("model observers mutex poisoned");
+            observers.retain(|observer| observer.strong_count() != 0);
+            observers
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect::<Vec<_>>()
+        };
+        // Retain the receipt before publishing its start, even when the plugin
+        // discards its own acceptance receipt. Callbacks run without controller locks.
+        let receipt = self.observe_request_completion(id);
         if let Some(sender) = self
             .request_completions
             .lock()
@@ -122,6 +149,9 @@ impl SessionController {
             .get(id)
         {
             sender.send_modify(|state| state.start = Some(boundary));
+        }
+        for observer in observers {
+            observer(id.to_string(), receipt.clone());
         }
     }
 

@@ -281,11 +281,24 @@ pub(crate) async fn run(
                         connection: ConnectionTo<Client>| {
                 prompt_state.require_initialized()?;
                 let prompt = prompt_state.sessions.acquire_prompt(&request).await?;
+                let cancellation = responder.cancellation();
+                let token = prompt.cancellation_token();
                 let response_slot = Arc::new(StdMutex::new(Some(responder)));
                 let task_response_slot = Arc::clone(&response_slot);
                 let task_connection = connection.clone();
                 let spawned = connection.spawn(async move {
-                    let result = prompt.run(request, task_connection).await;
+                    let run = prompt.run(request, task_connection);
+                    tokio::pin!(run);
+                    let result = tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => {
+                            // Cancel only this frontend request, then retain its future
+                            // through settlement and delivery before replying.
+                            token.cancel();
+                            run.await
+                        }
+                        result = &mut run => result,
+                    };
                     let responder = task_response_slot
                         .lock()
                         .expect("ACP responder mutex poisoned")

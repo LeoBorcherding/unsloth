@@ -424,6 +424,25 @@ impl AcpProcess {
         self.matching(|message| message.get("id").and_then(Value::as_u64) == Some(id))
     }
 
+    fn response_before(&self, id: u64, deadline: Instant) -> Value {
+        let pending_index = {
+            let pending = self.pending.borrow();
+            pending
+                .iter()
+                .position(|message| message.get("id").and_then(Value::as_u64) == Some(id))
+        };
+        if let Some(index) = pending_index {
+            return self.pending.borrow_mut().remove(index).unwrap();
+        }
+        loop {
+            let message = self.recv_wire_before(deadline);
+            if message.get("id").and_then(Value::as_u64) == Some(id) {
+                return message;
+            }
+            self.pending.borrow_mut().push_back(message);
+        }
+    }
+
     /// Consume the complete ordered transcript, including buffered notifications.
     /// Unlike response(), this makes missing/duplicate/late lifecycle frames visible.
     fn collect_response(&self, id: u64, session_id: &str) -> (Value, Vec<Value>) {
@@ -1673,6 +1692,217 @@ fn concurrent_guest_display_is_transient_and_does_not_finalize_parent_card() {
 }
 
 #[test]
+fn exact_acp_request_cancel_settles_only_the_held_prompt_and_session_stays_reusable() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.commands");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/human_command_guest.wasm"),
+    )
+    .unwrap();
+    let cwd = acp.cwd("exact-acp-request-cancel");
+    initialize(&mut acp, 1);
+    let session = new_session_with_commands(&mut acp, 2, &cwd, HUMAN_COMMAND_FIXTURE_COMMANDS);
+
+    send_prompt(&mut acp, 3, &session, "HELD_EXACT_CANCEL_SENTINEL");
+    let held = provider.request();
+    assert!(
+        held.body["messages"]
+            .to_string()
+            .contains("HELD_EXACT_CANCEL_SENTINEL")
+    );
+
+    // A provider request is the activity barrier. This unrelated Display must
+    // complete while the target prompt remains held, before exact cancellation.
+    send_prompt(&mut acp, 4, &session, "/echo CONCURRENT_DISPLAY_SENTINEL");
+    let (display_response, display_updates) = acp.collect_response(4, &session);
+    assert_prompt_end_turn(&display_response, 4);
+    assert_cards(&display_updates, &[]);
+    assert_answer_once(&display_updates, "guest:CONCURRENT_DISPLAY_SENTINEL");
+
+    acp.send_raw(
+        &json!({
+            "jsonrpc":"2.0", "method":"$/cancel_request", "params":{"requestId":3}
+        })
+        .to_string(),
+    );
+    let cancelled = acp.response_before(3, Instant::now() + Duration::from_secs(3));
+    assert_eq!(cancelled["id"], 3, "{cancelled}");
+    assert!(
+        cancelled["error"]["code"] == -32800 || cancelled["result"]["stopReason"] == "cancelled",
+        "exact cancellation must return request-cancelled or a cancelled prompt result: {cancelled}"
+    );
+
+    held.respond(&text_completion("STALE_EXACT_CANCEL_RESPONSE"));
+    send_prompt(&mut acp, 5, &session, "FIRST_REUSE_AFTER_EXACT_CANCEL");
+    let first_reuse = provider.request();
+    let first_messages = first_reuse.body["messages"].to_string();
+    assert!(first_messages.contains("FIRST_REUSE_AFTER_EXACT_CANCEL"));
+    assert!(!first_messages.contains("STALE_EXACT_CANCEL_RESPONSE"));
+    first_reuse.respond(&text_completion("first reuse completed"));
+    let (first_response, first_updates) = acp.collect_response(5, &session);
+    assert_prompt_end_turn(&first_response, 5);
+    assert_answer_once(&first_updates, "first reuse completed");
+
+    // FIFO dispatch makes the next provider request a barrier after both stale
+    // cancellation notifications. Neither may retarget a completed successor.
+    for request_id in [5, 999] {
+        acp.send_raw(
+            &json!({
+                "jsonrpc":"2.0", "method":"$/cancel_request",
+                "params":{"requestId":request_id}
+            })
+            .to_string(),
+        );
+    }
+    send_prompt(&mut acp, 6, &session, "SECOND_REUSE_AFTER_STALE_CANCEL");
+    let second_reuse = provider.request();
+    assert!(
+        second_reuse.body["messages"]
+            .to_string()
+            .contains("SECOND_REUSE_AFTER_STALE_CANCEL")
+    );
+    second_reuse.respond(&text_completion("stale cancellation ignored"));
+    let (second_response, second_updates) = acp.collect_response(6, &session);
+    assert_prompt_end_turn(&second_response, 6);
+    assert_answer_once(&second_updates, "stale cancellation ignored");
+    acp.assert_silent();
+    acp.finish();
+}
+
+#[test]
+fn exact_acp_request_cancel_reaches_an_active_guest_submit_without_poisoning_successor() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.commands");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/human_command_guest.wasm"),
+    )
+    .unwrap();
+    let cwd = acp.cwd("exact-guest-submit-cancel");
+    initialize(&mut acp, 1);
+    let session = new_session_with_commands(&mut acp, 2, &cwd, HUMAN_COMMAND_FIXTURE_COMMANDS);
+
+    send_prompt(&mut acp, 3, &session, "/ask HELD_GUEST_SUBMIT_SENTINEL");
+    let held = provider.request();
+    assert!(
+        held.body["messages"]
+            .to_string()
+            .contains("prompt:HELD_GUEST_SUBMIT_SENTINEL")
+    );
+    send_prompt(&mut acp, 4, &session, "/echo DISPLAY_DURING_GUEST_SUBMIT");
+    let (display_response, display_updates) = acp.collect_response(4, &session);
+    assert_prompt_end_turn(&display_response, 4);
+    assert_answer_once(&display_updates, "guest:DISPLAY_DURING_GUEST_SUBMIT");
+
+    acp.send_raw(
+        &json!({
+            "jsonrpc":"2.0", "method":"$/cancel_request", "params":{"requestId":3}
+        })
+        .to_string(),
+    );
+    let cancelled = acp.response_before(3, Instant::now() + Duration::from_secs(3));
+    assert!(
+        cancelled["error"]["code"] == -32800 || cancelled["result"]["stopReason"] == "cancelled",
+        "guest Submit must observe exact request cancellation: {cancelled}"
+    );
+
+    held.respond(&text_completion("STALE_GUEST_SUBMIT_RESPONSE"));
+    send_prompt(&mut acp, 5, &session, "SUCCESSOR_AFTER_GUEST_SUBMIT_CANCEL");
+    let successor = provider.request();
+    let successor_messages = successor.body["messages"].to_string();
+    assert!(successor_messages.contains("SUCCESSOR_AFTER_GUEST_SUBMIT_CANCEL"));
+    assert!(!successor_messages.contains("STALE_GUEST_SUBMIT_RESPONSE"));
+    successor.respond(&text_completion("guest Submit successor completed"));
+    let (response, updates) = acp.collect_response(5, &session);
+    assert_prompt_end_turn(&response, 5);
+    assert_answer_once(&updates, "guest Submit successor completed");
+    acp.finish();
+}
+
+#[test]
+fn guest_submit_and_display_keep_separate_output_while_the_model_is_held() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.commands");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.commands\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/human_command_guest.wasm"),
+    )
+    .unwrap();
+    let cwd = acp.cwd("guest-command-ownership");
+    initialize(&mut acp, 1);
+    let session = new_session_with_commands(&mut acp, 2, &cwd, HUMAN_COMMAND_FIXTURE_COMMANDS);
+
+    send_prompt(&mut acp, 3, &session, "/ask SUBMITTED_COMMAND_SENTINEL");
+    let submitted = provider.request();
+    let submitted_messages = submitted.body["messages"].to_string();
+    assert!(submitted_messages.contains("prompt:SUBMITTED_COMMAND_SENTINEL"));
+    assert!(!submitted_messages.contains("/ask SUBMITTED_COMMAND_SENTINEL"));
+
+    // The accepted provider request is the barrier proving Submit owns the busy
+    // model turn. Display must still complete without entering that request.
+    send_prompt(&mut acp, 4, &session, "/echo DISPLAY_COMMAND_SENTINEL");
+    let (display_response, display_updates) = acp.collect_response(4, &session);
+    assert_prompt_end_turn(&display_response, 4);
+    assert_cards(&display_updates, &[]);
+    assert_answer_once(&display_updates, "guest:DISPLAY_COMMAND_SENTINEL");
+    provider.assert_no_request();
+
+    submitted.respond(&text_completion("submitted command completed"));
+    let (submit_response, submit_updates) = acp.collect_response(3, &session);
+    assert_prompt_end_turn(&submit_response, 3);
+    assert_cards(&submit_updates, &[]);
+    assert_answer_once(&submit_updates, "submitted command completed");
+    assert!(
+        submit_updates
+            .iter()
+            .all(|update| !update.to_string().contains("DISPLAY_COMMAND_SENTINEL")),
+        "Display output leaked into Submit ownership: {submit_updates:?}"
+    );
+
+    acp.send(5, "session/close", json!({"sessionId":session}));
+    assert_empty_success(&acp.response(5), 5);
+    acp.send(6, "session/load", lifecycle_params(&session, &cwd));
+    let (loaded, replay) = acp.collect_response(6, &session);
+    assert!(loaded["result"].is_object(), "{loaded}");
+    assert!(
+        replay
+            .iter()
+            .all(|update| !update.to_string().contains("DISPLAY_COMMAND_SENTINEL")),
+        "transient Display output replayed: {replay:?}"
+    );
+    assert!(
+        replay
+            .iter()
+            .any(|update| update.to_string().contains("submitted command completed")),
+        "submitted model answer was not durable: {replay:?}"
+    );
+    assert_command_catalog(&acp, &session, HUMAN_COMMAND_FIXTURE_COMMANDS);
+    acp.finish();
+}
+
+#[test]
 fn mutating_tool_executes_without_permission_round_trip() {
     let provider = ProviderServer::start();
     let mut acp = AcpProcess::start_with_provider(provider.base_url());
@@ -2281,6 +2511,145 @@ fn session_probe_result(acp: &AcpProcess, id: u64, frontend: &str) -> Value {
             .unwrap(),
     )
     .unwrap()
+}
+
+#[test]
+fn plugin_session_cancel_does_not_cancel_an_unrelated_acp_parent_request() {
+    let provider = ProviderServer::start();
+    let mut acp = AcpProcess::start_with_provider(provider.base_url());
+    let package = acp.root().join("agent/plugins/dev.mimir.session-probe");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("mimir-plugin.toml"),
+        "manifest_version = 1\nid = \"dev.mimir.session-probe\"\nversion = \"0.0.0\"\nartifact = \"plugin.wasm\"\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/session_control_guest.wasm"),
+    )
+    .unwrap();
+    let parent_cwd = acp.cwd("exact-cancel-parent");
+    let child_cwd = acp.cwd("exact-cancel-child");
+    initialize(&mut acp, 1);
+    acp.send(
+        2,
+        "session/new",
+        json!({"cwd": parent_cwd, "mcpServers": []}),
+    );
+    let created = acp.recv_wire_before(Instant::now() + Duration::from_secs(90));
+    assert_eq!(created["id"], 2, "startup response precedes advertisements");
+    let parent = created["result"]["sessionId"].as_str().unwrap().to_string();
+    let commands = acp.matching(|message| {
+        message["params"]["sessionId"] == parent
+            && message["params"]["update"]["sessionUpdate"] == "available_commands_update"
+    });
+    assert!(commands.to_string().contains("session-probe"), "{commands}");
+
+    let child = session_probe(
+        &mut acp,
+        3,
+        &parent,
+        &json!({"action":"create", "name":"child", "cwd":child_cwd, "configuration":{"provider":"process-test", "model":"offline", "reasoning":"off"}}),
+    )["info"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let child_started = session_probe(
+        &mut acp,
+        4,
+        &parent,
+        &json!({"action":"prompt", "name":"child", "input":{"text":"CHILD_CANCEL_SENTINEL", "images":[], "skills":[]}, "delivery":"start", "wait":false}),
+    );
+    let child_request = provider.request();
+    assert!(
+        child_request.body["messages"]
+            .to_string()
+            .contains("CHILD_CANCEL_SENTINEL")
+    );
+
+    send_prompt(&mut acp, 5, &parent, "PARENT_MUST_SURVIVE_EXACT_CANCEL");
+    let parent_request = provider.request();
+    assert!(
+        parent_request.body["messages"]
+            .to_string()
+            .contains("PARENT_MUST_SURVIVE_EXACT_CANCEL")
+    );
+
+    // This plugin command executes on the busy parent frontend but targets only
+    // the child controller. Child-wide cancellation must not retarget request 5.
+    session_probe(
+        &mut acp,
+        6,
+        &parent,
+        &json!({"action":"cancel", "name":"child"}),
+    );
+    let cancelled = session_probe(
+        &mut acp,
+        7,
+        &parent,
+        &json!({"action":"wait", "name":"child", "request_id":child_started["accepted"]}),
+    );
+    assert!(
+        cancelled["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| {
+                request["id"] == child_started["accepted"] && request["status"] == "cancelled"
+            }),
+        "{cancelled}"
+    );
+    assert!(
+        acp.pending
+            .borrow()
+            .iter()
+            .all(|message| message["id"] != 5),
+        "unrelated parent completed during exact child cancellation"
+    );
+
+    child_request.respond(&text_completion("STALE_CHILD_RESPONSE"));
+    parent_request.respond(&text_completion("parent survived exact cancellation"));
+    let (parent_response, parent_updates) = acp.collect_response(5, &parent);
+    assert_prompt_end_turn(&parent_response, 5);
+    assert_answer_once(&parent_updates, "parent survived exact cancellation");
+    assert!(
+        parent_updates
+            .iter()
+            .all(|update| !update.to_string().contains("STALE_CHILD_RESPONSE")),
+        "cancelled child output leaked into parent: {parent_updates:?}"
+    );
+
+    let recovery = session_probe(
+        &mut acp,
+        8,
+        &parent,
+        &json!({"action":"prompt", "name":"child", "input":{"text":"CHILD_RECOVERY_SENTINEL", "images":[], "skills":[]}, "delivery":"start", "wait":false}),
+    );
+    let recovery_request = provider.request();
+    let recovery_messages = recovery_request.body["messages"].to_string();
+    assert!(recovery_messages.contains("CHILD_RECOVERY_SENTINEL"));
+    assert!(!recovery_messages.contains("STALE_CHILD_RESPONSE"));
+    recovery_request.respond(&text_completion("child recovered"));
+    let recovered = session_probe(
+        &mut acp,
+        9,
+        &parent,
+        &json!({"action":"wait", "name":"child", "request_id":recovery["accepted"]}),
+    );
+
+    assert_eq!(recovered["info"]["id"], child);
+    assert!(
+        recovered["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| {
+                request["id"] == recovery["accepted"] && request["status"] == "completed"
+            }),
+        "{recovered}"
+    );
+    acp.finish();
 }
 
 #[test]

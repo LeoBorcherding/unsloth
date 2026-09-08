@@ -203,6 +203,7 @@ pub(crate) fn finished_tool(
             "context_visibility",
             "transcript_group_id",
             "tool_output_projection",
+            "workspace_runtime_state",
         ] {
             details.remove(key);
         }
@@ -666,6 +667,7 @@ mod tests {
             "context_visibility": "internal",
             "transcript_group_id": "private-group",
             "tool_output_projection": {"model_text": "PRIVATE_MODEL_TEXT"},
+            "workspace_runtime_state": {"revision": 7, "mutations": [], "validations": []},
             "exit_code": 2,
             "diagnostic": "Useful failure detail"
         });

@@ -1,3 +1,6 @@
+mod lag;
+mod terminal_recovery;
+
 use super::*;
 use crate::{
     commands::CommandOutcome,

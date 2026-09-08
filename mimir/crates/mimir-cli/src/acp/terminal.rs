@@ -18,6 +18,9 @@ use mimir_tools::{
 };
 use tokio::sync::Mutex;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone)]
 pub(super) struct AcpTerminalRuntime(Arc<Inner>);
 
@@ -25,13 +28,8 @@ struct Inner {
     connection: ConnectionTo<Client>,
     session_id: SessionId,
     entries: Mutex<HashMap<u32, Entry>>,
-    tools: Mutex<HashMap<String, ToolBinding>>,
-}
-
-#[derive(Clone)]
-struct ToolBinding {
-    session_id: u32,
-    invocation_id: Option<String>,
+    // Durable invocation ID -> retained process session; provider IDs can repeat.
+    tools: Mutex<HashMap<String, u32>>,
 }
 
 pub(super) struct TerminalBinding {
@@ -69,10 +67,9 @@ impl AcpTerminalRuntime {
         let tools = self.0.tools.lock().await.clone();
         let entries = self.0.entries.lock().await;
         tools
-            .into_values()
-            .filter_map(|binding| {
-                let invocation_id = binding.invocation_id?;
-                let entry = entries.get(&binding.session_id)?;
+            .into_iter()
+            .filter_map(|(invocation_id, session_id)| {
+                let entry = entries.get(&session_id)?;
                 Some(TerminalBinding {
                     invocation_id,
                     terminal_id: entry.terminal_id.to_string(),
@@ -81,11 +78,10 @@ impl AcpTerminalRuntime {
             .collect()
     }
 
-    pub(super) async fn finish_tool(&self, tool_id: &str, retained: bool) {
-        let Some(binding) = self.0.tools.lock().await.remove(tool_id) else {
+    pub(super) async fn finish_tool(&self, invocation_id: &str, retained: bool) {
+        let Some(session_id) = self.0.tools.lock().await.remove(invocation_id) else {
             return;
         };
-        let session_id = binding.session_id;
         if retained {
             return;
         }
@@ -133,16 +129,14 @@ impl AcpTerminalRuntime {
     }
 
     async fn attach(&self, ctx: &ToolContext, session_id: u32, terminal_id: &TerminalId) {
-        let Some(tool_id) = &ctx.tool_call_id else {
+        let (Some(tool_id), Some(invocation_id)) = (&ctx.tool_call_id, &ctx.invocation_id) else {
             return;
         };
-        self.0.tools.lock().await.insert(
-            tool_id.clone(),
-            ToolBinding {
-                session_id,
-                invocation_id: ctx.invocation_id.clone(),
-            },
-        );
+        self.0
+            .tools
+            .lock()
+            .await
+            .insert(invocation_id.clone(), session_id);
         if let Some(events) = ctx.extensions.get::<SessionEventEmitter>() {
             events.emit(SessionEvent::Tool(ToolEvent::TerminalAttached {
                 id: tool_id.clone(),

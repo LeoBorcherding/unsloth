@@ -132,7 +132,7 @@ impl Delivery {
             )
             .await;
 
-            let (completed, terminal_events) = {
+            let (completed, terminal_events, recovered_terminals) = {
                 let mut delivery = client.delivery.lock().await;
                 if let Some(error) = &delivery.failure {
                     return Err(internal(error.clone()));
@@ -147,17 +147,25 @@ impl Delivery {
                 {
                     continue;
                 }
-                delivery.project_prepared(
+                let mut prepared = prepared?;
+                let recovered_terminals = std::mem::take(&mut prepared.finished_terminals);
+                let (completed, events) = delivery.project_prepared(
                     client,
                     connection,
                     id,
                     &request,
                     start.sequence,
-                    prepared?,
-                )?
+                    prepared,
+                )?;
+                (completed, events, recovered_terminals)
             };
             for event in terminal_events {
                 finish_terminal(client, &event).await;
+            }
+            if let Some(terminal) = &client.terminal {
+                for (invocation_id, retained) in recovered_terminals {
+                    terminal.finish_tool(&invocation_id, retained).await;
+                }
             }
             if !completed {
                 break;
@@ -181,6 +189,7 @@ impl Delivery {
             batch,
             projection,
             bindings,
+            finished_terminals: _,
         } = prepared;
         if let Some(initial) = initial {
             self.transcript.reconcile(&initial, false);
@@ -291,6 +300,7 @@ struct Prepared {
     batch: crate::runtime::controller::updates::UpdateBatch,
     projection: mimir_memory::SessionProjectionSnapshot,
     bindings: Vec<crate::acp::terminal::TerminalBinding>,
+    finished_terminals: Vec<(String, bool)>,
 }
 
 async fn prepare(
@@ -335,12 +345,44 @@ async fn prepare(
         Some(terminal) => terminal.bindings().await,
         None => Vec::new(),
     };
+    // A Finished update can be evicted while its durable result remains. Recover
+    // cleanup ownership too, but release only after projection has sent the card.
+    let bound: HashSet<_> = bindings
+        .iter()
+        .map(|binding| &binding.invocation_id)
+        .collect();
+    let finished_terminals =
+        projection
+            .display_items
+            .iter()
+            .filter(|_| batch.reconcile || state.outcome.is_some())
+            .filter_map(|entry| {
+                let mimir_memory::SessionDisplayItem::Message(mimir_types::Message::ToolResult(
+                    result,
+                )) = &entry.item
+                else {
+                    return None;
+                };
+                let invocation_id = result.invocation_id.as_ref()?;
+                bound.contains(invocation_id).then(|| {
+                    (
+                        invocation_id.clone(),
+                        result
+                            .details
+                            .get("sessionId")
+                            .is_some_and(|id| !id.is_null()),
+                    )
+                })
+            })
+            .collect();
+
     Ok(Prepared {
         initial,
         state,
         batch,
         projection,
         bindings,
+        finished_terminals,
     })
 }
 
@@ -420,6 +462,18 @@ pub(super) async fn attach(
 ) -> agent_client_protocol::Result<()> {
     let mut updates = client.controller.observe_updates();
     let mut workers = client.controller.subagents().subscribe();
+    let interests = Arc::downgrade(&client.interests);
+    let observer_stop = client.observer_stop.clone();
+    let model_observer = client
+        .controller
+        .observe_model_requests(Arc::new(move |id, receipt| {
+            if let Some(interests) = interests.upgrade() {
+                let mut interests = interests.lock().expect("ACP interests mutex poisoned");
+                if !observer_stop.is_cancelled() {
+                    interests.insert(id, receipt);
+                }
+            }
+        }));
     let projection = client.controller.projection().await.map_err(internal)?;
     {
         let mut delivery = client.delivery.lock().await;
@@ -473,6 +527,7 @@ pub(super) async fn attach(
                 break;
             }
         }
+        drop(model_observer);
         done.send_replace(true);
         Ok(())
     })?;
@@ -510,7 +565,7 @@ async fn finish_terminal(client: &SessionClient, event: &SessionEvent) {
             .details
             .get("sessionId")
             .is_some_and(|id| !id.is_null());
-        terminal.finish_tool(&tool.id, retained).await;
+        terminal.finish_tool(&tool.invocation_id, retained).await;
     }
 }
 
