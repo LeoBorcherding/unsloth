@@ -7,10 +7,10 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component-observer@6.0.0;
-            export mimir:plugin-runtime/turn-input-handler@6.0.0;
-            export mimir:plugin-runtime/model-request-handler@6.0.0;
-            export mimir:plugin-runtime/tool-post-execution-handler@6.0.0;
+            include mimir:plugin/component-observer@1.0.0;
+            export mimir:agent/turn-input-handler@1.0.0;
+            export mimir:agent/model-request-handler@1.0.0;
+            export mimir:agent/tool-post-execution-handler@1.0.0;
         }
     "#,
     world: "fixture",
@@ -18,10 +18,12 @@ wit_bindgen::generate!({
 });
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use mimir::plugin_runtime::agent_types as ai;
-use mimir::plugin_runtime::{
-    agent_interception, callback_handlers, plugin_runtime as runtime, plugin_state,
-    session_observation,
+use mimir::agent::agent_types as ai;
+use mimir::{
+    agent::{agent_handlers, agent_interception},
+    observations::session_observation,
+    plugin_core::plugin_runtime as runtime,
+    state::plugin_state,
 };
 
 struct PolicyTelemetry;
@@ -45,8 +47,8 @@ fn latest_observation() -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-impl exports::mimir::plugin_runtime::lifecycle::Guest for PolicyTelemetry {
-    async fn activate(context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
+impl exports::mimir::plugin_core::lifecycle::Guest for PolicyTelemetry {
+    async fn activate(context: &runtime::CallContext) {
         if runtime::configuration().contains("__registry_diagnostic_probe") {
             let _ = context.emit_diagnostic(
                 runtime::Severity::Info,
@@ -76,7 +78,7 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for PolicyTelemetry {
             ),
         ] {
             agent_interception::register(
-                callback_handlers::AgentInterceptor::new(handler),
+                agent_handlers::AgentInterceptor::new(handler),
                 point,
                 agent_interception::Placement::Normal,
             )
@@ -88,7 +90,7 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for PolicyTelemetry {
         );
     }
 }
-impl exports::mimir::plugin_runtime::session_observer::Guest for PolicyTelemetry {
+impl exports::mimir::observations::session_observer::Guest for PolicyTelemetry {
     async fn observe(
         _context: &runtime::CallContext,
         observation: session_observation::Observation,
@@ -126,10 +128,10 @@ impl exports::mimir::plugin_runtime::session_observer::Guest for PolicyTelemetry
     }
 }
 
-impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemetry {
+impl exports::mimir::agent::turn_input_handler::Guest for PolicyTelemetry {
     async fn intercept_turn_input(
-        handler: &callback_handlers::AgentInterceptor,
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        handler: &agent_handlers::AgentInterceptor,
+        context: &runtime::CallContext,
         mut input: ai::TurnInput,
     ) -> Result<ai::TurnInputOutcome, String> {
         let handler_id = handler.id();
@@ -151,10 +153,10 @@ impl exports::mimir::plugin_runtime::turn_input_handler::Guest for PolicyTelemet
     }
 }
 
-impl exports::mimir::plugin_runtime::model_request_handler::Guest for PolicyTelemetry {
+impl exports::mimir::agent::model_request_handler::Guest for PolicyTelemetry {
     async fn intercept_model_request(
-        handler: &callback_handlers::AgentInterceptor,
-        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        handler: &agent_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         mut input: ai::ModelRequest,
     ) -> Result<ai::ModelRequestOutcome, String> {
         let handler_id = handler.id();
@@ -172,10 +174,10 @@ impl exports::mimir::plugin_runtime::model_request_handler::Guest for PolicyTele
     }
 }
 
-impl exports::mimir::plugin_runtime::tool_post_execution_handler::Guest for PolicyTelemetry {
+impl exports::mimir::agent::tool_post_execution_handler::Guest for PolicyTelemetry {
     async fn intercept_tool_post_execution(
-        handler: &callback_handlers::AgentInterceptor,
-        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        handler: &agent_handlers::AgentInterceptor,
+        _context: &runtime::CallContext,
         mut input: ai::ToolPostExecution,
     ) -> Result<ai::ToolPostExecution, String> {
         let handler_id = handler.id();

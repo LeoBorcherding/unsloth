@@ -163,45 +163,43 @@ pub(crate) fn model_provider_is_enabled<S: BuildHasher>(
             .is_some_and(ProviderCredential::has_auth_material)
 }
 
-pub fn environment_default_connection_for_session(
+/// Absence is valid when opening a session for non-model commands.
+pub(crate) fn available_environment_connection_for_session(
     session_config: &crate::session::SessionConfig,
-) -> Result<Connection, String> {
-    let registry = registry_for_session(session_config);
-    environment_default_connection_from_registry(&registry)
+) -> Result<Option<Connection>, String> {
+    available_environment_connection_with_auth(
+        &registry_for_session(session_config),
+        &AuthStore::environment(),
+    )
 }
 
-fn environment_default_connection_from_registry(
-    registry: &ProviderRegistry,
-) -> Result<Connection, String> {
-    let auth = AuthStore::environment();
-    environment_default_connection_with_auth(registry, &auth)
-}
-
-fn environment_default_connection_with_auth(
+fn available_environment_connection_with_auth(
     registry: &ProviderRegistry,
     auth: &AuthStore,
-) -> Result<Connection, String> {
+) -> Result<Option<Connection>, String> {
     let available = registry
         .available_providers(auth)
         .into_iter()
         .filter(|entry| entry.id != PERPLEXITY_PROVIDER_ID)
         .filter(|entry| environment_default_model(entry).is_some())
         .collect::<Vec<_>>();
-    let entry = available
+    let Some(entry) = available
         .iter()
         .copied()
         .find(|entry| entry.requires_auth())
         .or_else(|| available.first().copied())
-        .ok_or_else(|| no_environment_default_message(registry))?;
+    else {
+        return Ok(None);
+    };
     let model = environment_default_model(entry)
         .ok_or_else(|| format!("No models registered for {}", entry.name))?;
     let resolved = registry
         .resolve_model(&entry.id, &model, auth)
         .map_err(|error| error.to_string())?;
-    Ok(Connection {
+    Ok(Some(Connection {
         resolved,
         provider: Arc::default(),
-    })
+    }))
 }
 
 pub fn saved_default_connection<S: BuildHasher>(
@@ -421,19 +419,6 @@ fn environment_default_model(entry: &ProviderSpec) -> Option<String> {
         return Some(default_model.to_string());
     }
     entry.models.first().map(|model| model.id.clone())
-}
-
-fn no_environment_default_message(registry: &ProviderRegistry) -> String {
-    let env_keys = registry
-        .providers()
-        .iter()
-        .flat_map(|entry| entry.env_keys.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    format!(
-        "No provider is configured. Set one of: {env_keys}. Local providers must be running before Mimir can auto-select them."
-    )
 }
 
 pub async fn fetch_models_detailed(draft: ConnectionDraft) -> Result<FetchedModels, String> {
@@ -1041,10 +1026,10 @@ mod tests {
         let mut auth = AuthStore::no_credentials();
         auth.insert_provider_key("openai", "key");
 
-        let error = environment_default_connection_with_auth(&registry, &auth)
-            .expect_err("an empty provider must be skipped");
+        let connection = available_environment_connection_with_auth(&registry, &auth)
+            .expect("an absent default is valid for command-only sessions");
 
-        assert!(error.contains("No provider is configured"));
+        assert!(connection.is_none(), "an empty provider must be skipped");
     }
 
     #[test]

@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            import mimir:plugin-runtime/agent-runtime@6.0.0;
+            import mimir:agents/agent-runtime@1.0.0;
             export run: interface {
-                use mimir:plugin-runtime/plugin-runtime@6.0.0.{call-context};
+                use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
             }
         }"#,
@@ -16,7 +16,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-use mimir::plugin_runtime::agent_runtime;
+use mimir::agents::agent_runtime;
 
 struct AgentRuntimeGuest;
 
@@ -33,7 +33,7 @@ fn brief(objective: &str) -> agent_runtime::Brief {
 
 impl exports::run::Guest for AgentRuntimeGuest {
     async fn run(
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        context: &mimir::plugin_core::plugin_runtime::CallContext,
     ) -> Result<String, String> {
         let run = agent_runtime::start(
             context,

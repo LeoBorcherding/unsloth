@@ -1,20 +1,20 @@
 //! Configuration and invocation-owned runtime authority.
 
 use super::{CallContext, GuestStore, Resource, bindings};
-use bindings::mimir::plugin_runtime::plugin_runtime as wit;
+use bindings::mimir::{plugin_core::plugin_runtime as wit, services::plugin_services};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use wasmtime::component::{Accessor, HasSelf};
 
-impl wit::Host for GuestStore {
+impl plugin_services::Host for GuestStore {
     fn start_service(
         &mut self,
         name: String,
         input: super::agent_types::JsonValue,
-    ) -> Result<Resource<wit::Service>, String> {
+    ) -> Result<Resource<plugin_services::Service>, String> {
         if !self
             .callback_exports
-            .contains("mimir:plugin-runtime/service-handler@6.0.0")
+            .contains("mimir:services/service-handler@1.0.0")
         {
             return Err("start-service requires a service-handler export".into());
         }
@@ -74,7 +74,9 @@ impl wit::Host for GuestStore {
             .insert(rep, OwnedService { cancel, completion });
         Ok(Resource::new_own(rep))
     }
+}
 
+impl wit::Host for GuestStore {
     fn configuration(&mut self) -> String {
         self.configuration.clone()
     }
@@ -199,8 +201,8 @@ impl Drop for ServiceWork {
     }
 }
 
-impl wit::HostService for GuestStore {
-    fn drop(&mut self, service: Resource<wit::Service>) -> wasmtime::Result<()> {
+impl plugin_services::HostService for GuestStore {
+    fn drop(&mut self, service: Resource<plugin_services::Service>) -> wasmtime::Result<()> {
         if let Some(service) = self.services.remove(&service.rep()) {
             service.cancel.cancel();
             self.dropped_services.push(service);
@@ -209,10 +211,10 @@ impl wit::HostService for GuestStore {
     }
 }
 
-impl wit::HostServiceWithStore<GuestStore> for HasSelf<GuestStore> {
+impl plugin_services::HostServiceWithStore<GuestStore> for HasSelf<GuestStore> {
     async fn wait(
         accessor: &Accessor<GuestStore>,
-        service: Resource<wit::Service>,
+        service: Resource<plugin_services::Service>,
     ) -> Result<(), String> {
         let completion = accessor.with(|mut access| {
             access
@@ -230,7 +232,7 @@ impl wit::HostServiceWithStore<GuestStore> for HasSelf<GuestStore> {
 
     async fn stop(
         accessor: &Accessor<GuestStore>,
-        service: Resource<wit::Service>,
+        service: Resource<plugin_services::Service>,
     ) -> Result<(), String> {
         let completion = accessor.with(|mut access| {
             let service = access

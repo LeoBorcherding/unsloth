@@ -5,13 +5,112 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[test]
+fn plugin_commands_work_without_provider_credentials() {
+    for args in [
+        vec!["plugin", "--help"],
+        vec!["plugin", "install", "--help"],
+        vec!["plugin", "check", "--help"],
+    ] {
+        let output = run_mimir(&args, None);
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), USAGE);
+    }
+    let output = run_mimir(&["plugin", "list"], None);
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("No plugins installed")
+    );
+    let output = run_mimir(&["plugin", "check", "missing"], None);
+    assert!(!output.status.success());
+    assert!(
+        !String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("API key")
+    );
+    let output = run_mimir(&["plugin", "remove", "../escape"], None);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("invalid plugin ID")
+    );
+}
+
+#[test]
+fn plugin_check_install_list_remove_round_trip() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let agent = sandbox.path().join("agent");
+    let source = sandbox.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("mimir-plugin.toml"), "manifest_version = 1\nid = \"dev.example.cli\"\nversion = \"1.0.0\"\nartifact = \"plugin.wasm\"\n").unwrap();
+    fs::write(
+        source.join("plugin.wasm"),
+        include_bytes!("../../mimir-plugin/src/tool_catalog_guest.wasm"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mimir"))
+            .args(args)
+            .env_clear()
+            .env("HOME", sandbox.path())
+            .env("MIMIR_CODING_AGENT_DIR", &agent)
+            .env("MIMIR_DISABLE_MODELS_FETCH", "1")
+            .output()
+            .unwrap()
+    };
+    let source = source.to_str().unwrap();
+    let checked = run(&["plugin", "check", source]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(String::from_utf8_lossy(&checked.stdout).contains("Imported contracts:"));
+    assert!(!agent.join("plugins/dev.example.cli").exists());
+    for _ in 0..2 {
+        let installed = run(&["plugin", "install", source]);
+        assert!(
+            installed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&installed.stderr)
+        );
+    }
+    let listed = run(&["plugin", "list"]);
+    assert!(listed.status.success());
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("dev.example.cli 1.0.0 [compatible]"));
+    fs::create_dir_all(agent.join("plugin-state")).unwrap();
+    fs::write(agent.join("plugin-state/keep"), "state").unwrap();
+    fs::write(agent.join("settings.json"), "{}").unwrap();
+    let removed = run(&["plugin", "remove", "dev.example.cli"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!agent.join("plugins/dev.example.cli").exists());
+    assert_eq!(
+        fs::read_to_string(agent.join("plugin-state/keep")).unwrap(),
+        "state"
+    );
+    assert_eq!(
+        fs::read_to_string(agent.join("settings.json")).unwrap(),
+        "{}"
+    );
+}
+
 const USAGE: &str = "\
 Usage:
   mimir [--approve|--no-approve]
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
-  mimir plugin install <directory>
+  mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
+  mimir plugin check <directory>
+  mimir plugin list
+  mimir plugin remove <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
@@ -285,15 +384,21 @@ fn plugin_command_tool_events_do_not_require_model_completion() {
     assert!(
         records
             .iter()
-            .any(|record| record["event"] == "tool_end" && record["is_error"] == false)
+            .any(|record| record["event"] == "tool_end" && record["is_error"] == false),
+        "records={records:#?}\nstderr={}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(records.iter().any(|record| {
-        record["outcome"] == "display"
-            && record["message"]
-                .as_str()
-                .unwrap()
-                .contains("native tool result")
-    }));
+    assert!(
+        records.iter().any(|record| {
+            record["outcome"] == "display"
+                && record["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("native tool result")
+        }),
+        "records={records:#?}\nstderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
         records
             .iter()

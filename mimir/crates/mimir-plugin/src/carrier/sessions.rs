@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use wasmtime::component::{Access, Accessor, HasSelf, Resource, StreamReader};
 
-use super::{CallContext, GuestStore, bindings::mimir::plugin_runtime::session_control as wit};
+use super::{CallContext, GuestStore, bindings::mimir::sessions::session_control as wit};
 use crate::{foundation::OperationContext, session_control::PluginSession};
 
 fn operation(store: &GuestStore, context: &CallContext) -> Result<OperationContext, String> {

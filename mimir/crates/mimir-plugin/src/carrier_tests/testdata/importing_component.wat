@@ -1,7 +1,7 @@
 
 (component
   (type $runtime-type (instance (export "call-context" (type (sub resource)))))
-  (import "mimir:plugin-runtime/plugin-runtime@6.0.0" (instance $runtime (type $runtime-type)))
+  (import "mimir:plugin-core/plugin-runtime@1.0.0" (instance $runtime (type $runtime-type)))
   (alias export $runtime "call-context" (type $call-context))
   (type $host-type (func))
   (import "ambient-authority" (func $host (type $host-type)))
@@ -15,4 +15,4 @@
   (core instance $instance (instantiate $module (with "host" (instance $host))))
   (func $activate (param "context" (borrow $call-context)) (canon lift (core func $instance "activate")))
   (instance $lifecycle (export "activate" (func $activate)))
-  (export "mimir:plugin-runtime/lifecycle@6.0.0" (instance $lifecycle)))
+  (export "mimir:plugin-core/lifecycle@1.0.0" (instance $lifecycle)))

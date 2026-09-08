@@ -1,0 +1,3 @@
+package mimir:compat-commands@1.0.1;
+interface host-api { register: func(name: string) -> result<_, string>; }
+interface callback { execute: func(tail: string) -> result<string, string>; }

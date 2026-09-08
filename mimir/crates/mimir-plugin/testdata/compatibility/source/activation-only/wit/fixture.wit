@@ -1,0 +1,6 @@
+package mimir:compatibility-fixture;
+
+world fixture {
+    import mimir:plugin-core/plugin-runtime@1.0.1;
+    export mimir:plugin-core/lifecycle@1.0.1;
+}

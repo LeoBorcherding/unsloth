@@ -6,22 +6,22 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@6.0.0;
-            export mimir:plugin-runtime/lazy-skill-handler@6.0.0;
+            include mimir:plugin/component@1.0.0;
+            export mimir:prompt/lazy-skill-handler@1.0.0;
         }
     "#,
     world: "fixture",
     generate_all,
 });
 
-use exports::mimir::plugin_runtime::lazy_skill_handler;
-use mimir::plugin_runtime::{callback_handlers, prompt_context};
+use exports::mimir::prompt::lazy_skill_handler;
+use mimir::prompt::{prompt_context, skill_handlers};
 
 struct PromptContextGuest;
 thread_local! { static REGISTRATIONS: std::cell::RefCell<Option<(prompt_context::Section, prompt_context::Skill)>> = const { std::cell::RefCell::new(None) }; }
 
-impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
-    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
+impl exports::mimir::plugin_core::lifecycle::Guest for PromptContextGuest {
+    async fn activate(_context: &mimir::plugin_core::plugin_runtime::CallContext) {
         let original = prompt_context::add_section(
             "rules",
             "guest rules",
@@ -52,13 +52,13 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for PromptContextGuest {
 }
 
 impl lazy_skill_handler::Guest for PromptContextGuest {
-    fn get_handler() -> callback_handlers::LazySkill {
-        callback_handlers::LazySkill::new()
+    fn get_handler() -> skill_handlers::LazySkill {
+        skill_handlers::LazySkill::new()
     }
 
     async fn load_skill(
-        _handler: &callback_handlers::LazySkill,
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        _handler: &skill_handlers::LazySkill,
+        context: &mimir::plugin_core::plugin_runtime::CallContext,
         request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "deploy" {

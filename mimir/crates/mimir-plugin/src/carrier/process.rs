@@ -428,7 +428,7 @@ impl<W: AsyncWrite + Send + Sync + Unpin + 'static> StreamConsumer<GuestStore> f
     }
 }
 
-impl super::bindings::mimir::plugin_runtime::host_paths::Host for GuestStore {
+impl super::bindings::mimir::host::host_paths::Host for GuestStore {
     fn to_guest(&mut self, path: String) -> Result<String, String> {
         self.host_system.to_guest(&path)
     }

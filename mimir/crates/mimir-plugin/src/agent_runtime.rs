@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use mimir_runtime::UseGate;
 
-pub use crate::carrier::bindings::mimir::plugin_runtime::agent_runtime::{
+pub use crate::carrier::bindings::mimir::agents::agent_runtime::{
     Brief as AgentRunBrief, Continuation as AgentRunContinuation,
     Observation as AgentRunObservation, Outcome as AgentRunOutcome, RunStatus as AgentRunStatus,
     StartRequest as AgentRunRequest, Usage as AgentRunUsage,

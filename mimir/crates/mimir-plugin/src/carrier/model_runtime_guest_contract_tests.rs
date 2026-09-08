@@ -50,7 +50,7 @@ async fn executable_guest_streams_usage_and_drains_cancelled_and_dropped_inferen
                                 total_tokens: 24,
                                 provider_usage: agent_types::JsonValue {
                                     root: 0,
-                                    nodes: vec![agent_types::JsonNode::Null],
+                                    nodes: vec![crate::json_types::JsonNode::Null],
                                 },
                             }),
                         }),

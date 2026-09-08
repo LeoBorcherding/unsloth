@@ -6,9 +6,9 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            import mimir:plugin-runtime/mcp-runtime@6.0.0;
+            import mimir:mcp/mcp-runtime@1.0.0;
             export run: interface {
-                use mimir:plugin-runtime/plugin-runtime@6.0.0.{call-context};
+                use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
             }
         }"#,
@@ -16,14 +16,14 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-use mimir::plugin_runtime::{agent_types as ai, mcp_runtime};
+use mimir::{json::types as json, mcp::mcp_runtime};
 
 struct McpRuntimeGuest;
 
-fn empty_object() -> ai::JsonValue {
-    ai::JsonValue {
+fn empty_object() -> json::JsonValue {
+    json::JsonValue {
         root: 0,
-        nodes: vec![ai::JsonNode::Object(Vec::new())],
+        nodes: vec![json::JsonNode::Object(Vec::new())],
     }
 }
 
@@ -42,7 +42,7 @@ async fn exercise(mut operation: mcp_runtime::PendingOperation) -> Result<(), St
 
 impl exports::run::Guest for McpRuntimeGuest {
     async fn run(
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        context: &mimir::plugin_core::plugin_runtime::CallContext,
     ) -> Result<String, String> {
         let server = mcp_runtime::servers()
             .into_iter()

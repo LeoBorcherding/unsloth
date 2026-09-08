@@ -16,8 +16,8 @@ pub const MODEL_RUNTIME_SERVICE: ServiceKey<ModelRuntimeService> =
 pub const MODEL_RUNTIME_MAX_CONCURRENT_INFERENCES: usize = 4;
 pub const MODEL_RUNTIME_STREAM_CAPACITY: usize = 64;
 
-pub(crate) use crate::carrier::bindings::mimir::plugin_runtime::model_runtime::Outcome as ModelOutcome;
-pub use crate::carrier::bindings::mimir::plugin_runtime::model_runtime::{
+pub(crate) use crate::carrier::bindings::mimir::model::model_runtime::Outcome as ModelOutcome;
+pub use crate::carrier::bindings::mimir::model::model_runtime::{
     Capabilities as ModelCapabilities, Model as ModelDescriptor, Terminal as ModelTerminal,
 };
 
@@ -351,7 +351,7 @@ fn sanitize_event(event: ModelStreamEvent) -> Option<ModelStreamEvent> {
             if let Some(usage) = &mut delta.usage {
                 usage.provider_usage = crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_types::JsonNode::Null],
+                    nodes: vec![crate::json_types::JsonNode::Null],
                 };
             }
             Some(ModelStreamEvent::MessageDelta(delta))
@@ -359,7 +359,7 @@ fn sanitize_event(event: ModelStreamEvent) -> Option<ModelStreamEvent> {
         ModelStreamEvent::ContentBlockStart(mut block) => {
             block.provider_data = crate::agent_types::JsonValue {
                 root: 0,
-                nodes: vec![crate::agent_types::JsonNode::Null],
+                nodes: vec![crate::json_types::JsonNode::Null],
             };
             Some(ModelStreamEvent::ContentBlockStart(block))
         }
@@ -543,7 +543,7 @@ mod tests {
             total_tokens: 8,
             provider_usage: crate::agent_types::JsonValue {
                 root: 0,
-                nodes: vec![crate::agent_types::JsonNode::StringValue(
+                nodes: vec![crate::json_types::JsonNode::StringValue(
                     "raw-provider-payload".to_string(),
                 )],
             },
@@ -588,7 +588,7 @@ mod tests {
 
         assert!(matches!(
             observed.provider_usage.nodes.as_slice(),
-            [crate::agent_types::JsonNode::Null]
+            [crate::json_types::JsonNode::Null]
         ));
     }
 
@@ -602,7 +602,7 @@ mod tests {
                 name: None,
                 provider_data: crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_types::JsonNode::StringValue(
+                    nodes: vec![crate::json_types::JsonNode::StringValue(
                         "raw encrypted provider payload".to_string(),
                     )],
                 },
@@ -614,7 +614,7 @@ mod tests {
         };
         assert!(matches!(
             block.provider_data.nodes.as_slice(),
-            [crate::agent_types::JsonNode::Null]
+            [crate::json_types::JsonNode::Null]
         ));
     }
 

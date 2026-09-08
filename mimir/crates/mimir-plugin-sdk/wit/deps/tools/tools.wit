@@ -1,0 +1,51 @@
+package mimir:tools@1.0.0;
+
+/// Owner-scoped access to the session's sole live Tool Catalog.
+interface tool-catalog {
+    use mimir:json/types@1.0.0.{json-value};
+    use mimir:presentation/types@1.0.0.{tool-presentation};
+    use mimir:agent/agent-handlers@1.0.0.{agent-interceptor};
+    enum permission-level { none, read-only, write, execute }
+    enum use-scope { all-modes, plan-only, goal-only }
+    /// Complete immutable host tool contract. The host derives owner and
+    /// generation identity; guests supply only an owned typed handler.
+    record descriptor {
+        name: string,
+        summary: string,
+        usage: string,
+        input-schema: json-value,
+        examples: list<string>,
+        recovery: string,
+        permission-level: permission-level,
+        use-scope: use-scope,
+        presentation: tool-presentation,
+    }
+    record inspection { generation: u64 }
+    inspect: func(name: string) -> option<inspection>;
+    add: func(callback: agent-interceptor, descriptor: descriptor) -> result<_, string>;
+    takeover: func(expected-generation: u64, callback: agent-interceptor, descriptor: descriptor, pin-predecessor: bool) -> result<_, string>;
+    /// Suppresses this exact tool name for the activation's lifetime. Available
+    /// during activation; publishes with its other contributions. Retirement or
+    /// revision removes this owner's suppression and preserves other owners.
+    suppress: func(name: string) -> result<_, string>;
+}
+
+/// Invoke the tools of an owned conversation through its normal execution path.
+interface tool-invocation {
+    use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
+    use mimir:sessions/session-control@1.0.0.{session};
+    use mimir:json/types@1.0.0.{json-value};
+    use mimir:agent/agent-types@1.0.0.{tool-result, tool-definition};
+    resource snapshot {
+        %list: func() -> list<tool-definition>;
+        invoke: async func(name: string, input: json-value) -> result<tool-result, string>;
+    }
+    resource predecessor {
+        invoke: async func(input: json-value) -> result<tool-result, string>;
+    }
+    /// Pins the effective catalog for this callback. Omit the session to use
+    /// the callback's conversation; runtime services must supply a session.
+    /// Resources expire when the admitting callback returns.
+    acquire: async func(context: borrow<call-context>, target: option<borrow<session>>) -> result<snapshot, string>;
+    pinned-predecessor: func(context: borrow<call-context>) -> result<option<predecessor>, string>;
+}

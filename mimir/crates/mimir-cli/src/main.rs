@@ -21,6 +21,7 @@ mod observability;
 
 mod oauth;
 mod plan;
+mod plugin_commands;
 mod runtime;
 mod session;
 mod skills;
@@ -65,16 +66,12 @@ async fn run() -> color_eyre::Result<()> {
             Ok(())
         }
         headless::Command::Run(args) => headless::run(runtime.clone(), args).await,
-        headless::Command::PluginInstall(source) => {
-            let package = runtime.install_plugin(&source)?;
-            println!(
-                "Installed {} {} at {}.",
-                package.id,
-                package.version,
-                package.package_path.display()
-            );
-            Ok(())
+        headless::Command::PluginInstall { source, sha256 } => {
+            plugin_commands::install(&runtime, &source, sha256.as_deref()).await
         }
+        headless::Command::PluginCheck(directory) => plugin_commands::check(&runtime, &directory),
+        headless::Command::PluginList => plugin_commands::list(&runtime),
+        headless::Command::PluginRemove(id) => plugin_commands::remove(&runtime, &id),
         headless::Command::PluginStatePurge(args) => {
             headless::purge_plugin_state(runtime.config_store(), &args)
         }

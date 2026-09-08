@@ -228,7 +228,7 @@ impl GuestStore {
 
     pub(super) fn new_human_callback(
         &mut self,
-    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand> {
+    ) -> Resource<bindings::mimir::commands::command_handlers::HumanCommand> {
         let rep = self.next_callback_rep();
         self.human_callbacks.insert(rep);
         Resource::new_own(rep)
@@ -236,7 +236,7 @@ impl GuestStore {
 
     pub(super) fn new_lazy_skill_callback(
         &mut self,
-    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill> {
+    ) -> Resource<bindings::mimir::prompt::skill_handlers::LazySkill> {
         let rep = self.next_callback_rep();
         self.lazy_skill_callbacks.insert(rep);
         Resource::new_own(rep)
@@ -245,7 +245,7 @@ impl GuestStore {
     pub(super) fn new_agent_callback(
         &mut self,
         id: String,
-    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor> {
+    ) -> Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor> {
         let rep = self.next_callback_rep();
         self.agent_callbacks.insert(rep, id);
         Resource::new_own(rep)
@@ -253,7 +253,7 @@ impl GuestStore {
 
     pub(super) fn agent_callback_id(
         &self,
-        callback: &Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: &Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
     ) -> Result<&str, String> {
         self.agent_callbacks
             .get(&callback.rep())

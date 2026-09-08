@@ -1,7 +1,7 @@
 use mimir_plugin_sdk::{
     Commands, Context, Plugin, Services,
     exports::human_command_handler::{CommandOutcome, CommandRequest},
-    raw::{host_paths, human_commands, plugin_runtime, process},
+    raw::{host_paths, human_commands, plugin_services, process},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -12,7 +12,7 @@ struct Probe {
     done: Cell<u32>,
     commands: Vec<human_commands::Registration>,
     replacement: RefCell<Option<human_commands::Registration>>,
-    tasks: RefCell<Vec<Rc<plugin_runtime::Service>>>,
+    tasks: RefCell<Vec<Rc<plugin_services::Service>>>,
     status: futures::lock::Mutex<()>,
 }
 impl Plugin for Probe {
@@ -92,7 +92,7 @@ impl Plugin for Probe {
             order: 0,
         })?;
         temporary.close(context).await?;
-        let startup = plugin_runtime::start_service(
+        let startup = plugin_services::start_service(
             "startup",
             &mimir_plugin_sdk::json::to_wire(&()).unwrap(),
         )?;
@@ -172,7 +172,7 @@ impl Commands for Probe {
             "start" => self
                 .tasks
                 .borrow_mut()
-                .push(Rc::new(plugin_runtime::start_service(
+                .push(Rc::new(plugin_services::start_service(
                     &request.tail,
                     &mimir_plugin_sdk::json::to_wire(&()).unwrap(),
                 )?)),

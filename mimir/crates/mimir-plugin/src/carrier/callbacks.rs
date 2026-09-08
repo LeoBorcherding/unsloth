@@ -450,18 +450,18 @@ impl GuestInterceptor {
     }
 }
 
-impl bindings::mimir::plugin_runtime::callback_handlers::Host for GuestStore {}
+impl bindings::mimir::commands::command_handlers::Host for GuestStore {}
+impl bindings::mimir::prompt::skill_handlers::Host for GuestStore {}
+impl bindings::mimir::agent::agent_handlers::Host for GuestStore {}
 
-impl bindings::mimir::plugin_runtime::callback_handlers::HostHumanCommand for GuestStore {
-    fn new(
-        &mut self,
-    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand> {
+impl bindings::mimir::commands::command_handlers::HostHumanCommand for GuestStore {
+    fn new(&mut self) -> Resource<bindings::mimir::commands::command_handlers::HumanCommand> {
         self.new_human_callback()
     }
 
     fn drop(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand>,
+        callback: Resource<bindings::mimir::commands::command_handlers::HumanCommand>,
     ) -> wasmtime::Result<()> {
         self.human_callbacks
             .remove(&callback.rep())
@@ -470,14 +470,14 @@ impl bindings::mimir::plugin_runtime::callback_handlers::HostHumanCommand for Gu
     }
 }
 
-impl bindings::mimir::plugin_runtime::callback_handlers::HostLazySkill for GuestStore {
-    fn new(&mut self) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill> {
+impl bindings::mimir::prompt::skill_handlers::HostLazySkill for GuestStore {
+    fn new(&mut self) -> Resource<bindings::mimir::prompt::skill_handlers::LazySkill> {
         self.new_lazy_skill_callback()
     }
 
     fn drop(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill>,
+        callback: Resource<bindings::mimir::prompt::skill_handlers::LazySkill>,
     ) -> wasmtime::Result<()> {
         self.lazy_skill_callbacks
             .remove(&callback.rep())
@@ -486,17 +486,17 @@ impl bindings::mimir::plugin_runtime::callback_handlers::HostLazySkill for Guest
     }
 }
 
-impl bindings::mimir::plugin_runtime::callback_handlers::HostAgentInterceptor for GuestStore {
+impl bindings::mimir::agent::agent_handlers::HostAgentInterceptor for GuestStore {
     fn new(
         &mut self,
         id: String,
-    ) -> Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor> {
+    ) -> Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor> {
         self.new_agent_callback(id)
     }
 
     fn id(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
     ) -> String {
         self.agent_callback_id(&callback)
             .expect("live Agent Interceptor callback resource")
@@ -505,7 +505,7 @@ impl bindings::mimir::plugin_runtime::callback_handlers::HostAgentInterceptor fo
 
     fn drop(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
     ) -> wasmtime::Result<()> {
         self.agent_callbacks
             .remove(&callback.rep())

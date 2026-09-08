@@ -15,7 +15,7 @@ pub trait Services: Plugin {
         &self,
         context: &Context,
         name: &str,
-        input: agent_types::JsonValue,
+        input: crate::raw::json::JsonValue,
     ) -> Result<(), String>;
 }
 

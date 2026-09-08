@@ -1,63 +1,55 @@
-package mimir:plugin-runtime@6.0.0;
+package mimir:plugin@1.0.0;
 
 world tui-callback {
-    export tui-input-handler;
+    export mimir:tui/tui-input-handler@1.0.0;
 }
 
-/// The current Mimir plugin contract. Its executable imports are the sole
-/// declarations of required host Services. Only activate is a required export;
-/// plugins select the callback domains they actually implement below.
+/// Executable imports declare required host Services. Only activation is
+/// mandatory; plugins select their callback domains through the SDK.
 world component {
-
-    import callback-handlers;
-    import plugin-runtime;
-    import plugin-state;
-
-    import prompt-context;
-    import human-commands;
-
-    import session-control;
-
-    import tui-broker;
-
-    import session-observation;
-
-    import agent-runtime;
-
-    import agent-interception;
-
-    import tool-catalog;
-    import tool-invocation;
-
-    import model-runtime;
-
-    import mcp-runtime;
-
-    import process;
-    import host-paths;
-
-    export lifecycle;
+    import mimir:plugin-core/plugin-runtime@1.0.0;
+    import mimir:services/plugin-services@1.0.0;
+    import mimir:state/plugin-state@1.0.0;
+    import mimir:commands/command-handlers@1.0.0;
+    import mimir:commands/human-commands@1.0.0;
+    import mimir:prompt/skill-handlers@1.0.0;
+    import mimir:prompt/prompt-context@1.0.0;
+    import mimir:agent/agent-handlers@1.0.0;
+    import mimir:agent/agent-interception@1.0.0;
+    import mimir:agents/agent-runtime@1.0.0;
+    import mimir:tools/tool-catalog@1.0.0;
+    import mimir:tools/tool-invocation@1.0.0;
+    import mimir:sessions/session-control@1.0.0;
+    import mimir:observations/session-observation@1.0.0;
+    import mimir:model/model-runtime@1.0.0;
+    import mimir:mcp/mcp-runtime@1.0.0;
+    import mimir:host/process@1.0.0;
+    import mimir:host/host-paths@1.0.0;
+    import mimir:tui/tui-broker@1.0.0;
+    import mimir:json/types@1.0.0;
+    import mimir:input/types@1.0.0;
+    import mimir:presentation/types@1.0.0;
+    export mimir:plugin-core/lifecycle@1.0.0;
 }
 
 world component-observer {
     include component;
-    export session-observer;
+    export mimir:observations/session-observer@1.0.0;
 }
 
-/// Convenience world for plugins implementing all callback domains. Every
-/// domain still dispatches to the same Activation instance.
+/// The composed SDK authoring world. Selective exports still share one Activation.
 world component-full {
     include component;
-    export service-handler;
-    export tui-input-handler;
-    export session-observer;
-    export human-command-handler;
-    export lazy-skill-handler;
-    export turn-input-handler;
-    export model-request-handler;
-    export model-response-stream-handler;
-    export tool-pre-execution-handler;
-    export tool-execution-handler;
-    export tool-post-execution-handler;
-    export turn-stopping-handler;
+    export mimir:services/service-handler@1.0.0;
+    export mimir:tui/tui-input-handler@1.0.0;
+    export mimir:observations/session-observer@1.0.0;
+    export mimir:commands/human-command-handler@1.0.0;
+    export mimir:prompt/lazy-skill-handler@1.0.0;
+    export mimir:agent/turn-input-handler@1.0.0;
+    export mimir:agent/model-request-handler@1.0.0;
+    export mimir:agent/model-response-stream-handler@1.0.0;
+    export mimir:agent/tool-pre-execution-handler@1.0.0;
+    export mimir:agent/tool-execution-handler@1.0.0;
+    export mimir:agent/tool-post-execution-handler@1.0.0;
+    export mimir:agent/turn-stopping-handler@1.0.0;
 }

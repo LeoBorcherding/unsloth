@@ -1,6 +1,6 @@
 //! Typed guest display conversion, separate from arbitrary tool input/output JSON.
 
-use mimir_plugin::agent_types as wit;
+use mimir_plugin::presentation_types as wit;
 use mimir_types as host;
 
 macro_rules! enum_codec {

@@ -29,7 +29,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, services) => {
         impl $crate::exports::service_handler::Guest for Adapter {
-            async fn run(context: &$crate::Context, name: String, input: $crate::raw::agent_types::JsonValue) -> Result<(), String> {
+            async fn run(context: &$crate::Context, name: String, input: $crate::raw::json::JsonValue) -> Result<(), String> {
                 $crate::__cancellable(context, <$plugin as $crate::Services>::run_service(&state(), context, &name, input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -37,8 +37,8 @@ macro_rules! export {
     };
     (@domain $plugin:ty, commands) => {
         impl $crate::exports::human_command_handler::Guest for Adapter {
-            fn get_handler() -> $crate::raw::callback_handlers::HumanCommand { $crate::raw::callback_handlers::HumanCommand::new() }
-            async fn execute_command(_: &$crate::raw::callback_handlers::HumanCommand, context: &$crate::Context, request: $crate::exports::human_command_handler::CommandRequest) -> Result<$crate::exports::human_command_handler::CommandOutcome, String> {
+            fn get_handler() -> $crate::raw::command_handlers::HumanCommand { $crate::raw::command_handlers::HumanCommand::new() }
+            async fn execute_command(_: &$crate::raw::command_handlers::HumanCommand, context: &$crate::Context, request: $crate::exports::human_command_handler::CommandRequest) -> Result<$crate::exports::human_command_handler::CommandOutcome, String> {
                 $crate::__cancellable(context, <$plugin as $crate::Commands>::command(&state(), context, request)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -46,8 +46,8 @@ macro_rules! export {
     };
     (@domain $plugin:ty, lazy_skills) => {
         impl $crate::exports::lazy_skill_handler::Guest for Adapter {
-            fn get_handler() -> $crate::raw::callback_handlers::LazySkill { $crate::raw::callback_handlers::LazySkill::new() }
-            async fn load_skill(_: &$crate::raw::callback_handlers::LazySkill, context: &$crate::Context, request: $crate::exports::lazy_skill_handler::PromptRequest) -> Result<String, String> {
+            fn get_handler() -> $crate::raw::skill_handlers::LazySkill { $crate::raw::skill_handlers::LazySkill::new() }
+            async fn load_skill(_: &$crate::raw::skill_handlers::LazySkill, context: &$crate::Context, request: $crate::exports::lazy_skill_handler::PromptRequest) -> Result<String, String> {
                 $crate::__cancellable(context, <$plugin as $crate::LazySkills>::load_skill(&state(), context, request)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -71,7 +71,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, turn_input) => {
         impl $crate::exports::turn_input_handler::Guest for Adapter {
-            async fn intercept_turn_input(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::TurnInput) -> Result<$crate::raw::agent_types::TurnInputOutcome, String> {
+            async fn intercept_turn_input(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::TurnInput) -> Result<$crate::raw::agent_types::TurnInputOutcome, String> {
                 $crate::__cancellable(context, <$plugin as $crate::TurnInput>::intercept_turn_input(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -79,7 +79,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, model_request) => {
         impl $crate::exports::model_request_handler::Guest for Adapter {
-            async fn intercept_model_request(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, request: $crate::raw::agent_types::ModelRequest) -> Result<$crate::raw::agent_types::ModelRequestOutcome, String> {
+            async fn intercept_model_request(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, request: $crate::raw::agent_types::ModelRequest) -> Result<$crate::raw::agent_types::ModelRequestOutcome, String> {
                 $crate::__cancellable(context, <$plugin as $crate::ModelRequest>::intercept_model_request(&state(), context, &handler.id(), request)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -87,7 +87,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, model_response_stream) => {
         impl $crate::exports::model_response_stream_handler::Guest for Adapter {
-            async fn intercept_model_response_stream(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context) -> Result<$crate::raw::agent_types::ModelResponseStream, String> {
+            async fn intercept_model_response_stream(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context) -> Result<$crate::raw::agent_types::ModelResponseStream, String> {
                 $crate::__cancellable(context, <$plugin as $crate::ModelResponseStream>::intercept_model_response_stream(&state(), context, &handler.id())).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -95,7 +95,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, tool_pre_execution) => {
         impl $crate::exports::tool_pre_execution_handler::Guest for Adapter {
-            async fn intercept_tool_pre_execution(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolPreExecution) -> Result<$crate::raw::agent_types::ToolPreExecutionOutcome, String> {
+            async fn intercept_tool_pre_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolPreExecution) -> Result<$crate::raw::agent_types::ToolPreExecutionOutcome, String> {
                 $crate::__cancellable(context, <$plugin as $crate::ToolPreExecution>::intercept_tool_pre_execution(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -103,7 +103,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, tools) => {
         impl $crate::exports::tool_execution_handler::Guest for Adapter {
-            async fn intercept_tool_execution(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolExecution) -> Result<$crate::raw::agent_types::ToolResult, String> {
+            async fn intercept_tool_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolExecution) -> Result<$crate::raw::agent_types::ToolResult, String> {
                 $crate::__cancellable(context, <$plugin as $crate::Tools>::intercept_tool_execution(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -111,7 +111,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, tool_post_execution) => {
         impl $crate::exports::tool_post_execution_handler::Guest for Adapter {
-            async fn intercept_tool_post_execution(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolPostExecution) -> Result<$crate::raw::agent_types::ToolPostExecution, String> {
+            async fn intercept_tool_post_execution(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::ToolPostExecution) -> Result<$crate::raw::agent_types::ToolPostExecution, String> {
                 $crate::__cancellable(context, <$plugin as $crate::ToolPostExecution>::intercept_tool_post_execution(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }
@@ -119,7 +119,7 @@ macro_rules! export {
     };
     (@domain $plugin:ty, turn_stopping) => {
         impl $crate::exports::turn_stopping_handler::Guest for Adapter {
-            async fn intercept_turn_stopping(handler: &$crate::raw::callback_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::TurnStopping) -> Result<$crate::raw::agent_types::TurnStoppingOutcome, String> {
+            async fn intercept_turn_stopping(handler: &$crate::raw::agent_handlers::AgentInterceptor, context: &$crate::Context, input: $crate::raw::agent_types::TurnStopping) -> Result<$crate::raw::agent_types::TurnStoppingOutcome, String> {
                 $crate::__cancellable(context, <$plugin as $crate::TurnStopping>::intercept_turn_stopping(&state(), context, &handler.id(), input)).await.unwrap_or_else(|| Err("plugin operation cancelled".into()))
             }
         }

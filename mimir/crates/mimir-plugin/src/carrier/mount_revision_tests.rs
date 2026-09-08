@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn callback_resources_do_not_require_exports_but_registration_requires_its_exact_handler() {
     use agent_types::{Placement, Point};
-    use bindings::mimir::plugin_runtime::agent_interception::Host as _;
+    use bindings::mimir::agent::agent_interception::Host as _;
 
     let mut store = GuestStore::new("fixture".into(), "{}".into(), None);
     for (point, name) in [
@@ -22,12 +22,12 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
             .unwrap_err();
         assert_eq!(
             error,
-            format!("registration requires callback export `mimir:plugin-runtime/{name}@6.0.0`")
+            format!("registration requires callback export `mimir:agent/{name}@1.0.0`")
         );
     }
     let value = agent_types::JsonValue {
         root: 0,
-        nodes: vec![agent_types::JsonNode::Null],
+        nodes: vec![crate::json_types::JsonNode::Null],
     };
     let descriptor = tool_catalog::Descriptor {
         name: "fixture".into(),
@@ -40,32 +40,29 @@ fn callback_resources_do_not_require_exports_but_registration_requires_its_exact
         use_scope: tool_catalog::UseScope::AllModes,
         presentation: agent_types::ToolPresentation {
             title: "Fixture".into(),
-            display_kind: agent_types::ToolDisplayKind::Generic,
+            display_kind: crate::presentation_types::ToolDisplayKind::Generic,
             summary: None,
             locations: vec![],
-            result_state: agent_types::ToolResultState::Normal,
-            preview: agent_types::ToolPreviewPolicy::Compact,
+            result_state: crate::presentation_types::ToolResultState::Normal,
+            preview: crate::presentation_types::ToolPreviewPolicy::Compact,
             subagent: None,
         },
     };
     let callback = store.new_agent_callback("add".into());
-    let add = bindings::mimir::plugin_runtime::tool_catalog::Host::add(
-        &mut store,
-        callback,
-        descriptor.clone(),
-    )
-    .unwrap_err();
+    let add =
+        bindings::mimir::tools::tool_catalog::Host::add(&mut store, callback, descriptor.clone())
+            .unwrap_err();
     let callback = store.new_agent_callback("takeover".into());
-    let takeover = bindings::mimir::plugin_runtime::tool_catalog::Host::takeover(
+    let takeover = bindings::mimir::tools::tool_catalog::Host::takeover(
         &mut store, 1, callback, descriptor, false,
     )
     .unwrap_err();
     assert_eq!(add, takeover);
-    assert!(add.contains("tool-execution-handler@6.0.0"));
+    assert!(add.contains("tool-execution-handler@1.0.0"));
 
     store
         .callback_exports
-        .insert("mimir:plugin-runtime/tool-execution-handler@6.0.0");
+        .insert("mimir:agent/tool-execution-handler@1.0.0");
     assert!(
         store
             .require_interceptor_export(Point::ToolExecution)

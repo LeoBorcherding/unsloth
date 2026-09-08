@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use mimir_agent::{ToolExecution, ToolPostExecution, ToolPreExecution, TurnStopping};
-use mimir_plugin::agent_types as wit;
+use mimir_plugin::{agent_types as wit, json_types as json, presentation_types as presentation};
 use mimir_provider::{
     CacheAffinity, CompletionRequest, OpenAiOauthTransport, OpenAiProviderOptions,
     OpenAiReasoningSummary, OpenAiServiceTier, OpenAiTextVerbosity, ProviderOptions, ToolChoice,
@@ -303,14 +303,14 @@ pub(super) fn tool_post_from_wit(
 fn structured_value_to_wit<T: serde::Serialize>(
     value: &T,
     label: &str,
-) -> Result<wit::JsonValue, String> {
+) -> Result<json::JsonValue, String> {
     let value = serde_json::to_value(value)
         .map_err(|error| format!("cannot encode tool {label}: {error}"))?;
     json_to_wit(&value)
 }
 
 fn structured_value_from_wit<T: serde::de::DeserializeOwned>(
-    value: wit::JsonValue,
+    value: json::JsonValue,
     label: &str,
 ) -> Result<T, String> {
     let value = json_from_wit(value)?;
@@ -453,36 +453,36 @@ pub(super) fn turn_stopping_to_wit(input: TurnStopping) -> Result<wit::TurnStopp
     })
 }
 
-pub(crate) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
-    fn encode(value: &Value, nodes: &mut Vec<wit::JsonNode>) -> Result<u32, String> {
+pub(crate) fn json_to_wit(value: &Value) -> Result<json::JsonValue, String> {
+    fn encode(value: &Value, nodes: &mut Vec<json::JsonNode>) -> Result<u32, String> {
         let node = match value {
-            Value::Null => wit::JsonNode::Null,
-            Value::Bool(value) => wit::JsonNode::Boolean(*value),
+            Value::Null => json::JsonNode::Null,
+            Value::Bool(value) => json::JsonNode::Boolean(*value),
             Value::Number(value) => {
                 if let Some(value) = value.as_i64() {
-                    wit::JsonNode::Signed(value)
+                    json::JsonNode::Signed(value)
                 } else if let Some(value) = value.as_u64() {
-                    wit::JsonNode::Unsigned(value)
+                    json::JsonNode::Unsigned(value)
                 } else {
                     let value = value
                         .as_f64()
                         .filter(|value| value.is_finite())
                         .ok_or_else(|| "JSON number cannot cross the WIT boundary".to_string())?;
-                    wit::JsonNode::Float(value)
+                    json::JsonNode::Float(value)
                 }
             }
-            Value::String(value) => wit::JsonNode::StringValue(value.clone()),
-            Value::Array(values) => wit::JsonNode::Array(
+            Value::String(value) => json::JsonNode::StringValue(value.clone()),
+            Value::Array(values) => json::JsonNode::Array(
                 values
                     .iter()
                     .map(|value| encode(value, nodes))
                     .collect::<Result<_, _>>()?,
             ),
-            Value::Object(values) => wit::JsonNode::Object(
+            Value::Object(values) => json::JsonNode::Object(
                 values
                     .iter()
                     .map(|(key, value)| {
-                        Ok(wit::JsonField {
+                        Ok(json::JsonField {
                             key: key.clone(),
                             value: encode(value, nodes)?,
                         })
@@ -498,17 +498,17 @@ pub(crate) fn json_to_wit(value: &Value) -> Result<wit::JsonValue, String> {
 
     let mut nodes = Vec::new();
     let root = encode(value, &mut nodes)?;
-    Ok(wit::JsonValue { root, nodes })
+    Ok(json::JsonValue { root, nodes })
 }
 
 #[expect(
     clippy::needless_pass_by_value,
     reason = "decoding consumes the received wire packet after validating its exclusively owned tree"
 )]
-pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
+pub(crate) fn json_from_wit(value: json::JsonValue) -> Result<Value, String> {
     fn decode(
         index: usize,
-        nodes: &[wit::JsonNode],
+        nodes: &[json::JsonNode],
         visiting: &mut [bool],
     ) -> Result<Value, String> {
         if visiting[index] {
@@ -516,16 +516,16 @@ pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
         }
         visiting[index] = true;
         let decoded = match &nodes[index] {
-            wit::JsonNode::Null => Value::Null,
-            wit::JsonNode::Boolean(value) => Value::Bool(*value),
-            wit::JsonNode::Signed(value) => Value::Number(Number::from(*value)),
-            wit::JsonNode::Unsigned(value) => Value::Number(Number::from(*value)),
-            wit::JsonNode::Float(value) => Value::Number(
+            json::JsonNode::Null => Value::Null,
+            json::JsonNode::Boolean(value) => Value::Bool(*value),
+            json::JsonNode::Signed(value) => Value::Number(Number::from(*value)),
+            json::JsonNode::Unsigned(value) => Value::Number(Number::from(*value)),
+            json::JsonNode::Float(value) => Value::Number(
                 Number::from_f64(*value)
                     .ok_or_else(|| "WIT JSON float must be finite".to_string())?,
             ),
-            wit::JsonNode::StringValue(value) => Value::String(value.clone()),
-            wit::JsonNode::Array(children) => Value::Array(
+            json::JsonNode::StringValue(value) => Value::String(value.clone()),
+            json::JsonNode::Array(children) => Value::Array(
                 children
                     .iter()
                     .map(|child| {
@@ -535,7 +535,7 @@ pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
                     })
                     .collect::<Result<_, _>>()?,
             ),
-            wit::JsonNode::Object(fields) => {
+            json::JsonNode::Object(fields) => {
                 let mut keys = HashSet::new();
                 let mut object = Map::new();
                 for field in fields {
@@ -565,8 +565,8 @@ pub(crate) fn json_from_wit(value: wit::JsonValue) -> Result<Value, String> {
     let mut parents = vec![0_u32; value.nodes.len()];
     for node in &value.nodes {
         let children: Box<dyn Iterator<Item = u32> + '_> = match node {
-            wit::JsonNode::Array(children) => Box::new(children.iter().copied()),
-            wit::JsonNode::Object(fields) => Box::new(fields.iter().map(|field| field.value)),
+            json::JsonNode::Array(children) => Box::new(children.iter().copied()),
+            json::JsonNode::Object(fields) => Box::new(fields.iter().map(|field| field.value)),
             _ => Box::new(std::iter::empty()),
         };
         for child in children {
@@ -793,30 +793,30 @@ fn content_block_from_wit(block: wit::ContentBlock) -> Result<ContentBlock, Stri
     })
 }
 
-fn image_source_to_wit(source: &ImageSource) -> wit::ImageSource {
-    wit::ImageSource {
+fn image_source_to_wit(source: &ImageSource) -> presentation::ImageSource {
+    presentation::ImageSource {
         source_type: source.source_type.clone(),
         media_type: source.media_type.clone(),
         data: source.data.clone(),
         url: source.url.clone(),
         detail: source.detail.map(|detail| match detail {
-            ImageDetail::Auto => wit::ImageDetail::Auto,
-            ImageDetail::Low => wit::ImageDetail::Low,
-            ImageDetail::High => wit::ImageDetail::High,
+            ImageDetail::Auto => presentation::ImageDetail::Auto,
+            ImageDetail::Low => presentation::ImageDetail::Low,
+            ImageDetail::High => presentation::ImageDetail::High,
         }),
     }
 }
 
-fn image_source_from_wit(source: wit::ImageSource) -> ImageSource {
+fn image_source_from_wit(source: presentation::ImageSource) -> ImageSource {
     ImageSource {
         source_type: source.source_type,
         media_type: source.media_type,
         data: source.data,
         url: source.url,
         detail: source.detail.map(|detail| match detail {
-            wit::ImageDetail::Auto => ImageDetail::Auto,
-            wit::ImageDetail::Low => ImageDetail::Low,
-            wit::ImageDetail::High => ImageDetail::High,
+            presentation::ImageDetail::Auto => ImageDetail::Auto,
+            presentation::ImageDetail::Low => ImageDetail::Low,
+            presentation::ImageDetail::High => ImageDetail::High,
         }),
     }
 }
@@ -1141,9 +1141,9 @@ mod tests {
         let projected = json_to_wit(&value).expect("project JSON");
         assert_eq!(json_from_wit(projected), Ok(value));
 
-        let aliased = wit::JsonValue {
+        let aliased = json::JsonValue {
             root: 1,
-            nodes: vec![wit::JsonNode::Null, wit::JsonNode::Array(vec![0, 0])],
+            nodes: vec![json::JsonNode::Null, json::JsonNode::Array(vec![0, 0])],
         };
         assert!(json_from_wit(aliased).is_err());
     }

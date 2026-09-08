@@ -1,0 +1,33 @@
+package mimir:commands@1.1.0;
+
+interface command-handlers {
+    resource human-command { constructor(); }
+}
+
+interface human-commands {
+    use mimir:plugin-core/plugin-runtime@1.0.1.{call-context};
+    variant argument { none, optional(string) }
+    record descriptor {
+        name: string,
+        description: string,
+        aliases: list<string>,
+        argument: argument,
+        order: s32,
+    }
+    resource registration {
+        replace: func(descriptor: descriptor) -> result<registration, string>;
+        close: async func(context: borrow<call-context>) -> result<_, string>;
+    }
+    add: func(descriptor: descriptor) -> result<registration, string>;
+}
+
+interface human-command-handler {
+    use mimir:plugin-core/plugin-runtime@1.0.1.{call-context};
+    use command-handlers.{human-command};
+    use mimir:input/types@1.0.2.{input, delivery};
+    record command-submission { input: input, delivery: delivery }
+    record command-request { name: string, tail: string }
+    variant command-outcome { display(string), handled, submit(command-submission) }
+    get-handler: func() -> human-command;
+    execute-command: async func(handler: borrow<human-command>, context: borrow<call-context>, request: command-request) -> result<command-outcome, string>;
+}

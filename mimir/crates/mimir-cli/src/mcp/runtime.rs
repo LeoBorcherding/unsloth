@@ -660,9 +660,7 @@ impl McpRuntime {
     }
 }
 
-fn plugin_object(
-    value: mimir_plugin::agent_types::JsonValue,
-) -> Result<Map<String, Value>, String> {
+fn plugin_object(value: mimir_plugin::json_types::JsonValue) -> Result<Map<String, Value>, String> {
     crate::agent::guest_interception_codec::json_from_wit(value)?
         .as_object()
         .cloned()
@@ -671,7 +669,7 @@ fn plugin_object(
 
 fn plugin_response<T: serde::Serialize>(
     value: T,
-    wrap: impl FnOnce(mimir_plugin::agent_types::JsonValue) -> mimir_plugin::McpResponse,
+    wrap: impl FnOnce(mimir_plugin::json_types::JsonValue) -> mimir_plugin::McpResponse,
 ) -> Result<mimir_plugin::McpResponse, String> {
     let value = serde_json::to_value(value)
         .map_err(|error| format!("MCP server returned an invalid response: {error}"))?;

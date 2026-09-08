@@ -5,7 +5,7 @@ use super::{
     ServiceKey, agent_types, bindings, tool_catalog,
 };
 
-impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
+impl bindings::mimir::tools::tool_catalog::Host for GuestStore {
     fn suppress(&mut self, name: String) -> Result<(), String> {
         let activation = self.activation();
         if activation.publication.load(super::Ordering::Acquire) {
@@ -61,7 +61,7 @@ impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
 
     fn add(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
     ) -> Result<(), String> {
         self.agent_callback_id(&callback)?;
@@ -77,7 +77,7 @@ impl bindings::mimir::plugin_runtime::tool_catalog::Host for GuestStore {
     fn takeover(
         &mut self,
         expected_generation: u64,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
         descriptor: tool_catalog::Descriptor,
         pin_predecessor: bool,
     ) -> Result<(), String> {

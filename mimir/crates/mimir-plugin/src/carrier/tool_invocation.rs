@@ -5,7 +5,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use super::{
     CallContext, GuestStore, agent_types as types,
-    bindings::mimir::plugin_runtime::{session_control, tool_invocation as wit},
+    bindings::mimir::{sessions::session_control, tools::tool_invocation as wit},
 };
 
 type Invoke = dyn Fn(

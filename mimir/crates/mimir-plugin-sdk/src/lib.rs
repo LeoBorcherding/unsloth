@@ -21,7 +21,10 @@ pub mod __exports {
 
 include!(concat!(env!("OUT_DIR"), "/export-macro.rs"));
 
-pub use bindings::mimir::plugin_runtime as raw;
+/// Capability interface aliases, independent of their generated package paths.
+pub mod raw {
+    include!(concat!(env!("OUT_DIR"), "/import-aliases.rs"));
+}
 pub use schemars;
 pub use serde;
 pub use serde_json;

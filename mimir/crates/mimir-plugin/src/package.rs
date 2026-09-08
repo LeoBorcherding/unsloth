@@ -2,6 +2,10 @@
 
 use crate::PluginRuntime;
 
+mod installation;
+use installation::catalog_lock;
+pub use installation::{INSTALL_RECEIPT_FILE_NAME, InstallReceipt, PackageCheck};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
@@ -143,6 +147,15 @@ impl CatalogScan {
         reason = "catalog scanning preserves per-package diagnostics while resolving duplicate identities as one pass"
     )]
     pub fn scan(root: &Path) -> Self {
+        let _lock = match catalog_lock(root) {
+            Ok(lock) => lock,
+            Err(error) => {
+                return Self {
+                    packages: Vec::new(),
+                    diagnostics: vec![Diagnostic::new(DiagnosticStage::Catalog, root, None, error)],
+                };
+            }
+        };
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
@@ -262,6 +275,20 @@ impl PluginRuntime {
     ///
     /// Returns an error if package validation, compilation, staging, or atomic installation fails. An invalid update does not replace the installed package.
     pub fn install_or_update(&self, source: &Path, catalog_root: &Path) -> Result<Package, String> {
+        self.install_with_receipt(source, catalog_root, None)
+    }
+
+    /// Installs staged bytes and host-written provenance in the same transaction.
+    ///
+    /// # Errors
+    /// Returns validation, provenance, or filesystem errors without replacing a valid prior package.
+    pub fn install_with_receipt(
+        &self,
+        source: &Path,
+        catalog_root: &Path,
+        receipt: Option<&InstallReceipt>,
+    ) -> Result<Package, String> {
+        let _lock = catalog_lock(catalog_root)?;
         let source_package = validated_package(source)?;
         self.compile(&source_package)
             .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
@@ -269,11 +296,22 @@ impl PluginRuntime {
         ensure_catalog_root(catalog_root)?;
         let transaction = tempfile::Builder::new()
             .prefix(".mimir-plugin-install-")
-            .tempdir_in(catalog_root)
+            .tempdir_in(catalog_root.parent().unwrap_or_else(|| Path::new(".")))
             .map_err(|error| format!("cannot create package transaction: {error}"))?;
         let staged_path = transaction.path().join(&source_package.id);
         copy_package_tree(source, &staged_path)?;
+        let staged_receipt = staged_path.join(INSTALL_RECEIPT_FILE_NAME);
+        if staged_receipt.exists() {
+            fs::remove_file(&staged_receipt)
+                .map_err(|error| format!("cannot discard copied receipt: {error}"))?;
+        }
+        installation::prepare_receipt(receipt, &staged_path)?;
         let staged_package = validated_package(&staged_path)?;
+        if staged_package.id != source_package.id
+            || staged_package.version != source_package.version
+        {
+            return Err("package identity/version changed while staging installation".into());
+        }
         self.compile(&staged_package)
             .map_err(|diagnostic| diagnostic.attributed(Frontend::Headless))?;
 
@@ -768,6 +806,60 @@ mod tests {
                 .iter()
                 .all(|diagnostic| diagnostic.stage == DiagnosticStage::Manifest)
         );
+    }
+
+    #[test]
+    fn receipt_reinstall_and_remove_preserve_user_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = temp.path().join("catalog");
+        let source_root = temp.path().join("source");
+        let id = "dev.example.receipt";
+        install(&source_root, id, &manifest(id), "plugin.wasm");
+        let source = source_root.join(id);
+        fs::write(
+            source.join("plugin.wasm"),
+            include_bytes!("tool_catalog_guest.wasm"),
+        )
+        .unwrap();
+        fs::write(
+            source.join(INSTALL_RECEIPT_FILE_NAME),
+            "package-supplied junk",
+        )
+        .unwrap();
+        let receipt = InstallReceipt {
+            requested: "./source".into(),
+            resolved: source.display().to_string(),
+            archive_sha256: None,
+        };
+        let runtime = PluginRuntime::new(None).unwrap();
+        let package = runtime
+            .install_with_receipt(&source, &catalog, Some(&receipt))
+            .unwrap();
+        assert_eq!(
+            InstallReceipt::read(&package.package_path).unwrap(),
+            Some(receipt)
+        );
+        // Installing an installed local directory must not inherit stale provenance.
+        runtime
+            .install_or_update(&package.package_path, &catalog)
+            .unwrap();
+        assert_eq!(InstallReceipt::read(&package.package_path).unwrap(), None);
+        assert_eq!(CatalogScan::scan(&catalog).packages.len(), 1);
+        assert!(CatalogScan::scan(&catalog).diagnostics.is_empty());
+        fs::write(temp.path().join("settings.json"), "settings").unwrap();
+        fs::create_dir(temp.path().join("plugin-state")).unwrap();
+        fs::write(temp.path().join("plugin-state/value"), "state").unwrap();
+        runtime.remove_package(id, &catalog).unwrap();
+        assert!(!package.package_path.exists());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("settings.json")).unwrap(),
+            "settings"
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("plugin-state/value")).unwrap(),
+            "state"
+        );
+        assert!(runtime.remove_package("../escape", &catalog).is_err());
     }
 
     #[test]

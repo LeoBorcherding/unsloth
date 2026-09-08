@@ -6,13 +6,13 @@ use async_trait::async_trait;
 use mimir_runtime::ServiceKey;
 use tokio::sync::mpsc;
 
-pub use crate::carrier::bindings::mimir::plugin_runtime::session_control::{
+pub use crate::carrier::bindings::mimir::sessions::session_control::{
     Answer, Completion, Configuration, ConfigurationChange, ContextRevision, ContextSelection,
-    ContextSnapshot, Delivery, Event, Image, Input, McpRemote, McpServer, McpStdio, McpTransport,
-    Mode, ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question,
-    QuestionOption, RequestInfo, RequestStatus, SessionInfo, SessionPage, SkillDescription,
-    SkillSelection, Snapshot, TextRange, UserRequest,
+    ContextSnapshot, Delivery, Event, Input, McpRemote, McpServer, McpStdio, McpTransport, Mode,
+    ModelChoice, PlanArtifact, PlanDecision, PlanStatus, ProviderChoice, Question, QuestionOption,
+    RequestInfo, RequestStatus, SessionInfo, SessionPage, SkillDescription, Snapshot, UserRequest,
 };
+pub use crate::input_types::{Image, SkillSelection, TextRange};
 
 pub const SESSION_CONTROL_SERVICE: ServiceKey<SessionControlService> =
     ServiceKey::new("mimir.session-control");

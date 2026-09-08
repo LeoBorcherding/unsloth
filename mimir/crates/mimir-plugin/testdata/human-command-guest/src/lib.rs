@@ -6,8 +6,8 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@6.0.0;
-            export mimir:plugin-runtime/human-command-handler@6.0.0;
+            include mimir:plugin/component@1.0.0;
+            export mimir:commands/human-command-handler@1.0.0;
         }
     "#,
     world: "fixture",
@@ -16,16 +16,19 @@ wit_bindgen::generate!({
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use exports::mimir::plugin_runtime::human_command_handler;
-use mimir::plugin_runtime::{callback_handlers, human_commands, plugin_runtime as runtime};
+use exports::mimir::commands::human_command_handler;
+use mimir::{
+    commands::{command_handlers, human_commands},
+    plugin_core::plugin_runtime as runtime,
+};
 
 struct HumanCommandGuest;
 thread_local! { static COMMANDS: std::cell::RefCell<Vec<human_commands::Registration>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 static COMMAND_TRAPPED: AtomicBool = AtomicBool::new(false);
 
-impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
-    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
+impl exports::mimir::plugin_core::lifecycle::Guest for HumanCommandGuest {
+    async fn activate(_context: &mimir::plugin_core::plugin_runtime::CallContext) {
         let command = human_commands::add(&human_commands::Descriptor {
             name: "echo".into(),
             description: "Display guest command input".into(),
@@ -67,13 +70,13 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for HumanCommandGuest {
 }
 
 impl human_command_handler::Guest for HumanCommandGuest {
-    fn get_handler() -> callback_handlers::HumanCommand {
-        callback_handlers::HumanCommand::new()
+    fn get_handler() -> command_handlers::HumanCommand {
+        command_handlers::HumanCommand::new()
     }
 
     async fn execute_command(
-        _handler: &callback_handlers::HumanCommand,
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        _handler: &command_handlers::HumanCommand,
+        context: &mimir::plugin_core::plugin_runtime::CallContext,
         request: human_command_handler::CommandRequest,
     ) -> Result<human_command_handler::CommandOutcome, String> {
         match (request.name.as_str(), request.tail.as_str()) {
@@ -94,12 +97,12 @@ impl human_command_handler::Guest for HumanCommandGuest {
             ))),
             ("ask", _) => Ok(human_command_handler::CommandOutcome::Submit(
                 human_command_handler::CommandSubmission {
-                    input: mimir::plugin_runtime::session_control::Input {
+                    input: mimir::sessions::session_control::Input {
                         text: format!("prompt:{}", request.tail),
                         images: vec![],
                         skills: vec![],
                     },
-                    delivery: mimir::plugin_runtime::session_control::Delivery::Start,
+                    delivery: mimir::sessions::session_control::Delivery::Start,
                 },
             )),
             ("context", _) => {

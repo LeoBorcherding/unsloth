@@ -8,14 +8,14 @@ use crate::tui::{
     ContributionGeneration, InputDisposition, InputHandlerId, InputKey, InputModifiers,
     PointerAction, SceneCallback, TuiInput, TuiInputHandler, TuiInputTarget,
 };
-pub use bindings::mimir::plugin_runtime::tui_broker as wit;
+pub use bindings::mimir::tui::tui_broker as wit;
 
 pub(super) mod callback {
     wasmtime::component::bindgen!({
         path: "../mimir-plugin-sdk/wit",
         world: "tui-callback",
         exports: { default: async | store },
-        with: { "mimir:plugin-runtime/tui-broker@6.0.0": super::wit, "mimir:plugin-runtime/plugin-runtime@6.0.0": super::super::bindings::mimir::plugin_runtime::plugin_runtime },
+        with: { "mimir:tui/tui-broker@1.0.0": super::wit, "mimir:plugin-core/plugin-runtime@1.0.0": super::super::bindings::mimir::plugin_core::plugin_runtime },
     });
 }
 
@@ -345,7 +345,7 @@ impl TuiInputHandler for GuestInterceptor {
                             .as_ref()
                             .ok_or_else(|| wasmtime::format_err!("TUI input export missing"))?;
                         let outcome = callback
-                            .mimir_plugin_runtime_tui_input_handler()
+                            .mimir_tui_tui_input_handler()
                             .call_input(
                                 accessor,
                                 Resource::new_borrow(handler.0),
@@ -447,8 +447,7 @@ fn guest_input(input: TuiInput) -> wit::InputEvent {
     }
 }
 
-fn host_tui_span(span: bindings::mimir::plugin_runtime::tui_broker::Span) -> SceneSpan {
-    use bindings::mimir::plugin_runtime::tui_broker as wit;
+fn host_tui_span(span: wit::Span) -> SceneSpan {
     SceneSpan {
         text: span.text,
         tone: match span.tone {
@@ -467,11 +466,11 @@ fn host_tui_span(span: bindings::mimir::plugin_runtime::tui_broker::Span) -> Sce
     }
 }
 
-fn host_tui_spans(spans: Vec<bindings::mimir::plugin_runtime::tui_broker::Span>) -> Vec<SceneSpan> {
+fn host_tui_spans(spans: Vec<wit::Span>) -> Vec<SceneSpan> {
     spans.into_iter().map(host_tui_span).collect()
 }
 
-fn host_tui_line(line: bindings::mimir::plugin_runtime::tui_broker::Line) -> SceneLine {
+fn host_tui_line(line: wit::Line) -> SceneLine {
     SceneLine {
         spans: host_tui_spans(line.spans),
         callback: line

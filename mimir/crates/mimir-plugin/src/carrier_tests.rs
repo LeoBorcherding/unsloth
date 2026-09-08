@@ -450,7 +450,13 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ("turn-stopping-handler", "intercept-turn-stopping"),
         ("tui-input-handler", "input"),
     ] {
-        let interface = format!("mimir:plugin-runtime/{interface}@6.0.0");
+        let package = match interface {
+            "human-command-handler" => "commands",
+            "lazy-skill-handler" => "prompt",
+            "tui-input-handler" => "tui",
+            _ => "agent",
+        };
+        let interface = format!("mimir:{package}/{interface}@1.0.0");
         cases.push((format!(r#"(instance (export "{interface}"))"#), function));
         cases.push((
             format!(
@@ -461,7 +467,7 @@ fn malformed_optional_exports_reject_before_trapping_initializers_run() {
         ));
     }
     cases.push((
-        r#"(instance (export "mimir:plugin-runtime/session-observer@6.0.0"))"#.into(),
+        r#"(instance (export "mimir:observations/session-observer@1.0.0"))"#.into(),
         "observe",
     ));
     for (export, expected) in cases {
@@ -1418,7 +1424,7 @@ async fn real_guest_registers_and_executes_every_agent_interception_point() {
     fn null_json() -> ai::JsonValue {
         ai::JsonValue {
             root: 0,
-            nodes: vec![ai::JsonNode::Null],
+            nodes: vec![crate::json_types::JsonNode::Null],
         }
     }
 
@@ -2165,7 +2171,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
                     metadata: None,
                     output_profile: ai::JsonValue {
                         root: 0,
-                        nodes: vec![ai::JsonNode::Object(Vec::new())],
+                        nodes: vec![crate::json_types::JsonNode::Object(Vec::new())],
                     },
                     presentation: None,
                     display_content: vec![],
@@ -2189,7 +2195,7 @@ async fn real_guest_tools_lower_descriptors_callbacks_and_nested_invocation_thro
         tool_name: "GuestEcho".to_string(),
         input: ai::JsonValue {
             root: 0,
-            nodes: vec![ai::JsonNode::Object(Vec::new())],
+            nodes: vec![crate::json_types::JsonNode::Object(Vec::new())],
         },
     };
     let echo = registrations[0]

@@ -33,7 +33,7 @@ async fn executable_guest_covers_discovery_progress_completion_and_all_operation
                     .await?;
                 let empty = || agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![agent_types::JsonNode::Object(Vec::new())],
+                    nodes: vec![crate::json_types::JsonNode::Object(Vec::new())],
                 };
                 Ok(match request {
                     McpRequest::ListTools { cursor, .. } => {

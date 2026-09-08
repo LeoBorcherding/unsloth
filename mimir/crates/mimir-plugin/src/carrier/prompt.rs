@@ -3,8 +3,7 @@ use mimir_tools::prompt_context::{
 };
 
 use super::{
-    GuestStore, Resource, bindings::mimir::plugin_runtime::prompt_context as wit,
-    guest_skill_loader,
+    GuestStore, Resource, bindings::mimir::prompt::prompt_context as wit, guest_skill_loader,
 };
 
 pub(super) struct RegisteredPrompt {

@@ -17,7 +17,7 @@ use crate::{
     tui::TUI_BROKER_SERVICE,
 };
 
-/// One exact executable Service import accepted by the current Component carrier.
+/// A host service required by an executable import or resource identity.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum HostImport {
     WasiP2,
@@ -26,22 +26,21 @@ pub(crate) enum HostImport {
     Process,
     HostPaths,
     PluginRuntime,
+    PluginServices,
     PluginState,
     PromptContext,
     HumanCommands,
     SessionControl,
-
     AgentRuntime,
     AgentInterception,
     ToolCatalog,
     ToolInvocation,
     ModelRuntime,
-
     McpRuntime,
-
     TuiBroker,
-
-    CallbackHandlers,
+    CommandHandlers,
+    SkillHandlers,
+    AgentHandlers,
 }
 
 #[derive(Clone, Copy)]
@@ -61,91 +60,121 @@ const fn entry(interface: &'static str, service: HostImport, fixture: &'static s
 }
 
 /// Mimir interfaces declare semantic services; WASI families use the runtime linker.
-const IMPORT_REGISTRY: [ImportEntry; 17] = [
+const IMPORT_REGISTRY: [ImportEntry; 23] = [
     entry(
-        "mimir:plugin-runtime/host-paths@6.0.0",
+        "mimir:host/host-paths@1.0.0",
         HostImport::HostPaths,
         "src/sdk_lifecycle_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/process@6.0.0",
+        "mimir:host/process@1.0.0",
         HostImport::Process,
         "src/host_system_process_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-runtime@6.0.0",
+        "mimir:plugin-core/plugin-runtime@1.0.0",
         HostImport::PluginRuntime,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/plugin-state@6.0.0",
+        "mimir:services/plugin-services@1.0.0",
+        HostImport::PluginServices,
+        "src/sdk_lifecycle_guest.wasm",
+    ),
+    entry(
+        "mimir:state/plugin-state@1.0.0",
         HostImport::PluginState,
         "testdata/issue-31-policy/plugin.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/prompt-context@6.0.0",
+        "mimir:prompt/prompt-context@1.0.0",
         HostImport::PromptContext,
         "src/prompt_context_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/human-commands@6.0.0",
+        "mimir:commands/human-commands@1.0.0",
         HostImport::HumanCommands,
         "src/human_command_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/session-control@6.0.0",
+        "mimir:sessions/session-control@1.0.0",
         HostImport::SessionControl,
         "src/session_control_guest.wasm",
     ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/session-observation@6.0.0",
+        interface: "mimir:observations/session-observation@1.0.0",
         service: None,
         fixture: "testdata/issue-31-policy/plugin.wasm",
     },
     entry(
-        "mimir:plugin-runtime/agent-runtime@6.0.0",
+        "mimir:agents/agent-runtime@1.0.0",
         HostImport::AgentRuntime,
         "src/agent_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/agent-interception@6.0.0",
+        "mimir:agent/agent-interception@1.0.0",
         HostImport::AgentInterception,
         "src/agent_interceptor_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-invocation@6.0.0",
+        "mimir:tools/tool-invocation@1.0.0",
         HostImport::ToolInvocation,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tool-catalog@6.0.0",
+        "mimir:tools/tool-catalog@1.0.0",
         HostImport::ToolCatalog,
         "src/tool_catalog_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/model-runtime@6.0.0",
+        "mimir:model/model-runtime@1.0.0",
         HostImport::ModelRuntime,
         "src/model_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/mcp-runtime@6.0.0",
+        "mimir:mcp/mcp-runtime@1.0.0",
         HostImport::McpRuntime,
         "src/mcp_runtime_guest.wasm",
     ),
     entry(
-        "mimir:plugin-runtime/tui-broker@6.0.0",
+        "mimir:tui/tui-broker@1.0.0",
         HostImport::TuiBroker,
         "src/tui_broker_import.wat",
     ),
     entry(
-        "mimir:plugin-runtime/callback-handlers@6.0.0",
-        HostImport::CallbackHandlers,
+        "mimir:commands/command-handlers@1.0.0",
+        HostImport::CommandHandlers,
         "src/human_command_guest.wasm",
     ),
+    entry(
+        "mimir:prompt/skill-handlers@1.0.0",
+        HostImport::SkillHandlers,
+        "src/prompt_context_guest.wasm",
+    ),
+    entry(
+        "mimir:agent/agent-handlers@1.0.0",
+        HostImport::AgentHandlers,
+        "src/agent_interceptor_guest.wasm",
+    ),
     ImportEntry {
-        interface: "mimir:plugin-runtime/agent-types@6.0.0",
+        interface: "mimir:agent/agent-types@1.0.0",
         service: None,
         fixture: "src/agent_interceptor_guest.wasm",
+    },
+    ImportEntry {
+        interface: "mimir:json/types@1.0.0",
+        service: None,
+        fixture: "src/model_runtime_guest.wasm",
+    },
+    ImportEntry {
+        interface: "mimir:input/types@1.0.0",
+        service: None,
+        fixture: "src/human_command_guest.wasm",
+    },
+    ImportEntry {
+        interface: "mimir:presentation/types@1.0.0",
+        service: None,
+        fixture: "src/tool_catalog_guest.wasm",
     },
 ];
 
@@ -160,7 +189,7 @@ impl HostImport {
     pub(crate) const fn diagnostic_name(self) -> &'static str {
         match self {
             import if import.is_host_system() => "Host System",
-            Self::PluginRuntime => "Plugin Runtime",
+            Self::PluginRuntime | Self::PluginServices => "Plugin Runtime",
             Self::PluginState => "Plugin State",
             Self::PromptContext => "Prompt and Context Registry",
             Self::HumanCommands => "Human Command Registry",
@@ -174,7 +203,9 @@ impl HostImport {
 
             Self::TuiBroker => "TUI Broker",
 
-            Self::CallbackHandlers => "Callback Handlers",
+            Self::CommandHandlers => "Command Handlers",
+            Self::SkillHandlers => "Skill Handlers",
+            Self::AgentHandlers => "Agent Handlers",
             _ => "Host System",
         }
     }
@@ -182,7 +213,7 @@ impl HostImport {
     fn add_requirement(self, spec: ComponentSpec) -> ComponentSpec {
         match self {
             import if import.is_host_system() => spec.require(HOST_SYSTEM_SERVICE),
-            Self::PluginRuntime => spec.require(PLUGIN_RUNTIME_SERVICE),
+            Self::PluginRuntime | Self::PluginServices => spec.require(PLUGIN_RUNTIME_SERVICE),
             Self::PluginState => spec.require(PLUGIN_STATE_SERVICE),
             Self::PromptContext => spec.require(PROMPT_CONTEXT_SERVICE),
             Self::HumanCommands => spec.require(HUMAN_COMMANDS_SERVICE),
@@ -197,7 +228,7 @@ impl HostImport {
 
             Self::TuiBroker => spec.require(TUI_BROKER_SERVICE),
 
-            Self::CallbackHandlers => spec,
+            Self::CommandHandlers | Self::SkillHandlers | Self::AgentHandlers => spec,
             _ => spec.require(HOST_SYSTEM_SERVICE),
         }
     }
@@ -206,88 +237,42 @@ impl HostImport {
         self,
         linker: &mut component::Linker<GuestStore>,
     ) -> Result<(), String> {
+        use bindings::mimir::{
+            agent, agents, commands, host, mcp, model, plugin_core, prompt, services, sessions,
+            state, tools, tui,
+        };
+        // Generated implementations all share this store; each arm links only
+        // the interface selected by the component's actual imports.
+        macro_rules! link {
+            ($package:ident::$interface:ident) => {
+                $package::$interface::add_to_linker::<_, component::HasSelf<GuestStore>>(
+                    linker,
+                    |store| store,
+                )
+            };
+        }
         let result = match self {
             Self::WasiP2 => wasmtime_wasi::p2::add_to_linker_async(linker),
             Self::WasiP3 => wasmtime_wasi::p3::add_to_linker(linker),
             Self::WasiHttpP3 => wasmtime_wasi_http::p3::add_to_linker(linker),
-            Self::HostPaths => bindings::mimir::plugin_runtime::host_paths::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::Process => bindings::mimir::plugin_runtime::process::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::PluginRuntime => {
-                bindings::mimir::plugin_runtime::plugin_runtime::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::PluginState => bindings::mimir::plugin_runtime::plugin_state::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::PromptContext => {
-                bindings::mimir::plugin_runtime::prompt_context::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::HumanCommands => {
-                bindings::mimir::plugin_runtime::human_commands::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::SessionControl => {
-                bindings::mimir::plugin_runtime::session_control::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::AgentRuntime => bindings::mimir::plugin_runtime::agent_runtime::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-
-            Self::AgentInterception => {
-                bindings::mimir::plugin_runtime::agent_interception::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::ToolInvocation => {
-                bindings::mimir::plugin_runtime::tool_invocation::add_to_linker::<
-                    GuestStore,
-                    wasmtime::component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
-            Self::ToolCatalog => bindings::mimir::plugin_runtime::tool_catalog::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-            Self::ModelRuntime => bindings::mimir::plugin_runtime::model_runtime::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-
-            Self::McpRuntime => bindings::mimir::plugin_runtime::mcp_runtime::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-
-            Self::TuiBroker => bindings::mimir::plugin_runtime::tui_broker::add_to_linker::<
-                _,
-                component::HasSelf<GuestStore>,
-            >(linker, |store| store),
-
-            Self::CallbackHandlers => {
-                bindings::mimir::plugin_runtime::callback_handlers::add_to_linker::<
-                    _,
-                    component::HasSelf<GuestStore>,
-                >(linker, |store| store)
-            }
+            Self::HostPaths => link!(host::host_paths),
+            Self::Process => link!(host::process),
+            Self::PluginRuntime => link!(plugin_core::plugin_runtime),
+            Self::PluginServices => link!(services::plugin_services),
+            Self::PluginState => link!(state::plugin_state),
+            Self::PromptContext => link!(prompt::prompt_context),
+            Self::HumanCommands => link!(commands::human_commands),
+            Self::SessionControl => link!(sessions::session_control),
+            Self::AgentRuntime => link!(agents::agent_runtime),
+            Self::AgentInterception => link!(agent::agent_interception),
+            Self::ToolInvocation => link!(tools::tool_invocation),
+            Self::ToolCatalog => link!(tools::tool_catalog),
+            Self::ModelRuntime => link!(model::model_runtime),
+            Self::McpRuntime => link!(mcp::mcp_runtime),
+            Self::TuiBroker => link!(tui::tui_broker),
+            Self::CommandHandlers => link!(commands::command_handlers),
+            Self::SkillHandlers => link!(prompt::skill_handlers),
+            Self::AgentHandlers => link!(agent::agent_handlers),
         };
         result.map_err(|error| error.to_string())
     }
@@ -320,6 +305,51 @@ fn needs_runtime_import(engine: &Engine, item: &component::types::ComponentItem)
     }
 }
 
+/// Classify names on the compatible line that Wasmtime will resolve. Linking
+/// still checks every imported function and resource; a matching name is not
+/// proof of structural or behavioral compatibility.
+pub(crate) fn compatible_interface(requested: &str, supported: &str) -> bool {
+    if requested == supported {
+        return true;
+    }
+    let (Some((name, requested)), Some((expected, supported))) =
+        (requested.rsplit_once('@'), supported.rsplit_once('@'))
+    else {
+        return false;
+    };
+    if name != expected {
+        return false;
+    }
+    let (Ok(requested), Ok(supported)) = (
+        semver::Version::parse(requested),
+        semver::Version::parse(supported),
+    ) else {
+        return false;
+    };
+    requested.pre.is_empty()
+        && supported.pre.is_empty()
+        && requested.major == supported.major
+        && (requested.major != 0
+            || (requested.minor == supported.minor
+                && (requested.minor != 0 || requested.patch == supported.patch)))
+}
+
+pub(crate) fn unsupported_interface<'a>(
+    direction: &str,
+    requested: &str,
+    supported: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let identity = requested.split('@').next().unwrap_or(requested);
+    if let Some(supported) = supported
+        .into_iter()
+        .find(|name| name.split('@').next() == Some(identity))
+    {
+        format!("unsupported {direction} {requested:?}; supported compatible line: {supported}")
+    } else {
+        format!("unsupported {direction} {requested:?}; no host contract provides this interface")
+    }
+}
+
 pub(crate) fn inspect_imports(
     engine: &Engine,
     component: &component::Component,
@@ -330,9 +360,14 @@ pub(crate) fn inspect_imports(
             imports.insert(import);
             continue;
         }
-        let Some(entry) = IMPORT_REGISTRY.iter().find(|entry| entry.interface == name) else {
-            return Err(format!(
-                "unsupported Component import {name:?}; expected Mimir plugin ABI @6.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"
+        let Some(entry) = IMPORT_REGISTRY
+            .iter()
+            .find(|entry| compatible_interface(name, entry.interface))
+        else {
+            return Err(unsupported_interface(
+                "Component import",
+                name,
+                IMPORT_REGISTRY.iter().map(|entry| entry.interface),
             ));
         };
         if let Some(service) = entry.service
@@ -364,7 +399,10 @@ mod tests {
             .map(|entry| entry.interface)
             .collect::<BTreeSet<_>>();
         assert_eq!(interfaces.len(), IMPORT_REGISTRY.len());
-        assert!(interfaces.iter().all(|name| { name.ends_with("@6.0.0") }));
+        assert!(interfaces.iter().all(|name| {
+            name.rsplit_once('@')
+                .is_some_and(|(_, version)| semver::Version::parse(version).is_ok())
+        }));
         for entry in IMPORT_REGISTRY {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.fixture);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| {
@@ -429,7 +467,7 @@ mod tests {
         ] {
             let bytes = wat::parse_str(format!(
                 "(component (type $service (instance (type string) {exports})) \
-                 (import \"mimir:plugin-runtime/session-control@6.0.0\" (instance (type $service))))"
+                 (import \"mimir:sessions/session-control@1.0.0\" (instance (type $service))))"
             ))
             .unwrap();
             let component = component::Component::new(&engine, bytes).unwrap();
@@ -444,19 +482,51 @@ mod tests {
     }
 
     #[test]
+    fn compatible_patch_interface_reaches_structural_linking() {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config).unwrap();
+        // An empty instance has no service authority; exercise a real resource
+        // and constructor so both admission and Wasmtime's type check run.
+        for version in ["1.0.1", "1.1.0"] {
+            let bytes = wat::parse_str(format!(
+                r#"(component
+                    (type $service (instance
+                        (export "input-handler" (type $handler (sub resource)))
+                        (type $owned (own $handler))
+                        (export "[constructor]input-handler" (func (result $owned)))))
+                    (import "mimir:tui/tui-broker@{version}" (instance (type $service))))"#,
+            ))
+            .unwrap();
+            let component = component::Component::new(&engine, bytes).unwrap();
+            let imports = inspect_imports(&engine, &component).unwrap();
+            assert!(imports.contains(&HostImport::TuiBroker));
+            let mut linker = component::Linker::<GuestStore>::new(&engine);
+            for import in imports {
+                import.add_to_linker(&mut linker).unwrap();
+            }
+            linker.instantiate_pre(&component).unwrap();
+        }
+    }
+
+    #[test]
     fn recognized_interface_with_unsupported_version_is_rejected() {
         let engine = Engine::default();
         let bytes = wat::parse_str(
             r#"(component
                 (type $service (instance))
-                (import "mimir:plugin-runtime/plugin-runtime@5.0.0"
+                (import "mimir:plugin-core/plugin-runtime@2.0.0"
                     (instance (type $service))))"#,
         )
         .unwrap();
         let component = component::Component::new(&engine, bytes).unwrap();
         let error = inspect_imports(&engine, &component).unwrap_err();
-        assert!(error.contains("plugin-runtime@5.0.0"));
-        assert!(error.contains("expected Mimir plugin ABI @6.0.0 or a supported WASI family; rebuild the plugin with the matching Mimir SDK"));
+        assert!(error.contains("mimir:plugin-core/plugin-runtime@2.0.0"));
+        assert!(
+            error.contains("supported compatible line: mimir:plugin-core/plugin-runtime@1.0.0")
+        );
     }
 
     #[test]

@@ -1059,7 +1059,7 @@ mod observation_parity_tests {
         assert_eq!(finished.model_output, "model");
         assert_eq!(finished.invocation_id, "read-invocation");
         assert!(matches!(&finished.display_content[0],
-            mimir_plugin::agent_types::DisplayContent::Text(text) if text == "DISPLAY_ONLY_SENTINEL"));
+            mimir_plugin::presentation_types::DisplayContent::Text(text) if text == "DISPLAY_ONLY_SENTINEL"));
         assert_eq!(finished.details_json, r#"{"reason":"test"}"#);
         assert!(matches!(
             finished.output_profile,
@@ -1067,7 +1067,7 @@ mod observation_parity_tests {
         ));
         assert!(matches!(
             finished.presentation.display_kind,
-            mimir_plugin::agent_types::ToolDisplayKind::FileRead
+            mimir_plugin::presentation_types::ToolDisplayKind::FileRead
         ));
         assert_eq!(finished.duration_ms, 17);
     }

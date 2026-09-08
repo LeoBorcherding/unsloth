@@ -2,7 +2,7 @@
 
 use super::{Arc, Future, GuestObserver, GuestStore, Pin, bindings};
 
-impl bindings::mimir::plugin_runtime::session_observation::Host for GuestStore {}
+impl bindings::mimir::observations::session_observation::Host for GuestStore {}
 
 type ObservationRetirement = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>>;
 type ObservationRegistrar = Arc<

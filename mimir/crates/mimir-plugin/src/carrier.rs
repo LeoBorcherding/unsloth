@@ -93,41 +93,41 @@ pub use agent::{
 pub(crate) mod bindings;
 /// Owned types from the exact current Session Observation WIT contract.
 pub mod session_observation {
-    pub use super::bindings::mimir::plugin_runtime::session_observation::*;
+    pub use super::bindings::mimir::observations::session_observation::*;
 }
 
 /// Owned Tool Catalog values from the exact current WIT contract.
 pub mod tool_catalog {
-    pub use super::bindings::mimir::plugin_runtime::tool_catalog::*;
+    pub use super::bindings::mimir::tools::tool_catalog::*;
 }
 
 /// Owned Human Command descriptor values from the exact current WIT contract.
 pub mod human_commands {
-    pub use super::bindings::mimir::plugin_runtime::human_commands::*;
+    pub use super::bindings::mimir::commands::human_commands::*;
 }
 
 /// Owned values returned by guest Human Command callbacks.
 pub mod human_command_handler {
-    pub use super::bindings::exports::mimir::plugin_runtime::human_command_handler::{
+    pub use super::bindings::exports::mimir::commands::human_command_handler::{
         CommandOutcome as Outcome, CommandRequest as Request,
     };
 }
 
 /// Owned values passed to guest lazy-skill callbacks.
 pub mod prompt_context_handler {
-    pub use super::bindings::exports::mimir::plugin_runtime::lazy_skill_handler::PromptRequest as Request;
+    pub use super::bindings::exports::mimir::prompt::lazy_skill_handler::PromptRequest as Request;
 }
 
 pub use session_observation::{Observation as GuestObservation, Source as GuestObservationSource};
 
 /// Owned values from the exact Agent Interception WIT contract.
 pub mod agent_types {
-    pub use super::bindings::mimir::plugin_runtime::agent_types::*;
+    pub use super::bindings::mimir::agent::agent_types::*;
 }
 
-use bindings::mimir::plugin_runtime::{
-    agent_runtime as host_agent_runtime, mcp_runtime as host_mcp_runtime,
-    model_runtime as host_model_runtime, process as host_process,
+use bindings::mimir::{
+    agents::agent_runtime as host_agent_runtime, host::process as host_process,
+    mcp::mcp_runtime as host_mcp_runtime, model::model_runtime as host_model_runtime,
 };
 
 const DEFAULT_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -267,14 +267,17 @@ type GuestPre = component::InstancePre<GuestStore>;
 
 // Optional callbacks are checked before initialization and loaded from the sole instance.
 macro_rules! optional_exports {
-    ($($field:ident $(($point:ident))?: $module:ident = $interface:literal {
+    ($($field:ident $(($point:ident))?: $package:ident::$module:ident = $interface:literal {
         $($function:literal: $params:ty => $result:ty),+ $(,)?
     }),+ $(,)?) => {
         #[derive(Clone)]
         struct OptionalExports {
-            $($field: Option<bindings::exports::mimir::plugin_runtime::$module::Guest>,)+
+            $($field: Option<bindings::exports::mimir::$package::$module::Guest>,)+
         }
         impl OptionalExports {
+            fn interfaces() -> &'static [&'static str] {
+                &[$($interface),+]
+            }
             fn interceptor_name(point: agent_types::Point) -> &'static str {
                 match point { $($(agent_types::Point::$point => $interface,)?)+ }
             }
@@ -290,57 +293,59 @@ macro_rules! optional_exports {
             fn new(pre: &GuestPre, store: &mut Store<GuestStore>, raw: &component::Instance) -> wasmtime::Result<Self> {
                 Ok(Self {
                     $($field: has_export(pre, $interface)
-                        .then(|| bindings::exports::mimir::plugin_runtime::$module::GuestIndices::new(pre)?.load(&mut *store, raw))
+                        .then(|| bindings::exports::mimir::$package::$module::GuestIndices::new(pre)?.load(&mut *store, raw))
                         .transpose()?,)+
                 })
             }
-            $(fn $field(&self) -> wasmtime::Result<&bindings::exports::mimir::plugin_runtime::$module::Guest> {
+            $(fn $field(&self) -> wasmtime::Result<&bindings::exports::mimir::$package::$module::Guest> {
                 self.$field.as_ref().ok_or_else(|| wasmtime::format_err!("missing callback export `{}`", $interface))
             })+
         }
     };
 }
 
-type CallContext = Resource<bindings::mimir::plugin_runtime::plugin_runtime::CallContext>;
+type CallContext = Resource<bindings::mimir::plugin_core::plugin_runtime::CallContext>;
 
-type AgentCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>;
-type CommandCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::HumanCommand>;
-type SkillCallback = Resource<bindings::mimir::plugin_runtime::callback_handlers::LazySkill>;
+type AgentCallback = Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>;
+type CommandCallback = Resource<bindings::mimir::commands::command_handlers::HumanCommand>;
+type SkillCallback = Resource<bindings::mimir::prompt::skill_handlers::LazySkill>;
 optional_exports! {
-    service: service_handler = "mimir:plugin-runtime/service-handler@6.0.0" {
+    service: services::service_handler = "mimir:services/service-handler@1.0.0" {
         "run": (CallContext, String, agent_types::JsonValue) => (Result<(), String>,),
     },
-    human_command: human_command_handler = "mimir:plugin-runtime/human-command-handler@6.0.0" {
+    human_command: commands::human_command_handler = "mimir:commands/human-command-handler@1.0.0" {
         "get-handler": () => (CommandCallback,),
         "execute-command": (CommandCallback, CallContext, human_command_handler::Request) => (Result<human_command_handler::Outcome, String>,),
     },
-    lazy_skill: lazy_skill_handler = "mimir:plugin-runtime/lazy-skill-handler@6.0.0" {
+    lazy_skill: prompt::lazy_skill_handler = "mimir:prompt/lazy-skill-handler@1.0.0" {
         "get-handler": () => (SkillCallback,),
         "load-skill": (SkillCallback, CallContext, prompt_context_handler::Request) => (Result<String, String>,),
     },
-    turn_input(TurnInput): turn_input_handler = "mimir:plugin-runtime/turn-input-handler@6.0.0" {
+    turn_input(TurnInput): agent::turn_input_handler = "mimir:agent/turn-input-handler@1.0.0" {
         "intercept-turn-input": (AgentCallback, CallContext, agent_types::TurnInput) => (Result<agent_types::TurnInputOutcome, String>,),
     },
-    model_request(ModelRequest): model_request_handler = "mimir:plugin-runtime/model-request-handler@6.0.0" {
+    model_request(ModelRequest): agent::model_request_handler = "mimir:agent/model-request-handler@1.0.0" {
         "intercept-model-request": (AgentCallback, CallContext, agent_types::ModelRequest) => (Result<agent_types::ModelRequestOutcome, String>,),
     },
-    model_response_stream(ModelResponseStream): model_response_stream_handler = "mimir:plugin-runtime/model-response-stream-handler@6.0.0" {
+    model_response_stream(ModelResponseStream): agent::model_response_stream_handler = "mimir:agent/model-response-stream-handler@1.0.0" {
         "intercept-model-response-stream": (AgentCallback, CallContext) => (Result<agent_types::ModelResponseStream, String>,),
     },
-    tool_pre_execution(ToolPreExecution): tool_pre_execution_handler = "mimir:plugin-runtime/tool-pre-execution-handler@6.0.0" {
+    tool_pre_execution(ToolPreExecution): agent::tool_pre_execution_handler = "mimir:agent/tool-pre-execution-handler@1.0.0" {
         "intercept-tool-pre-execution": (AgentCallback, CallContext, agent_types::ToolPreExecution) => (Result<agent_types::ToolPreExecutionOutcome, String>,),
     },
-    tool_execution(ToolExecution): tool_execution_handler = "mimir:plugin-runtime/tool-execution-handler@6.0.0" {
+    tool_execution(ToolExecution): agent::tool_execution_handler = "mimir:agent/tool-execution-handler@1.0.0" {
         "intercept-tool-execution": (AgentCallback, CallContext, agent_types::ToolExecution) => (Result<agent_types::ToolResult, String>,),
     },
-    tool_post_execution(ToolPostExecution): tool_post_execution_handler = "mimir:plugin-runtime/tool-post-execution-handler@6.0.0" {
+    tool_post_execution(ToolPostExecution): agent::tool_post_execution_handler = "mimir:agent/tool-post-execution-handler@1.0.0" {
         "intercept-tool-post-execution": (AgentCallback, CallContext, agent_types::ToolPostExecution) => (Result<agent_types::ToolPostExecution, String>,),
     },
-    turn_stopping(TurnStopping): turn_stopping_handler = "mimir:plugin-runtime/turn-stopping-handler@6.0.0" {
+    turn_stopping(TurnStopping): agent::turn_stopping_handler = "mimir:agent/turn-stopping-handler@1.0.0" {
         "intercept-turn-stopping": (AgentCallback, CallContext, agent_types::TurnStopping) => (Result<agent_types::TurnStoppingOutcome, String>,),
     },
 }
-const TUI_INPUT_EXPORT: &str = "mimir:plugin-runtime/tui-input-handler@6.0.0";
+const LIFECYCLE_EXPORT: &str = "mimir:plugin-core/lifecycle@1.0.0";
+const SESSION_OBSERVER_EXPORT: &str = "mimir:observations/session-observer@1.0.0";
+const TUI_INPUT_EXPORT: &str = "mimir:tui/tui-input-handler@1.0.0";
 
 fn has_export(pre: &GuestPre, name: &str) -> bool {
     pre.component().get_export_index(None, name).is_some()
@@ -382,15 +387,30 @@ where
 }
 
 fn validate_exports(pre: &GuestPre) -> Result<(), String> {
-    check_export::<(CallContext,), ()>(
-        pre,
-        Some("mimir:plugin-runtime/lifecycle@6.0.0"),
-        "activate",
-    )?;
-    if has_export(pre, "mimir:plugin-runtime/session-observer@6.0.0") {
+    let supported = || {
+        OptionalExports::interfaces().iter().copied().chain([
+            LIFECYCLE_EXPORT,
+            SESSION_OBSERVER_EXPORT,
+            TUI_INPUT_EXPORT,
+        ])
+    };
+    for (name, _) in pre.component().component_type().exports(pre.engine()) {
+        if name.starts_with("mimir:")
+            && !supported()
+                .any(|expected| crate::service_registry::compatible_interface(name, expected))
+        {
+            return Err(crate::service_registry::unsupported_interface(
+                "Mimir callback",
+                name,
+                supported(),
+            ));
+        }
+    }
+    check_export::<(CallContext,), ()>(pre, Some(LIFECYCLE_EXPORT), "activate")?;
+    if has_export(pre, SESSION_OBSERVER_EXPORT) {
         check_export::<(CallContext, GuestObservation), ()>(
             pre,
-            Some("mimir:plugin-runtime/session-observer@6.0.0"),
+            Some(SESSION_OBSERVER_EXPORT),
             "observe",
         )?;
     }
@@ -694,8 +714,8 @@ fn guest_skill_loader(
 
 /// Optional typed export domains loaded from the Activation's sole instance.
 struct GuestBindings {
-    activate: bindings::exports::mimir::plugin_runtime::lifecycle::Guest,
-    observe: Option<bindings::exports::mimir::plugin_runtime::session_observer::Guest>,
+    activate: bindings::exports::mimir::plugin_core::lifecycle::Guest,
+    observe: Option<bindings::exports::mimir::observations::session_observer::Guest>,
     callbacks: OptionalExports,
     tui: Option<tui::callback::TuiCallback>,
 }
@@ -707,11 +727,11 @@ impl GuestBindings {
         raw: &component::Instance,
     ) -> wasmtime::Result<Self> {
         Ok(Self {
-            activate: bindings::exports::mimir::plugin_runtime::lifecycle::GuestIndices::new(pre)?
+            activate: bindings::exports::mimir::plugin_core::lifecycle::GuestIndices::new(pre)?
                 .load(&mut *store, raw)?,
-            observe: has_export(pre, "mimir:plugin-runtime/session-observer@6.0.0")
+            observe: has_export(pre, SESSION_OBSERVER_EXPORT)
                 .then(|| {
-                    bindings::exports::mimir::plugin_runtime::session_observer::GuestIndices::new(
+                    bindings::exports::mimir::observations::session_observer::GuestIndices::new(
                         pre,
                     )?
                     .load(&mut *store, raw)

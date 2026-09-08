@@ -1,7 +1,7 @@
 use std::{env, fmt::Write as _, fs, path::PathBuf};
 
 use wit_bindgen_core::{
-    Files, WorldGenerator,
+    Files, WorldGenerator, name_package_module,
     wit_parser::{InterfaceId, Resolve, Type, TypeDefKind, TypeOwner, WorldItem},
 };
 
@@ -29,6 +29,7 @@ fn main() {
     let mut files = Files::default();
     let mut options = wit_bindgen_rust::Opts {
         pub_export_macro: true,
+        generate_all: true,
         generate_unused_types: true,
         additional_type_attributes: data_attributes(
             &resolve,
@@ -51,21 +52,32 @@ fn main() {
         fs::write(output.join(name), contents).expect("write SDK bindings");
     }
 
+    let mut import_aliases = String::new();
     for (key, item) in &resolve.worlds[world].imports {
         if let WorldItem::Interface { id, .. } = item {
-            let name = resolve.interfaces[*id]
-                .name
-                .as_ref()
-                .expect("named SDK interface");
+            let path = interface_path(&resolve, *id);
+            let interface = &resolve.interfaces[*id];
+            let name = interface.name.as_deref().expect("named SDK interface");
+            let alias = if name == "types" {
+                &resolve.packages[interface.package.expect("packaged SDK interface")]
+                    .name
+                    .name
+            } else {
+                name
+            };
+            let alias = wit_bindgen_rust::to_rust_ident(alias);
+            writeln!(
+                import_aliases,
+                "pub use crate::bindings::{path} as {alias};"
+            )
+            .expect("format import alias");
             options.with.push((
                 resolve.name_world_key(key),
-                wit_bindgen_rust::WithOption::Path(format!(
-                    "crate::bindings::mimir::plugin_runtime::{}",
-                    name.replace('-', "_")
-                )),
+                wit_bindgen_rust::WithOption::Path(format!("crate::bindings::{path}")),
             ));
         }
     }
+    fs::write(output.join("import-aliases.rs"), import_aliases).expect("write import aliases");
     let mut modules = String::new();
     let mut aliases = String::new();
     let mut rules = String::from(
@@ -81,6 +93,10 @@ fn main() {
             WorldItem::Type { .. } => continue,
         };
         let domain = name.replace('-', "_");
+        let callback_path = match &item {
+            WorldItem::Interface { id, .. } => interface_path(&resolve, *id),
+            _ => panic!("SDK callbacks must be named interfaces"),
+        };
         resolve.packages[package]
             .worlds
             .shift_remove(&resolve.worlds[world].name);
@@ -113,7 +129,7 @@ fn main() {
         }
         writeln!(
             aliases,
-            "pub use crate::__exports::{domain}::exports::mimir::plugin_runtime::{domain};"
+            "pub use crate::__exports::{domain}::exports::{callback_path};"
         )
         .expect("format callback alias");
         if domain != "lifecycle" {
@@ -124,6 +140,18 @@ fn main() {
     fs::write(output.join("export-aliases.rs"), aliases).expect("write callback aliases");
     fs::write(output.join("exports.rs"), modules).expect("write export modules");
     fs::write(output.join("export-macro.rs"), rules).expect("write export macro");
+}
+
+// Each interface follows its owning WIT package, not the authoring world's package.
+fn interface_path(resolve: &Resolve, id: InterfaceId) -> String {
+    let interface = &resolve.interfaces[id];
+    let package = interface.package.expect("packaged SDK interface");
+    format!(
+        "{}::{}::{}",
+        wit_bindgen_rust::to_rust_ident(&resolve.packages[package].name.namespace),
+        name_package_module(resolve, package),
+        wit_bindgen_rust::to_rust_ident(interface.name.as_ref().expect("named SDK interface"))
+    )
 }
 
 // Runtime resources and streams have ownership, not a serialized representation.

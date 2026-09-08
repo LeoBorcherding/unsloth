@@ -42,6 +42,12 @@ pub use carrier::{
     human_commands, session_observation, tool_catalog,
 };
 
+/// Shared value contracts, exported from their single WIT owners.
+pub use carrier::bindings::mimir::{
+    input::types as input_types, json::types as json_types,
+    presentation::types as presentation_types,
+};
+
 pub use foundation::{
     DiagnosticSeverity, FoundationDiagnostic, FoundationHost, OperationSnapshot,
     PROMPT_CONTEXT_SERVICE,
@@ -80,8 +86,9 @@ pub use tui::{
 
 mod package;
 pub use package::{
-    CatalogScan, Diagnostic, DiagnosticStage, Frontend, MANIFEST_FILE_NAME, Package,
-    PluginLifetime, SUPPORTED_MANIFEST_VERSION, valid_plugin_id,
+    CatalogScan, Diagnostic, DiagnosticStage, Frontend, INSTALL_RECEIPT_FILE_NAME, InstallReceipt,
+    MANIFEST_FILE_NAME, Package, PackageCheck, PluginLifetime, SUPPORTED_MANIFEST_VERSION,
+    valid_plugin_id,
 };
 
 pub use carrier::{ToolCallContext, ToolInvocation};

@@ -1,0 +1,27 @@
+package mimir:plugin-core@1.0.1;
+
+interface plugin-runtime {
+    enum frontend { tui, headless, acp }
+    record operation {
+        frontend: frontend,
+        session-id: option<string>,
+        workspace-id: string,
+        operation-id: string,
+        deadline-remaining-ms: option<u64>,
+        cancelled: bool,
+    }
+    enum severity { info, warning, error }
+    configuration: func() -> string;
+    resource call-context {
+        snapshot: func() -> result<operation, string>;
+        is-cancelled: func() -> bool;
+        cancelled: async func();
+        emit-diagnostic: func(severity: severity, code: string, message: string) -> result<_, string>;
+    }
+    request-revision: func(reason: string) -> result<_, string>;
+}
+
+interface lifecycle {
+    use plugin-runtime.{call-context};
+    activate: async func(context: borrow<call-context>);
+}

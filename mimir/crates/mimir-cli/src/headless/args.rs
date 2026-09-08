@@ -13,7 +13,10 @@ Usage:
   mimir --version
   mimir run [--approve|--no-approve] [--mode build|plan] [--output text|json|jsonl] [--trace-dir <path>] [--run-timeout-seconds <positive>] [PROMPT|-]
   mimir acp [--approve|--no-approve]
-  mimir plugin install <directory>
+  mimir plugin install <directory|https://…tgz|npm:name[@exact]> [--sha256 <digest>]
+  mimir plugin check <directory>
+  mimir plugin list
+  mimir plugin remove <plugin-id>
   mimir plugin-state purge --scope project|global <plugin-id>
   mimir contract dump --mode build|plan [--submode chat|investigate|brainstorm|run-verify|code] --provider <provider> [--interactive|--headless] --format json|markdown
 
@@ -33,7 +36,13 @@ pub(crate) enum Command {
     Run(RunArgs),
     ContractDump(ContractDumpArgs),
     PluginStatePurge(PluginStatePurgeArgs),
-    PluginInstall(PathBuf),
+    PluginInstall {
+        source: String,
+        sha256: Option<String>,
+    },
+    PluginCheck(PathBuf),
+    PluginList,
+    PluginRemove(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,11 +141,29 @@ where
             let args: Vec<_> = args.collect();
             match args.as_slice() {
                 [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
-                [command, directory] if command == "install" => {
-                    Ok(Command::PluginInstall(directory.into()))
+                [command, help]
+                    if matches!(help.as_str(), "-h" | "--help")
+                        && matches!(command.as_str(), "install" | "check" | "list" | "remove") =>
+                {
+                    Ok(Command::Help)
                 }
+                [command, source] if command == "install" => Ok(Command::PluginInstall {
+                    source: source.clone(),
+                    sha256: None,
+                }),
+                [command, source, flag, digest] if command == "install" && flag == "--sha256" => {
+                    Ok(Command::PluginInstall {
+                        source: source.clone(),
+                        sha256: Some(digest.clone()),
+                    })
+                }
+                [command, directory] if command == "check" => {
+                    Ok(Command::PluginCheck(directory.into()))
+                }
+                [command] if command == "list" => Ok(Command::PluginList),
+                [command, id] if command == "remove" => Ok(Command::PluginRemove(id.clone())),
                 _ => Err(eyre!(
-                    "expected `mimir plugin install <directory>`\n\n{USAGE}"
+                    "expected plugin install, check, list, or remove\n\n{USAGE}"
                 )),
             }
         }

@@ -1,5 +1,5 @@
 //! Serde values and typed inputs on the shared component contract.
-use crate::raw::agent_types::{JsonField, JsonNode, JsonValue};
+use crate::raw::json::{JsonField, JsonNode, JsonValue};
 use serde_json::Value;
 
 #[must_use]

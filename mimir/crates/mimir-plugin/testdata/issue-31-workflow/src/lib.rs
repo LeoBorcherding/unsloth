@@ -6,10 +6,10 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            include mimir:plugin-runtime/component@6.0.0;
-            export mimir:plugin-runtime/tool-execution-handler@6.0.0;
-            export mimir:plugin-runtime/human-command-handler@6.0.0;
-            export mimir:plugin-runtime/lazy-skill-handler@6.0.0;
+            include mimir:plugin/component@1.0.0;
+            export mimir:agent/tool-execution-handler@1.0.0;
+            export mimir:commands/human-command-handler@1.0.0;
+            export mimir:prompt/lazy-skill-handler@1.0.0;
         }
     "#,
     world: "fixture",
@@ -17,14 +17,17 @@ wit_bindgen::generate!({
 });
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use mimir::plugin_runtime::tool_invocation;
+use mimir::tools::tool_invocation;
 
-use exports::mimir::plugin_runtime::human_command_handler;
-use exports::mimir::plugin_runtime::lazy_skill_handler;
-use mimir::plugin_runtime::agent_types as ai;
-use mimir::plugin_runtime::{
-    agent_runtime, agent_types, callback_handlers, human_commands, plugin_runtime as runtime,
-    prompt_context, tool_catalog,
+use exports::mimir::{commands::human_command_handler, prompt::lazy_skill_handler};
+use mimir::agent::agent_types as ai;
+use mimir::{
+    agent::{agent_handlers, agent_types},
+    agents::agent_runtime,
+    commands::{command_handlers, human_commands},
+    plugin_core::plugin_runtime as runtime,
+    prompt::{prompt_context, skill_handlers},
+    tools::tool_catalog,
 };
 
 struct WorkspaceScout;
@@ -37,65 +40,67 @@ const VARIANT: &str = match option_env!("MIMIR_ISSUE_31_VARIANT") {
     None => "original",
 };
 
-fn generic_profile() -> ai::JsonValue {
-    ai::JsonValue {
+use mimir::json::types::{JsonField, JsonNode, JsonValue};
+
+fn generic_profile() -> JsonValue {
+    JsonValue {
         root: 0,
         nodes: vec![
-            ai::JsonNode::Object(vec![ai::JsonField {
+            JsonNode::Object(vec![JsonField {
                 key: "profile".into(),
                 value: 1,
             }]),
-            ai::JsonNode::StringValue("generic".into()),
+            JsonNode::StringValue("generic".into()),
         ],
     }
 }
 
-fn descriptor_schema() -> agent_types::JsonValue {
-    agent_types::JsonValue {
+fn descriptor_schema() -> JsonValue {
+    JsonValue {
         root: 0,
         nodes: vec![
-            agent_types::JsonNode::Object(vec![
-                agent_types::JsonField {
+            JsonNode::Object(vec![
+                JsonField {
                     key: "type".into(),
                     value: 1,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "properties".into(),
                     value: 2,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "required".into(),
                     value: 7,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "additionalProperties".into(),
                     value: 9,
                 },
             ]),
-            agent_types::JsonNode::StringValue("object".into()),
-            agent_types::JsonNode::Object(vec![
-                agent_types::JsonField {
+            JsonNode::StringValue("object".into()),
+            JsonNode::Object(vec![
+                JsonField {
                     key: "query".into(),
                     value: 3,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "read_path".into(),
                     value: 5,
                 },
             ]),
-            agent_types::JsonNode::Object(vec![agent_types::JsonField {
+            JsonNode::Object(vec![JsonField {
                 key: "type".into(),
                 value: 4,
             }]),
-            agent_types::JsonNode::StringValue("string".into()),
-            agent_types::JsonNode::Object(vec![agent_types::JsonField {
+            JsonNode::StringValue("string".into()),
+            JsonNode::Object(vec![JsonField {
                 key: "type".into(),
                 value: 6,
             }]),
-            agent_types::JsonNode::StringValue("string".into()),
-            agent_types::JsonNode::Array(vec![8]),
-            agent_types::JsonNode::StringValue("query".into()),
-            agent_types::JsonNode::Boolean(false),
+            JsonNode::StringValue("string".into()),
+            JsonNode::Array(vec![8]),
+            JsonNode::StringValue("query".into()),
+            JsonNode::Boolean(false),
         ],
     }
 }
@@ -103,109 +108,109 @@ fn descriptor_schema() -> agent_types::JsonValue {
 fn presentation() -> agent_types::ToolPresentation {
     agent_types::ToolPresentation {
         title: "Inspect workflow".into(),
-        display_kind: agent_types::ToolDisplayKind::FileRead,
+        display_kind: mimir::presentation::types::ToolDisplayKind::FileRead,
         summary: None,
         locations: vec![],
-        result_state: agent_types::ToolResultState::Normal,
-        preview: agent_types::ToolPreviewPolicy::Full,
+        result_state: mimir::presentation::types::ToolResultState::Normal,
+        preview: mimir::presentation::types::ToolPreviewPolicy::Full,
         subagent: None,
     }
 }
 
-fn read_input(path: &str) -> agent_types::JsonValue {
-    agent_types::JsonValue {
+fn read_input(path: &str) -> JsonValue {
+    JsonValue {
         root: 0,
         nodes: vec![
-            agent_types::JsonNode::Object(vec![
-                agent_types::JsonField {
+            JsonNode::Object(vec![
+                JsonField {
                     key: "paths".into(),
                     value: 1,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "start_line".into(),
                     value: 3,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "end_line".into(),
                     value: 4,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "include_anchors".into(),
                     value: 5,
                 },
             ]),
-            agent_types::JsonNode::Array(vec![2]),
-            agent_types::JsonNode::StringValue(path.into()),
-            agent_types::JsonNode::Unsigned(1),
-            agent_types::JsonNode::Unsigned(80),
-            agent_types::JsonNode::Boolean(false),
+            JsonNode::Array(vec![2]),
+            JsonNode::StringValue(path.into()),
+            JsonNode::Unsigned(1),
+            JsonNode::Unsigned(80),
+            JsonNode::Boolean(false),
         ],
     }
 }
 
-fn search_input(query: &str) -> agent_types::JsonValue {
-    agent_types::JsonValue {
+fn search_input(query: &str) -> JsonValue {
+    JsonValue {
         root: 0,
         nodes: vec![
-            agent_types::JsonNode::Object(vec![
-                agent_types::JsonField {
+            JsonNode::Object(vec![
+                JsonField {
                     key: "pattern".into(),
                     value: 1,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "path".into(),
                     value: 2,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "glob".into(),
                     value: 3,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "limit".into(),
                     value: 4,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "skip".into(),
                     value: 5,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "case_sensitive".into(),
                     value: 6,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "context_lines".into(),
                     value: 7,
                 },
-                agent_types::JsonField {
+                JsonField {
                     key: "include_anchors".into(),
                     value: 8,
                 },
             ]),
-            agent_types::JsonNode::StringValue(query.into()),
-            agent_types::JsonNode::StringValue(".".into()),
-            agent_types::JsonNode::StringValue("**/*".into()),
-            agent_types::JsonNode::Unsigned(20),
-            agent_types::JsonNode::Unsigned(0),
-            agent_types::JsonNode::Boolean(false),
-            agent_types::JsonNode::Unsigned(1),
-            agent_types::JsonNode::Boolean(false),
+            JsonNode::StringValue(query.into()),
+            JsonNode::StringValue(".".into()),
+            JsonNode::StringValue("**/*".into()),
+            JsonNode::Unsigned(20),
+            JsonNode::Unsigned(0),
+            JsonNode::Boolean(false),
+            JsonNode::Unsigned(1),
+            JsonNode::Boolean(false),
         ],
     }
 }
 
-fn string_field(input: &ai::JsonValue, name: &str) -> Option<String> {
-    let ai::JsonNode::Object(fields) = input.nodes.get(input.root as usize)? else {
+fn string_field(input: &JsonValue, name: &str) -> Option<String> {
+    let JsonNode::Object(fields) = input.nodes.get(input.root as usize)? else {
         return None;
     };
     let index = fields.iter().find(|field| field.key == name)?.value as usize;
-    let ai::JsonNode::StringValue(value) = input.nodes.get(index)? else {
+    let JsonNode::StringValue(value) = input.nodes.get(index)? else {
         return None;
     };
     Some(value.clone())
 }
 
-impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
-    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
+impl exports::mimir::plugin_core::lifecycle::Guest for WorkspaceScout {
+    async fn activate(_context: &runtime::CallContext) {
         let config = runtime::configuration();
         let section = prompt_context::add_section(
             "workspace-scout",
@@ -233,7 +238,7 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
         REGISTRATIONS
             .with(|registrations| *registrations.borrow_mut() = Some((section, skill, command)));
         tool_catalog::add(
-            callback_handlers::AgentInterceptor::new("workspace-scout"),
+            agent_handlers::AgentInterceptor::new("workspace-scout"),
             &tool_catalog::Descriptor {
                 name: "WorkspaceScout".into(),
                 summary:
@@ -283,13 +288,13 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for WorkspaceScout {
 }
 
 impl human_command_handler::Guest for WorkspaceScout {
-    fn get_handler() -> callback_handlers::HumanCommand {
-        callback_handlers::HumanCommand::new()
+    fn get_handler() -> command_handlers::HumanCommand {
+        command_handlers::HumanCommand::new()
     }
 
     async fn execute_command(
-        _handler: &callback_handlers::HumanCommand,
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        _handler: &command_handlers::HumanCommand,
+        context: &runtime::CallContext,
         request: human_command_handler::CommandRequest,
     ) -> Result<human_command_handler::CommandOutcome, String> {
         if request.name != "scout" {
@@ -307,27 +312,27 @@ impl human_command_handler::Guest for WorkspaceScout {
         };
         Ok(human_command_handler::CommandOutcome::Submit(
             human_command_handler::CommandSubmission {
-                input: mimir::plugin_runtime::session_control::Input {
+                input: mimir::sessions::session_control::Input {
                     text: format!(
                         "Installed command dev.mimir.workspace-scout:scout ran on {frontend}. Complete the installed workspace-scout workflow for query {query:?} with read_path \"Cargo.toml\", then report its evidence, variant, policy marker, and telemetry sequence."
                     ),
                     images: vec![],
                     skills: vec![],
                 },
-                delivery: mimir::plugin_runtime::session_control::Delivery::Start,
+                delivery: mimir::sessions::session_control::Delivery::Start,
             },
         ))
     }
 }
 
 impl lazy_skill_handler::Guest for WorkspaceScout {
-    fn get_handler() -> callback_handlers::LazySkill {
-        callback_handlers::LazySkill::new()
+    fn get_handler() -> skill_handlers::LazySkill {
+        skill_handlers::LazySkill::new()
     }
 
     async fn load_skill(
-        _handler: &callback_handlers::LazySkill,
-        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        _handler: &skill_handlers::LazySkill,
+        _context: &runtime::CallContext,
         request: lazy_skill_handler::PromptRequest,
     ) -> Result<String, String> {
         if request.name != "workspace-scout" {
@@ -340,10 +345,10 @@ impl lazy_skill_handler::Guest for WorkspaceScout {
     }
 }
 
-impl exports::mimir::plugin_runtime::tool_execution_handler::Guest for WorkspaceScout {
+impl exports::mimir::agent::tool_execution_handler::Guest for WorkspaceScout {
     async fn intercept_tool_execution(
-        handler: &callback_handlers::AgentInterceptor,
-        context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        handler: &agent_handlers::AgentInterceptor,
+        context: &runtime::CallContext,
         input: ai::ToolExecution,
     ) -> Result<ai::ToolResult, String> {
         let handler_id = handler.id();

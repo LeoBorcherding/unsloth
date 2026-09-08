@@ -6,10 +6,10 @@ use super::{
     ServiceKey, SessionObservationService, agent_types, bindings, host_agent_runtime,
 };
 
-impl bindings::mimir::plugin_runtime::agent_runtime::Host for GuestStore {
+impl bindings::mimir::agents::agent_runtime::Host for GuestStore {
     fn contribute_profile(
         &mut self,
-        profile: bindings::mimir::plugin_runtime::agent_runtime::Profile,
+        profile: bindings::mimir::agents::agent_runtime::Profile,
     ) -> Result<(), String> {
         let activation = self.activation().clone();
         if activation.publication.load(Ordering::Acquire) {
@@ -352,10 +352,10 @@ impl AgentRuntimeService {
 pub const AGENT_RUNTIME_SERVICE: ServiceKey<AgentRuntimeService> =
     ServiceKey::new("mimir.agent-runtime");
 
-impl bindings::mimir::plugin_runtime::agent_interception::Host for GuestStore {
+impl bindings::mimir::agent::agent_interception::Host for GuestStore {
     fn register(
         &mut self,
-        callback: Resource<bindings::mimir::plugin_runtime::callback_handlers::AgentInterceptor>,
+        callback: Resource<bindings::mimir::agent::agent_handlers::AgentInterceptor>,
         point: agent_types::Point,
         placement: agent_types::Placement,
     ) -> Result<(), String> {
@@ -406,7 +406,7 @@ impl bindings::mimir::plugin_runtime::agent_interception::Host for GuestStore {
     }
 }
 
-impl bindings::mimir::plugin_runtime::agent_interception::HostWithStore<GuestStore>
+impl bindings::mimir::agent::agent_interception::HostWithStore<GuestStore>
     for wasmtime::component::HasSelf<GuestStore>
 {
     async fn run_next_model_response_stream(

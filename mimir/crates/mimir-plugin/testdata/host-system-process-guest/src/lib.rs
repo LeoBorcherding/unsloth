@@ -6,16 +6,16 @@ wit_bindgen::generate!({
     path: "../../../mimir-plugin-sdk/wit",
     inline: r#"package mimir:fixture;
         world fixture {
-            import mimir:plugin-runtime/process@6.0.0;
+            import mimir:host/process@1.0.0;
             export run: interface {
-                use mimir:plugin-runtime/plugin-runtime@6.0.0.{call-context};
+                use mimir:plugin-core/plugin-runtime@1.0.0.{call-context};
                 run: async func(context: borrow<call-context>) -> result<string, string>;
             }
         }"#,
     world: "fixture",
     generate_all,
 });
-use mimir::plugin_runtime::{plugin_runtime as runtime, process};
+use mimir::{host::process, plugin_core::plugin_runtime as runtime};
 struct ProcessGuest;
 
 fn start(

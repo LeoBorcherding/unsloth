@@ -35,6 +35,22 @@ impl InstanceFactory {
         self.fingerprint
     }
 
+    pub(crate) fn imported_interfaces(&self) -> Vec<String> {
+        self.component
+            .component_type()
+            .imports(&self.engine)
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
+    pub(crate) fn exported_interfaces(&self) -> Vec<String> {
+        self.component
+            .component_type()
+            .exports(&self.engine)
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
     /// Links and instantiates a fresh session-owned guest without ambient WASI.
     ///
     /// # Errors
@@ -65,9 +81,8 @@ impl InstanceFactory {
         let admitted_interceptions = Arc::new(AtomicUsize::new(0));
         let observer = self
             .component
-            .component_type()
-            .exports(&self.engine)
-            .any(|(name, _)| name == "mimir:plugin-runtime/session-observer@6.0.0")
+            .get_export_index(None, super::SESSION_OBSERVER_EXPORT)
+            .is_some()
             .then(|| GuestObserver {
                 instance: Arc::clone(&instance),
                 mount_failure: mount_failure.clone(),
@@ -105,14 +120,14 @@ impl InstanceFactory {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
-                format!("component imports do not match the exact Mimir world; rebuild the plugin with the matching Mimir SDK: {error:#}"),
+                format!("component imports are incompatible with the supported capability contracts: {error:#}"),
             )
         })?;
         validate_exports(&pre).map_err(|error| {
             CarrierDiagnostic::new(
                 &self.package,
                 CarrierStage::Linking,
-                format!("component exports do not match the exact Mimir world; rebuild the plugin with the matching Mimir SDK: {error:#}"),
+                format!("component callbacks are incompatible with the supported capability contracts: {error:#}"),
             )
         })?;
         Ok(pre)
@@ -149,11 +164,7 @@ impl InstanceFactory {
             )
         })?;
         let tui_bindings = if raw
-            .get_export(
-                &mut store,
-                None,
-                "mimir:plugin-runtime/tui-input-handler@6.0.0",
-            )
+            .get_export(&mut store, None, super::TUI_INPUT_EXPORT)
             .is_some()
         {
             Some(

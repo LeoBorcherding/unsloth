@@ -3023,6 +3023,7 @@ async fn shared_headless_and_acp_resolver_discovers_live_explicit_default() {
     let (connection, warnings) = resolve_default_connection(&store, &mut session, &credentials)
         .await
         .expect("shared host resolver should discover the explicit default");
+    let connection = connection.expect("explicit default resolves a connection");
 
     assert!(
         warnings.is_empty(),

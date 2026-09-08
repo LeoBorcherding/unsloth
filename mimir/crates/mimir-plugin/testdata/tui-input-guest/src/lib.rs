@@ -3,10 +3,10 @@
     reason = "wit-bindgen canonical ABI marshalling intentionally reconstructs buffers with equal length and capacity; invocation attributes cannot scope this generated code"
 )]
 wit_bindgen::generate!({ path: "../../../mimir-plugin-sdk/wit", inline: r#"package mimir:fixture;
-    world fixture { include mimir:plugin-runtime/component@6.0.0; export mimir:plugin-runtime/tui-input-handler@6.0.0; }"#, world: "fixture", generate_all });
+    world fixture { include mimir:plugin/component@1.0.0; export mimir:tui/tui-input-handler@1.0.0; }"#, world: "fixture", generate_all });
 
-use exports::mimir::plugin_runtime::tui_input_handler;
-use mimir::plugin_runtime::tui_broker as tui;
+use exports::mimir::tui::tui_input_handler;
+use mimir::tui::tui_broker as tui;
 use std::cell::RefCell;
 
 struct GuestUi;
@@ -54,8 +54,8 @@ fn scene(handler: &tui::InputHandler, calls: usize) -> tui::Contribution<'_> {
     }
 }
 
-impl exports::mimir::plugin_runtime::lifecycle::Guest for GuestUi {
-    async fn activate(_context: &mimir::plugin_runtime::plugin_runtime::CallContext) {
+impl exports::mimir::plugin_core::lifecycle::Guest for GuestUi {
+    async fn activate(_context: &mimir::plugin_core::plugin_runtime::CallContext) {
         let handler = tui::InputHandler::new();
         let surface = tui::commit(&[scene(&handler, 0)]).unwrap().remove(0);
         STATE.with(|state| {
@@ -71,7 +71,7 @@ impl exports::mimir::plugin_runtime::lifecycle::Guest for GuestUi {
 impl tui_input_handler::Guest for GuestUi {
     async fn input(
         _handler: &tui::InputHandler,
-        _context: &mimir::plugin_runtime::plugin_runtime::CallContext,
+        _context: &mimir::plugin_core::plugin_runtime::CallContext,
         surface: &tui::SurfaceHandle,
         event: tui::InputEvent,
     ) -> Result<tui::Disposition, String> {

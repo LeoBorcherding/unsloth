@@ -364,7 +364,7 @@ impl SessionHost {
                 resolve_default_connection(config_store, &mut request.session_config, &credentials)
                     .await?;
             warnings.extend(resolution_warnings);
-            Some(connection)
+            connection
         } else {
             None
         };
@@ -1055,6 +1055,7 @@ impl SessionHost {
             resolve_default_connection(runtime.config_store(), &mut session_config, &credentials)
                 .await?;
         warnings.extend(connection_warnings);
+        let connection = connection.ok_or_else(|| eyre!("No model selected for this session"))?;
         let connection = self
             .connected_provider
             .as_ref()
@@ -1440,7 +1441,7 @@ pub(crate) async fn resolve_default_connection(
     store: &ConfigStore,
     session: &mut SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
-) -> Result<(Connection, Vec<String>)> {
+) -> Result<(Option<Connection>, Vec<String>)> {
     let cancellation = tokio_util::sync::CancellationToken::new();
     let (saved, warnings) = connection::saved_default_connection_with_discovery(
         store,
@@ -1451,7 +1452,7 @@ pub(crate) async fn resolve_default_connection(
     .await
     .map_err(|error| eyre!(error))?;
     if let Some(connection) = saved {
-        return Ok((connection, warnings));
+        return Ok((Some(connection), warnings));
     }
     resolve_connection(session, credentials)
         .map(|connection| (connection, warnings))
@@ -1461,15 +1462,16 @@ pub(crate) async fn resolve_default_connection(
 fn resolve_connection(
     session: &SessionConfig,
     credentials: &HashMap<String, ProviderCredential>,
-) -> Result<Connection, String> {
-    connection::saved_default_connection(session, credentials)
+) -> Result<Option<Connection>, String> {
+    if let Some(connection) = connection::saved_default_connection(session, credentials)
         .ok()
         .flatten()
         .or_else(|| connection::first_available_connection(session, credentials))
-        .map_or_else(
-            || connection::environment_default_connection_for_session(session),
-            Ok,
-        )
+    {
+        Ok(Some(connection))
+    } else {
+        connection::available_environment_connection_for_session(session)
+    }
 }
 
 #[cfg(test)]

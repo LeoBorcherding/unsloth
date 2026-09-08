@@ -108,13 +108,9 @@ impl RuntimeHost {
         Box::pin(SessionHost::open(self, request, memory)).await
     }
 
-    pub(crate) fn install_plugin(&self, source: &std::path::Path) -> Result<mimir_plugin::Package> {
-        let engine = self
-            .plugin_runtime
-            .as_ref()
-            .map_err(|error| eyre!("{error}"))?;
-        engine
-            .install_or_update(source, &self.config_store.agent_dir().join("plugins"))
+    pub(crate) fn plugin_engine(&self) -> Result<&PluginRuntime> {
+        self.plugin_runtime
+            .as_deref()
             .map_err(|error| eyre!("{error}"))
     }
 

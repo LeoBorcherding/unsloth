@@ -1,0 +1,34 @@
+package mimir:plugin-core@1.0.0;
+
+/// Activation-scoped configuration, invocation identity, coherent cancellation,
+/// attributed diagnostics, and explicit lifecycle revision.
+interface plugin-runtime {
+    enum frontend { tui, headless, acp }
+    record operation {
+        frontend: frontend,
+        /// The actual session handle, absent in a runtime activation/service.
+        /// A runtime Human Command receives the session that accepted it.
+        session-id: option<string>,
+        workspace-id: string,
+        operation-id: string,
+        deadline-remaining-ms: option<u64>,
+        cancelled: bool,
+    }
+    enum severity { info, warning, error }
+    configuration: func() -> string;
+    resource call-context {
+        snapshot: func() -> result<operation, string>;
+        is-cancelled: func() -> bool;
+        /// Completes when this invocation is cancelled, expires, or retires.
+        /// Async callbacks must stop their work and return when this completes.
+        cancelled: async func();
+        emit-diagnostic: func(severity: severity, code: string, message: string) -> result<_, string>;
+    }
+    request-revision: func(reason: string) -> result<_, string>;
+}
+
+/// Activation callbacks use explicit invocation authority.
+interface lifecycle {
+    use plugin-runtime.{call-context};
+    activate: async func(context: borrow<call-context>);
+}

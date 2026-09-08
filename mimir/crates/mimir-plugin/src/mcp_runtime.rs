@@ -11,7 +11,7 @@ pub const MCP_RUNTIME_MAX_OWNED_OPERATIONS: usize = 32;
 
 pub const MCP_RUNTIME_STREAM_CAPACITY: usize = 256;
 
-pub use crate::carrier::bindings::mimir::plugin_runtime::mcp_runtime::{
+pub use crate::carrier::bindings::mimir::mcp::mcp_runtime::{
     Capabilities as McpCapabilities, Progress as McpProgress, Response as McpResponse,
     Server as McpServerDescriptor, Terminal as McpTerminal,
 };
@@ -370,7 +370,7 @@ mod tests {
                 assert_eq!(context.activation_id, "mount:1");
                 Ok(McpResponse::Tools(crate::agent_types::JsonValue {
                     root: 0,
-                    nodes: vec![crate::agent_types::JsonNode::Object(Vec::new())],
+                    nodes: vec![crate::json_types::JsonNode::Object(Vec::new())],
                 }))
             },
         );
