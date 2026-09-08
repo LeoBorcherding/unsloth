@@ -3023,8 +3023,52 @@ fn adjacent_active_waits_share_a_pending_header_and_finish_as_individual_outcome
             .iter()
             .flat_map(|segment| &segment.pending_headers)
             .count(),
-        1
+        3
     );
+    let segment = segments
+        .iter()
+        .find(|s| !s.pending_headers.is_empty())
+        .unwrap();
+    let mut dim = segment.lines.to_vec();
+    let mut bright = dim.clone();
+    pulse_pending_headers(&mut dim, &segment.pending_headers, Duration::ZERO);
+    pulse_pending_headers(
+        &mut bright,
+        &segment.pending_headers,
+        Duration::from_millis(800),
+    );
+    for &row in &segment.pending_headers {
+        assert_ne!(dim[row], bright[row]);
+        assert_eq!(line_text(&dim[row]), line_text(&bright[row]));
+        if row != 0 {
+            assert_eq!(
+                dim[row].spans[0], bright[row].spans[0],
+                "branch must not pulse"
+            );
+            assert_eq!(
+                dim[row].spans[2..],
+                bright[row].spans[2..],
+                "title must not pulse"
+            );
+        }
+    }
+    // Widget-owned waits hide details in Preview; Full still renders the outer rail.
+    let tools = parts
+        .iter()
+        .filter_map(|part| match part {
+            TurnPart::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let full = tool::grouped_subagent_lines(&tools, 100, ToolOutputMode::Full);
+    let rail = full
+        .lines
+        .iter()
+        .find(|line| line_text(line).starts_with("  │"))
+        .unwrap();
+    assert_eq!(rail.spans[0].style, theme::running_style());
+    assert_eq!(rail.spans[0].content, "  │");
+
     let waiting = segments
         .iter()
         .flat_map(|segment| segment.lines.iter())

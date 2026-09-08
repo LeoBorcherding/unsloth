@@ -62,6 +62,7 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
         marker
     };
     let mut lines = vec![root_line(marker, &title, width, style)];
+    let mut pending_headers = if pending { vec![0] } else { Vec::new() };
     for (index, entry) in runs.iter().copied().enumerate() {
         let last = index + 1 == runs.len();
         if runs.len() > 1 {
@@ -73,12 +74,13 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
             {
                 title = description(entry.run);
             }
-            lines.push(one_line(
-                &format!("  {branch} {marker} "),
-                &title,
-                width,
-                style,
-            ));
+            if inline_running(entry) {
+                pending_headers.push(lines.len());
+            }
+            let mut line = one_line(&format!("  {branch} {marker} "), &title, width, style);
+            // Keep the tree separate so only the active diamond pulses.
+            style_tree_prefix(&mut line, &format!("  {branch} "), style);
+            lines.push(line);
         }
         let sections = detail_sections(entry, output_mode);
         let (prefix, continuation) = if runs.len() == 1 {
@@ -88,9 +90,19 @@ pub(in crate::ui::transcript) fn grouped_subagent_lines(
         } else {
             ("  │  ", "  │    ")
         };
+        let detail_start = lines.len();
         append_sections(&mut lines, &sections, prefix, continuation, width);
+        if runs.len() > 1 && !last {
+            // The outer rail belongs to the assignment, not its muted details.
+            let (_, _, style) = single_header(entry);
+            for line in &mut lines[detail_start..] {
+                style_tree_prefix(line, "  │", style);
+            }
+        }
     }
-    RenderedSegment::from(lines).with_pending_header(pending)
+    let mut segment = RenderedSegment::from(lines);
+    segment.pending_headers = pending_headers;
+    segment
 }
 
 fn pending_wait(entry: AgentRun<'_>) -> bool {
@@ -503,6 +515,20 @@ fn wrapped_content(
         Line::from(spans)
     })
     .collect()
+}
+
+fn style_tree_prefix(line: &mut Line<'static>, prefix: &str, style: Style) {
+    let Some(first) = line.spans.first_mut() else {
+        return;
+    };
+    if let Some(rest) = first.content.strip_prefix(prefix) {
+        let rest = Span::styled(rest.to_string(), first.style);
+        *first = Span::styled(prefix.to_string(), style);
+        line.spans.insert(1, rest);
+    } else if prefix.starts_with(first.content.as_ref()) {
+        // A narrow viewport can clip the tree before the marker.
+        first.style = style;
+    }
 }
 
 fn root_line(marker: char, title: &str, width: u16, style: Style) -> Line<'static> {

@@ -18,7 +18,7 @@ use crate::app::App;
 
 pub(crate) use self::cache::{PreparedTranscriptViewport, TranscriptRenderCache};
 
-/// Cached text and the semantic header rows whose first span shows pending work.
+/// Cached text and semantic header rows with pending markers, after an optional tree prefix.
 /// Marker metadata stays out of text selection and model-provided content.
 #[derive(Debug, Default, Clone)]
 pub(super) struct RenderedSegment {
@@ -110,7 +110,14 @@ fn pulse_pending_headers(
     elapsed: std::time::Duration,
 ) {
     for &row in headers {
-        if let Some(marker) = lines.get_mut(row).and_then(|line| line.spans.first_mut()) {
+        if let Some(marker) = lines.get_mut(row).and_then(|line| {
+            let index = usize::from(
+                line.spans
+                    .first()
+                    .is_some_and(|span| span.content.starts_with("  ")),
+            );
+            line.spans.get_mut(index)
+        }) {
             if marker.content.starts_with('⠋') {
                 marker.content =
                     format!("{} ", crate::ui::subagents::spinner_frame(elapsed)).into();
