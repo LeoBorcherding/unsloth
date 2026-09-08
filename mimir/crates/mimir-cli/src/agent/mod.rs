@@ -447,6 +447,11 @@ impl MimirAgentBuilder {
             )
             .agent_interception(self.interception.clone());
 
+        if let Some(runs) = subagents {
+            builder = builder
+                .boundary_input_source(Arc::new(move || runs.take_pending_completion_input()));
+        }
+
         if session_id == self.session.id
             && let Some(runtime) = &self.tool_runtime
         {

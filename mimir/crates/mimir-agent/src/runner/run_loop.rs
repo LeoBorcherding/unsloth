@@ -377,7 +377,13 @@ async fn run_turn_loop(
         {
             break;
         }
-        apply_pending_steering(agent, event_tx, steering_rx).await?;
+        // Accepted goals have a sealed, optional closing response, not another work turn.
+        if !state.goal_closing_pending {
+            apply_pending_steering(
+                agent, event_tx, steering_rx, run_cancel, graceful_cancel, execution,
+            )
+            .await?;
+        }
         let prepared_turn = prepare_next_turn(
             agent,
             event_tx,
@@ -487,7 +493,10 @@ async fn run_turn_loop(
             == TurnAction::Break
         {
             if !execution.snapshot().hard_deadline_reached
-                && apply_pending_steering(agent, event_tx, steering_rx).await?
+                && apply_pending_steering(
+                    agent, event_tx, steering_rx, run_cancel, graceful_cancel, execution,
+                )
+                .await?
             {
                 continue;
             }
@@ -886,8 +895,28 @@ async fn apply_pending_steering(
     agent: &Agent,
     event_tx: &crate::SessionEventEmitter,
     steering_rx: &mut mpsc::UnboundedReceiver<RunInput>,
+    run_cancel: &CancellationToken,
+    graceful_cancel: &CancellationToken,
+    execution: &ExecutionController,
 ) -> Result<bool> {
-    apply_pending_steering_from(agent, event_tx, steering_rx, Vec::new()).await
+    let applied = apply_pending_steering_from(agent, event_tx, steering_rx, Vec::new()).await?;
+    let Some(source) = &agent.runtime.boundary_input_source else {
+        return Ok(applied);
+    };
+    agent.flush_goal_changes().await?;
+    // Poll only here, never in the goal verifier's guidance preemption path.
+    // Check after awaits so an already-stopped run does not destructively claim work.
+    if run_cancel.is_cancelled()
+        || graceful_cancel.is_cancelled()
+        || execution.snapshot().hard_deadline_reached
+    {
+        return Ok(applied);
+    }
+    let Some(input) = source() else {
+        return Ok(applied);
+    };
+    append_boundary_input(agent, event_tx, &input).await?;
+    Ok(true)
 }
 
 async fn apply_pending_steering_from(
@@ -906,19 +935,7 @@ async fn apply_pending_steering_from(
     emit_status(agent, event_tx, "applying guidance").await;
     for input in inputs {
         let input = input.realtime_follow_up();
-        let message = reference_context::user_message_for_input_with_prompt_context(
-            agent,
-            &input,
-            &agent.prompt_context.snapshot(),
-            mimir_tools::prompt_context::SkillLoadContext::new(
-                agent.runtime.cancel_token.clone(),
-                input
-                    .execution_window()
-                    .map(crate::ExecutionWindow::deadline),
-            ),
-        )
-        .await?;
-        history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
+        append_boundary_input(agent, event_tx, &input).await?;
         emit_agent_event(
             agent,
             event_tx,
@@ -931,6 +948,29 @@ async fn apply_pending_steering_from(
     }
     Ok(true)
 }
+
+async fn append_boundary_input(
+    agent: &Agent,
+    event_tx: &crate::SessionEventEmitter,
+    input: &RunInput,
+) -> Result<()> {
+    let message = reference_context::user_message_for_input_with_prompt_context(
+        agent,
+        input,
+        &agent.prompt_context.snapshot(),
+        mimir_tools::prompt_context::SkillLoadContext::new(
+            agent.runtime.cancel_token.clone(),
+            input.execution_window().map(crate::ExecutionWindow::deadline),
+        ),
+    )
+    .await?;
+    history::append_messages_and_pending_file_contexts(agent, vec![message]).await?;
+    for completion in input.subagent_completions() {
+        record_auxiliary_usage_event(agent, event_tx, &completion.usage).await;
+    }
+    Ok(())
+}
+
 
 struct StreamingRunState {
     guidance: GuidanceQueue,

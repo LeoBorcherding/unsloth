@@ -1517,6 +1517,66 @@ impl SubagentRuns {
         })
     }
 
+    /// Pulls a bounded batch at a parent model boundary. Claim and outcome capture
+    /// share the state lock, so continuation cannot substitute another attempt.
+    pub(crate) fn take_pending_completion_input(&self) -> Option<RunInput> {
+        let completions = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("subagent state lock poisoned");
+            let ids = state
+                .pending_completions
+                .iter()
+                .take(COMPLETION_FOLLOW_UP_MAX_ITEMS)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut completions = Vec::new();
+            for id in ids {
+                if let Some(record) = state.records.get(&id)
+                    && let Some(completion) =
+                        completion_context(&record.outcome(), COMPLETION_PREVIEW_CHARS)
+                {
+                    state.pending_completions.remove(&id);
+                    completions.push(completion);
+                }
+            }
+            completions
+        };
+        if completions.is_empty() {
+            None
+        } else {
+            Some(
+                RunInput::subagent_completion_follow_up(completions)
+                    .with_session_workers(self.session_worker_presentations()),
+            )
+        }
+    }
+
+    /// Completion signals are wakeups, not authoritative snapshots. Capture the
+    /// currently pending terminal attempt atomically instead of claiming an ID
+    /// and reading a potentially continued worker in a separate lock acquisition.
+    pub(crate) fn claim_completion_context(
+        &self,
+        run_id: &str,
+    ) -> Option<PromptCommandSubagentCompletion> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("subagent state lock poisoned");
+        if !state.pending_completions.contains(run_id) {
+            return None;
+        }
+        let completion = completion_context(
+            &state.records.get(run_id)?.outcome(),
+            COMPLETION_PREVIEW_CHARS,
+        )?;
+        state.pending_completions.remove(run_id);
+        Some(completion)
+    }
+
     /// Claims a pending background completion for exactly one parent delivery path.
     pub(crate) fn claim_completion(&self, run_id: &str) -> bool {
         self.inner

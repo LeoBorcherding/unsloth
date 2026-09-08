@@ -514,6 +514,164 @@ async fn stream_cancel_during_tool_persists_cancelled_tool_result_and_marker() {
 }
 
 #[tokio::test]
+async fn boundary_source_does_not_claim_after_cancellation() {
+    for hard_cancel in [false, true] {
+        let pending = Arc::new(Mutex::new(None::<RunInput>));
+        let source_pending = pending.clone();
+        let tool = ControlledTool::default();
+        let provider = ControlledToolThenCaptureProvider::default();
+        let agent = Arc::new(
+            Agent::builder()
+                .provider(provider.clone())
+                .tool(tool.clone())
+                .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take()))
+                .build()
+                .unwrap(),
+        );
+        let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+        wait_for_stream_event(&mut stream, "tool start", |event| {
+            matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+        }).await;
+        *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+        if hard_cancel {
+            agent.cancel();
+        } else {
+            stream.control().cancel();
+        }
+        tool.release.notify_one();
+        loop {
+            match next_stream_event(&mut stream, "cancelled boundary").await {
+                SessionEvent::Run(RunEvent::Complete(output)) => {
+                    assert_eq!(output.stop_reason, StopReason::Cancelled);
+                    break;
+                }
+                // Hard cancellation can interrupt tool admission before a settled output exists.
+                SessionEvent::Run(RunEvent::Error(error)) => {
+                    assert!(hard_cancel);
+                    assert_eq!(error, MimirError::Cancelled.to_string());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(pending.lock().unwrap().is_some(), "cancelled runs must not claim completion input");
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+
+#[tokio::test]
+async fn boundary_source_continues_an_otherwise_finished_run() {
+    let provider = CapturingProvider::new([StopReason::EndTurn, StopReason::EndTurn]);
+    let requests = provider.requests.clone();
+    let pending = Arc::new(Mutex::new(Some(RunInput::subagent_completion_follow_up([completed_subagent()]))));
+    let source_pending = pending.clone();
+    let agent = Arc::new(Agent::builder()
+        .provider(provider.clone())
+        .boundary_input_source(Arc::new(move || {
+            if requests.lock().unwrap().is_empty() { None } else { source_pending.lock().unwrap().take() }
+        }))
+        .build().unwrap());
+    let output = agent.run_stream(RunInput::new("finish normally")).collect().await.unwrap();
+    assert_eq!(output.turns, 2);
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().any(|message| message.model_text().contains("<subagent_completion>")));
+    assert!(pending.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn boundary_source_does_not_preempt_goal_verification_or_claim_during_closing() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let provider = GoalScriptProvider::new([
+        finish_step(),
+        GoalProviderStep::GatedText { release: release.clone(), text: r#"{"verdict":"accept","reason":"verified"}"# },
+        closing_step(),
+    ]);
+    let pending = Arc::new(Mutex::new(None::<RunInput>));
+    let source_pending = pending.clone();
+    let agent = Arc::new(Agent::builder()
+        .provider(provider.clone())
+        .tool(mimir_tools::goal::FinishGoalTool::new(|_| Vec::new()))
+        .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take()))
+        .build().unwrap());
+    let (input, controller) = goal_input();
+    let mut stream = agent.run_stream(input);
+    wait_for_stream_event(&mut stream, "goal verifier", |event| {
+        matches!(event, SessionEvent::Run(RunEvent::Status(status)) if status == "checking goal completion")
+    }).await;
+    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+    release.notify_one();
+    let output = wait_for_stream_completion(&mut stream, "verified completion").await;
+    assert!(output.goal_completion.is_some());
+    assert_eq!(controller.snapshot().unwrap().phase, mimir_types::GoalPhase::Complete);
+    assert_eq!(provider.requests().len(), 3);
+    assert!(pending.lock().unwrap().is_some());
+    assert!(!provider.requests().iter().any(|request| request.messages.iter().any(|message| message.model_text().contains("<subagent_completion>"))));
+}
+
+
+#[tokio::test]
+async fn boundary_source_waits_for_tool_results_and_does_not_restart() {
+    let pending = Arc::new(Mutex::new(None::<RunInput>));
+    let source_pending = pending.clone();
+    let memory = mimir_memory::JsonlSessionStore::temporary();
+    let tool = ControlledTool::default();
+    let provider = ControlledToolThenCaptureProvider::default();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(provider.clone())
+            .tool(tool.clone())
+            .memory(memory.clone())
+            .session_id("automatic-boundary")
+            .boundary_input_source(Arc::new(move || source_pending.lock().unwrap().take()))
+            .build()
+            .unwrap(),
+    );
+    let mut stream = agent.run_stream(RunInput::new("use the controlled tool"));
+    wait_for_stream_event(&mut stream, "tool start", |event| {
+        matches!(event, SessionEvent::Tool(ToolEvent::Started { .. }))
+    }).await;
+    let mut completion = completed_subagent();
+    completion.usage.input_tokens = 17;
+    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completion]));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(agent.auxiliary_usage().input_tokens, 0);
+    tool.release.notify_one();
+    let mut guidance_seen = false;
+    let output = loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await.unwrap().expect("run must finish");
+        match event {
+            SessionEvent::Turn(crate::TurnEvent::SteeringApplied { .. }) => guidance_seen = true,
+            SessionEvent::Run(RunEvent::Complete(output)) => break output,
+            SessionEvent::Run(RunEvent::Error(error)) => panic!("{error:?}"),
+            _ => {}
+        }
+    };
+    assert_eq!(output.turns, 2);
+    assert!(!guidance_seen, "automatic completion is not user guidance");
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[0].messages.iter().any(|m| m.model_text().contains("<subagent_completion>")));
+    let stored = memory.load("automatic-boundary").await.unwrap();
+    for messages in [&requests[1].messages, &stored] {
+        let result = messages.iter().position(|m| m.as_tool_result().is_some()).unwrap();
+        let updates = messages.iter().enumerate().filter(|(_, m)| m.model_text().contains("<subagent_completion>")).collect::<Vec<_>>();
+        assert_eq!(updates.len(), 1, "completion must be inserted exactly once");
+        assert!(result < updates[0].0, "completion must follow settled tool results");
+        assert!(updates[0].1.display_text().is_empty());
+        assert!(!updates[0].1.model_text().contains("<real_time_follow_up>"));
+    }
+    assert_eq!(agent.auxiliary_usage().input_tokens, 17);
+    *pending.lock().unwrap() = Some(RunInput::subagent_completion_follow_up([completed_subagent()]));
+    assert!(stream.next().await.is_none());
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    assert!(pending.lock().unwrap().is_some(), "idle agents do not claim or restart");
+}
+
+
+#[tokio::test]
 async fn stream_steering_waits_for_tool_boundary_without_cancelling_work() {
     let guidance = "focus the final answer on boundary safety";
     let memory = mimir_memory::JsonlSessionStore::temporary();

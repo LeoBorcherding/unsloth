@@ -464,6 +464,7 @@ struct RuntimeSettings {
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
 
     subagent_report_role: Option<mimir_types::SubagentRole>,
+    boundary_input_source: Option<Arc<dyn Fn() -> Option<RunInput> + Send + Sync>>,
 }
 
 struct AgentIntegrations {

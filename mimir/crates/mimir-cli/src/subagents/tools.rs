@@ -565,10 +565,7 @@ impl Tool for AgentTool {
         };
 
         cancellation_guard.disarm();
-        let resolution_note = format!(
-            "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."
-        );
-        outcome_result(outcome, presentation, Some(&resolution_note), true)
+        outcome_result(outcome, presentation, true)
     }
 }
 
@@ -635,7 +632,6 @@ impl Tool for GetSubagentResultTool {
                     outcome_result(
                         Ok(outcome),
                         ToolPresentationOverride::default(),
-                        None,
                         include_usage,
                     )
                 }
@@ -669,7 +665,6 @@ impl Tool for GetSubagentResultTool {
                 outcome_result(
                     result,
                     ToolPresentationOverride::default(),
-                    None,
                     include_usage,
                 )
             }
@@ -764,14 +759,24 @@ impl Tool for SendSubagentMessageTool {
     }
 }
 
+fn terminal_status_note(snapshot: &super::runs::SubagentSnapshot) -> String {
+    let operation = json!({"kind": "continue", "handle": snapshot.id});
+    format!(
+        "Subagent {} attempt {} is {} (terminal). send_subagent_message cannot resume this worker. For a related follow-up, use agent with \"operation\":{operation} plus a new brief and description; this explicitly continues the retained conversation. No restart happens automatically.",
+        snapshot.id,
+        snapshot.attempt,
+        snapshot.status.label(),
+    )
+}
+
 fn outcome_result(
     outcome: Result<super::runs::SubagentOutcome, String>,
     presentation: ToolPresentationOverride,
-    resolution_note: Option<&str>,
     include_usage: bool,
 ) -> ToolResult {
     match outcome {
-        Ok(outcome) if outcome.snapshot.status == SubagentStatus::Completed => {
+        Ok(outcome) => {
+            let completed = outcome.snapshot.status == SubagentStatus::Completed;
             let review_label = outcome
                 .report
                 .as_ref()
@@ -783,16 +788,19 @@ fn outcome_result(
             let presentation = presentation
                 .with_summary(summary)
                 .with_subagent(outcome.snapshot.presentation());
+            let mut content = terminal_status_note(&outcome.snapshot);
+            if !completed {
+                let error = outcome
+                    .error
+                    .unwrap_or_else(|| "No additional error detail was returned.".to_string());
+                content.push_str(&format!("\n\n{error}"));
+            }
             let report = outcome.report;
             let usage = outcome.usage;
             let result = render_latest_result(outcome.result.unwrap_or_default(), report.as_ref());
-            let result = resolution_note.map_or(result.clone(), |note| {
-                if result.is_empty() {
-                    note.to_string()
-                } else {
-                    format!("{note}\n\n{result}")
-                }
-            });
+            if !result.is_empty() {
+                content.push_str(&format!("\n\n{result}"));
+            }
             let mut metadata = serde_json::Map::new();
             if let Some(report) = report {
                 metadata.insert("subagent_report".to_string(), serde_json::json!(report));
@@ -803,28 +811,16 @@ fn outcome_result(
                     serde_json::json!(usage),
                 );
             }
-            let result = ToolResult::success(result).with_presentation(presentation);
+            let result = if completed {
+                ToolResult::success(content)
+            } else {
+                ToolResult::error(content)
+            }
+            .with_presentation(presentation);
             if metadata.is_empty() {
                 result
             } else {
                 result.with_metadata(serde_json::Value::Object(metadata))
-            }
-        }
-        Ok(outcome) => {
-            let presentation = presentation
-                .with_summary(&outcome.snapshot.description)
-                .with_subagent(outcome.snapshot.presentation());
-            let usage = outcome.usage;
-            let error = outcome
-                .error
-                .unwrap_or_else(|| "No additional error detail was returned.".to_string());
-            let result = ToolResult::error(error).with_presentation(presentation);
-            if include_usage {
-                result.with_metadata(serde_json::json!({
-                    mimir_types::SUBAGENT_USAGE_METADATA_KEY: usage,
-                }))
-            } else {
-                result
             }
         }
         Err(error) => contract_error(error).with_presentation(presentation),
@@ -1354,10 +1350,7 @@ mod tests {
 
     #[test]
     fn foreground_completion_exposes_the_exact_continuation_handle() {
-        let run_id = "agent-2026-test";
-        let note = format!(
-            "Subagent {run_id} completed. Reuse this exact terminal handle for continuation: {run_id}."
-        );
+        let run_id = "agent-opaque";
         let result = outcome_result(
             Ok(test_outcome(
                 SubagentStatus::Completed,
@@ -1365,16 +1358,13 @@ mod tests {
                 None,
             )),
             ToolPresentationOverride::default(),
-            Some(&note),
             true,
         );
 
-        assert!(
-            result
-                .content
-                .starts_with(&format!("Subagent {run_id} completed."))
-        );
-        assert!(result.content.contains("Reuse this exact terminal handle"));
+        assert!(result.content.starts_with(&format!(
+            "Subagent {run_id} attempt 1 is completed (terminal)."
+        )));
+        assert!(result.content.contains(&format!("\"handle\":\"{run_id}\"")));
         assert!(result.content.ends_with("Complete child report"));
         assert_eq!(
             result
@@ -1389,32 +1379,71 @@ mod tests {
 
     #[test]
     fn terminal_outcomes_state_status_before_preserving_full_result() {
-        let completed = outcome_result(
-            Ok(test_outcome(
-                SubagentStatus::Completed,
-                Some("Complete child report\nwith evidence"),
-                None,
-            )),
-            ToolPresentationOverride::default(),
-            None,
-            true,
-        );
-        let failed_outcome = test_outcome(
+        for status in [
+            SubagentStatus::Completed,
             SubagentStatus::Failed,
-            None,
-            Some("Provider protocol failed"),
-        );
-        let failed = outcome_result(
-            Ok(failed_outcome),
-            ToolPresentationOverride::default(),
-            None,
-            true,
-        );
+            SubagentStatus::Deadline,
+            SubagentStatus::Stopped,
+            SubagentStatus::Interrupted,
+        ] {
+            let mut outcome = test_outcome(
+                status,
+                Some("Complete child report\nwith evidence"),
+                (status != SubagentStatus::Completed).then_some("Provider protocol failed"),
+            );
+            outcome.snapshot.attempt = 7;
+            let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
+            assert!(
+                result.content.starts_with(&format!(
+                    "Subagent agent-opaque attempt 7 is {} (terminal).",
+                    status.label()
+                )),
+                "{}",
+                result.content
+            );
+            assert!(
+                result
+                    .content
+                    .contains("send_subagent_message cannot resume")
+            );
+            assert!(result.content.contains(&format!(
+                "\"operation\":{}",
+                json!({"kind": "continue", "handle": "agent-opaque"})
+            )));
+            assert!(
+                result
+                    .content
+                    .contains("Complete child report\nwith evidence")
+            );
+            assert_eq!(result.is_error, status != SubagentStatus::Completed);
+            if result.is_error {
+                assert!(result.content.contains("Provider protocol failed"));
+            }
+        }
+    }
 
-        assert_eq!(completed.content, "Complete child report\nwith evidence");
-        assert!(!completed.is_error);
-        assert_eq!(failed.content, "Provider protocol failed");
-        assert!(failed.is_error);
+    #[test]
+    fn terminal_recovery_uses_the_current_agent_input_shape() {
+        let snapshot = test_outcome(SubagentStatus::Interrupted, None, None).snapshot;
+        let note = terminal_status_note(&snapshot);
+        let operation = note
+            .split_once("\"operation\":")
+            .expect("operation recovery")
+            .1
+            .split_once(" plus a new brief")
+            .expect("required fields recovery")
+            .0;
+        let input: AgentInput = serde_json::from_value(json!({
+            "operation": serde_json::from_str::<Value>(operation).expect("operation JSON"),
+            "brief": {"objective": "Revalidate current workspace and verify the follow-up"},
+            "description": "Verify follow-up"
+        }))
+        .expect("recovery follows the actual tool schema");
+        assert!(
+            matches!(input.operation, AgentOperation::Continue { handle } if handle == snapshot.id)
+        );
+        assert!(note.contains("retained conversation"));
+        assert!(note.contains("No restart happens automatically"));
     }
 
     #[test]
@@ -1447,21 +1476,36 @@ mod tests {
         .expect("typed report");
         outcome.report = Some(report.clone());
 
-        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), None, true);
+        for status in [SubagentStatus::Completed, SubagentStatus::Failed] {
+            outcome.snapshot.status = status;
+            let result = outcome_result(
+                Ok(outcome.clone()),
+                ToolPresentationOverride::default(),
+                false,
+            );
 
-        assert!(
-            result
-                .content
-                .contains("Queued continuations retain their handle")
-        );
-        assert!(result.content.contains("continue_handle"));
-        assert_eq!(
-            result
-                .metadata
-                .as_ref()
-                .and_then(|value| value.get("subagent_report")),
-            Some(&serde_json::to_value(report).expect("report value"))
-        );
+            assert!(result.content.starts_with(&format!(
+                "Subagent agent-opaque attempt 1 is {} (terminal).",
+                status.label()
+            )));
+            assert!(result.content.ends_with(&report.render_xml()));
+            assert!(result.content.contains("continue_handle"));
+            assert_eq!(
+                result
+                    .metadata
+                    .as_ref()
+                    .and_then(|value| value.get("subagent_report")),
+                Some(&serde_json::to_value(&report).expect("report value"))
+            );
+            assert!(
+                result
+                    .metadata
+                    .as_ref()
+                    .and_then(|value| value.get(mimir_types::SUBAGENT_USAGE_METADATA_KEY))
+                    .is_none(),
+                "retrieval must not double-charge already claimed usage"
+            );
+        }
     }
 
     #[test]
@@ -1489,7 +1533,7 @@ mod tests {
             .expect("review report"),
         );
 
-        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), None, true);
+        let result = outcome_result(Ok(outcome), ToolPresentationOverride::default(), true);
         let summary = result
             .presentation
             .and_then(|presentation| presentation.summary)

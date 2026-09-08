@@ -29,6 +29,8 @@ use super::*;
 mod continuation;
 #[path = "progress_tests.rs"]
 mod progress;
+#[path = "completion_delivery_tests.rs"]
+mod completion_delivery;
 
 use crate::{
     agent::{MimirAgentBuilder, ParentAgentBuild},

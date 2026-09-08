@@ -218,7 +218,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
     let mut completion_count = 0usize;
 
     for completion in completions {
-        if !seen.insert(completion.agent_id()) {
+        if !seen.insert((completion.agent_id(), completion.run.attempt)) {
             continue;
         }
 
@@ -230,7 +230,11 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
         push_xml_text(&mut rendered, completion.agent_id());
         rendered.push_str("</agent_id>\n<agent>");
         push_xml_text(&mut rendered, completion.agent());
-        rendered.push_str("</agent>\n<continued>");
+        rendered.push_str("</agent>");
+        if let Some(attempt) = completion.run.attempt {
+            let _ = write!(rendered, "\n<attempt>{attempt}</attempt>");
+        }
+        rendered.push_str("\n<continued>");
         rendered.push_str(if completion.run.continued {
             "true"
         } else {
@@ -277,6 +281,7 @@ fn resolve_subagent_completions(completions: &[PromptCommandSubagentCompletion])
                 "Interpret this attributed completion and continue the current task. The structured report or complete retained output is included above; do not call `get_subagent_result` unless material evidence is missing. Integrate available results now; do not wait on still-running siblings because their completions will be delivered separately.",
             );
         }
+        rendered.push_str(" This attempt is terminal; the worker's conversation is retained. For related follow-up work, use `agent` with `operation=continue` and this exact handle. Do not use `send_subagent_message` unless a newer attempt is queued or running. This completion describes only the attempt above, not any subsequently continued attempt.");
         rendered.push_str("</usage>\n</subagent_completion>\n");
     }
 
@@ -920,7 +925,7 @@ mod tests {
     async fn subagent_completions_are_model_only_structured_context() {
         let temp = tempdir().expect("temp dir");
         let agent = agent(temp.path());
-        let completion = PromptCommandSubagentCompletion::new(
+        let mut completion = PromptCommandSubagentCompletion::new(
             "agent-42",
             "explore",
             "Trace <auth> callers",
@@ -929,6 +934,7 @@ mod tests {
         )
         .with_changed_files(["src/auth.rs".to_string()], 1)
         .with_result_truncated(true);
+        completion.run.attempt = Some(2);
         let input = RunInput::subagent_completion_follow_up([completion]);
 
         let message = user_message_for_input(&agent, &input)
@@ -950,6 +956,8 @@ mod tests {
                 .contains("Found auth &amp; session callers")
         );
         assert!(message.model_text().contains("get_subagent_result"));
+        assert!(message.model_text().contains("<attempt>2</attempt>"));
+        assert!(message.model_text().contains("operation=continue"));
         assert!(!message.model_text().contains("[SUBAGENT_COMPLETION]"));
     }
     #[tokio::test]

@@ -1422,19 +1422,10 @@ fn claimed_completion_context(
     session_id: &str,
     completion: &SubagentCompletion,
 ) -> Option<mimir_agent::PromptCommandSubagentCompletion> {
-    if completion.session_id != session_id || !subagents.claim_completion(&completion.run_id) {
+    if completion.session_id != session_id {
         return None;
     }
-    subagents
-        .outcome(&completion.run_id)
-        .ok()
-        .flatten()
-        .and_then(|outcome| {
-            crate::subagents::runs::completion_context(
-                &outcome,
-                crate::subagents::runs::COMPLETION_PREVIEW_CHARS,
-            )
-        })
+    subagents.claim_completion_context(&completion.run_id)
 }
 
 pub(crate) async fn resolve_default_connection(

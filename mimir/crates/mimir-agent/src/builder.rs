@@ -44,6 +44,7 @@ struct BuilderRuntimeSettings {
     subagent_report_sink: Option<mimir_tools::subagent_report::SubagentReportSink>,
 
     subagent_report_role: Option<mimir_types::SubagentRole>,
+    boundary_input_source: Option<Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>>,
 
     tool_extensions: mimir_tools::Extensions,
 
@@ -95,6 +96,7 @@ impl Default for AgentBuilder {
                 subagent_report_sink: None,
 
                 subagent_report_role: None,
+                boundary_input_source: None,
 
                 tool_extensions: mimir_tools::Extensions::default(),
 
@@ -121,6 +123,20 @@ impl Default for AgentBuilder {
 }
 
 impl AgentBuilder {
+    /// Supplies at most one input at each safe boundary of an active run.
+    ///
+    /// The callback must be nonblocking and claim returned inputs exactly once.
+    /// Inputs retain their intent; this does not start or restart a run, interrupt
+    /// model/tool execution, or preempt goal verification.
+    #[must_use]
+    pub fn boundary_input_source(
+        mut self,
+        source: Arc<dyn Fn() -> Option<crate::RunInput> + Send + Sync>,
+    ) -> Self {
+        self.runtime.boundary_input_source = Some(source);
+        self
+    }
+
     #[must_use]
     pub fn provider(mut self, provider: impl Provider + 'static) -> Self {
         self.provider = Some(Arc::new(provider));
@@ -524,6 +540,7 @@ impl AgentBuilder {
                 subagent_report_sink: self.runtime.subagent_report_sink,
 
                 subagent_report_role: self.runtime.subagent_report_role,
+                boundary_input_source: self.runtime.boundary_input_source,
             }),
             integrations: AgentIntegrations {
                 memory: self.integrations.memory,
