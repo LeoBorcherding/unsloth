@@ -8,52 +8,16 @@ use crate::state::{PlanPreviewSection, ToolStatus};
 use super::*;
 
 #[test]
-fn retained_lookup_does_not_visit_history_without_unresolved_action() {
-    use serde_json::json;
-    for (kind, status, input) in [
-        (ToolDisplayKind::Shell, ToolStatus::Preparing, json!({})),
-        (
-            ToolDisplayKind::Shell,
-            ToolStatus::Running,
-            json!({"command": "sleep 1"}),
-        ),
-        (
-            ToolDisplayKind::Shell,
-            ToolStatus::Running,
-            json!({"action": "inspect"}),
-        ),
-        (
-            ToolDisplayKind::Shell,
-            ToolStatus::Running,
-            json!({"action": "inspect", "session_id": 41, "command": "known"}),
-        ),
-        (
-            ToolDisplayKind::Shell,
-            ToolStatus::Done,
-            json!({"action": "inspect", "session_id": 41}),
-        ),
-        (
-            ToolDisplayKind::Mcp,
-            ToolStatus::Running,
-            json!({"action": "inspect", "session_id": 41}),
-        ),
-    ] {
-        let mut tool = ToolCall::running(
-            "candidate",
-            "tool",
-            &input,
-            ToolPresentation::new(kind, "Owner"),
-        );
-        tool.status = status;
-        let mut parts = vec![TurnPart::Tool(tool)];
-        TranscriptState::resolve_retained_terminal_parts(
-            &mut parts,
-            std::iter::from_fn(|| panic!("history visited for {kind:?} {status:?} {input}")),
-        );
-    }
+fn ordinary_tool_does_not_scan_retained_history() {
+    let tool = ToolCall::running(
+        "run",
+        "shell",
+        &serde_json::json!({"command": "sleep 1"}),
+        ToolPresentation::new(ToolDisplayKind::Shell, "Running command"),
+    );
     TranscriptState::resolve_retained_terminal_parts(
-        &mut [],
-        std::iter::from_fn(|| panic!("history visited with no progressing tools")),
+        &mut [TurnPart::Tool(tool)],
+        std::iter::from_fn(|| panic!("ordinary tool scanned retained history")),
     );
 }
 

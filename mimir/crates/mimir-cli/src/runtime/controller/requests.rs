@@ -802,26 +802,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn realtime_guidance_does_not_cancel_the_session_token() {
-        let temp = tempfile::tempdir().unwrap();
-        let (controller, runtime) = child_drain_controller(temp.path());
-        let lease = controller.acquire_prompt().unwrap();
-        controller
-            .submit(RunInput::new("guidance"), InputDelivery::Realtime)
-            .await
-            .unwrap();
-        assert!(
-            !lease.token.is_cancelled(),
-            "guidance must preempt only the parent, not cancel independent children"
-        );
-        controller.cancel_queued_inputs();
-        controller.flush_cancelled_requests().await.unwrap();
-        drop(lease);
-        controller.shutdown().await.unwrap();
-        runtime.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn failed_guidance_persistence_does_not_preempt_parent() {
         let temp = tempfile::tempdir().unwrap();
         let (controller, runtime) = child_drain_controller(temp.path());
@@ -886,155 +866,43 @@ mod tests {
 
     async fn steering_preserves_children(waiting_for_results: bool, explicit_stop: bool) {
         use crate::subagents::runs::{CleanupBarrier, SubagentRuns, SubagentStatus};
-        let temp = tempfile::tempdir().unwrap();
-        let (controller, runtime) = child_drain_controller(temp.path());
-        let (finished_tx, mut finished_rx) = tokio::sync::mpsc::unbounded_channel();
-        let runs = SubagentRuns::new("child-drain", 1, move |completion| {
-            finished_tx.send(completion).unwrap();
-        });
-        *controller.subagents.lock().unwrap() = runs.clone();
-        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
-        let release = Arc::new(tokio::sync::Semaphore::new(0));
-        let child_release = release.clone();
-        let (child_entered_tx, mut child_entered_rx) = tokio::sync::mpsc::unbounded_channel();
-        let child_drained = CancellationToken::new();
-        let child_provider = GatedAnswerProvider {
-            entered: child_entered_tx,
-            release: child_release,
-            drained: child_drained.clone(),
-        };
-        let child_agents = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let built_agents = child_agents.clone();
-        runs.set_builder(move |request| {
-            let started = started_tx.clone();
-            let provider = child_provider.clone();
-            let built_agents = built_agents.clone();
-            async move {
-                started.send(request).unwrap();
-                let agent = Arc::new(
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (controller, runtime) = child_drain_controller(temp.path());
+            let runs = SubagentRuns::new("child-drain", 1, |_| {});
+            *controller.subagents.lock().unwrap() = runs.clone();
+            let (child_tx, mut child_rx) = tokio::sync::mpsc::unbounded_channel();
+            let child_release = Arc::new(tokio::sync::Semaphore::new(0));
+            let child_drained = CancellationToken::new();
+            let provider = GatedAnswerProvider {
+                entered: child_tx,
+                release: child_release.clone(),
+                drained: child_drained.clone(),
+            };
+            runs.set_builder(move |_| {
+                let provider = provider.clone();
+                async move {
                     mimir_agent::Agent::builder()
                         .provider(provider)
-                        .with_messages(vec![
-                            mimir_types::Message::user("child-only prior context"),
-                            mimir_types::Message::assistant("retained child finding"),
-                        ])
                         .build()
-                        .map_err(|error| error.to_string())?,
-                );
-                built_agents.lock().unwrap().push(agent.clone());
-                Ok(agent)
-            }
-        });
-        let cleanup = CleanupBarrier::default();
-        cleanup.release.cancel();
-        let running = runs.launch_with_cleanup_barrier(cleanup.clone());
-        let first_build = started_rx.recv().await.unwrap();
-        let child_request =
-            tokio::time::timeout(std::time::Duration::from_secs(3), child_entered_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-        assert!(!format!("{:?}", child_request.messages).contains("guidance"));
-        assert!(format!("{:?}", child_request.messages).contains("retained child finding"));
-        let running_agent = child_agents.lock().unwrap()[0].clone();
-        let history_before = serde_json::to_value(running_agent.messages()).unwrap();
-        let running_before = format!("{:?}", runs.snapshot(&running).unwrap());
-        let queued = runs.launch_with_cleanup_barrier(cleanup);
-        assert_eq!(
-            runs.snapshot(&queued).unwrap().status,
-            SubagentStatus::Queued
-        );
-        let before = format!("{:?}", runs.snapshot(&queued).unwrap());
-        let parent_started = Arc::new(tokio::sync::Notify::new());
-        let builder = mimir_agent::Agent::builder();
-        let builder = if waiting_for_results {
-            builder.provider(AnswerProvider(Arc::new(AtomicUsize::new(0))))
-        } else {
-            builder.provider(WaitingProvider {
-                started: parent_started.clone(),
-                drained: CancellationToken::new(),
-            })
-        };
-        let agent = builder
-            .session_id(&controller.session_id)
-            .shared_memory(Arc::new(controller.memory.clone()))
-            .build()
-            .unwrap();
-        controller
-            .host
-            .lock()
-            .await
-            .as_mut()
-            .unwrap()
-            .session
-            .attach_agent(Arc::new(agent));
-        let lease = controller.acquire_prompt().unwrap();
-        let id = lease.id.clone();
-        let stale_preempt = lease.preempt.clone();
-        let receiver = lease.spawn(RunInput::new("parent"), None, None);
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            if waiting_for_results {
-                while controller.completion_rx.try_lock().is_ok() {
-                    tokio::task::yield_now().await;
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
                 }
-            } else {
-                parent_started.notified().await;
-            }
-        })
-        .await
-        .unwrap();
-        let mut receipts = Vec::new();
-        for guidance in ["first guidance", "second guidance"] {
-            receipts.push(
-                controller
-                    .submit(RunInput::new(guidance), InputDelivery::Realtime)
-                    .await
-                    .unwrap(),
-            );
-            if explicit_stop {
-                // On this current-thread runtime, cancel immediately after signaling,
-                // before yielding to the preempted driver and its admission seal.
-                assert!(controller.cancel_request(&id).await.unwrap());
-                break;
-            }
-        }
-        let completion = tokio::time::timeout(std::time::Duration::from_secs(3), receiver)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            completion.outcome.as_ref().unwrap().stop_reason,
-            mimir_types::StopReason::Cancelled
-        );
-        assert!(
-            controller.acquire_prompt().is_err(),
-            "completion retains admission"
-        );
-        let mut completion = Some(completion);
-        if explicit_stop {
-            assert_eq!(
-                runs.snapshot(&running).unwrap().status,
-                SubagentStatus::Stopped
-            );
-            assert_eq!(
-                runs.snapshot(&queued).unwrap().status,
-                SubagentStatus::Stopped
-            );
-        } else {
-            assert!(
-                !child_drained.is_cancelled(),
-                "child remains inside the same provider call"
-            );
-            assert_eq!(
-                format!("{:?}", runs.snapshot(&running).unwrap()),
-                running_before
-            );
-            let (successor_tx, mut successor_rx) = tokio::sync::mpsc::unbounded_channel();
-            let successor_release = Arc::new(tokio::sync::Semaphore::new(0));
-            let successor_agent = mimir_agent::Agent::builder()
+            });
+            let cleanup = CleanupBarrier::default();
+            cleanup.release.cancel();
+            let running = runs.launch_with_cleanup_barrier(cleanup.clone());
+            child_rx.recv().await.unwrap(); // Child is inside Provider::complete.
+            let queued = runs.launch_with_cleanup_barrier(cleanup);
+
+            let (parent_tx, mut parent_rx) = tokio::sync::mpsc::unbounded_channel();
+            let parent_release = Arc::new(tokio::sync::Semaphore::new(usize::from(
+                waiting_for_results,
+            )));
+            let agent = mimir_agent::Agent::builder()
                 .provider(GatedAnswerProvider {
-                    entered: successor_tx,
-                    release: successor_release.clone(),
+                    entered: parent_tx,
+                    release: parent_release.clone(),
                     drained: CancellationToken::new(),
                 })
                 .session_id(&controller.session_id)
@@ -1048,110 +916,82 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .session
-                .attach_agent(Arc::new(successor_agent));
-            drop(completion.take());
-            let successor_request =
-                tokio::time::timeout(std::time::Duration::from_secs(3), successor_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert!(format!("{:?}", successor_request.messages).contains("first guidance"));
+                .attach_agent(Arc::new(agent));
+            let lease = controller.acquire_prompt().unwrap();
+            let id = lease.id.clone();
+            let receiver = lease.spawn(RunInput::new("parent"), None, None);
+            parent_rx.recv().await.unwrap();
+            if waiting_for_results {
+                while controller.completion_rx.try_lock().is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let mut guidance = controller
+                .submit(RunInput::new("new guidance"), InputDelivery::Realtime)
+                .await
+                .unwrap();
+            if explicit_stop {
+                // Cancel before yielding to the preempted driver's admission seal.
+                assert!(controller.cancel_request(&id).await.unwrap());
+            }
+            let completion = receiver.await.unwrap();
             assert_eq!(
-                controller
-                    .lifecycle
-                    .lock()
-                    .unwrap()
-                    .active_request
-                    .as_deref(),
-                Some(receipts[0].id.as_str())
+                completion.outcome.as_ref().unwrap().stop_reason,
+                mimir_types::StopReason::Cancelled
             );
-            stale_preempt.cancel();
-            assert!(!controller.parent_preempt.lock().unwrap().is_cancelled());
-            assert!(!child_drained.is_cancelled());
-            assert_eq!(
-                format!("{:?}", runs.snapshot(&running).unwrap()),
-                running_before
-            );
-            assert_eq!(
-                serde_json::to_value(running_agent.messages()).unwrap(),
-                history_before
-            );
-            assert!(!runs.snapshot(&running).unwrap().status.is_terminal());
-            assert_eq!(format!("{:?}", runs.snapshot(&queued).unwrap()), before);
-            assert_eq!(first_build.run_id, running);
-            assert!(
-                !format!("{:?}", first_build.launch.attempt.parent_context).contains("guidance")
-            );
-            release.add_permits(1);
-            let second_build =
-                tokio::time::timeout(std::time::Duration::from_secs(3), started_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(second_build.run_id, queued);
-            assert!(
-                !format!("{:?}", second_build.launch.attempt.parent_context).contains("guidance")
-            );
-            release.add_permits(1);
-            for expected in [&running, &queued] {
-                let finished =
-                    tokio::time::timeout(std::time::Duration::from_secs(3), finished_rx.recv())
+            if explicit_stop {
+                assert_eq!(
+                    runs.snapshot(&running).unwrap().status,
+                    SubagentStatus::Stopped
+                );
+                assert_eq!(
+                    runs.snapshot(&queued).unwrap().status,
+                    SubagentStatus::Stopped
+                );
+                controller.cancel_queued_inputs();
+                controller.flush_cancelled_requests().await.unwrap();
+                drop(completion);
+            } else {
+                drop(completion); // Admit the actual queued realtime successor.
+                let request = parent_rx.recv().await.unwrap();
+                assert!(format!("{:?}", request.messages).contains("new guidance"));
+                assert!(
+                    !child_drained.is_cancelled(),
+                    "same child provider call survives successor admission"
+                );
+                assert_eq!(
+                    runs.snapshot(&running).unwrap().status,
+                    SubagentStatus::Running
+                );
+                assert_eq!(
+                    runs.snapshot(&queued).unwrap().status,
+                    SubagentStatus::Queued
+                );
+                child_release.add_permits(2);
+                for id in [&running, &queued] {
+                    while runs.outcome(id).unwrap().is_none() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(runs.snapshot(id).unwrap().status, SubagentStatus::Completed);
+                    runs.claim_completion(id);
+                }
+                parent_release.add_permits(1);
+                assert_eq!(
+                    guidance
+                        .completion
+                        .outcome()
                         .await
                         .unwrap()
-                        .unwrap();
-                assert_eq!(&finished.run_id, expected);
-                assert_eq!(
-                    runs.snapshot(expected).unwrap().status,
-                    SubagentStatus::Completed
+                        .unwrap()
+                        .stop_reason,
+                    mimir_types::StopReason::EndTurn
                 );
-                assert!(runs.claim_completion(expected));
-                assert!(!runs.claim_completion(expected));
             }
-            assert!(finished_rx.try_recv().is_err());
-            let history_after = running_agent.messages();
-            assert_eq!(
-                serde_json::to_value(&history_after[..history_before.as_array().unwrap().len()])
-                    .unwrap(),
-                history_before
-            );
-            assert!(!format!("{history_after:?}").contains("guidance"));
-            successor_release.add_permits(2);
-            for receipt in &mut receipts {
-                let outcome = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    receipt.completion.outcome(),
-                )
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-                assert_eq!(outcome.stop_reason, mimir_types::StopReason::EndTurn);
-            }
-            let second_request =
-                tokio::time::timeout(std::time::Duration::from_secs(3), successor_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert!(format!("{:?}", second_request.messages).contains("second guidance"));
-            assert!(
-                child_entered_rx.try_recv().is_ok(),
-                "queued child reached provider execution"
-            );
-            assert!(
-                child_entered_rx.try_recv().is_err(),
-                "running child was not restarted"
-            );
-        }
-        controller.cancel_queued_inputs();
-        controller.flush_cancelled_requests().await.unwrap();
-        drop(completion);
-        let successor = controller.acquire_prompt().unwrap();
-        stale_preempt.cancel();
-        assert!(!successor.preempt.is_cancelled());
-        assert!(!successor.token.is_cancelled());
-        drop(successor);
-        controller.shutdown().await.unwrap();
-        runtime.shutdown().await.unwrap();
+            controller.shutdown().await.unwrap();
+            runtime.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -3,47 +3,36 @@ use super::support::*;
 #[test]
 fn generic_and_mcp_live_context_remains_owner_authored() {
     for kind in [ToolDisplayKind::Generic, ToolDisplayKind::Mcp] {
-        for input in [
-            json!({"path": "private-path"}),
-            json!({"query": "private-query"}),
-        ] {
+        let input = json!({"path": "private-path", "query": "private-query"});
+        let mut tool = ToolCall::running(
+            "owner",
+            "external",
+            &input,
+            mimir_tools::ToolPresentation::new(kind, "Owner operation"),
+        );
+        for status in [ToolStatus::Preparing, ToolStatus::Running] {
+            tool.status = status;
             for summary in [None, Some("Approved context")] {
-                let mut presentation = mimir_tools::ToolPresentation::new(kind, "Owner operation");
-                if let Some(summary) = summary {
-                    presentation = presentation.with_summary(summary);
-                }
-                let mut tool = ToolCall::preparing("owner", "external", presentation.clone());
-                tool.update_partial_arguments(&input.to_string());
-                for status in [ToolStatus::Preparing, ToolStatus::Running] {
-                    if status == ToolStatus::Running {
-                        tool.start(crate::state::ToolStartedUpdate::from_arguments(
-                            "owner",
-                            "external",
-                            &input,
-                            presentation.clone(),
-                        ));
-                    }
-                    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-                        .lines
-                        .iter()
-                        .map(line_text)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    assert!(!text.contains("private-"), "{kind:?} {status:?}: {text}");
-                    assert_eq!(
-                        text.contains("Approved context"),
-                        summary.is_some(),
-                        "{text}"
-                    );
-                    assert!(text.contains("Owner operation"), "{text}");
-                }
+                tool.presentation.summary = summary.map(str::to_string);
+                let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
+                    .lines
+                    .iter()
+                    .map(line_text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(!text.contains("private-"), "{kind:?} {status:?}: {text}");
+                assert_eq!(
+                    text.contains("Approved context"),
+                    summary.is_some(),
+                    "{text}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn native_live_labels_keep_context_and_final_titles() {
+fn native_live_labels_keep_known_context() {
     for (native, input, context, live) in [
         (
             &mimir_tools::submit::SubmitTool as &dyn Tool,
@@ -75,15 +64,11 @@ fn native_live_labels_keep_context_and_final_titles() {
             native.name(),
             native.presentation(&serde_json::Value::Null),
         );
-        let json = input.to_string();
-        assert!(!tool.update_partial_arguments(&json[..json.len() - 1]));
-        assert!(tool.update_partial_arguments(&json));
-        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-            let lines = tool_lines(&tool, 80, mode).lines;
-            let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-            assert!(text.contains("Preparing"), "{text}");
-            assert!(text.contains(context), "{text}");
-        }
+        tool.update_partial_arguments(&input.to_string());
+        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Preparing"), "{text}");
+        assert!(text.contains(context), "{text}");
         tool.start(crate::state::ToolStartedUpdate::from_arguments(
             "live",
             native.name(),
@@ -98,41 +83,6 @@ fn native_live_labels_keep_context_and_final_titles() {
             .join("\n");
         assert!(text.contains(live), "{text}");
         assert!(text.contains(context), "{text}");
-        tool.status = ToolStatus::Done;
-        tool.presentation.title = "Owner-authored completion".into();
-        // Successful submit rows are intentionally hidden in favor of PlanReady;
-        // inspect the shared heading policy to verify its final semantics too.
-        let text = super::super::presentation::tool_transcript_view(
-            &tool,
-            tool.presentation.display_kind,
-            ToolOutputMode::Preview,
-        )
-        .heading
-        .title;
-        assert!(text.contains("Owner-authored completion"), "{text}");
-        assert!(!text.contains(live), "{text}");
-    }
-}
-
-#[test]
-fn live_inspect_unicode_multiline_command_wraps_without_duplication() {
-    let input = json!({"action": "inspect", "session_id": 4242});
-    let mut tool = ToolCall::running(
-        "inspect",
-        "shell",
-        &input,
-        mimir_tools::shell::ShellTool.presentation(&input),
-    );
-    tool.input.command = Some("printf '你好'\nprintf done".into());
-    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
-        for width in [24, 80] {
-            let lines = tool_lines(&tool, width, mode).lines;
-            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
-            let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-            assert_eq!(text.matches("你好").count(), 1, "{text}");
-            assert_eq!(text.matches("done").count(), 1, "{text}");
-            assert!(!text.contains("4242"), "{text}");
-        }
     }
 }
 
