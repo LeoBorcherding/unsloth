@@ -7,8 +7,6 @@ use agent_client_protocol::schema::v1::{
 use mimir_tools::status_update::StatusItemStatus;
 use mimir_types::PlanProposal;
 
-use crate::observability::redact_text;
-
 const MAX_ENTRY: usize = 256;
 const MAX_ENTRIES: usize = 256;
 const MAX_ANALYSIS: usize = 2 * 1024;
@@ -69,7 +67,7 @@ pub(crate) fn status_analysis(input: &serde_json::Value) -> Option<String> {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    (!notice.is_empty()).then(|| bounded(&redact_text(&notice), MAX_ANALYSIS))
+    (!notice.is_empty()).then(|| bounded(&notice, MAX_ANALYSIS))
 }
 
 pub(crate) fn proposal_snapshot(proposal: &PlanProposal) -> Plan {
@@ -114,7 +112,7 @@ pub(crate) fn proposal_content(
             document,
             "\n## {}\n\n{}\n",
             compact(&tab.title, MAX_ENTRY),
-            super::tools::public_text(&tab.body)
+            tab.body
         );
         if document.len() > MAX_DOCUMENT {
             break;
@@ -128,7 +126,7 @@ pub(crate) fn proposal_content(
                 "\n### {}. {}\n\n{}\n",
                 index + 1,
                 compact(&stage.title, MAX_ENTRY),
-                super::tools::public_text(&stage.body)
+                stage.body
             );
             if document.len() > MAX_DOCUMENT {
                 break;
@@ -146,7 +144,7 @@ pub(crate) fn proposal_content(
             EmbeddedResourceResource::TextResourceContents(
                 TextResourceContents::new(
                     bounded(&document, MAX_DOCUMENT),
-                    bounded(&redact_text(document_uri), MAX_OUTLINE),
+                    bounded(document_uri, MAX_OUTLINE),
                 )
                 .mime_type("text/markdown"),
             ),
@@ -155,13 +153,7 @@ pub(crate) fn proposal_content(
 }
 
 fn compact(value: &str, max: usize) -> String {
-    bounded(
-        &redact_text(value)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
-        max,
-    )
+    bounded(&value.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
 fn bounded(value: &str, max: usize) -> String {
@@ -237,22 +229,22 @@ mod tests {
     }
 
     #[test]
-    fn bounded_entries_are_single_line_utf8_and_redacted() {
+    fn bounded_entries_are_single_line_utf8_and_preserve_public_text() {
         let value = format!("{}\nnext line", "界".repeat(MAX_ENTRY));
         let bounded = compact(&value, MAX_ENTRY);
         assert!(bounded.ends_with(TRUNCATION_NOTICE));
         assert!(bounded.len() <= MAX_ENTRY);
         assert!(!bounded.contains('\n'));
-        assert!(!compact("token=sk-private", MAX_ENTRY).contains("sk-private"));
+        assert_eq!(compact("token=sk-private", MAX_ENTRY), "token=sk-private");
     }
 
     #[test]
-    fn proposal_document_is_bounded_and_redacted_with_visible_recovery() {
+    fn proposal_document_is_bounded_and_public_with_visible_recovery() {
         let mut proposal = proposal();
         proposal.tabs[0].body = format!("password=secret-value\n{}", "界".repeat(MAX_DOCUMENT));
         let content =
             serde_json::to_value(proposal_content(&proposal, "file:///repo/plan.md")).unwrap();
-        assert!(!content.to_string().contains("secret-value"));
+        assert!(content.to_string().contains("secret-value"));
         assert!(
             content[0]["content"]["text"]
                 .as_str()

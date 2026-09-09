@@ -5,10 +5,10 @@ use agent_client_protocol::{
     schema::v1::{
         CreateTerminalRequest, CreateTerminalResponse, ReleaseTerminalRequest,
         ReleaseTerminalResponse, TerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
-        ToolCallStatus,
+        ToolCallStatus, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
     },
 };
-use mimir_tools::{ShellProcessAdapter, ShellProcessLaunch, Tool, ToolContext, ToolResult};
+use mimir_tools::{Tool, ToolContext, ToolResult, ToolRuntimeState};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
@@ -50,13 +50,30 @@ async fn recovered_terminal(retained: bool) {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async |_: TerminalOutputRequest,
-                   responder: Responder<TerminalOutputResponse>,
-                   _: ConnectionTo<Agent>| {
+            async move |_: TerminalOutputRequest,
+                        responder: Responder<TerminalOutputResponse>,
+                        _: ConnectionTo<Agent>| {
                 responder.respond(
-                    TerminalOutputResponse::new("shell output", false)
-                        .exit_status(TerminalExitStatus::default().exit_code(0)),
+                    TerminalOutputResponse::new(
+                        if retained {
+                            "shell output\n".repeat(100_000)
+                        } else {
+                            "shell output".into()
+                        },
+                        false,
+                    )
+                    .exit_status(TerminalExitStatus::default().exit_code(0)),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async |_: WaitForTerminalExitRequest,
+                   responder: Responder<WaitForTerminalExitResponse>,
+                   _: ConnectionTo<Agent>| {
+                responder.respond(WaitForTerminalExitResponse::new(
+                    TerminalExitStatus::default().exit_code(0),
+                ))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -80,7 +97,8 @@ async fn recovered_terminal(retained: bool) {
         let runtime = RuntimeHost::new(crate::config::ConfigStore::from_agent_dir(&config.agent_dir), SessionFrontend::Acp);
         let mut host = SessionHost::for_test(config.clone());
         let catalog = mimir_tools::ToolCatalog::new();
-        let _registration = catalog.add(mimir_tools::ToolOwner::new("test"), Arc::new(TerminalTool { terminal: terminal.clone(), retained })).unwrap();
+        let tool_state = Arc::new(Mutex::new(None));
+        let _registration = catalog.add(mimir_tools::ToolOwner::new("test"), Arc::new(TerminalTool { terminal: terminal.clone(), state: tool_state.clone() })).unwrap();
         host.session.attach_agent(Arc::new(mimir_agent::Agent::builder()
             .provider(TerminalProvider(AtomicUsize::new(0)))
             .tool_catalog(catalog.view())
@@ -109,17 +127,20 @@ async fn recovered_terminal(retained: bool) {
             interests: Arc::new(Mutex::new(HashMap::from([(first.id, first.completion)]))),
             observer_stop: CancellationToken::new(), observer_done: Mutex::new(None),
             terminal: Some(terminal.clone()), projection_gate: None,
+            form: None,
         };
         Delivery::drain(&client, &connection, &id).await?;
         assert!(terminal.bindings().await.is_empty(), "recovered Finished must retire its attachment binding");
-        assert_eq!(terminal.output(1).await.is_ok(), retained);
+        let tool_state = tool_state.lock().unwrap().clone().unwrap();
+        assert_eq!(!tool_state.retained_terminal_snapshots(32).is_empty(), retained);
         Delivery::drain(&client, &connection, &id).await?;
         if retained {
             assert!(!seen.lock().unwrap().iter().any(|event| event == "release"));
         } else {
             assert_eq!(*seen.lock().unwrap(), ["completed", "release"]);
         }
-        terminal.shutdown().await;
+        tool_state.clear_shell_state();
+        terminal.shutdown().await.unwrap();
         assert_eq!(*seen.lock().unwrap(), ["completed", "release"]);
         controller.shutdown().await.unwrap();
         Ok(())
@@ -132,7 +153,7 @@ async fn recovered_terminal(retained: bool) {
 
 struct TerminalTool {
     terminal: AcpTerminalRuntime,
-    retained: bool,
+    state: Arc<Mutex<Option<ToolRuntimeState>>>,
 }
 
 #[async_trait::async_trait]
@@ -144,23 +165,19 @@ impl Tool for TerminalTool {
         serde_json::json!({"type":"object"})
     }
     async fn execute(&self, _: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        self.terminal
-            .start(
-                ShellProcessLaunch {
-                    session_id: 1,
-                    program: "shell".into(),
-                    args: Vec::new(),
-                    cwd: ctx.working_dir.clone(),
-                    env: Vec::new(),
-                    output_byte_limit: 1024,
-                },
-                ctx,
+        *self.state.lock().unwrap() = Some(ctx.tool_runtime.clone());
+        let ctx = ToolContext {
+            extensions: ctx.extensions.fork(),
+            ..ctx.clone()
+        };
+        ctx.extensions.extend(&self.terminal.extensions());
+        // Real native registration/removal, not retention fabricated from result JSON.
+        mimir_tools::shell::ShellTool
+            .execute(
+                serde_json::json!({"command":"printf 'shell output'", "yield_time_ms":1000}),
+                &ctx,
             )
             .await
-            .unwrap();
-        let output = self.terminal.output(1).await.unwrap();
-        ToolResult::success(output.output)
-            .with_metadata(serde_json::json!({"sessionId": self.retained.then_some(1)}))
     }
 }
 

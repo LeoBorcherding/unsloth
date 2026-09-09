@@ -274,6 +274,31 @@ impl JsonlSessionStore {
         }
     }
 
+    /// Reads listing metadata for one known session without scanning the session root.
+    ///
+    /// # Errors
+    /// Returns an error if the session cannot be read or its header is invalid.
+    pub async fn session_info(&self, session_id: &str) -> Result<Option<SessionInfo>> {
+        crate::validate_session_id(session_id)?;
+        let session_lock = self.session_lock(session_id);
+        let _guard = session_lock.lock().await;
+        let _read_guard = self.lock_session_read(session_id).await?;
+        let Some(file) = self.open_session_read(session_id).await? else {
+            return Ok(None);
+        };
+        let metadata = file.metadata().await?;
+        let info = session_info_from_jsonl_file(
+            session_id,
+            &self.session_path(session_id),
+            file,
+            metadata.created().ok().and_then(system_time_to_utc),
+            metadata.modified().ok().and_then(system_time_to_utc),
+        )
+        .await?;
+        validate_session_info_cwd(&info, &self.cwd)?;
+        Ok(Some(info))
+    }
+
     async fn read_session_summary(&self, session_id: &str) -> Result<SessionSummary> {
         let file = self
             .open_session_read(session_id)

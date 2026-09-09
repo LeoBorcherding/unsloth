@@ -407,9 +407,16 @@ impl MimirAgentBuilder {
         let mcp_access = mcp_access.map(|access| access.with_vision_support(capabilities.vision));
         let mcp_enabled = mcp_access.is_some();
         let catalog = &self.tool_catalog;
+        let root = session_id == self.session.id;
+        let can_ask_user = root
+            && (interactive
+                || self
+                    .tool_extensions
+                    .get::<mimir_tools::ask_user::UserResponderHandle>()
+                    .is_some());
         let tool_view = tool_view_for_agent(
             catalog,
-            interactive,
+            can_ask_user,
             capabilities.vision,
             has_subagents,
             tool_policy,
@@ -458,6 +465,9 @@ impl MimirAgentBuilder {
             builder = builder.tool_runtime(runtime.clone());
         }
         let tool_extensions = self.agent_tool_extensions();
+        if !root {
+            tool_extensions.remove::<mimir_tools::ask_user::UserResponderHandle>();
+        }
         if let Some(access) = mcp_access {
             tool_extensions.insert(access);
         }
@@ -466,7 +476,13 @@ impl MimirAgentBuilder {
         if let (Some(role), Some(sink)) = (report_role, report_sink) {
             builder = builder.subagent_report(role, sink);
         }
-        if let Some(role_prompt) = role_prompt {
+        if root && let Some(policy) = self.tool_extensions.get::<crate::acp::QuestionPolicy>() {
+            builder = builder.role_prompt(format!(
+                "{}\n\n{}",
+                role_prompt.unwrap_or_default(),
+                policy.guidance()
+            ));
+        } else if let Some(role_prompt) = role_prompt {
             builder = builder.role_prompt(role_prompt);
         }
 

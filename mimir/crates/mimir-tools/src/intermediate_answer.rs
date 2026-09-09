@@ -73,10 +73,12 @@ impl Tool for IntermediateAnswerTool {
                 .with_retry_policy(ToolRetryPolicy::ContractRejected);
         }
 
-        ToolResult::success(answer).with_metadata(serde_json::json!({
-            "tool": crate::tool_names::INTERMEDIATE_ANSWER,
-            "answer": answer,
-        }))
+        ToolResult::success(answer)
+            .with_display_content(vec![mimir_types::DisplayContent::text(answer)])
+            .with_metadata(serde_json::json!({
+                "tool": crate::tool_names::INTERMEDIATE_ANSWER,
+                "answer": answer,
+            }))
     }
 }
 
@@ -116,6 +118,10 @@ mod tests {
         assert_eq!(
             result.content,
             "The saved plan already preserves the public API."
+        );
+        assert_eq!(
+            result.display_content,
+            vec![mimir_types::DisplayContent::text(&result.content)]
         );
         let metadata = result.metadata.expect("side answer metadata");
         assert_eq!(metadata["tool"], crate::tool_names::INTERMEDIATE_ANSWER);

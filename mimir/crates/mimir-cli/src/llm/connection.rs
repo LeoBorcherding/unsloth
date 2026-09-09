@@ -205,7 +205,7 @@ fn available_environment_connection_with_auth(
 pub fn saved_default_connection<S: BuildHasher>(
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
-) -> Result<Option<Connection>, String> {
+) -> mimir_types::Result<Option<Connection>> {
     let Some(provider_id) = session_config.default_provider.as_deref() else {
         return Ok(None);
     };
@@ -227,6 +227,7 @@ pub fn classifier_connection<S: BuildHasher>(
     let provider_id = classifier.provider.as_deref().unwrap_or(main.provider_id());
     connection_for_saved_model(provider_id, &classifier.model, session_config, credentials)
         .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 pub fn configured_summary_connection<S: BuildHasher>(
@@ -294,12 +295,10 @@ pub fn connection_for_saved_model<SAuth: BuildHasher>(
     model: &str,
     session_config: &crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, SAuth>,
-) -> Result<Connection, String> {
+) -> mimir_types::Result<Connection> {
     let registry = registry_for_session(session_config);
     let auth = AuthStore::with_credentials(credentials);
-    let resolved = registry
-        .resolve_model(provider_id, model, &auth)
-        .map_err(|error| error.to_string())?;
+    let resolved = registry.resolve_model(provider_id, model, &auth)?;
     Ok(Connection {
         resolved,
         provider: Arc::default(),
@@ -323,12 +322,14 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
     session_config: &mut crate::session::SessionConfig,
     credentials: &HashMap<String, ProviderCredential, S>,
     cancellation: &CancellationToken,
-) -> Result<(Option<Connection>, Vec<String>), String> {
+) -> mimir_types::Result<(Option<Connection>, Vec<String>)> {
     let has_saved_default =
         session_config.default_provider.is_some() && session_config.default_model.is_some();
     if has_saved_default {
-        if let Ok(Some(connection)) = saved_default_connection(session_config, credentials) {
-            return Ok((Some(connection), Vec::new()));
+        match saved_default_connection(session_config, credentials) {
+            Ok(Some(connection)) => return Ok((Some(connection), Vec::new())),
+            Err(error @ MimirError::Auth(_)) => return Err(error),
+            _ => {}
         }
     } else if let Some(connection) = first_available_connection(session_config, credentials) {
         return Ok((Some(connection), Vec::new()));
@@ -343,7 +344,7 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
         Ok(None) => {
             store.load_settings_with_project(&session_config.cwd, session_config.project_trusted)
         }
-        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Err(_) if cancellation.is_cancelled() => return Err(MimirError::Cancelled),
         Err(error) => {
             let (settings, mut warnings) = store
                 .load_settings_with_project(&session_config.cwd, session_config.project_trusted);
@@ -365,7 +366,9 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
 
     let resolution_error = saved_default_connection(session_config, credentials)
         .and_then(|connection| {
-            connection.ok_or_else(|| "saved provider and model must both be configured".to_string())
+            connection.ok_or_else(|| {
+                MimirError::Config("saved provider and model must both be configured".into())
+            })
         })
         .expect_err("saved default was checked before provider discovery");
     let provider_id = session_config
@@ -373,28 +376,25 @@ pub async fn saved_default_connection_with_discovery<S: BuildHasher>(
         .as_deref()
         .expect("saved provider presence was checked");
     let registry = registry_for_session(session_config);
-    let provider = registry
-        .provider(provider_id)
-        .cloned()
-        .ok_or_else(|| resolution_error.clone())?;
+    let Some(provider) = registry.provider(provider_id).cloned() else {
+        return Err(resolution_error);
+    };
     if !supports_live_model_listing(provider.api_format) {
         return Err(resolution_error);
     }
 
     let draft = ConnectionDraft::new(provider.clone(), AuthStore::with_credentials(credentials));
-    let models = fetch_listed_models_cancellable(draft, cancellation)
-        .await
-        .map_err(|error| format!("{resolution_error}; model discovery failed: {error}"))?;
-    store
-        .replace_discovered_provider_models(&provider, models)
-        .map_err(|error| format!("failed to cache models discovered for {provider_id}: {error}"))?;
+    let models = bounded_list_provider_models(&draft, cancellation).await?;
+    store.replace_discovered_provider_models(&provider, models)?;
     let (settings, refresh_warnings) =
         store.load_settings_with_project(&session_config.cwd, session_config.project_trusted);
     session_config.apply_settings(settings);
     warnings.extend(refresh_warnings);
     saved_default_connection(session_config, credentials)
         .and_then(|connection| {
-            connection.ok_or_else(|| "saved provider and model must both be configured".to_string())
+            connection.ok_or_else(|| {
+                MimirError::Config("saved provider and model must both be configured".into())
+            })
         })
         .map(|connection| (Some(connection), warnings))
 }

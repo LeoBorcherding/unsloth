@@ -380,7 +380,12 @@ async fn run_turn_loop(
         // Accepted goals have a sealed, optional closing response, not another work turn.
         if !state.goal_closing_pending {
             apply_pending_steering(
-                agent, event_tx, steering_rx, run_cancel, graceful_cancel, execution,
+                agent,
+                event_tx,
+                steering_rx,
+                run_cancel,
+                graceful_cancel,
+                execution,
             )
             .await?;
         }
@@ -494,7 +499,12 @@ async fn run_turn_loop(
         {
             if !execution.snapshot().hard_deadline_reached
                 && apply_pending_steering(
-                    agent, event_tx, steering_rx, run_cancel, graceful_cancel, execution,
+                    agent,
+                    event_tx,
+                    steering_rx,
+                    run_cancel,
+                    graceful_cancel,
+                    execution,
                 )
                 .await?
             {
@@ -846,7 +856,7 @@ async fn finish_streaming_run(
             .runtime
             .tools
             .tool_runtime
-            .terminate_shell_processes(&agent.runtime.tool_extensions)
+            .terminate_shell_processes()
             .await;
     }
     let lifecycle_result = lifecycle.finish(agent, &result, execution).await;
@@ -960,7 +970,9 @@ async fn append_boundary_input(
         &agent.prompt_context.snapshot(),
         mimir_tools::prompt_context::SkillLoadContext::new(
             agent.runtime.cancel_token.clone(),
-            input.execution_window().map(crate::ExecutionWindow::deadline),
+            input
+                .execution_window()
+                .map(crate::ExecutionWindow::deadline),
         ),
     )
     .await?;
@@ -970,7 +982,6 @@ async fn append_boundary_input(
     }
     Ok(())
 }
-
 
 struct StreamingRunState {
     guidance: GuidanceQueue,
@@ -1634,7 +1645,7 @@ async fn prepare_next_turn(
                 .runtime
                 .tools
                 .tool_runtime
-                .terminate_shell_processes(&agent.runtime.tool_extensions)
+                .terminate_shell_processes()
                 .await;
             state.last_stop_reason = StopReason::Cancelled;
             let turn = state.next_turn();
@@ -1646,7 +1657,7 @@ async fn prepare_next_turn(
                 .runtime
                 .tools
                 .tool_runtime
-                .terminate_shell_processes(&agent.runtime.tool_extensions)
+                .terminate_shell_processes()
                 .await;
             return Err(MimirError::Cancelled);
         }
@@ -1657,7 +1668,7 @@ async fn prepare_next_turn(
             .runtime
             .tools
             .tool_runtime
-            .terminate_shell_processes(&agent.runtime.tool_extensions)
+            .terminate_shell_processes()
             .await;
         return Err(MimirError::Cancelled);
     }

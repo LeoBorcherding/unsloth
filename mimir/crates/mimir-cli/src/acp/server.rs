@@ -28,6 +28,7 @@ pub(crate) struct ServerState {
     initialized: AtomicBool,
 
     terminal_supported: AtomicBool,
+    form_supported: AtomicBool,
     sessions: SessionRegistry,
 }
 
@@ -37,6 +38,7 @@ impl ServerState {
             initialized: AtomicBool::new(false),
 
             terminal_supported: AtomicBool::new(false),
+            form_supported: AtomicBool::new(false),
             sessions: SessionRegistry::new(runtime, args),
         }
     }
@@ -57,6 +59,14 @@ impl ServerState {
 
         self.terminal_supported
             .store(request.client_capabilities.terminal, Ordering::Release);
+        self.form_supported.store(
+            request
+                .client_capabilities
+                .elicitation
+                .as_ref()
+                .is_some_and(|capabilities| capabilities.form.is_some()),
+            Ordering::Release,
+        );
         let negotiated = if request.protocol_version == ProtocolVersion::V1 {
             request.protocol_version
         } else {
@@ -178,6 +188,7 @@ pub(crate) async fn run(
                         &request.mcp_servers,
                         &connection,
                         new_state.terminal_supported(),
+                        new_state.form_supported.load(Ordering::Acquire),
                     )
                     .await?;
                 let session_id = response.session_id.clone();
@@ -203,6 +214,7 @@ pub(crate) async fn run(
                         true,
                         &connection,
                         load_state.terminal_supported(),
+                        load_state.form_supported.load(Ordering::Acquire),
                     )
                     .await?;
                 responder.respond(LoadSessionResponse::new().config_options(options))?;
@@ -227,6 +239,7 @@ pub(crate) async fn run(
                         false,
                         &connection,
                         resume_state.terminal_supported(),
+                        resume_state.form_supported.load(Ordering::Acquire),
                     )
                     .await?;
                 responder.respond(ResumeSessionResponse::new().config_options(options))?;
@@ -237,9 +250,14 @@ pub(crate) async fn run(
         .on_receive_request(
             async move |request: CloseSessionRequest,
                         responder: Responder<CloseSessionResponse>,
-                        _connection: ConnectionTo<Client>| {
+                        connection: ConnectionTo<Client>| {
                 close_state.require_initialized()?;
-                responder.respond(close_state.sessions.close(&request.session_id).await?)
+                responder.respond(
+                    close_state
+                        .sessions
+                        .close(&request.session_id, &connection)
+                        .await?,
+                )
             },
             agent_client_protocol::on_receive_request!(),
         )

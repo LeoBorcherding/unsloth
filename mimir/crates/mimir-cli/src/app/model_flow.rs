@@ -343,6 +343,7 @@ impl App {
             &self.session.config,
             &self.provider_credentials,
         )
+        .map_err(|error| error.to_string())
     }
 
     fn show_model_connection_error(&mut self, error: impl Into<String>) {

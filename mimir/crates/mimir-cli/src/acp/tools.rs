@@ -19,7 +19,6 @@ use mimir_types::{DisplayContent, ToolLocation, ToolPreviewPolicy};
 
 const TRUNCATION_NOTICE: &str = "\n…[truncated]";
 
-use crate::observability::{redact_text, redact_value};
 const MAX_TEXT: usize = MAX_FILE_CHANGE_CONTENT_BYTES;
 const MAX_TITLE: usize = 256;
 const MAX_PREVIEW: usize = 4 * 1024;
@@ -151,11 +150,28 @@ pub(crate) fn finished_tool(
     } else {
         &tool.result
     };
-    let diagnostic = diagnostic_preview(diagnostic_source, tool.is_error);
+    let diagnostic = if let Some(shell) =
+        terminal_id.and_then(|_| mimir_tools::ShellExecutionMetadata::from_details(&tool.details))
+    {
+        let status = shell.status.map_or("unknown", |status| status.as_str());
+        let identity = shell
+            .session_id
+            .map_or_else(String::new, |id| format!(" · session {id}"));
+        let exit = shell
+            .exit_code
+            .map_or_else(String::new, |code| format!(" · exit {code}"));
+        format!("Process {status}{identity}{exit}")
+    } else {
+        diagnostic_preview(diagnostic_source, tool.is_error)
+    };
     let mut remaining = MAX_TEXT.saturating_sub(diagnostic.len());
-    let preview_limit = match tool.presentation.preview {
-        ToolPreviewPolicy::Full => MAX_PREVIEW,
-        ToolPreviewPolicy::Compact => MAX_COMPACT_PREVIEW,
+    let preview_limit = if tool.presentation.display_kind == ToolDisplayKind::Shell {
+        remaining
+    } else {
+        match tool.presentation.preview {
+            ToolPreviewPolicy::Full => MAX_PREVIEW,
+            ToolPreviewPolicy::Compact => MAX_COMPACT_PREVIEW,
+        }
     };
     let mut content = if let Some(terminal_id) = terminal_id {
         vec![ToolCallContent::Terminal(
@@ -166,9 +182,15 @@ pub(crate) fn finished_tool(
         if content.is_empty() {
             content = display_content(&tool.display_content, &mut remaining, preview_limit);
         }
-        if content.is_empty() && diagnostic.is_empty() {
-            let result = summary.unwrap_or(&tool.result);
-            let preview = preview_text(result, preview_limit, 12);
+        if content.is_empty()
+            && (diagnostic.is_empty() || tool.presentation.display_kind == ToolDisplayKind::Shell)
+        {
+            let result = if tool.result.is_empty() {
+                summary.unwrap_or_default()
+            } else {
+                &tool.result
+            };
+            let preview = bounded_public_text(result, preview_limit);
             if !preview.is_empty() {
                 content.push(ToolCallContent::from(preview));
             }
@@ -178,7 +200,7 @@ pub(crate) fn finished_tool(
     if !diagnostic.is_empty()
         && !content.iter().any(|item| {
             matches!(item, ToolCallContent::Content(content)
-            if matches!(&content.content, AcpContentBlock::Text(text) if text.text == diagnostic))
+            if matches!(&content.content, AcpContentBlock::Text(text) if text.text.contains(&diagnostic)))
         })
     {
         content.push(ToolCallContent::from(diagnostic));
@@ -204,6 +226,8 @@ pub(crate) fn finished_tool(
             "transcript_group_id",
             "tool_output_projection",
             "workspace_runtime_state",
+            "provider_data",
+            "provider_metadata",
         ] {
             details.remove(key);
         }
@@ -235,11 +259,11 @@ fn display_content(
     let visible_bytes = blocks
         .iter()
         .map(|block| match block {
-            DisplayContent::Text { text } => public_text(text).len(),
+            DisplayContent::Text { text } => text.len(),
             DisplayContent::ResourceLink {
                 description: Some(text),
                 ..
-            } => public_text(text).len(),
+            } => text.len(),
             _ => 0,
         })
         .sum::<usize>();
@@ -265,7 +289,7 @@ fn display_block(
 ) -> Option<ToolCallContent> {
     let block = match block {
         DisplayContent::Text { text } => {
-            let text = preview_text(&text, (*remaining).min(*preview_remaining), 12);
+            let text = bounded_public_text(&text, (*remaining).min(*preview_remaining));
             *preview_remaining = preview_remaining.saturating_sub(text.len());
             *remaining = remaining.saturating_sub(text.len());
             if text.is_empty() {
@@ -274,28 +298,25 @@ fn display_block(
             AcpContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(text))
         }
         DisplayContent::Image { source } => match (source.data, source.media_type, source.url) {
-            (Some(data), Some(mime), url) => AcpContentBlock::Image(
-                ImageContent::new(data, redact_text(&mime)).uri(url.map(|url| redact_text(&url))),
-            ),
-            (_, _, Some(url)) => {
-                AcpContentBlock::ResourceLink(AcpResourceLink::new("Image", redact_text(&url)))
+            (Some(data), Some(mime), url) => {
+                AcpContentBlock::Image(ImageContent::new(data, mime).uri(url))
             }
+            (_, _, Some(url)) => AcpContentBlock::ResourceLink(AcpResourceLink::new("Image", url)),
             _ => return None,
         },
         DisplayContent::Audio { data, mime_type } => {
-            AcpContentBlock::Audio(AudioContent::new(data, redact_text(&mime_type)))
+            AcpContentBlock::Audio(AudioContent::new(data, mime_type))
         }
         DisplayContent::ResourceText {
             uri,
             mime_type,
             text,
         } => {
-            let text = bounded(&public_text(&text), *remaining);
+            let text = bounded(&text, *remaining);
             *remaining = remaining.saturating_sub(text.len());
             AcpContentBlock::Resource(AcpEmbeddedResource::new(
                 EmbeddedResourceResource::TextResourceContents(
-                    TextResourceContents::new(text, redact_text(&uri))
-                        .mime_type(mime_type.map(|value| redact_text(&value))),
+                    TextResourceContents::new(text, uri).mime_type(mime_type),
                 ),
             ))
         }
@@ -305,8 +326,7 @@ fn display_block(
             blob,
         } => AcpContentBlock::Resource(AcpEmbeddedResource::new(
             EmbeddedResourceResource::BlobResourceContents(
-                BlobResourceContents::new(blob, redact_text(&uri))
-                    .mime_type(mime_type.map(|value| redact_text(&value))),
+                BlobResourceContents::new(blob, uri).mime_type(mime_type),
             ),
         )),
         DisplayContent::ResourceLink {
@@ -329,10 +349,10 @@ fn display_block(
                 *remaining = remaining.saturating_sub(text.len());
                 text
             });
-            let mut link = AcpResourceLink::new(redact_text(&name), redact_text(&uri))
+            let mut link = AcpResourceLink::new(name, uri)
                 .title(title.map(|value| single_line(&value, MAX_TITLE)))
                 .description(description)
-                .mime_type(mime_type.map(|value| redact_text(&value)));
+                .mime_type(mime_type);
             link.size = size.and_then(|size| i64::try_from(size).ok());
             AcpContentBlock::ResourceLink(link)
         }
@@ -345,31 +365,23 @@ pub(crate) fn semantic_title(presentation: &ToolPresentation) -> String {
 }
 
 fn single_line(text: &str, max: usize) -> String {
-    bounded(
-        &redact_text(text)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
-        max,
-    )
-    .replace('\n', " ")
+    bounded(&text.split_whitespace().collect::<Vec<_>>().join(" "), max).replace('\n', " ")
 }
 
-/// Redact structured secrets as a unit, but do not hide an entire diagnostic
-/// report just because one of its lines contains a credential.
-pub(super) fn public_text(text: &str) -> String {
-    if serde_json::from_str::<serde_json::Value>(text).is_ok() {
-        redact_text(text)
-    } else {
-        text.split('\n')
-            .map(redact_text)
-            .collect::<Vec<_>>()
-            .join("\n")
+fn bounded_public_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
     }
+    if max <= PREVIEW_NOTICE.len() {
+        return bounded(text, max);
+    }
+    format!(
+        "{}{PREVIEW_NOTICE}",
+        mimir_types::text::prefix_bytes_on_char_boundary(text, max - PREVIEW_NOTICE.len())
+    )
 }
 
 fn preview_text(text: &str, max: usize, max_lines: usize) -> String {
-    let text = public_text(text);
     let mut lines = text.lines();
     let preview = lines
         .by_ref()
@@ -457,8 +469,7 @@ fn bounded_locations(
             bytes <= MAX_LOCATION_BYTES
         })
         .map(|(path, line)| {
-            ToolCallLocation::new(path)
-                .line(line.and_then(|line| u32::try_from(line.saturating_sub(1)).ok()))
+            ToolCallLocation::new(path).line(line.and_then(|line| u32::try_from(line).ok()))
         })
         .collect()
 }
@@ -493,7 +504,7 @@ fn file_diffs(
                 continue;
             }
         }
-        let patch = bounded(&public_text(&render_patch_hunks(cwd, file)), *remaining);
+        let patch = bounded(&render_patch_hunks(cwd, file), *remaining);
         *remaining = remaining.saturating_sub(patch.len());
         if !patch.is_empty() {
             content.push(ToolCallContent::from(patch));
@@ -518,12 +529,7 @@ fn complete_file_diff(file: &FileChangeFile) -> Option<(Option<String>, String)>
         FileChangeStatus::Updated => contents.old_text.is_some(),
         FileChangeStatus::Deleted => contents.old_text.is_some() && contents.new_text.is_empty(),
     };
-    valid.then(|| {
-        (
-            contents.old_text.as_deref().map(redact_text),
-            redact_text(&contents.new_text),
-        )
-    })
+    valid.then(|| (contents.old_text.clone(), contents.new_text.clone()))
 }
 
 fn render_patch_hunks(cwd: &Path, file: &FileChangeFile) -> String {
@@ -576,17 +582,11 @@ fn render_patch_hunks(cwd: &Path, file: &FileChangeFile) -> String {
 
 fn absolute(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
-    let absolute = if path.is_absolute() {
+    if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
-    };
-    absolute
-        .components()
-        .fold(PathBuf::new(), |mut redacted, component| {
-            redacted.push(redact_text(&component.as_os_str().to_string_lossy()));
-            redacted
-        })
+    }
 }
 
 fn bounded(value: &str, max: usize) -> String {
@@ -611,10 +611,9 @@ fn bounded(value: &str, max: usize) -> String {
 }
 
 pub(crate) fn external_raw_value(input: &serde_json::Value) -> serde_json::Value {
-    let redacted = redact_value(input);
-    let rendered = serde_json::to_string(&redacted).unwrap_or_else(|_| "null".to_string());
+    let rendered = serde_json::to_string(input).unwrap_or_else(|_| "null".to_string());
     if rendered.len() <= MAX_TEXT {
-        return redacted;
+        return input.clone();
     }
 
     let mut preview_limit = MAX_TEXT;
@@ -639,6 +638,14 @@ mod tests {
     use mimir_tools::{FileChangeFile, FileChangeProfile};
     use mimir_types::{ImageSource, ToolPresentationOverride};
 
+    #[test]
+    fn bounded_locations_preserve_source_lines() {
+        for line in [1, 3, 10] {
+            let locations = bounded_locations([(PathBuf::from("/repo/file.rs"), Some(line))]);
+            assert_eq!(locations[0].line, Some(u32::try_from(line).unwrap()));
+        }
+    }
+
     fn finished(presentation: ToolPresentation) -> FinishedTool {
         FinishedTool {
             name: "diagnostics".into(),
@@ -654,6 +661,21 @@ mod tests {
             presentation,
             duration: std::time::Duration::ZERO,
         }
+    }
+
+    #[test]
+    fn shell_public_output_wins_over_summary_without_line_clipping() {
+        let mut tool = finished(ToolPresentation::new(ToolDisplayKind::Shell, "Run command"));
+        tool.presentation.summary = Some("printf example".into());
+        tool.presentation.preview = ToolPreviewPolicy::Compact;
+        tool.result = format!("token=example\n{}", "ordinary output\n".repeat(40));
+        let update = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(content_text(&update), tool.result);
+        tool.display_content = vec![DisplayContent::text(&tool.result)];
+        assert_eq!(
+            content_text(&finished_tool(Path::new("/repo"), &tool, None)),
+            tool.result
+        );
     }
 
     #[test]
@@ -804,7 +826,7 @@ mod tests {
         );
         assert_eq!(started.kind, ToolKind::Read);
         assert_eq!(started.locations[0].path, Path::new("/repo/old.rs"));
-        assert_eq!(started.locations[0].line, Some(9));
+        assert_eq!(started.locations[0].line, Some(10));
         let final_presentation = ToolPresentationOverride {
             title: Some("Updated generated file".into()),
             display_kind: Some(ToolDisplayKind::FileChange),
@@ -825,7 +847,7 @@ mod tests {
         let locations = update.fields.locations.unwrap();
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].path, Path::new("/repo/new.rs"));
-        assert_eq!(locations[0].line, Some(2));
+        assert_eq!(locations[0].line, Some(3));
         tool.presentation = ToolPresentationOverride {
             display_kind: Some(ToolDisplayKind::Generic),
             locations: Some(Vec::new()),
@@ -854,11 +876,26 @@ mod tests {
     }
 
     #[test]
-    fn success_previews_are_concise_and_raw_details_remain_bounded_and_redacted() {
+    fn success_previews_and_raw_details_are_bounded_without_scrubbing_public_text() {
         let mut tool = finished(ToolPresentation::new(
             ToolDisplayKind::Generic,
             "Read diagnostics",
         ));
+        tool.result = "password=output-secret".into();
+        tool.details =
+            serde_json::json!({"api_key": "detail-secret", "provider_data": {"opaque": "private"}});
+        let public = finished_tool(Path::new("/repo"), &tool, None);
+        assert_eq!(content_text(&public), tool.result);
+        assert_eq!(
+            public.fields.raw_output.as_ref().unwrap(),
+            &serde_json::json!({
+                "result": tool.result, "details": {"api_key": "detail-secret"}
+            })
+        );
+
+        // Oversized raw JSON is a prefix preview, not a guarantee that later
+        // fields survive. Verify its byte bound independently of redaction.
+
         tool.result = format!("password=output-secret\n{}", "界".repeat(MAX_TEXT));
         tool.details = serde_json::json!({"api_key": "detail-secret", "provider_data": {"opaque": "private"}, "padding": "x".repeat(MAX_TEXT)});
         let update = finished_tool(Path::new("/repo"), &tool, None);
@@ -869,9 +906,9 @@ mod tests {
         assert!(raw.len() <= MAX_TEXT);
         assert!(raw.contains("_mimir_truncated"));
         let wire = serde_json::to_string(&update).unwrap();
-        for secret in ["output-secret", "detail-secret", "private"] {
-            assert!(!wire.contains(secret));
-        }
+        assert!(wire.contains("output-secret"));
+        assert!(raw.contains("output-secret"));
+        assert!(!wire.contains("private"));
         tool.presentation.preview = ToolPreviewPolicy::Compact;
         assert!(
             content_text(&finished_tool(Path::new("/repo"), &tool, None)).len()
@@ -1015,6 +1052,42 @@ mod tests {
     }
 
     #[test]
+    fn terminal_status_uses_typed_facts_without_stdout_duplication() {
+        for (status, exit, is_error) in [
+            ("running", None, false),
+            ("completed", Some(0), false),
+            ("failed", Some(7), true),
+        ] {
+            let mut tool = finished(ToolPresentation::new(ToolDisplayKind::Shell, "Run command"));
+            tool.result = "public stdout".into();
+            tool.display_content = vec![DisplayContent::text(&tool.result)];
+            tool.is_error = is_error;
+            mimir_tools::ShellExecutionMetadata::from_metadata(&serde_json::json!({
+                "command": "printf example", "sessionId": 1234, "status": status, "exitCode": exit
+            }))
+            .unwrap()
+            .write_to_details(&mut tool.details);
+            let update = finished_tool(Path::new("/repo"), &tool, Some("terminal"));
+            assert_eq!(
+                update.fields.status,
+                Some(if is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                })
+            );
+            let text = content_text(&update);
+            assert!(text.contains(status));
+            assert!(text.contains("1234"));
+            assert!(!text.contains("public stdout"));
+            assert!(!text.contains("printf example"));
+            if let Some(exit) = exit {
+                assert!(text.contains(&format!("exit {exit}")));
+            }
+        }
+    }
+
+    #[test]
     fn terminal_is_primary_and_failures_remain_visible_without_repeated_stdout() {
         let mut tool = finished(ToolPresentation::new(ToolDisplayKind::Shell, "Exited 0"));
         tool.result = "ordinary stdout".into();
@@ -1028,7 +1101,7 @@ mod tests {
         let raw = update.fields.raw_output.unwrap();
         assert_eq!(raw["details"]["exitCode"], 0);
         assert_eq!(raw["details"]["terminationReason"], "completed");
-        assert_eq!(raw["details"]["password"], "[redacted]");
+        assert_eq!(raw["details"]["password"], "secret-value");
         tool.is_error = true;
         tool.presentation.title = "Command failed".into();
         tool.result = "ordinary stdout\nError: command exceeded its deadline".into();
@@ -1092,7 +1165,7 @@ mod tests {
         assert_eq!(wire[2]["content"]["type"], "audio");
         assert_eq!(wire[4]["content"]["resource"]["blob"], "YmxvYg==");
         assert_eq!(wire[5]["content"]["size"], 42);
-        assert!(!wire.to_string().contains("resource-secret"));
+        assert!(wire.to_string().contains("resource-secret"));
         assert!(!wire.to_string().contains("MODEL RESULT"));
     }
 
@@ -1138,9 +1211,9 @@ mod tests {
     }
 
     #[test]
-    fn input_and_location_payloads_are_redacted_bounded_and_deduplicated() {
+    fn input_and_location_payloads_are_public_bounded_and_deduplicated() {
         let input = serde_json::json!({"api_key": "input-secret", "provider_data": {"opaque": "provider-secret"},
-            "nested": {"value": "Bearer token-secret"}, "padding": "x".repeat(MAX_TEXT)});
+            "nested": {"value": "Bearer token-secret"}});
         let mut locations = vec![
             ToolLocation {
                 path: "token=sk-private/file.rs".into(),
@@ -1152,7 +1225,7 @@ mod tests {
             },
         ];
         locations.extend((0..MAX_LOCATIONS + 20).map(|index| ToolLocation {
-            path: format!("src/{index:04}-{}.rs", "x".repeat(200)),
+            path: format!("zsrc/{index:04}-{}.rs", "x".repeat(200)),
             line: None,
         }));
         let presentation =
@@ -1168,7 +1241,7 @@ mod tests {
             "token-secret",
             "sk-private",
         ] {
-            assert!(!wire.contains(secret));
+            assert!(wire.contains(secret));
         }
         assert!(started.locations.len() <= MAX_LOCATIONS);
         assert!(
@@ -1183,10 +1256,10 @@ mod tests {
             started
                 .locations
                 .iter()
-                .filter(|location| location.path == Path::new("/repo/[redacted]/file.rs"))
+                .filter(|location| location.path == Path::new("/repo/token=sk-private/file.rs"))
                 .count(),
             1
         );
-        assert_eq!(started.locations[0].line, Some(9));
+        assert_eq!(started.locations[0].line, Some(10));
     }
 }

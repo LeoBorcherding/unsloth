@@ -111,7 +111,8 @@ impl App {
                     &credentials,
                     &tokio_util::sync::CancellationToken::new(),
                 )
-                .await?;
+                .await
+                .map_err(|error| error.to_string())?;
                 saved.or_else(|| connection::first_available_connection(&config, &credentials))
             };
             let Some(connection) = connection else {
@@ -132,7 +133,8 @@ impl App {
                 connection.model(),
                 &config,
                 &credentials,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             controller
                 .configure(SessionConfigChange {
                     provider: Some(connection.provider_id().into()),

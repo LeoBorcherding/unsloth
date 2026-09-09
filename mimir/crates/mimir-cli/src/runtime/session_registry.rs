@@ -45,6 +45,17 @@ impl std::fmt::Debug for SessionAttachment {
 }
 
 impl SessionAttachment {
+    /// Retire this incarnation even when another frontend or plugin owns it.
+    /// The registry owns the cleanup task, including cancellation and retries.
+    pub(crate) async fn close(&self) -> Result<(), String> {
+        LiveSessions::wait_cleanup(
+            self.registry
+                .retire(&self.id, Some(&self.controller))
+                .map(|(completed, _)| completed),
+        )
+        .await
+    }
+
     pub(crate) async fn release_plugin(self: Arc<Self>) -> Result<(), String> {
         let Some(mut attachment) = Arc::into_inner(self) else {
             return Ok(());

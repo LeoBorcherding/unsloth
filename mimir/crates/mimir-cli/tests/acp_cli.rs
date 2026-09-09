@@ -1,3 +1,15 @@
+#[path = "acp_cli/setup.rs"]
+mod setup;
+
+#[path = "acp_cli/close.rs"]
+mod close;
+
+#[path = "acp_cli/session_presentation.rs"]
+mod session_presentation;
+
+#[path = "acp_cli/presentation.rs"]
+mod presentation;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
@@ -738,6 +750,18 @@ fn zero_turn_session_round_trips_new_list_close_load_resume_delete() {
         loaded["result"]["configOptions"].is_array(),
         "session/load response: {loaded}"
     );
+    let metadata = acp.matching(|message| {
+        message["params"]["sessionId"] == session_id
+            && message["params"]["update"]["sessionUpdate"] == "session_info_update"
+    });
+    acp.send(50, "session/list", json!({"cwd": cwd}));
+    let current = acp.response(50);
+    for field in ["title", "updatedAt"] {
+        assert_eq!(
+            metadata["params"]["update"][field],
+            current["result"]["sessions"][0][field]
+        );
+    }
 
     assert_available_commands(&acp, &session_id);
     acp.send(6, "session/close", json!({"sessionId": session_id}));
@@ -767,9 +791,9 @@ fn load_replays_durable_messages_before_response_while_resume_is_silent() {
     initialize(&mut acp, 1);
 
     acp.send(2, "session/load", lifecycle_params("durable-replay", &cwd));
-    for (kind, text) in [
-        ("user_message_chunk", "saved user"),
-        ("agent_message_chunk", "saved agent"),
+    for (kind, text, message_id) in [
+        ("user_message_chunk", "saved user", "user-1"),
+        ("agent_message_chunk", "saved agent", "agent-1"),
     ] {
         assert_eq!(
             acp.recv(),
@@ -779,13 +803,19 @@ fn load_replays_durable_messages_before_response_while_resume_is_silent() {
                     "sessionId": "durable-replay",
                     "update": {
                         "sessionUpdate": kind,
+                        "messageId": message_id,
                         "content": {"type": "text", "text": text},
                     },
                 },
             })
         );
     }
-    assert!(acp.response(2)["result"]["configOptions"].is_array());
+    let (loaded, metadata) = acp.collect_response(2, "durable-replay");
+    assert!(loaded["result"]["configOptions"].is_array());
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(metadata[0]["sessionUpdate"], "session_info_update");
+    assert_eq!(metadata[0]["title"], "saved user");
+    assert!(metadata[0]["updatedAt"].is_string());
 
     assert_available_commands(&acp, "durable-replay");
     acp.send(3, "session/close", json!({"sessionId": "durable-replay"}));
@@ -830,7 +860,7 @@ fn sessions_are_isolated_by_id_and_cwd_and_duplicate_activation_is_rejected() {
     let duplicate = acp.response(6);
     assert_eq!(duplicate["error"]["code"], -32600);
     assert_eq!(
-        duplicate["error"]["data"],
+        duplicate["error"]["message"],
         "session is already active on this connection"
     );
 
@@ -840,7 +870,7 @@ fn sessions_are_isolated_by_id_and_cwd_and_duplicate_activation_is_rejected() {
     let wrong_cwd = acp.response(8);
     assert_eq!(wrong_cwd["error"]["code"], -32600);
     assert_eq!(
-        wrong_cwd["error"]["data"],
+        wrong_cwd["error"]["message"],
         "persisted session was not found in the requested cwd"
     );
 
@@ -858,7 +888,7 @@ fn malformed_unsupported_and_out_of_sequence_requests_are_protocol_errors() {
     let before_initialize = acp.response(1);
     assert_eq!(before_initialize["error"]["code"], -32600);
     assert_eq!(
-        before_initialize["error"]["data"],
+        before_initialize["error"]["message"],
         "connection must be initialized first"
     );
 
@@ -867,7 +897,7 @@ fn malformed_unsupported_and_out_of_sequence_requests_are_protocol_errors() {
     let duplicate_initialize = acp.response(3);
     assert_eq!(duplicate_initialize["error"]["code"], -32600);
     assert_eq!(
-        duplicate_initialize["error"]["data"],
+        duplicate_initialize["error"]["message"],
         "initialize may only be called once per connection"
     );
 
@@ -884,7 +914,7 @@ fn malformed_unsupported_and_out_of_sequence_requests_are_protocol_errors() {
     );
     let invalid = acp.response(5);
     assert_eq!(invalid["error"]["code"], -32602);
-    assert_eq!(invalid["error"]["data"], "session cwd must be absolute");
+    assert_eq!(invalid["error"]["message"], "session cwd must be absolute");
     acp.finish();
 }
 
@@ -1424,7 +1454,7 @@ fn shared_commands_are_typed_persisted_and_never_sent_literally() {
     let malformed = acp.response(8);
     assert_eq!(malformed["error"]["code"], -32602, "{malformed}");
     assert!(
-        malformed["error"]["data"]
+        malformed["error"]["message"]
             .as_str()
             .unwrap()
             .contains("takes no arguments")
@@ -2257,11 +2287,27 @@ fn shell_terminal_capability_preserves_attachment_and_replays_saved_output() {
             let content = finished["content"].as_array().unwrap();
             if has_terminal {
                 assert_eq!(
-                    content,
-                    &vec![
-                        json!({"type":"terminal", "terminalId":format!("client-terminal-{index}")})
+                    content
+                        .iter()
+                        .filter(|block| block["type"] == "terminal")
+                        .collect::<Vec<_>>(),
+                    vec![
+                        &json!({"type":"terminal", "terminalId":format!("client-terminal-{index}")})
                     ],
-                    "terminal is primary content, without duplicated stdout"
+                    "one standard terminal attachment"
+                );
+                let status = content
+                    .iter()
+                    .filter(|block| block["type"] == "content")
+                    .map(|block| block["content"]["text"].as_str().unwrap())
+                    .collect::<String>();
+                assert!(
+                    status.contains("completed") && status.contains("0"),
+                    "{status}"
+                );
+                assert!(
+                    !status.contains("terminal fixture complete"),
+                    "stdout must not duplicate the terminal: {status}"
                 );
                 let attached = updates
                     .iter()
@@ -3126,9 +3172,8 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         &parent,
         &json!({"action":"wait", "name":"reopened", "request_id":asking["accepted"]}),
     );
-    // Both frontend attachments borrow the same live plugin-owned conversation.
-    // Closing ACP removes its terminal/MCP capabilities; reattaching installs
-    // the new client's set and sends cleanup to the adapter that executed work.
+    // Explicit close retires the shared incarnation, including retained plugin
+    // owners. Resume opens its durable history with fresh frontend capabilities.
     for (base, marker) in [(100, "first-client"), (110, "second-client")] {
         acp.send(base, "session/resume", json!({"sessionId":child, "cwd":child_cwd, "mcpServers":[stdio_mcp_descriptor(marker)]}));
         assert!(acp.response(base).get("result").is_some());
@@ -3136,6 +3181,13 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
             message["params"]["sessionId"] == child
                 && message["params"]["update"]["sessionUpdate"] == "available_commands_update"
         });
+        let retained = format!("client-owner-{base}");
+        session_probe(
+            &mut acp,
+            base + 3,
+            &parent,
+            &json!({"action":"open", "name":retained, "id":child}),
+        );
         send_prompt(
             &mut acp,
             base + 1,
@@ -3160,6 +3212,8 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         assert_prompt_end_turn(&acp.response(base + 1), base + 1);
         acp.send(base + 2, "session/close", json!({"sessionId":child}));
         assert_empty_success(&acp.response(base + 2), base + 2);
+        close::assert_retired_owner(&mut acp, base + 4, &parent, &retained);
+        close::assert_retired_owner(&mut acp, base + 5, &parent, "reopened");
     }
 
     let stderr = acp.finish();
@@ -3168,3 +3222,6 @@ fn sdk_plugin_controls_shared_sessions_and_preserves_request_identity() {
         "{stderr}"
     );
 }
+
+#[path = "acp_cli/elicitation.rs"]
+mod elicitation;

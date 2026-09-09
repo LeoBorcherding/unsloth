@@ -22,8 +22,6 @@ use mimir_types::{
     ToolResultMessage,
 };
 
-use crate::observability::redact_text;
-
 const MAX_BLOCKS: usize = 256;
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -273,7 +271,7 @@ impl Transcript {
         let mut updates = Vec::new();
         for entry in entries {
             if self.seen.insert(entry.entry_id.clone()) {
-                self.translate_item(&entry.item, replay, &mut updates);
+                self.translate_item(&entry.entry_id, &entry.item, replay, &mut updates);
             }
         }
         updates
@@ -295,7 +293,7 @@ impl Transcript {
         }
         for entry in &projection.display_items {
             if self.seen.insert(entry.entry_id.clone()) {
-                self.translate_item(&entry.item, false, &mut updates);
+                self.translate_item(&entry.entry_id, &entry.item, false, &mut updates);
                 for binding in bindings {
                     updates.extend(
                         self.activity
@@ -326,6 +324,7 @@ impl Transcript {
 
     fn translate_item(
         &mut self,
+        entry_id: &str,
         item: &SessionDisplayItem,
         replay: bool,
         updates: &mut Vec<SessionUpdate>,
@@ -333,10 +332,23 @@ impl Transcript {
         match item {
             SessionDisplayItem::Message(message) => match message {
                 Message::User(message) if replay => {
-                    self.translate_content(&message.content, true, updates)
+                    self.translate_content(entry_id, &message.content, true, updates)
                 }
+                Message::Assistant(message)
+                    if message.stop_reason == Some(mimir_types::StopReason::Error) =>
+                {
+                    // Error-stop entries contain host-authored provider diagnostics,
+                    // not public model replies. Keep those diagnostics off live/replay wire.
+                    push_message_text(
+                        updates,
+                        entry_id,
+                        false,
+                        "The provider request failed; check provider availability and logs on the host running Mimir, then retry.",
+                    );
+                }
+
                 Message::Assistant(message) => {
-                    self.translate_content(&message.content, false, updates)
+                    self.translate_content(entry_id, &message.content, false, updates)
                 }
                 Message::ToolResult(result) => self.translate_tool_result(result, updates),
                 Message::User(_) | Message::System(_) => {}
@@ -363,18 +375,19 @@ impl Transcript {
 
     fn translate_content(
         &mut self,
+        message_id: &str,
         content: &MessageContent,
         user: bool,
         updates: &mut Vec<SessionUpdate>,
     ) {
         match content {
-            MessageContent::Text(text) => push_message_text(updates, user, text),
+            MessageContent::Text(text) => push_message_text(updates, message_id, user, text),
             MessageContent::Blocks(blocks) => {
                 for block in blocks {
                     match block {
                         PersistedContentBlock::Text { text, .. }
                         | PersistedContentBlock::DisplayText { text } => {
-                            push_message_text(updates, user, text)
+                            push_message_text(updates, message_id, user, text)
                         }
                         PersistedContentBlock::ToolCall {
                             id,
@@ -402,6 +415,7 @@ impl Transcript {
                         }
                         PersistedContentBlock::Image { .. } => push_message_text(
                             updates,
+                            message_id,
                             user,
                             "A saved image is unavailable for ACP replay.",
                         ),
@@ -457,8 +471,8 @@ impl Transcript {
 fn translate_display_items(cwd: &Path, items: &[SessionDisplayItem]) -> Vec<SessionUpdate> {
     let mut transcript = Transcript::new(cwd, 0);
     let mut updates = Vec::new();
-    for item in items {
-        transcript.translate_item(item, true, &mut updates);
+    for (index, item) in items.iter().enumerate() {
+        transcript.translate_item(&format!("entry-{index}"), item, true, &mut updates);
     }
     updates
 }
@@ -466,7 +480,7 @@ fn translate_display_items(cwd: &Path, items: &[SessionDisplayItem]) -> Vec<Sess
 fn visible_tool_result_text(result: &ToolResultMessage) -> String {
     let text = result.display_content_text();
     if !text.is_empty() {
-        return redact_text(&text);
+        return text;
     }
     match &result.content {
         ToolResultContent::Blocks(blocks) if !blocks.is_empty() => {
@@ -494,15 +508,14 @@ fn plan_lifecycle_text(lifecycle: &SessionPlanLifecycle) -> String {
     }
 }
 
-fn push_message_text(updates: &mut Vec<SessionUpdate>, user: bool, text: &str) {
-    let redacted = redact_text(text);
-    let mut remaining = redacted.as_str();
+fn push_message_text(updates: &mut Vec<SessionUpdate>, message_id: &str, user: bool, text: &str) {
+    let mut remaining = text;
     // Bound individual wire frames without discarding public history.
     while !remaining.is_empty() {
         let chunk =
             mimir_types::text::prefix_bytes_on_char_boundary(remaining, MAX_REPLAY_TEXT_BYTES);
         remaining = &remaining[chunk.len()..];
-        let chunk = text_chunk(chunk);
+        let chunk = text_chunk(chunk).message_id(message_id);
         updates.push(if user {
             SessionUpdate::UserMessageChunk(chunk)
         } else {
@@ -512,7 +525,17 @@ fn push_message_text(updates: &mut Vec<SessionUpdate>, user: bool, text: &str) {
 }
 
 fn push_agent_text(updates: &mut Vec<SessionUpdate>, text: impl AsRef<str>) {
-    push_message_text(updates, false, &format!("{}\n\n", text.as_ref()));
+    push_message_text(
+        updates,
+        &transient_message_id(),
+        false,
+        &format!("{}\n\n", text.as_ref()),
+    );
+}
+
+/// Notices are event-local, never identities from the durable transcript.
+pub(super) fn transient_message_id() -> String {
+    format!("notice:{}", mimir_memory::new_session_id())
 }
 
 fn text_chunk(text: impl Into<String>) -> ContentChunk {
@@ -776,6 +799,74 @@ mod tests {
         ));
     }
     #[test]
+    fn public_credential_examples_survive_messages_and_tool_completion_live_and_replay() {
+        let text =
+            "Example only: token=example\nAuthorization: Bearer example\npassword=not-a-credential";
+        let messages = projection(vec![Message::user(text), Message::assistant(text)]);
+        let replay = Transcript::new(Path::new("/repo"), 0).reconcile(&messages, true);
+        assert_eq!(replay.len(), 2);
+        for update in replay {
+            let chunk = match update {
+                SessionUpdate::UserMessageChunk(chunk)
+                | SessionUpdate::AgentMessageChunk(chunk) => chunk,
+                _ => panic!("public message"),
+            };
+            assert_eq!(chunk_text(&chunk), text);
+        }
+        for (name, kind, title) in [
+            ("shell", mimir_tools::ToolDisplayKind::Shell, "Run command"),
+            (
+                "intermediate_answer",
+                mimir_tools::ToolDisplayKind::Answer,
+                "Answer",
+            ),
+        ] {
+            let presentation = ToolPresentation::new(kind, title);
+            let output = format!("{text}\n{}", "public output\n".repeat(30));
+            let history = projection(vec![
+                recovery_start("host", name, serde_json::json!({}), presentation.clone()),
+                saved_result(
+                    Message::tool_result_with_details(
+                        "host",
+                        name,
+                        ToolResultContent::Text(output.clone()),
+                        false,
+                        serde_json::json!({mimir_types::TOOL_RESULT_MODEL_GUIDANCE_KEY: "PRIVATE_MODEL_RECOVERY"}),
+                    ),
+                    presentation,
+                    vec![mimir_types::DisplayContent::text(&output)],
+                ),
+            ]);
+            let live = Transcript::new(Path::new("/repo"), 0).reconcile(&history, false);
+            let replay = Transcript::new(Path::new("/repo"), 0).reconcile(&history, true);
+            assert_eq!(live, replay);
+            assert_eq!(
+                replay.len(),
+                2,
+                "only the real tool card, no extra chat answer or plan replacement"
+            );
+            let SessionUpdate::ToolCallUpdate(completed) = &replay[1] else {
+                panic!("completion")
+            };
+            let content = completed.fields.content.as_ref().unwrap();
+            assert_eq!(content.len(), 1);
+            let agent_client_protocol::schema::v1::ToolCallContent::Content(block) = &content[0]
+            else {
+                panic!("standard content")
+            };
+            let ContentBlock::Text(answer) = &block.content else {
+                panic!("readable answer")
+            };
+            assert_eq!(answer.text, output);
+            assert!(
+                !serde_json::to_string(&replay)
+                    .unwrap()
+                    .contains("PRIVATE_MODEL_RECOVERY")
+            );
+        }
+    }
+
+    #[test]
     fn replayed_mcp_rich_card_matches_live_terminal_content() {
         let details = serde_json::json!({"mcp_server":"fixture", "mcp_tool":"rich"});
         let display_content = vec![
@@ -936,8 +1027,22 @@ mod tests {
         let updates = translate_display_items(Path::new("/repo"), &items);
         let serialized = serde_json::to_string(&updates).expect("updates should serialize");
 
-        assert!(!serialized.contains("secret"));
-        assert!(serialized.contains("[redacted]"));
+        for private in [
+            "provider-metadata-secret",
+            "system-compaction-secret",
+            "model-context-secret",
+            "hidden-reasoning-secret",
+            "thinking-signature-secret",
+            "redacted-thinking-secret",
+            "tool-provider-secret",
+            "result-model-secret",
+            "automatic-secret-id",
+            "manual-secret-id",
+        ] {
+            assert!(!serialized.contains(private), "{private}");
+        }
+        assert!(serialized.contains("tool-input-secret"));
+        assert!(serialized.contains("result-details-secret"));
         assert!(!serialized.contains("visible branch facts"));
         assert!(serialized.contains("Manual history checkpoint applied"));
         let SessionUpdate::AgentMessageChunk(first) = &updates[0] else {
@@ -965,9 +1070,9 @@ mod tests {
             .expect("sanitized tool start");
         assert!(started.raw_input.is_some());
         assert!(
-            !serde_json::to_string(&started.raw_input)
+            serde_json::to_string(&started.raw_input)
                 .unwrap()
-                .contains("secret")
+                .contains("tool-input-secret")
         );
     }
 
@@ -998,6 +1103,61 @@ mod tests {
     }
 
     #[test]
+    fn multipart_message_ids_are_durable_and_not_transient_notice_ids() {
+        let long = "é".repeat(MAX_REPLAY_TEXT_BYTES);
+        let history = projection(vec![
+            Message::user("prompt"),
+            Message::assistant_blocks(vec![
+                PersistedContentBlock::Text {
+                    text: long.clone(),
+                    provider_metadata: ProviderMetadata::default(),
+                },
+                PersistedContentBlock::DisplayText {
+                    text: "tail".into(),
+                },
+            ]),
+            Message::assistant("tail"),
+        ]);
+        let live = Transcript::new(Path::new("/repo"), 0).reconcile(&history, false);
+        let replay = Transcript::new(Path::new("/repo"), 0).reconcile(&history, true);
+        assert_eq!(&replay[1..], live.as_slice());
+        let ids = live
+            .iter()
+            .map(|update| {
+                let SessionUpdate::AgentMessageChunk(chunk) = update else {
+                    panic!("message")
+                };
+                chunk.message_id.as_ref().unwrap().to_string()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["entry-1", "entry-1", "entry-1", "entry-2"]);
+        let SessionUpdate::UserMessageChunk(user) = &replay[0] else {
+            panic!("user")
+        };
+        assert_eq!(user.message_id.as_ref().unwrap().to_string(), "entry-0");
+        let mut notices = Vec::new();
+        push_agent_text(&mut notices, &long);
+        push_agent_text(&mut notices, "tail");
+        let notice_ids = notices
+            .iter()
+            .map(|update| {
+                let SessionUpdate::AgentMessageChunk(chunk) = update else {
+                    panic!("notice")
+                };
+                chunk.message_id.as_ref().unwrap().to_string()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(notice_ids[0], notice_ids[1]);
+        assert_eq!(notice_ids[1], notice_ids[2]);
+        assert_ne!(notice_ids[2], notice_ids[3]);
+        assert!(
+            notice_ids
+                .iter()
+                .all(|id| id.starts_with("notice:") && !ids.contains(id))
+        );
+    }
+
+    #[test]
     fn reconciliation_uses_journal_identity_not_equal_answer_text() {
         let mut transcript = Transcript::new(Path::new("/repo"), 100);
         let first = projection(vec![
@@ -1023,6 +1183,14 @@ mod tests {
             matches!(&live[0], SessionUpdate::AgentMessageChunk(chunk) if chunk_text(chunk) == "same answer")
         );
         assert!(transcript.reconcile(&next, false).is_empty());
+        let SessionUpdate::AgentMessageChunk(first) = &initial[1] else {
+            panic!("first answer")
+        };
+        let SessionUpdate::AgentMessageChunk(second) = &live[0] else {
+            panic!("second answer")
+        };
+        assert_eq!(first.message_id.as_ref().unwrap().to_string(), "entry-1");
+        assert_eq!(second.message_id.as_ref().unwrap().to_string(), "entry-3");
     }
 
     #[test]

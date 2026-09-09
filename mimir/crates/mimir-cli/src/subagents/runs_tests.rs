@@ -25,12 +25,12 @@ use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 
 use super::*;
 
+#[path = "completion_delivery_tests.rs"]
+mod completion_delivery;
 #[path = "continuation_tests.rs"]
 mod continuation;
 #[path = "progress_tests.rs"]
 mod progress;
-#[path = "completion_delivery_tests.rs"]
-mod completion_delivery;
 
 use crate::{
     agent::{MimirAgentBuilder, ParentAgentBuild},

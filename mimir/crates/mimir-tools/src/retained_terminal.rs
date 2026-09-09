@@ -58,11 +58,14 @@ pub(crate) struct RetainedShellState {
 }
 
 /// Retained shell process and server-owned unread-output position.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone)]
 pub(crate) struct RetainedTerminal {
     pub session_id: u32,
     pub started_at_ms: u64,
     pub pid: Option<u32>,
+    pub process: Option<crate::ShellProcessHandle>,
+    /// The existing per-launch drain lock also identifies snapshots across ID reuse.
+    pub drain_lock: Arc<tokio::sync::Mutex<()>>,
     pub cwd: String,
     pub command: String,
     pub log_path: PathBuf,
@@ -73,6 +76,24 @@ pub(crate) struct RetainedTerminal {
     pub shell_state: RetainedShellState,
     pub termination_reason: Option<String>,
     pub timeout: RetainedTerminalTimeout,
+}
+
+impl RetainedTerminal {
+    fn same_launch(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.drain_lock, &other.drain_lock)
+    }
+
+    fn retire(&self) {
+        if self.status == RetainedTerminalStatus::Running
+            && let Some(pid) = self.pid
+        {
+            process_control::terminate_process_tree_blocking(pid);
+        }
+        if let Some(process) = &self.process {
+            process.retire();
+        }
+        let _ = std::fs::remove_file(&self.log_path);
+    }
 }
 
 /// Lifetime policy retained with one shell process.
@@ -106,7 +127,6 @@ pub struct RetainedTerminalSnapshot {
 struct RetainedTerminalEntry {
     terminal: RetainedTerminal,
     output_changed: Arc<tokio::sync::Notify>,
-    drain_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -120,30 +140,45 @@ pub(crate) struct RetainedTerminalStore {
     registry: parking_lot::Mutex<RetainedTerminalRegistry>,
 }
 
+impl Drop for RetainedTerminalStore {
+    fn drop(&mut self) {
+        for entry in self.registry.get_mut().entries.drain(..) {
+            entry.terminal.retire();
+        }
+    }
+}
+
 impl ToolRuntimeState {
     /// Reserves a short process session ID that is unique among retained entries.
     pub(crate) fn allocate_terminal_session_id(&self) -> Option<u32> {
         use rand::Rng as _;
 
-        let mut registry = self.retained_terminals.registry.lock();
-        while registry.entries.len() + registry.reserved_ids.len() >= MAX_RETAINED_TERMINALS {
-            let index = registry
-                .entries
-                .iter()
-                .position(|entry| entry.terminal.status != RetainedTerminalStatus::Running)?;
-            let removed = registry.entries.remove(index).terminal;
-            let _ = std::fs::remove_file(removed.log_path);
-        }
-        loop {
-            let candidate = rand::rng().random_range(1_000..100_000);
-            let in_use = registry
-                .entries
-                .iter()
-                .any(|entry| entry.terminal.session_id == candidate);
-            if !in_use && registry.reserved_ids.insert(candidate) {
-                return Some(candidate);
+        let (candidate, removed) = {
+            let mut registry = self.retained_terminals.registry.lock();
+            let mut removed = Vec::new();
+            while registry.entries.len() + registry.reserved_ids.len() >= MAX_RETAINED_TERMINALS {
+                let index = registry
+                    .entries
+                    .iter()
+                    .position(|entry| entry.terminal.status != RetainedTerminalStatus::Running)?;
+                removed.push(registry.entries.remove(index).terminal);
             }
+            let candidate = loop {
+                let candidate = rand::rng().random_range(1_000..100_000);
+                let in_use = registry
+                    .entries
+                    .iter()
+                    .any(|entry| entry.terminal.session_id == candidate);
+                if !in_use && registry.reserved_ids.insert(candidate) {
+                    break candidate;
+                }
+            };
+            (candidate, removed)
+        };
+        for terminal in removed {
+            terminal.retire();
         }
+        Some(candidate)
     }
 
     /// Releases an ID reserved for a command that failed before registration.
@@ -169,7 +204,6 @@ impl ToolRuntimeState {
         registry.entries.push(RetainedTerminalEntry {
             terminal,
             output_changed: Arc::new(tokio::sync::Notify::new()),
-            drain_lock: Arc::new(tokio::sync::Mutex::new(())),
         });
         true
     }
@@ -188,18 +222,18 @@ impl ToolRuntimeState {
             .map(|entry| Arc::clone(&entry.output_changed))
     }
 
-    /// Returns the per-session lock that serializes unread-output drains.
-    pub(crate) fn terminal_drain_lock(
+    /// Refreshes only the originally admitted launch, never a reused numeric ID.
+    pub(crate) fn retained_terminal_state(
         &self,
-        session_id: u32,
-    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        terminal: &RetainedTerminal,
+    ) -> Option<RetainedTerminal> {
         self.retained_terminals
             .registry
             .lock()
             .entries
             .iter()
-            .find(|entry| entry.terminal.session_id == session_id)
-            .map(|entry| Arc::clone(&entry.drain_lock))
+            .find(|entry| entry.terminal.same_launch(terminal))
+            .map(|entry| entry.terminal.clone())
     }
 
     /// Wakes an inspection waiting for output or a state transition.
@@ -212,14 +246,14 @@ impl ToolRuntimeState {
     /// Records the shell-state changes produced by a completed process.
     pub(crate) fn update_retained_terminal_shell_state(
         &self,
-        session_id: u32,
+        terminal: &RetainedTerminal,
         shell_state: RetainedShellState,
     ) {
         let mut registry = self.retained_terminals.registry.lock();
         let Some(entry) = registry
             .entries
             .iter_mut()
-            .find(|entry| entry.terminal.session_id == session_id)
+            .find(|entry| entry.terminal.same_launch(terminal))
         else {
             return;
         };
@@ -229,7 +263,7 @@ impl ToolRuntimeState {
     /// Records a retained process terminal state while preserving it for inspection.
     pub(crate) fn finish_retained_terminal(
         &self,
-        session_id: u32,
+        terminal: &RetainedTerminal,
         status: RetainedTerminalStatus,
         exit_code: Option<i32>,
         duration_ms: u64,
@@ -240,7 +274,7 @@ impl ToolRuntimeState {
             let Some(entry) = registry
                 .entries
                 .iter_mut()
-                .find(|entry| entry.terminal.session_id == session_id)
+                .find(|entry| entry.terminal.same_launch(terminal))
             else {
                 return;
             };
@@ -263,14 +297,14 @@ impl ToolRuntimeState {
             )
             .with_error(status != RetainedTerminalStatus::Completed || exit_code != Some(0))
             .with_duration_millis(duration_ms)
-            .with_shell_session_id(session_id),
+            .with_shell_session_id(terminal.session_id),
         );
     }
 
     /// Returns the next unread output range without advancing it.
     pub(crate) fn terminal_output_window(
         &self,
-        session_id: u32,
+        terminal: &RetainedTerminal,
         log_len: u64,
         max_bytes: u64,
     ) -> Option<(RetainedTerminal, u64, u64)> {
@@ -278,7 +312,7 @@ impl ToolRuntimeState {
         let terminal = &registry
             .entries
             .iter()
-            .find(|entry| entry.terminal.session_id == session_id)?
+            .find(|entry| entry.terminal.same_launch(terminal))?
             .terminal;
         let start = terminal.read_offset.min(log_len);
         let len = log_len.saturating_sub(start).min(max_bytes);
@@ -288,7 +322,7 @@ impl ToolRuntimeState {
     /// Advances the unread position exactly once after a successful drain.
     pub(crate) fn advance_terminal_output(
         &self,
-        session_id: u32,
+        terminal: &RetainedTerminal,
         expected_start: u64,
         consumed: u64,
     ) -> bool {
@@ -296,7 +330,7 @@ impl ToolRuntimeState {
         let Some(entry) = registry
             .entries
             .iter_mut()
-            .find(|entry| entry.terminal.session_id == session_id)
+            .find(|entry| entry.terminal.same_launch(terminal))
         else {
             return false;
         };
@@ -308,46 +342,45 @@ impl ToolRuntimeState {
     }
 
     /// Removes one terminal record and its retained log.
-    pub(crate) fn remove_retained_terminal(&self, session_id: u32) -> Option<RetainedTerminal> {
+    pub(crate) fn remove_retained_terminal(
+        &self,
+        terminal: &RetainedTerminal,
+    ) -> Option<RetainedTerminal> {
         let terminal = {
             let mut registry = self.retained_terminals.registry.lock();
             let index = registry
                 .entries
                 .iter()
-                .position(|entry| entry.terminal.session_id == session_id)?;
+                .position(|entry| entry.terminal.same_launch(terminal))?;
             registry.entries.remove(index).terminal
         };
-        let _ = std::fs::remove_file(&terminal.log_path);
+        terminal.retire();
         Some(terminal)
     }
 
     /// Terminates retained shell processes during explicit session cleanup.
-    pub async fn terminate_shell_processes(&self, extensions: &crate::Extensions) {
+    pub async fn terminate_shell_processes(&self) {
         let running = self
             .retained_terminals()
             .into_iter()
             .filter(|terminal| terminal.status == RetainedTerminalStatus::Running)
             .collect::<Vec<_>>();
-        let adapter = extensions
-            .get::<crate::ShellProcessAdapterHandle>()
-            .map(|adapter| std::sync::Arc::clone(adapter.as_ref()));
         let mut terminations = tokio::task::JoinSet::new();
         for terminal in &running {
-            let adapter = adapter.clone();
+            let process = terminal.process.clone();
             let pid = terminal.pid;
-            let session_id = terminal.session_id;
             terminations.spawn(async move {
                 if let Some(pid) = pid {
                     process_control::terminate_process_tree(pid).await;
-                } else if let Some(adapter) = adapter {
-                    let _ = adapter.kill(session_id).await;
+                } else if let Some(process) = process {
+                    let _ = process.kill().await;
                 }
             });
         }
         while terminations.join_next().await.is_some() {}
         for terminal in running {
             self.finish_retained_terminal(
-                terminal.session_id,
+                &terminal,
                 RetainedTerminalStatus::Terminated,
                 None,
                 unix_time_millis().saturating_sub(terminal.started_at_ms),
@@ -420,24 +453,211 @@ impl ToolRuntimeState {
     }
 
     pub(crate) fn clear_retained_terminals(&self) {
-        let mut registry = self.retained_terminals.registry.lock();
-        for entry in &registry.entries {
-            let terminal = &entry.terminal;
-            if terminal.status == RetainedTerminalStatus::Running
-                && let Some(pid) = terminal.pid
-            {
-                process_control::terminate_process_tree_blocking(pid);
-            }
-            let _ = std::fs::remove_file(&terminal.log_path);
+        let entries = {
+            let mut registry = self.retained_terminals.registry.lock();
+            registry.reserved_ids.clear();
+            std::mem::take(&mut registry.entries)
+        };
+        for entry in entries {
+            entry.terminal.retire();
         }
-        registry.entries.clear();
-        registry.reserved_ids.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RetirementProbe {
+        store: std::sync::Weak<RetainedTerminalStore>,
+        retired: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ShellProcess for RetirementProbe {
+        async fn wait(&self) -> Result<Option<i32>, String> {
+            Ok(Some(0))
+        }
+        async fn output(&self) -> Result<crate::ShellProcessOutput, String> {
+            Ok(crate::ShellProcessOutput::default())
+        }
+        async fn kill(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn retire(&self) {
+            if let Some(store) = self.store.upgrade() {
+                assert!(
+                    store.registry.try_lock().is_some(),
+                    "retirement must run outside the registry lock"
+                );
+            }
+            self.retired
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn completed_terminal(
+        session_id: u32,
+        process: crate::ShellProcessHandle,
+        log_path: PathBuf,
+    ) -> RetainedTerminal {
+        RetainedTerminal {
+            session_id,
+            started_at_ms: 0,
+            pid: None,
+            process: Some(process),
+            drain_lock: Arc::default(),
+            cwd: "/repo".into(),
+            command: "completed".into(),
+            log_path,
+            read_offset: 0,
+            status: RetainedTerminalStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: Some(1),
+            shell_state: RetainedShellState::default(),
+            termination_reason: Some("completed".into()),
+            timeout: RetainedTerminalTimeout {
+                requested_seconds: 120,
+                granted_ms: 120_000,
+                deadline_limited: false,
+            },
+        }
+    }
+
+    #[test]
+    fn capacity_eviction_removal_and_store_drop_retire_original_launches_outside_locks() {
+        use std::sync::atomic::Ordering;
+        let state = ToolRuntimeState::new();
+        let logs = tempfile::tempdir().unwrap();
+        let mut probes = Vec::new();
+        let mut ids = Vec::new();
+        for index in 0..MAX_RETAINED_TERMINALS {
+            let id = state.allocate_terminal_session_id().unwrap();
+            let probe = Arc::new(RetirementProbe {
+                store: Arc::downgrade(&state.retained_terminals),
+                retired: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let log = logs.path().join(index.to_string());
+            std::fs::write(&log, "output").unwrap();
+            assert!(state.track_retained_terminal(completed_terminal(id, probe.clone(), log)));
+            probes.push(probe);
+            ids.push(id);
+        }
+        // The 33rd admission evicts a completed record, not its successor.
+        let reserved = state.allocate_terminal_session_id().unwrap();
+        assert_eq!(probes[0].retired.load(Ordering::SeqCst), 1);
+        assert!(!logs.path().join("0").exists());
+        state.release_terminal_session_id(reserved);
+        state
+            .retained_terminals
+            .registry
+            .lock()
+            .reserved_ids
+            .insert(ids[0]);
+        let successor = Arc::new(RetirementProbe {
+            store: Arc::downgrade(&state.retained_terminals),
+            retired: std::sync::atomic::AtomicUsize::new(0),
+        });
+        assert!(state.track_retained_terminal(completed_terminal(
+            ids[0],
+            successor.clone(),
+            logs.path().join("successor")
+        )));
+        assert_eq!(successor.retired.load(Ordering::SeqCst), 0);
+        let successor_record = state.retained_terminal(ids[0]).unwrap();
+        state.remove_retained_terminal(&successor_record).unwrap();
+        assert_eq!(successor.retired.load(Ordering::SeqCst), 1);
+        assert!(state.remove_retained_terminal(&successor_record).is_none());
+        assert_eq!(probes[0].retired.load(Ordering::SeqCst), 1);
+        drop(state);
+        assert!(
+            probes
+                .iter()
+                .all(|probe| probe.retired.load(Ordering::SeqCst) == 1)
+        );
+        assert_eq!(successor.retired.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn held_inspection_cannot_follow_a_reused_numeric_id() {
+        use crate::Tool;
+        let state = ToolRuntimeState::new();
+        let logs = tempfile::tempdir().unwrap();
+        let session_id = state.allocate_terminal_session_id().unwrap();
+        let process = Arc::new(RetirementProbe {
+            store: Arc::downgrade(&state.retained_terminals),
+            retired: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let original_log = logs.path().join("original");
+        std::fs::write(&original_log, "original output").unwrap();
+        assert!(state.track_retained_terminal(completed_terminal(
+            session_id,
+            process,
+            original_log
+        )));
+        let original = state.retained_terminal(session_id).unwrap();
+        let lock = original.drain_lock.clone();
+        let held = lock.lock().await;
+        let mut ctx = crate::test_support::tool_context(logs.path());
+        ctx.tool_runtime = state.clone();
+        let inspection = crate::shell::ShellTool.execute(
+            serde_json::json!({"action":"inspect", "session_id":session_id}),
+            &ctx,
+        );
+        tokio::pin!(inspection);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(inspection.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        state.remove_retained_terminal(&original).unwrap();
+        state
+            .retained_terminals
+            .registry
+            .lock()
+            .reserved_ids
+            .insert(session_id);
+        let successor = Arc::new(RetirementProbe {
+            store: Arc::downgrade(&state.retained_terminals),
+            retired: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let successor_log = logs.path().join("successor");
+        std::fs::write(&successor_log, "successor output").unwrap();
+        assert!(state.track_retained_terminal(completed_terminal(
+            session_id,
+            successor,
+            successor_log
+        )));
+        drop(held);
+        let result = inspection.await;
+        assert!(
+            !result.content.contains("successor output"),
+            "an admitted inspection must not retarget a successor: {}",
+            result.content
+        );
+        assert!(result.is_error, "the inspected launch has retired");
+        state.finish_retained_terminal(
+            &original,
+            RetainedTerminalStatus::Failed,
+            Some(7),
+            99,
+            "late completion",
+        );
+        state.update_retained_terminal_shell_state(
+            &original,
+            RetainedShellState {
+                new_cwd: Some("/wrong".into()),
+                ..RetainedShellState::default()
+            },
+        );
+        assert!(!state.advance_terminal_output(&original, 0, 1));
+        assert!(state.remove_retained_terminal(&original).is_none());
+        let successor = state.retained_terminal(session_id).unwrap();
+        assert_eq!(successor.status, RetainedTerminalStatus::Completed);
+        assert_eq!(successor.exit_code, Some(0));
+        assert_eq!(successor.read_offset, 0);
+        assert_eq!(successor.shell_state, RetainedShellState::default());
+    }
 
     #[test]
     fn terminal_ids_are_reserved_until_capacity_or_release() {
@@ -466,6 +686,8 @@ mod tests {
                 session_id,
                 started_at_ms: index,
                 pid: None,
+                process: None,
+                drain_lock: Arc::default(),
                 cwd: "/repo".to_string(),
                 command: format!("completed {index}"),
                 log_path,
@@ -491,6 +713,8 @@ mod tests {
             session_id: live_id,
             started_at_ms: 99,
             pid: None,
+            process: None,
+            drain_lock: Arc::default(),
             cwd: "/repo".to_string(),
             command: "cargo test --workspace".to_string(),
             log_path: live_log,
@@ -513,7 +737,7 @@ mod tests {
         assert_eq!(snapshots[0].status, RetainedTerminalStatus::Running);
 
         state.finish_retained_terminal(
-            live_id,
+            &state.retained_terminal(live_id).unwrap(),
             RetainedTerminalStatus::Completed,
             Some(0),
             1,

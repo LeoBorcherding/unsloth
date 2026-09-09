@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use super::SessionController;
+use crate::runtime::config::ConfigurationError;
 use crate::runtime::{RuntimeHost, SessionHost, SessionHostOpen, config::SessionConfiguration};
+use color_eyre::eyre::{Report, eyre};
 
 impl RuntimeHost {
     pub(crate) async fn open_controller(
@@ -16,12 +18,15 @@ impl RuntimeHost {
             Vec<String>,
             Option<Arc<mimir_memory::SessionProjectionSnapshot>>,
         ),
-        String,
+        ConfigurationError,
     > {
         if restore && let Some(attachment) = self.sessions.get(&request.session_config.id) {
             return Ok((attachment, Vec::new(), None));
         }
-        let opening = self.sessions.reserve(&request.session_config.id)?;
+        let opening = self
+            .sessions
+            .reserve(&request.session_config.id)
+            .map_err(ConfigurationError::InvalidState)?;
         let runtime = self.clone();
         // The reservation tracks this owned task through process shutdown. A
         // cancelled caller cannot drop a partially composed plugin Context.
@@ -34,8 +39,10 @@ impl RuntimeHost {
                 let projection = memory
                     .resume_session(&request.session_config.id)
                     .await
-                    .map_err(|error| error.to_string())?;
-                request.restore_selection(&projection)?;
+                    .map_err(|error| ConfigurationError::from(Report::new(error)))?;
+                request
+                    .restore_selection(&projection)
+                    .map_err(ConfigurationError::InvalidSelection)?;
                 Some(projection)
             } else {
                 None
@@ -43,7 +50,7 @@ impl RuntimeHost {
             let (mut host, warnings) = runtime
                 .open_session(request, Some(memory))
                 .await
-                .map_err(|error| format!("failed to open Mimir session: {error}"))?;
+                .map_err(ConfigurationError::from)?;
             let id = host.config().id.clone();
             let initialized = if let Some(projection) = &projection {
                 if let Some(agent) = host.session().agent() {
@@ -69,7 +76,7 @@ impl RuntimeHost {
                 {
                     tracing::warn!(%error, "failed to remove partial session creation");
                 }
-                persisted.map_err(|error| format!("failed to persist new session: {error}"))
+                persisted.map_err(|error| ConfigurationError::from(Report::new(error)))
             };
             if let Err(error) = initialized {
                 runtime.close_failed_controller(&mut host).await;
@@ -84,14 +91,16 @@ impl RuntimeHost {
             if let Err(error) = initialized {
                 controller.retire();
                 if let Err(cleanup) = controller.shutdown().await {
-                    return Err(format!("{error}; session cleanup also failed: {cleanup}"));
+                    return Err(ConfigurationError::from(eyre!(
+                        "{error}; session cleanup also failed: {cleanup}"
+                    )));
                 }
-                return Err(error);
+                return Err(ConfigurationError::from(eyre!(error)));
             }
             Ok((opening.attach(controller), warnings, projection))
         })
         .await
-        .map_err(|error| format!("session opening task failed: {error}"))?
+        .map_err(|error| ConfigurationError::from(Report::new(error)))?
     }
 
     async fn close_failed_controller(&self, host: &mut SessionHost) {

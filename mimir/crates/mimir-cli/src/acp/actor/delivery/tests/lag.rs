@@ -46,6 +46,7 @@ async fn evicted_receipt_renders_only_its_own_answer_before_a_delayed_successor(
         observer_stop: CancellationToken::new(),
         observer_done: Mutex::new(None),
         terminal: None,
+        form: None,
         projection_gate: None,
     });
     let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
@@ -97,6 +98,262 @@ async fn evicted_receipt_renders_only_its_own_answer_before_a_delayed_successor(
 }
 
 #[tokio::test]
+async fn explicit_close_retries_failed_observer_projection_without_replaying_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let controller = answer_controller(&temp);
+    let registry = Arc::new(crate::runtime::session_registry::LiveSessions::default());
+    let owner = registry
+        .reserve("delivery-lag-test")
+        .unwrap()
+        .attach(controller.clone());
+    let client = Arc::new(SessionClient::new(
+        owner.clone(),
+        temp.path().into(),
+        32768,
+        None,
+    ));
+    let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let peer = Client.builder().on_receive_notification(
+        async move |notification: SessionNotification, _: ConnectionTo<Agent>| {
+            sender.send(notification.update).unwrap();
+            Ok(())
+        },
+        agent_client_protocol::on_receive_notification!(),
+    );
+    Agent
+        .builder()
+        .connect_with(peer, async move |connection| {
+            let id = SessionId::new("delivery-lag-test");
+            client.attach(&connection, &id, false).await?;
+            let mut first = controller
+                .submit(
+                    RunInput::new("already published"),
+                    crate::runtime::controller::InputDelivery::FollowUp,
+                )
+                .await
+                .unwrap();
+            first.completion.outcome().await.unwrap().unwrap();
+            assert_eq!(
+                answers(&drained_updates(&client, &connection, &id, &mut updates).await?),
+                ["owned-answer-0"]
+            );
+
+            client.delivery.lock().await.fail_next_projection = true;
+            let mut final_receipt = controller
+                .submit(
+                    RunInput::new("publish on close retry"),
+                    crate::runtime::controller::InputDelivery::FollowUp,
+                )
+                .await
+                .unwrap();
+            final_receipt.completion.outcome().await.unwrap().unwrap();
+            let mut observer = client.observer_done.lock().unwrap().clone().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), observer.wait_for(|done| *done))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(client.delivery.lock().await.failure.is_some());
+            assert!(
+                client
+                    .interests
+                    .lock()
+                    .unwrap()
+                    .contains_key(&final_receipt.id)
+            );
+
+            // The explicit final read can fail too. Neither attempt may release the
+            // attachment or forget the receipt; a repaired read must remain retryable.
+            client.delivery.lock().await.fail_next_projection = true;
+            assert!(client.close(&connection, &id).await.is_err());
+            assert!(client.attachment.lock().unwrap().is_some());
+            assert!(
+                client
+                    .interests
+                    .lock()
+                    .unwrap()
+                    .contains_key(&final_receipt.id)
+            );
+            assert!(!client.observer_stop.is_cancelled());
+            client.delivery.lock().await.fail_next_projection = false;
+            client.close(&connection, &id).await?;
+            assert!(client.attachment.lock().unwrap().is_none());
+            assert!(client.observer_done.lock().unwrap().is_none());
+            assert!(client.observer_stop.is_cancelled());
+            assert!(client.interests.lock().unwrap().is_empty());
+            assert_eq!(
+                answers(&drained_updates(&client, &connection, &id, &mut updates).await?),
+                ["owned-answer-1"]
+            );
+            assert!(
+                answers(&drained_updates(&client, &connection, &id, &mut updates).await?)
+                    .is_empty()
+            );
+            owner.release().await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn explicit_close_retires_shared_owner_before_final_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    let controller = answer_controller(&temp);
+    let registry = Arc::new(crate::runtime::session_registry::LiveSessions::default());
+    let owner = registry
+        .reserve("delivery-lag-test")
+        .unwrap()
+        .attach(controller.clone());
+    let mut receipt = controller
+        .submit(
+            RunInput::new("final answer"),
+            crate::runtime::controller::InputDelivery::FollowUp,
+        )
+        .await
+        .unwrap();
+    receipt.completion.outcome().await.unwrap().unwrap();
+    let mut client = SessionClient::new(owner.clone(), temp.path().into(), 32768, None);
+    client
+        .interests
+        .lock()
+        .unwrap()
+        .insert(receipt.id, receipt.completion);
+    let entered = CancellationToken::new();
+    let release = CancellationToken::new();
+    client.projection_gate = Some((entered.clone(), release.clone()));
+    let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let peer = Client.builder().on_receive_notification(
+        async move |notification: SessionNotification, _: ConnectionTo<Agent>| {
+            sender.send(notification.update).unwrap();
+            Ok(())
+        },
+        agent_client_protocol::on_receive_notification!(),
+    );
+    Agent.builder().connect_with(peer, async move |connection| {
+        let id = SessionId::new("delivery-lag-test");
+        let mut close = Box::pin(client.close(&connection, &id));
+        tokio::select! {
+            result = &mut close => panic!("close returned before final delivery: {result:?}; retiring={}", controller.is_retiring()),
+            () = entered.cancelled() => {}
+        }
+        assert!(controller.is_retiring());
+        assert!(registry.get("delivery-lag-test").is_none());
+        assert!(controller.prepare_frontend_input(RunInput::new("late request")).is_err());
+        assert!(!client.observer_stop.is_cancelled());
+        assert!(!client.interests.lock().unwrap().is_empty());
+        // A cancelled close attempt retains its attachment and undelivered receipts.
+        drop(close);
+        release.cancel();
+        client.close(&connection, &id).await?;
+        assert!(client.observer_stop.is_cancelled());
+        assert!(client.interests.lock().unwrap().is_empty());
+        let delivered = drained_updates(&client, &connection, &id, &mut updates).await?;
+        assert_eq!(answers(&delivered), ["owned-answer-0"]);
+        let mut replay = Transcript::new(temp.path(), 32768);
+        assert_eq!(answers(&replay.reconcile(&controller.projection().await.unwrap(), true)), ["owned-answer-0"]);
+        owner.release().await.unwrap();
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_close_cancels_held_provider_despite_shared_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let entered = CancellationToken::new();
+    let dropped = CancellationToken::new();
+    let controller = controller_with_provider(
+        &temp,
+        HeldProvider {
+            entered: entered.clone(),
+            dropped: dropped.clone(),
+        },
+    );
+    let registry = Arc::new(crate::runtime::session_registry::LiveSessions::default());
+    let owner = registry
+        .reserve("delivery-lag-test")
+        .unwrap()
+        .attach(controller.clone());
+    let client = Arc::new(SessionClient::new(
+        owner.clone(),
+        temp.path().into(),
+        32768,
+        None,
+    ));
+    let peer = Client.builder().on_receive_notification(
+        async |_: SessionNotification, _: ConnectionTo<Agent>| Ok(()),
+        agent_client_protocol::on_receive_notification!(),
+    );
+    Agent
+        .builder()
+        .connect_with(peer, async move |connection| {
+            let id = SessionId::new("delivery-lag-test");
+            client.attach(&connection, &id, false).await?;
+            let mut receipt = controller
+                .submit(
+                    RunInput::new("held request"),
+                    crate::runtime::controller::InputDelivery::FollowUp,
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), entered.cancelled())
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), client.close(&connection, &id))
+                .await
+                .expect("close must cancel and drain the held provider")?;
+            assert!(
+                dropped.is_cancelled(),
+                "provider future must be dropped before close succeeds"
+            );
+            assert_eq!(
+                receipt
+                    .completion
+                    .outcome()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                mimir_types::StopReason::Cancelled
+            );
+            assert!(controller.is_retiring());
+            assert!(client.interests.lock().unwrap().is_empty());
+            assert!(
+                controller
+                    .prepare_frontend_input(RunInput::new("late request"))
+                    .is_err()
+            );
+            owner.release().await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_detach_preserves_shared_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let controller = answer_controller(&temp);
+    let registry = Arc::new(crate::runtime::session_registry::LiveSessions::default());
+    let owner = registry
+        .reserve("delivery-lag-test")
+        .unwrap()
+        .attach(controller.clone());
+    let client = SessionClient::new(owner.clone(), temp.path().into(), 32768, None);
+    client.shutdown().await.unwrap();
+    assert!(!controller.is_retiring());
+    assert!(registry.get("delivery-lag-test").is_some());
+    let mut receipt = controller
+        .submit(
+            RunInput::new("after detach"),
+            crate::runtime::controller::InputDelivery::FollowUp,
+        )
+        .await
+        .unwrap();
+    receipt.completion.outcome().await.unwrap().unwrap();
+    owner.release().await.unwrap();
+}
+
+#[tokio::test]
 async fn background_admission_is_live_after_replay_and_silent_resume() {
     for replay in [false, true] {
         let temp = tempfile::tempdir().unwrap();
@@ -117,6 +374,7 @@ async fn background_admission_is_live_after_replay_and_silent_resume() {
             observer_stop: CancellationToken::new(),
             observer_done: Mutex::new(None),
             terminal: None,
+            form: None,
             projection_gate: None,
         });
         let (sender, mut updates) = tokio::sync::mpsc::unbounded_channel();
@@ -208,6 +466,13 @@ fn answers(updates: &[AcpUpdate]) -> Vec<&str> {
 }
 
 fn answer_controller(temp: &tempfile::TempDir) -> Arc<SessionController> {
+    controller_with_provider(temp, AnswerProvider(AtomicUsize::new(0)))
+}
+
+fn controller_with_provider(
+    temp: &tempfile::TempDir,
+    provider: impl mimir_provider::Provider + 'static,
+) -> Arc<SessionController> {
     let mut config = crate::session::SessionConfig::with_id(temp.path(), "delivery-lag-test");
     config.dir = temp.path().join("sessions");
     config.agent_dir = temp.path().join("agent");
@@ -218,7 +483,7 @@ fn answer_controller(temp: &tempfile::TempDir) -> Arc<SessionController> {
     let mut host = SessionHost::for_test(config.clone());
     host.session.attach_agent(Arc::new(
         mimir_agent::Agent::builder()
-            .provider(AnswerProvider(AtomicUsize::new(0)))
+            .provider(provider)
             .session_id(&config.id)
             .shared_memory(host.memory.clone())
             .build()
@@ -229,6 +494,32 @@ fn answer_controller(temp: &tempfile::TempDir) -> Arc<SessionController> {
         host,
         Arc::new(Mutex::new(CancellationToken::new())),
     ))
+}
+
+struct HeldProvider {
+    entered: CancellationToken,
+    dropped: CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl mimir_provider::Provider for HeldProvider {
+    fn name(&self) -> &'static str {
+        "held-close-provider"
+    }
+    fn context_window(&self, _: &str) -> u64 {
+        32768
+    }
+    fn capabilities(&self, _: &str) -> mimir_provider::ProviderCapabilities {
+        mimir_provider::ProviderCapabilities::default()
+    }
+    async fn complete(
+        &self,
+        _: mimir_provider::CompletionRequest,
+    ) -> mimir_types::Result<mimir_provider::CompletionStream> {
+        let _dropped = self.dropped.clone().drop_guard();
+        self.entered.cancel();
+        std::future::pending().await
+    }
 }
 
 struct AnswerProvider(AtomicUsize);

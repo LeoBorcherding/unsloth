@@ -3,6 +3,39 @@
 use crate::{runtime::SessionHost, session::ThinkingEffort};
 use mimir_agent::SessionMode;
 
+/// Keep selection failures separate from private setup diagnostics until the frontend boundary.
+#[derive(Debug, Clone)]
+pub(crate) enum ConfigurationError {
+    InvalidSelection(String),
+    InvalidState(String),
+    Setup(std::sync::Arc<color_eyre::eyre::Report>),
+}
+
+impl std::fmt::Display for ConfigurationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSelection(message) | Self::InvalidState(message) => {
+                formatter.write_str(message)
+            }
+            Self::Setup(error) => std::fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
+impl std::error::Error for ConfigurationError {}
+
+impl From<ConfigurationError> for String {
+    fn from(error: ConfigurationError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<color_eyre::eyre::Report> for ConfigurationError {
+    fn from(error: color_eyre::eyre::Report) -> Self {
+        Self::Setup(std::sync::Arc::new(error))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SessionConfiguration {
     pub(crate) settings: crate::session::SessionConfig,
@@ -330,7 +363,116 @@ mod tests {
             .unwrap();
         assert_eq!(controller.configuration().selected.model, None);
         assert!(!controller.input_context().unwrap().1);
+        let controller = std::sync::Arc::new(controller);
+        let (sender, _output) = tokio::sync::mpsc::unbounded_channel();
+        let result = controller
+            .prepare_frontend_input(mimir_agent::RunInput::new("hello"))
+            .unwrap()
+            .run(sender)
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.outcome,
+            Err(crate::runtime::controller::PromptError::NoModel)
+        ));
+        drop(result);
+
         controller.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn setup_and_selection_errors_retain_their_categories_and_prior_selection() {
+        use crate::runtime::{
+            RuntimeHost, SessionFrontend, SessionHostOpen, controller::SessionController,
+        };
+        use mimir_provider::registry::{
+            ApiFormat, AuthRequirement, CredentialKind, ModelSpec, ProviderSpec,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = crate::session::SessionConfig::with_id(temp.path(), "setup-errors");
+        settings.agent_dir = temp.path().join("agent");
+        settings.dir = temp.path().join("sessions");
+        let provider = ProviderSpec {
+            id: "required-fixture".into(),
+            name: "Required fixture".into(),
+            base_url: "https://example.invalid/v1".into(),
+            api_format: ApiFormat::OpenAiChatCompletions,
+            credential_kind: CredentialKind::ApiKey,
+            auth: AuthRequirement::Required,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints: mimir_provider::ProviderCacheHintPolicy::disabled(),
+            cache_hints_configured: false,
+            default_model: "fixture-model".into(),
+            models: vec![ModelSpec::new("fixture-model")],
+        };
+        settings
+            .custom_providers
+            .insert(provider.id.clone(), provider);
+        let runtime = RuntimeHost::new(
+            crate::config::ConfigStore::from_agent_dir(&settings.agent_dir),
+            SessionFrontend::Acp,
+        );
+        let controller = SessionController::new(
+            runtime.clone(),
+            SessionHost::for_test(settings.clone()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                tokio_util::sync::CancellationToken::new(),
+            )),
+        );
+        let before = controller.configuration().effective();
+        let invalid = controller
+            .configure(SessionConfigChange {
+                provider: Some("missing".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(invalid, ConfigurationError::InvalidSelection(_)));
+        let auth = controller
+            .configure(SessionConfigChange {
+                provider: Some("required-fixture".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        let ConfigurationError::Setup(report) = auth else {
+            panic!("expected typed setup error");
+        };
+        assert!(matches!(
+            report.downcast_ref::<mimir_types::MimirError>(),
+            Some(mimir_types::MimirError::Auth(_))
+        ));
+        assert_eq!(controller.configuration().effective(), before);
+        controller.shutdown().await.unwrap();
+
+        settings.default_provider = Some("required-fixture".into());
+        settings.default_model = Some("fixture-model".into());
+        let error = runtime
+            .open_controller(
+                SessionHostOpen {
+                    session_config: settings,
+                    mode: SessionMode::Build,
+                    frontend: SessionFrontend::Acp,
+                    interactive: false,
+                    connection: None,
+                    resolve_default: true,
+                    mcp_servers: Vec::new(),
+                    require_trace: false,
+                    tool_extensions: Default::default(),
+                },
+                false,
+            )
+            .await
+            .err()
+            .expect("opening requires credentials");
+        let ConfigurationError::Setup(report) = error else {
+            panic!("expected typed setup error");
+        };
+        assert!(matches!(
+            report.downcast_ref::<mimir_types::MimirError>(),
+            Some(mimir_types::MimirError::Auth(_))
+        ));
     }
 
     #[test]

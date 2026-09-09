@@ -14,6 +14,28 @@ use mimir_agent::RunInput;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+#[test]
+fn metadata_updates_omit_unchanged_fields_and_clear_with_null() {
+    let first = SessionInfoUpdate::new()
+        .title("First")
+        .updated_at("2026-09-09T00:00:00Z");
+    assert!(metadata_delta(&first, &first).is_none());
+    let next = SessionInfoUpdate::new()
+        .title("First")
+        .updated_at("2026-09-09T00:00:01Z");
+    assert_eq!(
+        serde_json::to_value(metadata_delta(&first, &next).unwrap()).unwrap(),
+        serde_json::json!({"updatedAt": "2026-09-09T00:00:01Z"})
+    );
+    let cleared = SessionInfoUpdate::new()
+        .title(None::<String>)
+        .updated_at("2026-09-09T00:00:01Z");
+    assert_eq!(
+        serde_json::to_value(metadata_delta(&next, &cleared).unwrap()).unwrap(),
+        serde_json::json!({"title": null})
+    );
+}
+
 #[tokio::test]
 async fn display_completes_during_blocked_projection_io() {
     command_during_projection(CommandOutcome::Display("side answer".into())).await;
@@ -102,6 +124,7 @@ async fn command_during_projection(outcome: CommandOutcome) {
         observer_stop: CancellationToken::new(),
         observer_done: Mutex::new(None),
         terminal: None,
+        form: None,
         projection_gate: Some((entered.clone(), release.clone())),
     });
     let seen = Arc::new(Mutex::new(Vec::new()));

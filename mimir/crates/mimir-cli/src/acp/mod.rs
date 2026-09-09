@@ -7,6 +7,7 @@ mod commands;
 mod config;
 
 mod content;
+mod elicitation;
 mod error;
 mod events;
 mod mcp;
@@ -18,4 +19,5 @@ mod terminal;
 
 mod tools;
 
+pub(crate) use elicitation::QuestionPolicy;
 pub(crate) use server::run;

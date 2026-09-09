@@ -2194,23 +2194,35 @@ async fn sdk_runtime_activation_survives_session_replacement_and_receives_the_in
 
 #[tokio::test]
 async fn unsettled_controller_cleanup_is_retained_for_retry() {
-    let temp = tempfile::tempdir().unwrap();
-    let runtime = RuntimeHost::new(
-        ConfigStore::from_agent_dir(temp.path()),
-        SessionFrontend::Acp,
-    );
-    let mut host = open_test_host(&runtime, temp.path(), "retired", SessionFrontend::Acp).await;
-    let incomplete = SessionHostShutdownOutcome {
-        parent: mimir_agent::HostCleanupStatus::TimedOut,
-        subagents_settled: true,
-        mcp_settled: true,
-        retired_settled: true,
-    };
-    host.force_shutdown_outcomes([incomplete.clone(), incomplete]);
-    let attachment = attach_test_host(&runtime, host);
-    assert!(attachment.release().await.is_err());
-    assert!(runtime.sessions.reserve("retired").is_err());
-    runtime.shutdown().await.unwrap();
+    for explicit_close in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = RuntimeHost::new(
+            ConfigStore::from_agent_dir(temp.path()),
+            SessionFrontend::Acp,
+        );
+        let mut host = open_test_host(&runtime, temp.path(), "retired", SessionFrontend::Acp).await;
+        let incomplete = SessionHostShutdownOutcome {
+            parent: mimir_agent::HostCleanupStatus::TimedOut,
+            subagents_settled: true,
+            mcp_settled: true,
+            retired_settled: true,
+        };
+        host.force_shutdown_outcomes([incomplete.clone(), incomplete]);
+        let attachment = attach_test_host(&runtime, host);
+        let retained_owner = explicit_close.then(|| attachment.clone());
+        let result = if explicit_close {
+            attachment.close().await
+        } else {
+            attachment.release().await
+        };
+        assert!(result.is_err());
+        assert!(runtime.sessions.reserve("retired").is_err());
+        if let Some(owner) = retained_owner {
+            owner.close().await.unwrap();
+            assert!(runtime.sessions.reserve("retired").is_ok());
+        }
+        runtime.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

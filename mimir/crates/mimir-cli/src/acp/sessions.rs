@@ -26,6 +26,7 @@ use crate::{
 
 use super::{
     actor::SessionClient,
+    elicitation::FormResponder,
     error::{internal, invalid_params, invalid_request},
     mcp::session_mcp_servers,
     terminal::AcpTerminalRuntime,
@@ -57,6 +58,7 @@ impl SessionRegistry {
 
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
+        form_supported: bool,
     ) -> agent_client_protocol::Result<NewSessionResponse> {
         let cwd = validate_cwd(cwd)?;
         reject_additional_directories(additional_directories)?;
@@ -75,6 +77,7 @@ impl SessionRegistry {
                 false,
                 connection,
                 terminal_supported,
+                form_supported,
             )
             .await;
         if result.is_err() {
@@ -105,6 +108,7 @@ impl SessionRegistry {
         connection: &ConnectionTo<Client>,
 
         terminal_supported: bool,
+        form_supported: bool,
     ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
         let id = session_id.to_string();
         let cwd = validate_cwd(cwd)?;
@@ -121,6 +125,7 @@ impl SessionRegistry {
                     true,
                     connection,
                     terminal_supported,
+                    form_supported,
                 )
                 .await?;
             let activation = async {
@@ -155,6 +160,7 @@ impl SessionRegistry {
 
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
+        form_supported: bool,
     ) -> agent_client_protocol::Result<()> {
         let actor = self
             .open_actor(
@@ -164,6 +170,7 @@ impl SessionRegistry {
                 restore,
                 connection,
                 terminal_supported,
+                form_supported,
             )
             .await?;
         let activation = async {
@@ -209,6 +216,7 @@ impl SessionRegistry {
 
         connection: &ConnectionTo<Client>,
         terminal_supported: bool,
+        form_supported: bool,
     ) -> agent_client_protocol::Result<Arc<SessionClient>> {
         // Retain initialization and rollback state on the heap across suspension.
         Box::pin(async move {
@@ -244,6 +252,21 @@ impl SessionRegistry {
                         |terminal| (*terminal).clone(),
                     )
             });
+            let previous_form = self.runtime.sessions.get(&id).and_then(|attachment| {
+                attachment.controller.tool_extensions.get::<FormResponder>()
+            });
+            let tool_extensions = terminal.as_ref().map_or_else(
+                mimir_tools::Extensions::default,
+                AcpTerminalRuntime::extensions,
+            );
+            tool_extensions.insert(super::QuestionPolicy(form_supported));
+            if form_supported {
+                let form = FormResponder::new(connection.clone(), SessionId::new(id.clone()));
+                tool_extensions.insert(form.clone());
+                tool_extensions
+                    .insert::<mimir_tools::ask_user::UserResponderHandle>(Arc::new(form));
+            }
+
             let (attachment, host_warnings, _) = self
                 .runtime
                 .open_controller(
@@ -259,15 +282,12 @@ impl SessionRegistry {
                         mcp_servers: mcp_servers.clone(),
                         require_trace: false,
 
-                        tool_extensions: terminal.as_ref().map_or_else(
-                            mimir_tools::Extensions::default,
-                            AcpTerminalRuntime::extensions,
-                        ),
+                        tool_extensions: tool_extensions.fork(),
                     },
                     restore,
                 )
                 .await
-                .map_err(|error| internal(format!("failed to open Mimir session: {error}")))?;
+                .map_err(super::error::configuration)?;
             for warning in host_warnings {
                 eprintln!("ACP session warning: {warning}");
             }
@@ -277,16 +297,25 @@ impl SessionRegistry {
                 .mcp
                 .set_session_servers(mcp_servers)
                 .await
-                .map_err(internal)?;
+                .map_err(|_| internal("MCP setup failed; check MCP configuration and logs on the host running Mimir."))?;
             for warning in warnings {
                 eprintln!("ACP MCP warning: {warning}");
             }
-            if let Some(terminal) = &terminal {
-                attachment
-                    .controller
-                    .tool_extensions
-                    .extend(&terminal.extensions());
+            if let Some(previous) = previous_form {
+                previous.detach();
             }
+            attachment
+                .controller
+                .tool_extensions
+                .remove::<FormResponder>();
+            attachment
+                .controller
+                .tool_extensions
+                .remove::<mimir_tools::ask_user::UserResponderHandle>();
+            attachment
+                .controller
+                .tool_extensions
+                .extend(&tool_extensions);
             attachment.controller.refresh_capabilities();
             let (cwd, _) = attachment.controller.input_context().map_err(internal)?;
             let context_window = attachment.controller.context_window();
@@ -382,13 +411,16 @@ impl SessionRegistry {
     pub(super) async fn close(
         &self,
         session_id: &SessionId,
+        connection: &ConnectionTo<Client>,
     ) -> agent_client_protocol::Result<CloseSessionResponse> {
         let id = session_id.to_string();
         let actor = {
             let mut inner = self.inner.lock().await;
             inner.begin_close(&id).map_err(close_transition_error)?
         };
-        let result = shutdown_actor(&actor).await;
+        let result = tokio::time::timeout(CLEANUP_TIMEOUT, actor.close(connection, session_id))
+            .await
+            .unwrap_or_else(|_| Err(internal("session cleanup exceeded the lifecycle deadline")));
         self.inner
             .lock()
             .await

@@ -523,7 +523,7 @@ impl PromptLease {
                     self.actor
                         .configure(configuration)
                         .await
-                        .map_err(PromptError::InvalidState)?;
+                        .map_err(PromptError::Configuration)?;
                 }
                 self.actor
                     .run_prompt(

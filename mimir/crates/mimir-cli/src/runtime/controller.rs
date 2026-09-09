@@ -59,6 +59,8 @@ pub(crate) enum SessionUpdate {
 pub(crate) enum PromptError {
     InvalidInput(String),
     InvalidState(String),
+    NoModel,
+    Configuration(super::config::ConfigurationError),
     Failed(String),
 }
 
@@ -68,9 +70,17 @@ impl From<String> for PromptError {
     }
 }
 
+impl From<super::config::ConfigurationError> for PromptError {
+    fn from(error: super::config::ConfigurationError) -> Self {
+        Self::Configuration(error)
+    }
+}
+
 impl std::fmt::Display for PromptError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NoModel => formatter.write_str("No model selected for this session"),
+            Self::Configuration(error) => error.fmt(formatter),
             Self::InvalidInput(message) | Self::InvalidState(message) | Self::Failed(message) => {
                 formatter.write_str(message)
             }
@@ -508,15 +518,18 @@ impl SessionController {
     pub(crate) async fn configure(
         &self,
         change: SessionConfigChange,
-    ) -> Result<SessionConfiguration, String> {
+    ) -> Result<SessionConfiguration, super::config::ConfigurationError> {
+        use super::config::ConfigurationError;
         let _serialized = self.host_operation.lock().await;
         let prompt_active = self
             .lifecycle
             .lock()
             .expect("Session lifecycle mutex poisoned")
-            .check_config()?;
+            .check_config()
+            .map_err(ConfigurationError::InvalidState)?;
         let mut next = self.configuration();
-        next.apply(&change)?;
+        next.apply(&change)
+            .map_err(ConfigurationError::InvalidSelection)?;
         if prompt_active {
             let entries = next.effective().persistence_entries();
             self.memory
@@ -526,7 +539,7 @@ impl SessionController {
                     &entries,
                 )
                 .await
-                .map_err(|error| format!("failed to persist pending Session config: {error}"))?;
+                .map_err(|error| ConfigurationError::from(color_eyre::eyre::Report::new(error)))?;
             *self
                 .config_pending
                 .lock()
@@ -567,18 +580,19 @@ impl SessionController {
         persist: bool,
         prompt_cancel: Option<&CancellationToken>,
         rebuild: bool,
-    ) -> Result<(), String> {
-        self.ensure_rebuild_allowed(prompt_cancel)?;
+    ) -> Result<(), super::config::ConfigurationError> {
+        use super::config::ConfigurationError;
+        self.ensure_rebuild_allowed(prompt_cancel)
+            .map_err(ConfigurationError::InvalidState)?;
 
         let mut locked = self.host.lock().await;
         let host = locked
             .as_mut()
-            .ok_or_else(|| String::from("session is closed"))?;
+            .ok_or_else(|| ConfigurationError::InvalidState("session is closed".into()))?;
         let updated = !rebuild
             && host
                 .update_request_configuration(&selected.effective(), &selected.settings, persist)
-                .await
-                .map_err(|error| error.to_string())?;
+                .await?;
         let warnings = if updated {
             Vec::new()
         } else {
@@ -589,8 +603,7 @@ impl SessionController {
                 persist,
                 prompt_cancel,
             )
-            .await
-            .map_err(|error| error.to_string())?
+            .await?
         };
         for warning in warnings {
             if self.runtime.frontend == crate::runtime::SessionFrontend::Tui {
@@ -705,7 +718,7 @@ impl SessionController {
                 if token.is_cancelled() {
                     return Ok(PromptOutcome::new(StopReason::Cancelled));
                 }
-                return Err(PromptError::InvalidState(error));
+                return Err(error.into());
             }
             *self
                 .config_pending
@@ -907,6 +920,9 @@ impl SessionController {
             if token.is_cancelled() {
                 Self::settle_terminal_goal(host);
                 return Ok(PromptOutcome::new(StopReason::Cancelled));
+            }
+            if host.session().agent().is_none() {
+                return Err(PromptError::NoModel);
             }
             let stream = host
                 .start(
@@ -1147,6 +1163,33 @@ impl SessionController {
             .expect("Session subagent mutex poisoned");
         subagents.stop_all();
         self.cancel_requests();
+    }
+
+    /// Semantic observers read listing metadata only after a durable revision changes.
+    pub(crate) async fn session_info_since(
+        &self,
+        previous: Option<&mimir_memory::SessionRevision>,
+    ) -> Result<
+        Option<(
+            mimir_memory::SessionRevision,
+            Option<mimir_types::SessionInfo>,
+        )>,
+        String,
+    > {
+        let revision = self
+            .memory
+            .session_revision(&self.session_id)
+            .await
+            .map_err(|error| format!("failed to read session revision: {error}"))?;
+        if previous == Some(&revision) {
+            return Ok(None);
+        }
+        let info = self
+            .memory
+            .session_info(&self.session_id)
+            .await
+            .map_err(|error| format!("failed to read session metadata: {error}"))?;
+        Ok(Some((revision, info)))
     }
 
     pub(crate) async fn projection(

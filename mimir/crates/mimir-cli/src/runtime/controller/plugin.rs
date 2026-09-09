@@ -641,7 +641,8 @@ impl RuntimeHost {
                     &credentials,
                     &tokio_util::sync::CancellationToken::new(),
                 )
-                .await?;
+                .await
+                .map_err(|error| error.to_string())?;
             for warning in warnings {
                 tracing::warn!(%warning, "plugin session connection");
             }

@@ -98,7 +98,7 @@ fn capability_blocked_shell_uses_error_label_instead_of_ran() {
     tool.status = ToolStatus::Error;
     tool.presentation.title = "Blocked".into();
     let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
-    assert_eq!(line_text(&lines[0]), "◆︎ Blocked printf denied");
+    assert_eq!(line_text(&lines[0]), "◆︎ Blocked: printf denied");
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn terminal_action_collapses_multiline_command_summary() {
     assert_eq!(
         rendered,
         [
-            "◆︎ Stop command · set -uo pipefail",
+            "◆︎ Stop command 4242 · set -uo pipefail",
             "  mkdir -p /tmp/unsloth-shell-suite",
             "  failed=0",
             "  └ [11] tests/sh/test_linux_deps_gate.sh ... ",
@@ -562,8 +562,8 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Inspect command · session 4242"),
-        ("terminate", "◆︎ Stop command · session 4242"),
+        ("inspect", "◆︎ Inspect command 4242"),
+        ("terminate", "◆︎ Stop command 4242"),
     ] {
         let tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,
@@ -665,7 +665,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Inspect command 4242 · rg TODO");
     assert!(rendered.iter().any(|line| line.contains("still running")));
 
     let shell = running
@@ -681,7 +681,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Inspect command 4242 · rg TODO");
 
     running.status = ToolStatus::Error;
     let shell = running
@@ -696,7 +696,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Inspect command 4242 · rg TODO");
 
     running.status = ToolStatus::Done;
     let shell = running
@@ -710,7 +710,7 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered[0], "◆︎ Inspect command · rg TODO");
+    assert_eq!(rendered[0], "◆︎ Inspect command 4242 · rg TODO");
 
     let mut failed_run = tool_with_input_kind(
         mimir_tools::tool_names::SHELL,
@@ -738,8 +738,8 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        ("inspect", "◆︎ Inspect command · session 4242"),
-        ("terminate", "◆︎ Stop command · session 4242"),
+        ("inspect", "◆︎ Inspect command 4242"),
+        ("terminate", "◆︎ Stop command 4242"),
     ] {
         let mut tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,

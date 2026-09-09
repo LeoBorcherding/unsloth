@@ -37,13 +37,6 @@ pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     separator: &'static str,
     output_mode: ToolOutputMode,
 ) -> Vec<Line<'static>> {
-    // Native titles can already contain the command. Preserve their wording while
-    // rendering that suffix from the lossless, highlighted command exactly once.
-    let normalized_command = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (title, separator) = title
-        .strip_suffix(&normalized_command)
-        .filter(|_| !normalized_command.is_empty())
-        .map_or((title, separator), |prefix| (prefix, ""));
     let mut source_lines = highlighted_shell_lines(command).into_iter();
     let Some(first) = source_lines.next() else {
         return Vec::new();

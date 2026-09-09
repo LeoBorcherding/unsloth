@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::{
     Client, ConnectionTo,
@@ -13,10 +13,10 @@ use mimir_agent::{
     events::{SessionEvent, ToolEvent},
 };
 use mimir_tools::{
-    ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessLaunch, ShellProcessOutput,
-    ToolContext,
+    ShellProcess, ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessHandle,
+    ShellProcessLaunch, ShellProcessOutput, ToolContext,
 };
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
 #[cfg(test)]
 mod tests;
@@ -27,9 +27,9 @@ pub(super) struct AcpTerminalRuntime(Arc<Inner>);
 struct Inner {
     connection: ConnectionTo<Client>,
     session_id: SessionId,
-    entries: Mutex<HashMap<u32, Entry>>,
-    // Durable invocation ID -> retained process session; provider IDs can repeat.
-    tools: Mutex<HashMap<String, u32>>,
+    entries: Mutex<Vec<Arc<Process>>>,
+    changed: Arc<Notify>,
+    cleanup: tokio::sync::Mutex<()>,
 }
 
 pub(super) struct TerminalBinding {
@@ -37,10 +37,32 @@ pub(super) struct TerminalBinding {
     pub terminal_id: String,
 }
 
-struct Entry {
+/// One immutable launch. Numeric shell IDs never route frontend operations.
+struct Process {
+    connection: ConnectionTo<Client>,
+    session_id: SessionId,
     terminal_id: TerminalId,
+    invocation_id: Option<String>,
+    state: Mutex<ProcessState>,
+    changed: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct ProcessState {
     output: String,
     running: bool,
+    retired: bool,
+    published: bool,
+    operations: usize,
+}
+
+struct Operation<'a>(&'a Process);
+
+impl Drop for Operation<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().operations -= 1;
+        self.0.changed.notify_one();
+    }
 }
 
 impl AcpTerminalRuntime {
@@ -48,8 +70,9 @@ impl AcpTerminalRuntime {
         Self(Arc::new(Inner {
             connection,
             session_id,
-            entries: Mutex::new(HashMap::new()),
-            tools: Mutex::new(HashMap::new()),
+            entries: Mutex::new(Vec::new()),
+            changed: Arc::new(Notify::new()),
+            cleanup: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -61,120 +84,144 @@ impl AcpTerminalRuntime {
         extensions
     }
 
-    /// Attachment-owned handles recover a coalesced/evicted attachment event.
-    /// They are never stored in the durable transcript or used by replay.
+    /// Wake the existing attachment projector; retirement has no separate worker.
+    pub(super) async fn changed(&self) {
+        self.0.changed.notified().await;
+    }
+
     pub(super) async fn bindings(&self) -> Vec<TerminalBinding> {
-        let tools = self.0.tools.lock().await.clone();
-        let entries = self.0.entries.lock().await;
-        tools
-            .into_iter()
-            .filter_map(|(invocation_id, session_id)| {
-                let entry = entries.get(&session_id)?;
+        self.0
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|process| {
+                if process.state.lock().unwrap().published {
+                    return None;
+                }
                 Some(TerminalBinding {
-                    invocation_id,
-                    terminal_id: entry.terminal_id.to_string(),
+                    invocation_id: process.invocation_id.clone()?,
+                    terminal_id: process.terminal_id.to_string(),
                 })
             })
             .collect()
     }
 
-    pub(super) async fn finish_tool(&self, invocation_id: &str, retained: bool) {
-        let Some(session_id) = self.0.tools.lock().await.remove(invocation_id) else {
-            return;
-        };
-        if retained {
-            return;
-        }
-        let terminal_id = {
-            let entries = self.0.entries.lock().await;
-            entries
-                .get(&session_id)
-                .filter(|entry| !entry.running)
-                .map(|entry| entry.terminal_id.clone())
-        };
-        let Some(terminal_id) = terminal_id else {
-            return;
-        };
-        if self.release_terminal(terminal_id).await.is_ok() {
-            self.0.entries.lock().await.remove(&session_id);
-        }
-    }
-
-    pub(super) async fn shutdown(&self) {
-        let entries = self
-            .0
-            .entries
-            .lock()
-            .await
-            .drain()
-            .map(|(_, entry)| entry)
-            .collect::<Vec<_>>();
-        self.0.tools.lock().await.clear();
-        for entry in entries {
-            if entry.running {
-                let _ = self.kill_terminal(entry.terminal_id.clone()).await;
+    /// Called only after ordered local publication, including recovered cards.
+    pub(super) async fn finish_tool(&self, invocation_id: &str) {
+        for process in self.0.entries.lock().unwrap().iter() {
+            if process.invocation_id.as_deref() == Some(invocation_id) {
+                process.state.lock().unwrap().published = true;
             }
-            let _ = self.release_terminal(entry.terminal_id).await;
+        }
+        // Unsuccessful cleanup remains in entries for the next drain/teardown.
+        let _ = self.cleanup_retired().await;
+    }
+
+    pub(super) async fn cleanup_retired(&self) -> Result<(), String> {
+        let _cleanup = self.0.cleanup.lock().await;
+        self.release_retired().await
+    }
+
+    async fn release_retired(&self) -> Result<(), String> {
+        let entries = self.0.entries.lock().unwrap().clone();
+        for process in entries {
+            let eligible = {
+                let state = process.state.lock().unwrap();
+                state.retired && state.published && state.operations == 0
+            };
+            if !eligible {
+                continue;
+            }
+            if process.state.lock().unwrap().running {
+                process.kill_terminal().await?;
+            }
+            process
+                .connection
+                .send_request(ReleaseTerminalRequest::new(
+                    process.session_id.clone(),
+                    process.terminal_id.clone(),
+                ))
+                .block_task()
+                .await
+                .map_err(|error| format!("ACP terminal/release failed: {error}"))?;
+            self.0
+                .entries
+                .lock()
+                .unwrap()
+                .retain(|entry| !Arc::ptr_eq(entry, &process));
+        }
+        Ok(())
+    }
+
+    /// Delivery is definitively closed, but only runtime retirement ends retention.
+    /// Failed RPCs retain ownership, so another teardown attempt can retry.
+    pub(super) async fn shutdown(&self) -> Result<(), String> {
+        let _cleanup = self.0.cleanup.lock().await;
+        let entries = self.0.entries.lock().unwrap().clone();
+        for process in entries {
+            let kill = {
+                let mut state = process.state.lock().unwrap();
+                state.published = true;
+                state.retired && state.running
+            };
+            if kill {
+                process.kill_terminal().await?;
+            }
+        }
+        loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.release_retired().await?;
+            {
+                let entries = self.0.entries.lock().unwrap();
+                if entries.is_empty() {
+                    return Ok(());
+                }
+                if entries
+                    .iter()
+                    .any(|process| !process.state.lock().unwrap().retired)
+                {
+                    return Err("ACP terminal cleanup is pending runtime retention ending".into());
+                }
+            }
+            changed.await;
         }
     }
+}
 
-    async fn terminal_id(&self, session_id: u32) -> Result<TerminalId, String> {
-        self.0
-            .entries
-            .lock()
-            .await
-            .get(&session_id)
-            .map(|entry| entry.terminal_id.clone())
-            .ok_or_else(|| format!("Unknown retained session: {session_id}"))
-    }
-
-    async fn attach(&self, ctx: &ToolContext, session_id: u32, terminal_id: &TerminalId) {
-        let (Some(tool_id), Some(invocation_id)) = (&ctx.tool_call_id, &ctx.invocation_id) else {
-            return;
-        };
-        self.0
-            .tools
-            .lock()
-            .await
-            .insert(invocation_id.clone(), session_id);
-        if let Some(events) = ctx.extensions.get::<SessionEventEmitter>() {
-            events.emit(SessionEvent::Tool(ToolEvent::TerminalAttached {
-                id: tool_id.clone(),
-                terminal_id: terminal_id.to_string(),
-            }));
+impl Process {
+    fn operation(&self) -> Result<Operation<'_>, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.retired {
+            return Err("ACP terminal launch has retired".into());
         }
+        state.operations += 1;
+        Ok(Operation(self))
     }
 
-    async fn kill_terminal(&self, terminal_id: TerminalId) -> Result<(), String> {
-        self.0
-            .connection
+    async fn kill_terminal(&self) -> Result<(), String> {
+        self.connection
             .send_request(KillTerminalRequest::new(
-                self.0.session_id.clone(),
-                terminal_id,
+                self.session_id.clone(),
+                self.terminal_id.clone(),
             ))
             .block_task()
             .await
-            .map(|_| ())
-            .map_err(|error| format!("ACP terminal/kill failed: {error}"))
-    }
-
-    async fn release_terminal(&self, terminal_id: TerminalId) -> Result<(), String> {
-        self.0
-            .connection
-            .send_request(ReleaseTerminalRequest::new(
-                self.0.session_id.clone(),
-                terminal_id,
-            ))
-            .block_task()
-            .await
-            .map(|_| ())
-            .map_err(|error| format!("ACP terminal/release failed: {error}"))
+            .map_err(|error| format!("ACP terminal/kill failed: {error}"))?;
+        self.state.lock().unwrap().running = false;
+        Ok(())
     }
 }
 
 #[async_trait]
 impl ShellProcessAdapter for AcpTerminalRuntime {
-    async fn start(&self, launch: ShellProcessLaunch, ctx: &ToolContext) -> Result<(), String> {
+    async fn start(
+        &self,
+        launch: ShellProcessLaunch,
+        ctx: &ToolContext,
+    ) -> Result<ShellProcessHandle, String> {
         let request = CreateTerminalRequest::new(self.0.session_id.clone(), launch.program)
             .args(launch.args)
             .env(
@@ -193,87 +240,94 @@ impl ShellProcessAdapter for AcpTerminalRuntime {
             .block_task()
             .await
             .map_err(|error| format!("ACP terminal/create failed: {error}"))?;
-        self.0.entries.lock().await.insert(
-            launch.session_id,
-            Entry {
-                terminal_id: response.terminal_id.clone(),
-                output: String::new(),
+        let process = Arc::new(Process {
+            connection: self.0.connection.clone(),
+            session_id: self.0.session_id.clone(),
+            terminal_id: response.terminal_id,
+            invocation_id: ctx.invocation_id.clone(),
+            state: Mutex::new(ProcessState {
                 running: true,
-            },
-        );
-        self.attach(ctx, launch.session_id, &response.terminal_id)
-            .await;
-        Ok(())
+                ..ProcessState::default()
+            }),
+            changed: self.0.changed.clone(),
+        });
+        self.0.entries.lock().unwrap().push(process.clone());
+        if let (Some(tool_id), Some(_)) = (&ctx.tool_call_id, &ctx.invocation_id)
+            && let Some(events) = ctx.extensions.get::<SessionEventEmitter>()
+        {
+            events.emit(SessionEvent::Tool(ToolEvent::TerminalAttached {
+                id: tool_id.clone(),
+                terminal_id: process.terminal_id.to_string(),
+            }));
+        }
+        Ok(process)
     }
+}
 
-    async fn wait(&self, session_id: u32) -> Result<Option<i32>, String> {
-        let terminal_id = self.terminal_id(session_id).await?;
+#[async_trait]
+impl ShellProcess for Process {
+    async fn wait(&self) -> Result<Option<i32>, String> {
+        let _operation = self.operation()?;
         let response = self
-            .0
             .connection
             .send_request(WaitForTerminalExitRequest::new(
-                self.0.session_id.clone(),
-                terminal_id.clone(),
+                self.session_id.clone(),
+                self.terminal_id.clone(),
             ))
             .block_task()
             .await;
-        if let Some(entry) = self.0.entries.lock().await.get_mut(&session_id) {
-            entry.running = false;
-        }
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                let _ = self.kill_terminal(terminal_id).await;
+                let _ = self.kill_terminal().await;
                 return Err(format!("ACP terminal/wait_for_exit failed: {error}"));
             }
         };
+        self.state.lock().unwrap().running = false;
         Ok(response
             .exit_status
             .exit_code
             .and_then(|code| i32::try_from(code).ok()))
     }
 
-    async fn output(&self, session_id: u32) -> Result<ShellProcessOutput, String> {
-        let terminal_id = self.terminal_id(session_id).await?;
+    async fn output(&self) -> Result<ShellProcessOutput, String> {
+        let _operation = self.operation()?;
         let response = self
-            .0
             .connection
             .send_request(TerminalOutputRequest::new(
-                self.0.session_id.clone(),
-                terminal_id,
+                self.session_id.clone(),
+                self.terminal_id.clone(),
             ))
             .block_task()
             .await
             .map_err(|error| format!("ACP terminal/output failed: {error}"))?;
-        let mut entries = self.0.entries.lock().await;
-        let entry = entries
-            .get_mut(&session_id)
-            .ok_or_else(|| format!("Unknown retained session: {session_id}"))?;
+        let mut state = self.state.lock().unwrap();
         if response.exit_status.is_some() {
-            entry.running = false;
+            state.running = false;
         }
-        let output = if response.output == entry.output {
+        let output = if response.output == state.output {
             String::new()
-        } else if !response.truncated && response.output.starts_with(&entry.output) {
-            response.output[entry.output.len()..].to_string()
+        } else if !response.truncated && response.output.starts_with(&state.output) {
+            response.output[state.output.len()..].to_string()
         } else if response.truncated {
             format!("...[terminal output truncated]...\n{}", response.output)
         } else {
             response.output.clone()
         };
-        entry.output = response.output;
+        state.output = response.output;
         Ok(ShellProcessOutput {
             output,
             truncated: response.truncated,
         })
     }
 
-    async fn kill(&self, session_id: u32) -> Result<(), String> {
-        let terminal_id = self.terminal_id(session_id).await?;
-        self.kill_terminal(terminal_id).await?;
-        if let Some(entry) = self.0.entries.lock().await.get_mut(&session_id) {
-            entry.running = false;
-        }
-        Ok(())
+    async fn kill(&self) -> Result<(), String> {
+        let _operation = self.operation()?;
+        self.kill_terminal().await
+    }
+
+    fn retire(&self) {
+        self.state.lock().unwrap().retired = true;
+        self.changed.notify_one();
     }
 }

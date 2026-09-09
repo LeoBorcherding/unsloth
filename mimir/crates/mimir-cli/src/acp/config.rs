@@ -73,7 +73,11 @@ pub(super) fn options(config: &SessionConfiguration) -> Vec<SessionConfigOption>
         SessionConfigOption::select(
             "mimir.reasoning",
             "Reasoning",
-            selected.reasoning.as_str(),
+            if selected.model.is_some() {
+                selected.reasoning.as_str()
+            } else {
+                ThinkingEffort::Off.as_str()
+            },
             config
                 .current_reasoning()
                 .iter()
@@ -133,6 +137,39 @@ fn title(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::runtime::config::{EffectiveConfig, ModelChoice, ProviderChoice};
+
+    #[tokio::test]
+    async fn disconnected_options_are_selectable_without_changing_saved_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        for effort in [
+            ThinkingEffort::Off,
+            ThinkingEffort::High,
+            ThinkingEffort::Max,
+        ] {
+            let mut settings = crate::session::SessionConfig::with_id(temp.path(), "disconnected");
+            settings.thinking_effort = effort;
+            let host = crate::runtime::SessionHost::for_test(settings);
+            let config = SessionConfiguration::from_host(&host, SessionMode::Plan);
+            let before = config.effective();
+            let options = serde_json::to_value(options(&config)).unwrap();
+            for option in options.as_array().unwrap() {
+                assert!(
+                    option["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|choice| choice["value"] == option["currentValue"]),
+                    "unselectable option: {option}"
+                );
+            }
+            assert_eq!(options[3]["currentValue"], "off");
+            assert_eq!(config.effective(), before);
+            assert_eq!(config.settings.thinking_effort, effort);
+            assert_eq!(config.selected.reasoning, effort);
+            assert_eq!(config.selected.provider, None);
+            assert_eq!(config.selected.model, None);
+        }
+    }
 
     #[test]
     fn model_option_uses_the_portable_id_without_a_legacy_alias() {

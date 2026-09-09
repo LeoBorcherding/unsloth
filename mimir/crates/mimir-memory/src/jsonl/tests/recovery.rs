@@ -414,6 +414,21 @@ async fn sessions_use_persisted_active_leaf_metadata() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].message_count, 2);
     assert_eq!(sessions[0].title, "selected title");
+    assert_eq!(
+        sessions[0].updated_at.to_rfc3339(),
+        "2026-06-02T08:23:50+00:00"
+    );
+    // A known-session read shares listing semantics, including the active path,
+    // without inspecting unrelated malformed transcripts.
+    tokio::fs::write(temp.path().join("unrelated.jsonl"), "not a transcript\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        memory.session_info("session-a").await.unwrap().as_ref(),
+        Some(&sessions[0])
+    );
+    assert!(memory.session_info("missing").await.unwrap().is_none());
+    assert!(memory.session_info("../session-a").await.is_err());
 }
 #[tokio::test]
 async fn sessions_isolate_malformed_files_with_diagnostics() {

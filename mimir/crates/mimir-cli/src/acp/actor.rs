@@ -4,10 +4,10 @@ mod delivery;
 
 use super::{
     content::prompt_input,
-    error::{internal, invalid_params, invalid_request},
+    error::{internal, invalid_request},
     terminal::AcpTerminalRuntime,
 };
-use crate::runtime::controller::{PromptError, SessionController};
+use crate::runtime::controller::SessionController;
 use agent_client_protocol::{
     Client, ConnectionTo,
     schema::v1::{
@@ -26,6 +26,7 @@ pub(super) struct SessionClient {
     observer_stop: CancellationToken,
     observer_done: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     terminal: Option<AcpTerminalRuntime>,
+    form: Option<Arc<super::elicitation::FormResponder>>,
     #[cfg(test)]
     projection_gate: Option<(CancellationToken, CancellationToken)>,
 }
@@ -37,6 +38,10 @@ impl SessionClient {
         context_window: u64,
         terminal: Option<AcpTerminalRuntime>,
     ) -> Self {
+        let form = attachment
+            .controller
+            .tool_extensions
+            .get::<super::elicitation::FormResponder>();
         Self {
             controller: attachment.controller.clone(),
             attachment: Mutex::new(Some(attachment)),
@@ -45,6 +50,7 @@ impl SessionClient {
             observer_stop: CancellationToken::new(),
             observer_done: Mutex::new(None),
             terminal,
+            form,
             #[cfg(test)]
             projection_gate: None,
         }
@@ -72,7 +78,7 @@ impl SessionClient {
             .controller
             .configure(change)
             .await
-            .map_err(invalid_request)?;
+            .map_err(super::error::configuration)?;
         Ok(SetSessionConfigOptionResponse::new(super::config::options(
             &selected,
         )))
@@ -94,7 +100,52 @@ impl SessionClient {
         })
     }
 
+    pub(super) async fn close(
+        &self,
+        connection: &ConnectionTo<Client>,
+        session_id: &SessionId,
+    ) -> agent_client_protocol::Result<()> {
+        let attachment = self
+            .attachment
+            .lock()
+            .expect("ACP session attachment mutex poisoned")
+            .clone();
+        if let Some(attachment) = attachment {
+            attachment.close().await.map_err(internal)?;
+        } else {
+            self.controller.retry_cleanup().await.map_err(internal)?;
+        }
+        // Retirement settles model and child work before the final projection.
+        // Keep the observer and interests owned until publication succeeds, so a
+        // timed-out or failed close can retry without losing the final updates.
+        delivery::Delivery::drain_for_close(self, connection, session_id).await?;
+        self.shutdown().await
+    }
+
     pub(super) async fn shutdown(&self) -> agent_client_protocol::Result<()> {
+        if let Some(form) = &self.form {
+            form.detach();
+        }
+        let current_form = self
+            .controller
+            .tool_extensions
+            .get::<super::elicitation::FormResponder>();
+        let owns_form = match (&self.form, current_form) {
+            (Some(owned), Some(current)) => Arc::ptr_eq(owned, &current),
+            (None, None) => true,
+            _ => false,
+        };
+        if owns_form {
+            self.controller
+                .tool_extensions
+                .remove::<super::elicitation::FormResponder>();
+            self.controller
+                .tool_extensions
+                .remove::<mimir_tools::ask_user::UserResponderHandle>();
+            self.controller
+                .tool_extensions
+                .remove::<super::QuestionPolicy>();
+        }
         self.observer_stop.cancel();
         self.interests
             .lock()
@@ -104,10 +155,14 @@ impl SessionClient {
             .observer_done
             .lock()
             .expect("ACP observer mutex poisoned")
-            .take();
+            .clone();
         if let Some(mut observer) = observer {
             let _ = observer.wait_for(|done| *done).await;
         }
+        self.observer_done
+            .lock()
+            .expect("ACP observer mutex poisoned")
+            .take();
         let attachment = self
             .attachment
             .lock()
@@ -128,7 +183,7 @@ impl SessionClient {
                     .mcp
                     .set_session_servers(Vec::new())
                     .await
-                    .map_err(internal)?
+                    .map_err(|_| internal("MCP cleanup failed; check MCP configuration and logs on the host running Mimir."))?
                 {
                     eprintln!("ACP MCP detach warning: {warning}");
                 }
@@ -137,10 +192,11 @@ impl SessionClient {
         } else {
             self.controller.retry_cleanup().await.map_err(internal)
         };
+        result?;
         if let Some(terminal) = &self.terminal {
-            terminal.shutdown().await;
+            terminal.shutdown().await.map_err(internal)?;
         }
-        result
+        Ok(())
     }
 }
 
@@ -214,13 +270,8 @@ impl PromptLease {
             &owned,
             reason,
         )?;
-        let map_error = |error| match error {
-            PromptError::InvalidInput(message) => invalid_params(message),
-            PromptError::InvalidState(message) => invalid_request(message),
-            PromptError::Failed(message) => internal(message),
-        };
-        let completed = result.map_err(map_error)?;
-        let outcome = completed.outcome.clone().map_err(map_error)?;
+        let completed = result.map_err(super::error::prompt)?;
+        let outcome = completed.outcome.clone().map_err(super::error::prompt)?;
         if let Some(record) = outcome.interaction {
             Ok(interaction_required_response(&record))
         } else {

@@ -2919,7 +2919,7 @@ mod tests {
         );
         drop(agent);
         assert!(root.join(&artifact.path).exists());
-        runtime.shutdown(&context.extensions).await;
+        runtime.shutdown().await;
         assert!(!root.join(&artifact.path).exists());
         assert!(runtime.in_flight_artifacts.lock().is_empty());
         let rejected = broker

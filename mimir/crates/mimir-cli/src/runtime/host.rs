@@ -1256,7 +1256,7 @@ impl SessionHost {
             && retired_settled
             && tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                self.tool_runtime.shutdown(&self.tool_extensions),
+                self.tool_runtime.shutdown(),
             )
             .await
             .is_err()

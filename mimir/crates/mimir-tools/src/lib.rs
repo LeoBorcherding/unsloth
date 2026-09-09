@@ -62,8 +62,8 @@ pub use catalog::{
 #[doc(inline)]
 pub use context::{
     Extensions, InvocationDeadline, ShellOutputDelta, ShellOutputEmitter, ShellOutputStream,
-    ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessLaunch, ShellProcessOutput,
-    ToolContext,
+    ShellProcess, ShellProcessAdapter, ShellProcessAdapterHandle, ShellProcessHandle,
+    ShellProcessLaunch, ShellProcessOutput, ToolContext,
 };
 #[doc(inline)]
 pub use contract::{

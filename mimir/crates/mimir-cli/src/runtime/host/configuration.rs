@@ -2,7 +2,7 @@
 
 use super::{RuntimeHost, SessionHost};
 use crate::runtime::config::EffectiveConfig;
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use std::sync::Arc;
 
 impl SessionHost {
@@ -92,7 +92,7 @@ impl SessionHost {
         let (next_config, connection, agent, staged_subagents, mut warnings) = self
             .prepare_agent_generation(runtime, next_config, effective.mode)
             .await
-            .map_err(|error| eyre!("selected config is unavailable: {error}"))?;
+            .wrap_err("selected config is unavailable")?;
         if connection.provider_id() != provider || connection.model() != model {
             return Err(eyre!("selected provider/model did not resolve exactly"));
         }

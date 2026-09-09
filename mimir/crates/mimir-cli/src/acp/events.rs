@@ -492,7 +492,7 @@ impl EventTranslator {
 }
 
 fn concise(text: &str, bytes: usize) -> String {
-    let text = crate::observability::redact_text(text).trim().to_string();
+    let text = text.trim().to_string();
     if text.len() <= bytes {
         return text;
     }
@@ -516,6 +516,7 @@ fn text_chunk(text: impl Into<String>) -> ContentChunk {
         "{}\n\n",
         text.into()
     ))))
+    .message_id(super::content::transient_message_id().as_str())
 }
 
 #[cfg(test)]

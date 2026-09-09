@@ -90,7 +90,7 @@ pub(crate) fn session_tool_catalog(
 )]
 pub(crate) fn tool_view_for_agent(
     catalog: &mimir_tools::ToolCatalog,
-    interactive: bool,
+    can_ask_user: bool,
     model_supports_images: bool,
     has_subagents: bool,
     tool_policy: Option<&ToolPolicy>,
@@ -102,7 +102,7 @@ pub(crate) fn tool_view_for_agent(
         .view()
         .filtered(mimir_tools::ToolFilter::new(move |descriptor| {
             let name = descriptor.name();
-            (interactive || name != mimir_tools::tool_names::ASK_USER)
+            (can_ask_user || name != mimir_tools::tool_names::ASK_USER)
                 && (model_supports_images || name != mimir_tools::tool_names::VIEW_IMAGE)
                 && (report_enabled || name != mimir_tools::tool_names::REPORT_SUBAGENT_RESULT)
                 && (mcp_enabled || name != crate::mcp::TOOL_NAME)

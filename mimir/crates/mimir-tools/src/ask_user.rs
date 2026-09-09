@@ -11,6 +11,18 @@ pub struct UserRequest {
 #[derive(Clone)]
 pub struct RequestPublisher(pub std::sync::Arc<dyn Fn(String, UserRequest) + Send + Sync>);
 
+/// Optional frontend response service, polled only within the owning tool future.
+#[async_trait::async_trait]
+pub trait UserResponder: Send + Sync {
+    async fn respond(
+        &self,
+        request: &UserRequest,
+        ctx: &ToolContext,
+    ) -> Result<AskUserResponse, String>;
+}
+
+pub type UserResponderHandle = std::sync::Arc<dyn UserResponder>;
+
 use std::collections::HashSet;
 
 use async_trait::async_trait;
@@ -166,7 +178,7 @@ impl Tool for AskUserQuestionTool {
             return ToolResult::error(error);
         }
 
-        let response_rx = match ctx.tool_runtime.begin_ask_user(input.questions.clone()) {
+        let mut response_rx = match ctx.tool_runtime.begin_ask_user(input.questions.clone()) {
             Ok(response_rx) => response_rx,
             Err(error) => {
                 return ToolResult::error(error);
@@ -179,7 +191,28 @@ impl Tool for AskUserQuestionTool {
             );
         }
 
-        match response_rx.await {
+        let response = if let Some(responder) = ctx.extensions.get::<UserResponderHandle>() {
+            let request = response_rx.request().clone();
+            tokio::select! {
+                biased;
+                // A native/plugin answer already accepted wins over cancellation.
+                response = &mut response_rx => response,
+                response = responder.respond(&request, ctx) => {
+                    match response {
+                        Ok(response) => {
+                            ctx.tool_runtime.answer_ask_user(&request.id, response);
+                            response_rx.await
+                        }
+                        Err(error) => return ToolResult::error(error),
+                    }
+                }
+                () = ctx.cancel_token.cancelled() => return ToolResult::error("ask_user was cancelled before the user replied"),
+            }
+        } else {
+            response_rx.await
+        };
+
+        match response {
             Ok(response) => {
                 let content = format_response_for_model(&input.questions, &response);
                 let mut details = Value::Null;
@@ -292,6 +325,56 @@ fn is_redundant_other_label(label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct HeldResponder(tokio_util::sync::CancellationToken);
+
+    #[async_trait]
+    impl UserResponder for HeldResponder {
+        async fn respond(
+            &self,
+            _request: &UserRequest,
+            _ctx: &ToolContext,
+        ) -> Result<AskUserResponse, String> {
+            self.0.cancel();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn frontend_rpc_is_owned_by_waiter_and_native_answer_wins_cancellation() {
+        let ctx = crate::test_support::tool_context(std::env::temp_dir());
+        let started = tokio_util::sync::CancellationToken::new();
+        let responder: UserResponderHandle = std::sync::Arc::new(HeldResponder(started.clone()));
+        ctx.extensions.insert(responder);
+        let runtime = ctx.tool_runtime.clone();
+        let cancel = ctx.cancel_token.clone();
+        let task = tokio::spawn(async move {
+            AskUserQuestionTool
+                .execute(
+                    serde_json::json!({"questions":[{"id":"name","prompt":"Which name?"}]}),
+                    &ctx,
+                )
+                .await
+        });
+        started.cancelled().await;
+        let request = runtime.pending_user_request().unwrap();
+        assert!(runtime.answer_ask_user(
+            &request.id,
+            AskUserResponse {
+                answers: vec![AskUserAnswer {
+                    question_id: "name".into(),
+                    selected_options: Vec::new(),
+                    freeform_text: Some("  exact answer  ".into()),
+                    none_of_above: false,
+                }]
+            }
+        ));
+        cancel.cancel();
+        let result = task.await.unwrap();
+        assert!(!result.is_error);
+        assert!(result.content.contains("  exact answer  "));
+        assert!(runtime.pending_user_request().is_none());
+    }
 
     #[test]
     fn schema_requests_short_question_and_option_copy() {

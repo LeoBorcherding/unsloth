@@ -87,7 +87,7 @@ pub(super) fn tool_lines(
         agent_visual_status(tool, kind)
     };
 
-    let shell_command_in_header = standalone_shell_command(tool, kind, view.grouping);
+    let shell_command_in_header = shell_launch_command(tool, kind);
     let terminal_command_in_header = retained_terminal_command(tool, kind, view.grouping);
     let mut lines = if let Some(command) = shell_command_in_header {
         shell_command_title_lines(
@@ -95,7 +95,7 @@ pub(super) fn tool_lines(
             &view.heading.title,
             command,
             width,
-            " ",
+            ": ",
             output_mode,
         )
     } else if let Some(command) = terminal_command_in_header {
@@ -109,6 +109,7 @@ pub(super) fn tool_lines(
         )
     } else if kind == mimir_tools::ToolDisplayKind::Shell
         && is_shell_tool_name(&tool.name)
+        && tool.status == ToolStatus::Running
         && matches!(
             tool.input.shell_action.as_deref(),
             Some("inspect" | "terminate")
@@ -294,13 +295,8 @@ fn append_grouped_shell_command_detail(
     }
 }
 
-fn standalone_shell_command(
-    tool: &ToolCall,
-    kind: mimir_tools::ToolDisplayKind,
-    grouping: ToolGrouping,
-) -> Option<&str> {
-    if grouping == ToolGrouping::Standalone
-        && kind == mimir_tools::ToolDisplayKind::Shell
+fn shell_launch_command(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> Option<&str> {
+    if kind == mimir_tools::ToolDisplayKind::Shell
         && is_shell_tool_name(&tool.name)
         && tool.input.shell_action.as_deref().unwrap_or("run") == "run"
     {

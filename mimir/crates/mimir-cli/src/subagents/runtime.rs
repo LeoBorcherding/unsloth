@@ -715,6 +715,7 @@ fn resolve_connection(
         return Ok(parent.clone());
     };
     connection_for_saved_model(&target.provider_id, &target.model_id, session, credentials)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

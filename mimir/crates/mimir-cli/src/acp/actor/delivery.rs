@@ -8,8 +8,8 @@ use crate::{
 use agent_client_protocol::{
     Client, ConnectionTo,
     schema::v1::{
-        ConfigOptionUpdate, ContentChunk, SessionConfigOption, SessionId, SessionNotification,
-        SessionUpdate as AcpUpdate, TextContent,
+        ConfigOptionUpdate, ContentChunk, SessionConfigOption, SessionId, SessionInfoUpdate,
+        SessionNotification, SessionUpdate as AcpUpdate, TextContent,
     },
 };
 use mimir_agent::{SessionEvent, ToolEvent, events::RunEvent};
@@ -31,7 +31,11 @@ pub(super) struct Delivery {
     transcript: Transcript,
     interval: Option<Interval>,
     config: Vec<SessionConfigOption>,
+    metadata_revision: Option<mimir_memory::SessionRevision>,
+    metadata: SessionInfoUpdate,
     failure: Option<String>,
+    #[cfg(test)]
+    fail_next_projection: bool,
 }
 
 impl Delivery {
@@ -40,7 +44,11 @@ impl Delivery {
             transcript: Transcript::new(&cwd, context_window),
             interval: None,
             config: Vec::new(),
+            metadata_revision: None,
+            metadata: SessionInfoUpdate::new(),
             failure: None,
+            #[cfg(test)]
+            fail_next_projection: false,
         }
     }
 
@@ -57,9 +65,12 @@ impl Delivery {
             SessionUpdate::Display(text) => send(
                 connection,
                 id,
-                vec![AcpUpdate::AgentMessageChunk(ContentChunk::new(
-                    agent_client_protocol::schema::v1::ContentBlock::Text(TextContent::new(text)),
-                ))],
+                vec![AcpUpdate::AgentMessageChunk(
+                    ContentChunk::new(agent_client_protocol::schema::v1::ContentBlock::Text(
+                        TextContent::new(text),
+                    ))
+                    .message_id(crate::acp::content::transient_message_id().as_str()),
+                )],
             ),
             SessionUpdate::Event { event, .. } => {
                 {
@@ -96,6 +107,29 @@ impl Delivery {
         self.interval
             .as_ref()
             .map(|interval| (interval.id.clone(), interval.cursor))
+    }
+
+    pub(super) async fn drain_for_close(
+        client: &SessionClient,
+        connection: &ConnectionTo<Client>,
+        id: &SessionId,
+    ) -> agent_client_protocol::Result<()> {
+        let observer_failed = client.delivery.lock().await.failure.is_some();
+        if observer_failed {
+            let observer = client
+                .observer_done
+                .lock()
+                .expect("ACP observer mutex poisoned")
+                .clone();
+            if let Some(mut observer) = observer {
+                let _ = observer.wait_for(|done| *done).await;
+            }
+            // Retry the final read, not the exited observer's historical error.
+            // Preserve the transcript, cursor and interests so published output
+            // stays deduplicated and undelivered receipts remain owned.
+            client.delivery.lock().await.failure = None;
+        }
+        Self::drain(client, connection, id).await
     }
 
     pub(super) async fn drain(
@@ -163,14 +197,18 @@ impl Delivery {
                 finish_terminal(client, &event).await;
             }
             if let Some(terminal) = &client.terminal {
-                for (invocation_id, retained) in recovered_terminals {
-                    terminal.finish_tool(&invocation_id, retained).await;
+                for invocation_id in recovered_terminals {
+                    terminal.finish_tool(&invocation_id).await;
                 }
             }
             if !completed {
                 break;
             }
         }
+        if let Some(terminal) = &client.terminal {
+            let _ = terminal.cleanup_retired().await;
+        }
+        Self::sync_metadata(client, connection, id, true).await?;
         Self::sync_config(client, connection, id).await
     }
 
@@ -269,6 +307,38 @@ impl Delivery {
         Ok((completed, terminal_events))
     }
 
+    async fn sync_metadata(
+        client: &SessionClient,
+        connection: &ConnectionTo<Client>,
+        id: &SessionId,
+        publish: bool,
+    ) -> agent_client_protocol::Result<()> {
+        loop {
+            let previous = client.delivery.lock().await.metadata_revision.clone();
+            // The coalesced observer excludes token/output deltas. Summary I/O is
+            // further gated by the durable revision and never holds the delivery lock.
+            let Some((revision, info)) = client
+                .controller
+                .session_info_since(previous.as_ref())
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(());
+            };
+            let metadata = session_metadata(info.as_ref());
+            let mut delivery = client.delivery.lock().await;
+            if delivery.metadata_revision != previous {
+                continue;
+            }
+            if publish && let Some(update) = metadata_delta(&delivery.metadata, &metadata) {
+                send(connection, id, vec![AcpUpdate::SessionInfoUpdate(update)])?;
+            }
+            delivery.metadata_revision = Some(revision);
+            delivery.metadata = metadata;
+            return Ok(());
+        }
+    }
+
     async fn sync_config(
         client: &SessionClient,
         connection: &ConnectionTo<Client>,
@@ -294,13 +364,33 @@ impl Delivery {
     }
 }
 
+fn session_metadata(info: Option<&mimir_types::SessionInfo>) -> SessionInfoUpdate {
+    SessionInfoUpdate::new()
+        .title(info.and_then(|info| (!info.title.is_empty()).then(|| info.title.clone())))
+        .updated_at(info.map(|info| info.updated_at.to_rfc3339()))
+}
+
+fn metadata_delta(
+    previous: &SessionInfoUpdate,
+    current: &SessionInfoUpdate,
+) -> Option<SessionInfoUpdate> {
+    let mut update = SessionInfoUpdate::new();
+    if previous.title != current.title {
+        update.title = current.title.clone();
+    }
+    if previous.updated_at != current.updated_at {
+        update.updated_at = current.updated_at.clone();
+    }
+    (update != SessionInfoUpdate::new()).then_some(update)
+}
+
 struct Prepared {
     initial: Option<mimir_memory::SessionProjectionSnapshot>,
     state: crate::runtime::controller::RequestObservation,
     batch: crate::runtime::controller::updates::UpdateBatch,
     projection: mimir_memory::SessionProjectionSnapshot,
     bindings: Vec<crate::acp::terminal::TerminalBinding>,
-    finished_terminals: Vec<(String, bool)>,
+    finished_terminals: Vec<String>,
 }
 
 async fn prepare(
@@ -364,15 +454,7 @@ async fn prepare(
                     return None;
                 };
                 let invocation_id = result.invocation_id.as_ref()?;
-                bound.contains(invocation_id).then(|| {
-                    (
-                        invocation_id.clone(),
-                        result
-                            .details
-                            .get("sessionId")
-                            .is_some_and(|id| !id.is_null()),
-                    )
-                })
+                bound.contains(invocation_id).then(|| invocation_id.clone())
             })
             .collect();
 
@@ -502,10 +584,13 @@ pub(super) async fn attach(
         }
         delivery.config = client.config_options();
     }
+    // Seed presentation without replaying anything on silent resume.
+    Delivery::sync_metadata(client, connection, id, replay).await?;
     let weak = Arc::downgrade(client);
     let stop = client.observer_stop.clone();
     let (done, completed) = tokio::sync::watch::channel(false);
     let observer_connection = connection.clone();
+    let terminal = client.terminal.clone();
     let id = id.clone();
     connection.spawn(async move {
         loop {
@@ -514,6 +599,12 @@ pub(super) async fn attach(
                 () = stop.cancelled() => break,
                 changed = updates.changed() => if changed.is_err() { break; },
                 changed = workers.changed() => if changed.is_err() { break; },
+                () = async {
+                    match &terminal {
+                        Some(terminal) => terminal.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
             }
             let Some(client) = weak.upgrade() else {
                 break;
@@ -547,6 +638,11 @@ async fn projection_at(
         entered.cancel();
         release.cancelled().await;
     }
+    #[cfg(test)]
+    if std::mem::take(&mut client.delivery.lock().await.fail_next_projection) {
+        return Err(internal("injected projection read failure"));
+    }
+
     client
         .controller
         .projection_at(target)
@@ -561,11 +657,7 @@ async fn finish_terminal(client: &SessionClient, event: &SessionEvent) {
     if let SessionEvent::Tool(ToolEvent::Finished(tool)) = event
         && let Some(terminal) = &client.terminal
     {
-        let retained = tool
-            .details
-            .get("sessionId")
-            .is_some_and(|id| !id.is_null());
-        terminal.finish_tool(&tool.invocation_id, retained).await;
+        terminal.finish_tool(&tool.invocation_id).await;
     }
 }
 

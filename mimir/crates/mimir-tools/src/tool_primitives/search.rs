@@ -122,6 +122,11 @@ pub async fn grep(
         }
     }
 
+    // Both search backends may traverse files concurrently; paginate a stable order.
+    matches.sort_by(|left, right| {
+        (&left.file, left.line_number).cmp(&(&right.file, right.line_number))
+    });
+
     let matches = matches
         .into_iter()
         .skip(opts.skip)

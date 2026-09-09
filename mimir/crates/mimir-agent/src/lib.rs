@@ -421,13 +421,11 @@ impl ToolExecutionRuntime {
         }
     }
 
-    pub async fn shutdown(&self, extensions: &mimir_tools::Extensions) {
+    pub async fn shutdown(&self) {
         self.cancellation.cancel();
         let _calls = self.calls.write().await;
         runner::tool_output::release_session_artifact_publications(self).await;
-        self.tool_runtime
-            .terminate_shell_processes(extensions)
-            .await;
+        self.tool_runtime.terminate_shell_processes().await;
         self.tool_runtime.clear_shell_state();
         self.tool_runtime.clear_runtime_observations();
     }
@@ -1053,7 +1051,7 @@ impl Agent {
         if outcome.cleanup_completed()
             && tokio::time::timeout(
                 timeout.saturating_sub(started.elapsed()),
-                self.runtime.tools.shutdown(&self.runtime.tool_extensions),
+                self.runtime.tools.shutdown(),
             )
             .await
             .is_err()
