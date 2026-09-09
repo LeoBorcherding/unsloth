@@ -10,23 +10,20 @@ fn generic_and_mcp_live_context_remains_owner_authored() {
             &input,
             mimir_tools::ToolPresentation::new(kind, "Owner operation"),
         );
-        for status in [ToolStatus::Preparing, ToolStatus::Running] {
-            tool.status = status;
-            for summary in [None, Some("Approved context")] {
-                tool.presentation.summary = summary.map(str::to_string);
-                let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
-                    .lines
-                    .iter()
-                    .map(line_text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                assert!(!text.contains("private-"), "{kind:?} {status:?}: {text}");
-                assert_eq!(
-                    text.contains("Approved context"),
-                    summary.is_some(),
-                    "{text}"
-                );
-            }
+        for summary in [None, Some("Approved context")] {
+            tool.presentation.summary = summary.map(str::to_string);
+            let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
+                .lines
+                .iter()
+                .map(line_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("private-"), "{kind:?}: {text}");
+            assert_eq!(
+                text.contains("Approved context"),
+                summary.is_some(),
+                "{text}"
+            );
         }
     }
 }
@@ -59,22 +56,7 @@ fn native_live_labels_keep_known_context() {
             "Fetching URL",
         ),
     ] {
-        let mut tool = ToolCall::preparing(
-            "live",
-            native.name(),
-            native.presentation(&serde_json::Value::Null),
-        );
-        tool.update_partial_arguments(&input.to_string());
-        let lines = tool_lines(&tool, 80, ToolOutputMode::Preview).lines;
-        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-        assert!(text.contains("Preparing"), "{text}");
-        assert!(text.contains(context), "{text}");
-        tool.start(crate::state::ToolStartedUpdate::from_arguments(
-            "live",
-            native.name(),
-            &input,
-            native.presentation(&input),
-        ));
+        let tool = ToolCall::running("live", native.name(), &input, native.presentation(&input));
         let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
             .lines
             .iter()
@@ -89,27 +71,18 @@ fn native_live_labels_keep_known_context() {
 #[test]
 fn live_inspect_session_only_has_honest_context() {
     let input = json!({"action": "inspect", "session_id": 4242});
-    let mut tool = ToolCall::preparing(
-        "inspect",
-        "shell",
-        mimir_tools::shell::ShellTool.presentation(&serde_json::Value::Null),
-    );
-    let rendered = |tool: &ToolCall| {
-        tool_lines(tool, 80, ToolOutputMode::Preview)
-            .lines
-            .iter()
-            .map(line_text)
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert!(rendered(&tool).contains("Preparing"));
-    tool.start(crate::state::ToolStartedUpdate::from_arguments(
+    let tool = ToolCall::running(
         "inspect",
         "shell",
         &input,
         mimir_tools::shell::ShellTool.presentation(&input),
-    ));
-    let text = rendered(&tool);
+    );
+    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
+        .lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(text.contains("Inspecting command"), "{text}");
     assert!(text.contains("session 4242"), "{text}");
 }

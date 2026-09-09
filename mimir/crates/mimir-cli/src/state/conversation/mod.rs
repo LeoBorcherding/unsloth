@@ -471,7 +471,6 @@ impl ToolFinishRestoration {
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ToolStatus {
-    Preparing,
     Running,
     Done,
     Error,
@@ -557,40 +556,6 @@ fn is_delivery_preview_section(title: &str) -> bool {
 }
 
 impl ToolCall {
-    pub(crate) fn preparing(
-        id: impl Into<String>,
-        name: impl Into<String>,
-        presentation: ToolPresentation,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            invocation_id: None,
-            display_content: Vec::new(),
-            name: name.into(),
-            input: ToolInput::default(),
-            status: ToolStatus::Preparing,
-            provisional_completion: false,
-            output: OutputState::default(),
-            subagent_animation_owner: SubagentAnimationOwner::None,
-            subagent_steered: false,
-            subagent_folded: false,
-
-            shell_execution: None,
-
-            output_profile: None,
-            presentation,
-            ask_user_response: None,
-            model_compactions: Vec::new(),
-            duration_ms: None,
-            transcript_group_id: None,
-            context_visibility: None,
-
-            output_projection: None,
-            restored_display_source: None,
-            restored_artifact_path: None,
-        }
-    }
-
     pub(crate) fn running(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -633,21 +598,6 @@ impl ToolCall {
             restored_display_source: None,
             restored_artifact_path: None,
         }
-    }
-
-    pub(crate) fn start(&mut self, update: ToolStartedUpdate) {
-        self.id = update.id;
-        self.invocation_id = update.invocation_id;
-        self.name = update.name;
-        self.input = update.input;
-        self.status = ToolStatus::Running;
-        self.provisional_completion = false;
-        self.subagent_animation_owner = SubagentAnimationOwner::None;
-        self.subagent_steered = false;
-        self.subagent_folded = false;
-
-        self.shell_execution = None;
-        self.presentation = update.presentation;
     }
 
     pub(crate) fn set_subagent_animation_owner(&mut self, owner: SubagentAnimationOwner) -> bool {
@@ -737,18 +687,6 @@ impl ToolCall {
         if let Ok(restoration) = decode_tool_finish_restoration(tool, None) {
             self.finish_with_restoration(tool, restoration);
         }
-    }
-
-    pub(crate) fn update_partial_arguments(&mut self, partial_json: &str) -> bool {
-        let Ok(arguments) = serde_json::from_str(partial_json) else {
-            return false;
-        };
-        let input = ToolInput::from_arguments(&arguments);
-        if self.input == input {
-            return false;
-        }
-        self.input = input;
-        true
     }
 
     pub(crate) fn add_model_compaction(&mut self, compaction: ToolResultCompaction) {
@@ -1216,21 +1154,10 @@ pub(crate) fn find_tool_mut<'a>(
 ) -> Option<&'a mut ToolCall> {
     if id.is_empty() {
         return find_tool_matching_first_mut(parts, |tool| {
-            tool.name == name && matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
+            tool.name == name && tool.status == ToolStatus::Running
         });
     }
     find_tool_matching_mut(parts, |tool| tool.id == id)
-}
-
-pub(crate) fn find_preparing_tool_mut<'a>(
-    parts: &'a mut [TurnPart],
-    id: &str,
-    name: &str,
-) -> Option<&'a mut ToolCall> {
-    find_tool_matching_mut(parts, |tool| {
-        tool.status == ToolStatus::Preparing
-            && ((!id.is_empty() && tool.id == id) || (tool.id.is_empty() && tool.name == name))
-    })
 }
 
 pub(crate) fn find_tool_by_id_mut<'a>(
@@ -1596,7 +1523,7 @@ fn mark_interrupted_tools(turns: &mut [Turn]) {
             TurnPart::Tool(tool) => Some(tool),
             _ => None,
         })
-        .filter(|tool| matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running))
+        .filter(|tool| tool.status == ToolStatus::Running)
     {
         tool.status = ToolStatus::Interrupted;
         tool.set_complete_output("Tool interrupted before completion.");

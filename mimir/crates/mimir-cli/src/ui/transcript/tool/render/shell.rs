@@ -16,7 +16,6 @@ use super::super::super::formatting::{
     ASSISTANT_CONTINUATION_MARKER, normalize_tool_output_line, prefixed_line,
     tool_body_continuation_indent,
 };
-use super::super::presentation::ToolHeadingTitleStyle;
 use super::layout::{
     TOOL_BODY_PREFIX, TOOL_BODY_RESERVED_COLS, TOOL_BODY_START_PREFIX, TOOL_HEADER_PREFIX,
     activity_verb_style, mark_first_tool_body_line, styled_body_lines, tool_lead_style,
@@ -51,10 +50,7 @@ pub(in crate::ui::transcript::tool) fn shell_command_title_lines(
     };
     let mut spans = vec![
         Span::styled(TOOL_HEADER_PREFIX, tool_status_style(status)),
-        Span::styled(
-            title.to_string(),
-            tool_title_style(status, ToolHeadingTitleStyle::Plain),
-        ),
+        Span::styled(title.to_string(), tool_title_style(status)),
     ];
     if line_has_content(&first) {
         spans.push(Span::styled(separator, theme::muted_style()));

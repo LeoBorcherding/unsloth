@@ -134,7 +134,7 @@ fn tool_finish_matches_by_id() {
 }
 
 #[test]
-fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
+fn tool_row_and_stats_appear_only_at_execution_start() {
     let mut state = AppState::new();
 
     state.apply_stream_event(&StreamEvent::ContentBlockStart {
@@ -151,11 +151,7 @@ fn preparing_tool_row_transitions_to_running_without_double_counting_stats() {
     });
 
     assert_eq!(state.stats.tool_count, 0);
-    assert_eq!(state.transcript.progressing_parts().len(), 1);
-    assert_eq!(
-        tool_part(&state.transcript.progressing_parts()[0]).status,
-        ToolStatus::Preparing
-    );
+    assert!(state.transcript.progressing_parts().is_empty());
 
     state.start_tool(started(
         "tool-1",

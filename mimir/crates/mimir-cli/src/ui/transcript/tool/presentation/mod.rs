@@ -16,7 +16,6 @@ const READ_LEAD_MAX_FILES: usize = 5;
 
 pub(super) struct ToolHeading {
     pub(super) title: String,
-    pub(super) title_style: ToolHeadingTitleStyle,
     pub(super) summary: Option<ToolHeadingSummary>,
 }
 
@@ -24,7 +23,6 @@ impl ToolHeading {
     pub(super) fn plain(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
-            title_style: ToolHeadingTitleStyle::Plain,
             summary: None,
         }
     }
@@ -33,11 +31,6 @@ impl ToolHeading {
         self.summary = summary.map(ToolHeadingSummary::Colon);
         self
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToolHeadingTitleStyle {
-    Plain,
 }
 
 pub(super) enum ToolHeadingSummary {
@@ -75,7 +68,6 @@ pub(super) fn tool_transcript_view(
     let detail_policy = detail_policy(tool, kind, output_mode);
 
     let title = match tool.status {
-        ToolStatus::Preparing => format!("Preparing · {}", single_line(&tool.presentation.title)),
         ToolStatus::Running => single_line(
             tool.presentation
                 .running_title
@@ -85,27 +77,6 @@ pub(super) fn tool_transcript_view(
         _ => single_line(&tool.presentation.title),
     };
     let summary = non_empty_summary(tool)
-        .or_else(|| {
-            matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
-                .then(|| match kind {
-                    ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch => tool
-                        .input
-                        .pattern
-                        .clone()
-                        .or_else(|| tool.input.glob.clone())
-                        .unwrap_or_else(|| tool.input.summary.clone()),
-                    ToolDisplayKind::Web => tool
-                        .input
-                        .query
-                        .clone()
-                        .or_else(|| tool.input.url.clone())
-                        .unwrap_or_else(|| tool.input.summary.clone()),
-                    // External owners alone decide whether arguments are displayable.
-                    ToolDisplayKind::Generic | ToolDisplayKind::Mcp => String::new(),
-                    _ => tool.input.summary.clone(),
-                })
-                .filter(|summary| !summary.is_empty())
-        })
         .map(|summary| single_line(&summary))
         .filter(|summary| !title.contains(summary));
     let heading = ToolHeading::plain(title).with_colon_summary(summary);
@@ -139,7 +110,7 @@ pub(super) fn tool_grouping(activities: &[ToolActivity]) -> ToolGrouping {
 
 pub(super) fn exploration_title(status: ToolStatus) -> &'static str {
     match status {
-        ToolStatus::Preparing | ToolStatus::Running => "Exploring",
+        ToolStatus::Running => "Exploring",
         ToolStatus::Done => "Explored",
         ToolStatus::Error | ToolStatus::Interrupted => "Exploration failed",
     }

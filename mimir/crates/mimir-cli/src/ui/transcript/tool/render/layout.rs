@@ -19,7 +19,7 @@ use super::super::super::formatting::{
     ASSISTANT_CONTINUATION_MARKER, ASSISTANT_MARKER, normalize_tool_output_line, prefixed_line,
     tool_body_continuation_indent,
 };
-use super::super::presentation::{ToolHeading, ToolHeadingSummary, ToolHeadingTitleStyle};
+use super::super::presentation::{ToolHeading, ToolHeadingSummary};
 
 pub(super) const TOOL_HEADER_PREFIX: &str = ASSISTANT_MARKER;
 pub(super) const TOOL_LEAD_PREFIX: &str = "  ";
@@ -65,7 +65,7 @@ pub(in crate::ui::transcript::tool) fn tool_header_lines_with_prefix(
     let mut spans = vec![Span::styled(prefix.to_string(), tool_status_style(status))];
     spans.push(Span::styled(
         heading.title.clone(),
-        tool_title_style(status, heading.title_style),
+        tool_title_style(status),
     ));
 
     if let Some(summary) = &heading.summary {
@@ -256,21 +256,17 @@ pub(in crate::ui::transcript::tool) fn tool_footer_line(text: &str) -> Line<'sta
 
 pub(super) fn tool_status_style(status: ToolStatus) -> Style {
     match status {
-        ToolStatus::Preparing | ToolStatus::Running => theme::running_style(),
+        ToolStatus::Running => theme::running_style(),
         ToolStatus::Done => theme::tool_name_style(),
         ToolStatus::Error | ToolStatus::Interrupted => theme::error_style(),
     }
 }
 
-pub(super) fn tool_title_style(status: ToolStatus, style: ToolHeadingTitleStyle) -> Style {
-    match style {
-        ToolHeadingTitleStyle::Plain => {
-            if status.is_error() {
-                theme::error_style()
-            } else {
-                theme::body_style()
-            }
-        }
+pub(super) fn tool_title_style(status: ToolStatus) -> Style {
+    if status.is_error() {
+        theme::error_style()
+    } else {
+        theme::body_style()
     }
 }
 

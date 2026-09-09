@@ -157,10 +157,8 @@ pub(super) fn tool_lines(
     if body.visibility_notes {
         append_full_visibility_notes(&mut lines, tool, kind, output_mode);
     }
-    let mut segment = RenderedSegment::from(lines).with_pending_header(matches!(
-        header_status,
-        ToolStatus::Preparing | ToolStatus::Running
-    ));
+    let mut segment =
+        RenderedSegment::from(lines).with_pending_header(header_status == ToolStatus::Running);
     segment.annotations = body.annotations.into();
     segment
 }
@@ -240,10 +238,8 @@ pub(super) fn grouped_exploration_lines(
         }
     }
 
-    let mut segment = RenderedSegment::from(lines).with_pending_header(matches!(
-        status,
-        ToolStatus::Preparing | ToolStatus::Running
-    ));
+    let mut segment =
+        RenderedSegment::from(lines).with_pending_header(status == ToolStatus::Running);
     segment.annotations = annotations.into();
     segment
 }
@@ -601,9 +597,7 @@ fn is_web_search_result_heading(line: &str) -> bool {
 }
 
 fn agent_visual_status(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> ToolStatus {
-    if kind != mimir_tools::ToolDisplayKind::Agent
-        || !matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
-    {
+    if kind != mimir_tools::ToolDisplayKind::Agent || tool.status != ToolStatus::Running {
         return tool.status;
     }
     match tool.presentation.subagent.as_ref().map(|run| run.status) {
@@ -620,10 +614,7 @@ fn agent_visual_status(tool: &ToolCall, kind: mimir_tools::ToolDisplayKind) -> T
 }
 
 fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
-    if tools
-        .iter()
-        .any(|tool| matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running))
-    {
+    if tools.iter().any(|tool| tool.status == ToolStatus::Running) {
         ToolStatus::Running
     } else {
         ToolStatus::Done
@@ -632,7 +623,7 @@ fn exploration_group_status(tools: &[&ToolCall]) -> ToolStatus {
 
 fn exploration_header_status(status: ToolStatus) -> ToolStatus {
     match status {
-        ToolStatus::Preparing | ToolStatus::Running => ToolStatus::Running,
+        ToolStatus::Running => ToolStatus::Running,
         ToolStatus::Done => ToolStatus::Done,
         ToolStatus::Error | ToolStatus::Interrupted => ToolStatus::Error,
     }

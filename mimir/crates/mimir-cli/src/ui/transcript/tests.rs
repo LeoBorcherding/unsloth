@@ -691,6 +691,29 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
         role: TurnRole::Assistant,
         parts: vec![TurnPart::Tool(retained)],
     });
+    app.state.begin_stream();
+    let mut cache = TranscriptRenderCache::default();
+    let before = rendered_text(&all_viewport_lines(&app, 80, &mut cache));
+    app.state
+        .apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "tool_use".into(),
+            id: Some("inspect".into()),
+            name: Some("shell".into()),
+            presentation: Some(ShellTool.presentation(&serde_json::Value::Null)),
+            provider_data: serde_json::Value::Null,
+        });
+    for partial_json in ["{\"action\":\"inspect\",", "\"session_id\":41}"] {
+        app.state.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: partial_json.into(),
+        });
+        assert!(app.state.view.is_streaming);
+        assert_eq!(
+            rendered_text(&all_viewport_lines(&app, 80, &mut cache)),
+            before
+        );
+    }
     let input = json!({"action": "inspect", "session_id": 41});
     app.state.start_tool(started(
         "inspect",
@@ -706,7 +729,6 @@ async fn native_inspect_keeps_retained_command_across_background_completions() {
         SubagentRunStatus::Completed,
         "done",
     );
-    let mut cache = TranscriptRenderCache::default();
     assert!(
         rendered_text(&all_viewport_lines(&app, 80, &mut cache))
             .contains("Inspecting command · sleep 42")

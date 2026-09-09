@@ -109,10 +109,7 @@ fn pending_wait(entry: AgentRun<'_>) -> bool {
     matches!(
         entry.tool.input.subagent,
         Some(SubagentToolInput::Result { wait: true, .. })
-    ) && matches!(
-        entry.tool.status,
-        ToolStatus::Preparing | ToolStatus::Running
-    )
+    ) && entry.tool.status == ToolStatus::Running
 }
 
 fn inline_running(entry: AgentRun<'_>) -> bool {

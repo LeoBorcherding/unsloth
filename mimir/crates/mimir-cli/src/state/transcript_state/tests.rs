@@ -80,33 +80,6 @@ fn inspect_resolves_matching_retained_session_before_completion() {
             parts: vec![TurnPart::Tool(tool)],
         });
     }
-    transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
-        index: 0,
-        block_type: "tool_use".into(),
-        id: Some("inspect".into()),
-        name: Some("shell".into()),
-        presentation: Some(mimir_tools::shell::ShellTool.presentation(&serde_json::Value::Null)),
-        provider_data: serde_json::Value::Null,
-    });
-    transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: "{\"action\":\"inspect\",\"session_id\":".into(),
-    });
-    assert_eq!(
-        tool_part(&transcript.progressing_parts()[0]).input.command,
-        None
-    );
-    transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: "41}".into(),
-    });
-    assert_eq!(
-        tool_part(&transcript.progressing_parts()[0])
-            .input
-            .command
-            .as_deref(),
-        Some("printf '你好'\nprintf done")
-    );
     let input = json!({"action": "inspect", "session_id": 41});
     transcript.start_tool(started(
         "inspect",
@@ -372,47 +345,29 @@ fn plan_ready_updates_committed_resubmission_tool_with_canonical_name() {
 }
 
 #[test]
-fn stream_tool_block_prepares_updates_and_transitions_to_running() {
+fn streamed_tool_arguments_create_no_row_until_execution() {
     let mut transcript = TranscriptState::default();
     let presentation = ToolPresentation::new(ToolDisplayKind::Shell, "Run shell");
-
     assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
-            block_type: "tool_use".to_string(),
-            id: Some("tool-1".to_string()),
-            name: Some("shell".to_string()),
+            block_type: "tool_use".into(),
+            id: Some("tool-1".into()),
+            name: Some("shell".into()),
             presentation: Some(presentation.clone()),
             provider_data: serde_json::Value::Null,
         })
     );
-    assert_eq!(transcript.progressing_parts().len(), 1);
-    assert_eq!(
-        tool_part(&transcript.progressing_parts()[0]).status,
-        ToolStatus::Preparing
-    );
-
-    assert!(
-        !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-            index: 0,
-            partial_json: "{\"command\"".to_string(),
-        })
-    );
-    assert_eq!(transcript.progressing_parts().len(), 1);
-    assert_eq!(
-        tool_part(&transcript.progressing_parts()[0]).input.command,
-        None
-    );
-
-    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: ":\"echo ok\"}".to_string(),
-    }));
-    let tool = tool_part(&transcript.progressing_parts()[0]);
-    assert_eq!(tool.status, ToolStatus::Preparing);
-    assert_eq!(tool.id, "tool-1");
-    assert_eq!(tool.name, "shell");
-    assert_eq!(tool.input.command.as_deref(), Some("echo ok"));
+    assert!(transcript.progressing_parts().is_empty());
+    for partial_json in ["{\"command\"", ":\"echo ok\"}"] {
+        assert!(
+            !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+                index: 0,
+                partial_json: partial_json.into(),
+            })
+        );
+        assert!(transcript.progressing_parts().is_empty());
+    }
 
     assert!(transcript.start_tool(started(
         "tool-1",
@@ -948,70 +903,59 @@ fn background_continuation_animates_only_the_latest_attempt() {
 }
 
 #[test]
-fn stream_semantic_tool_renders_authored_title_before_arguments() {
+fn streamed_tool_blocks_leave_text_indexes_and_thinking_untouched() {
     let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read source");
-
+    transcript.apply_stream_event(&StreamEvent::ThinkingDelta {
+        index: 0,
+        thinking: "reasoning".into(),
+        kind: ThinkingKind::Hidden,
+    });
+    transcript.apply_stream_event(&StreamEvent::TextDelta {
+        index: 1,
+        text: "before".into(),
+    });
     assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "tool_use".to_string(),
-            id: Some("read-1".to_string()),
-            name: Some(mimir_tools::tool_names::READ_FILE.to_string()),
-            presentation: Some(presentation),
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type: "tool_use".into(),
+            id: Some("read-1".into()),
+            name: Some("read_file".into()),
+            presentation: Some(ToolPresentation::new(
+                ToolDisplayKind::FileRead,
+                "Read source"
+            )),
             provider_data: serde_json::Value::Null,
         })
     );
-    assert_eq!(transcript.progressing_parts().len(), 1);
-    assert_eq!(
-        tool_part(&transcript.progressing_parts()[0])
-            .presentation
-            .title,
-        "Read source"
-    );
-
     assert!(
         !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-            index: 0,
-            partial_json: "{}".to_string(),
+            index: 2,
+            partial_json: r#"{"paths":["src/lib.rs"]}"#.into(),
         })
     );
-    assert_eq!(transcript.progressing_parts().len(), 1);
-    assert!(
-        tool_part(&transcript.progressing_parts()[0])
-            .input
-            .file_paths
-            .is_empty()
+    assert!(!transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index: 2 }));
+    assert!(transcript.progressing.active_thinking().is_some());
+    assert_eq!(transcript.progressing.parts.len(), 2);
+    assert_eq!(transcript.progressing.stream_blocks.len(), 2);
+    transcript.apply_stream_event(&StreamEvent::TextDelta {
+        index: 1,
+        text: " after".into(),
+    });
+    assert_eq!(
+        transcript.progressing.parts[1],
+        TurnPart::Text("before after".into())
     );
-
-    let mut transcript = TranscriptState::default();
-    let presentation = ToolPresentation::new(ToolDisplayKind::FileRead, "Read source");
-    assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "tool_use".to_string(),
-            id: Some("read-1".to_string()),
-            name: Some(mimir_tools::tool_names::READ_FILE.to_string()),
-            presentation: Some(presentation),
-            provider_data: serde_json::Value::Null,
-        })
-    );
-    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: r#"{"paths":["src/lib.rs"]}"#.to_string(),
-    }));
-    let tool = tool_part(&transcript.progressing_parts()[0]);
-    assert_eq!(tool.status, ToolStatus::Preparing);
-    assert_eq!(tool.input.file_paths, vec!["src/lib.rs"]);
+    assert!(transcript.apply_stream_event(&StreamEvent::ContentBlockStop { index: 0 }));
+    assert!(transcript.progressing.active_thinking().is_none());
 }
 
 #[test]
-fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns() {
+fn unexecuted_tool_stream_creates_no_history_or_lost_optimistic_user_turns() {
     let mut transcript = TranscriptState::default();
     transcript.push_optimistic_user("follow-up", "keep this queued prompt");
 
     assert!(
-        transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        !transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
             index: 0,
             block_type: "tool_use".to_string(),
             id: Some("tool-1".to_string()),
@@ -1020,10 +964,12 @@ fn commit_drops_unexecuted_preparing_tools_without_losing_optimistic_user_turns(
             provider_data: serde_json::Value::Null,
         })
     );
-    assert!(transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
-        index: 0,
-        partial_json: "{\"command\":\"echo cancelled\"}".to_string(),
-    }));
+    assert!(
+        !transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{\"command\":\"echo cancelled\"}".to_string(),
+        })
+    );
 
     assert!(!transcript.commit_assistant());
 
