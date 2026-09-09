@@ -31,6 +31,7 @@ impl Tool for SkillTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         crate::tool_presentation::subject(ToolDisplayKind::FileRead, "Read skill", input, "name")
+            .with_running_title("Reading skill")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 

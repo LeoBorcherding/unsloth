@@ -27,6 +27,7 @@ impl Tool for IntermediateAnswerTool {
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(crate::ToolDisplayKind::Answer, "Answer")
+            .with_running_title("Answering")
     }
 
     fn permission_level(&self) -> PermissionLevel {

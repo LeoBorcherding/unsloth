@@ -1,6 +1,170 @@
 use super::support::*;
 
 #[test]
+fn generic_and_mcp_live_context_remains_owner_authored() {
+    for kind in [ToolDisplayKind::Generic, ToolDisplayKind::Mcp] {
+        for input in [
+            json!({"path": "private-path"}),
+            json!({"query": "private-query"}),
+        ] {
+            for summary in [None, Some("Approved context")] {
+                let mut presentation = mimir_tools::ToolPresentation::new(kind, "Owner operation");
+                if let Some(summary) = summary {
+                    presentation = presentation.with_summary(summary);
+                }
+                let mut tool = ToolCall::preparing("owner", "external", presentation.clone());
+                tool.update_partial_arguments(&input.to_string());
+                for status in [ToolStatus::Preparing, ToolStatus::Running] {
+                    if status == ToolStatus::Running {
+                        tool.start(crate::state::ToolStartedUpdate::from_arguments(
+                            "owner",
+                            "external",
+                            &input,
+                            presentation.clone(),
+                        ));
+                    }
+                    let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
+                        .lines
+                        .iter()
+                        .map(line_text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert!(!text.contains("private-"), "{kind:?} {status:?}: {text}");
+                    assert_eq!(
+                        text.contains("Approved context"),
+                        summary.is_some(),
+                        "{text}"
+                    );
+                    assert!(text.contains("Owner operation"), "{text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn native_live_labels_keep_context_and_final_titles() {
+    for (native, input, context, live) in [
+        (
+            &mimir_tools::submit::SubmitTool as &dyn Tool,
+            json!({"name": "ui-fix"}),
+            "ui-fix",
+            "Submitting plan",
+        ),
+        (
+            &mimir_tools::file_read::ReadFileTool,
+            json!({"paths": ["src/你好.rs"]}),
+            "src/你好.rs",
+            "Reading files",
+        ),
+        (
+            &mimir_tools::grep_tool::GrepTool,
+            json!({"pattern": "needle", "path": "src"}),
+            "needle",
+            "Searching file contents",
+        ),
+        (
+            &mimir_tools::web_fetch::WebFetchTool,
+            json!({"url": "https://example.com"}),
+            "https://example.com",
+            "Fetching URL",
+        ),
+    ] {
+        let mut tool = ToolCall::preparing(
+            "live",
+            native.name(),
+            native.presentation(&serde_json::Value::Null),
+        );
+        let json = input.to_string();
+        assert!(!tool.update_partial_arguments(&json[..json.len() - 1]));
+        assert!(tool.update_partial_arguments(&json));
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            let lines = tool_lines(&tool, 80, mode).lines;
+            let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert!(text.contains("Preparing"), "{text}");
+            assert!(text.contains(context), "{text}");
+        }
+        tool.start(crate::state::ToolStartedUpdate::from_arguments(
+            "live",
+            native.name(),
+            &input,
+            native.presentation(&input),
+        ));
+        let text = tool_lines(&tool, 80, ToolOutputMode::Preview)
+            .lines
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains(live), "{text}");
+        assert!(text.contains(context), "{text}");
+        tool.status = ToolStatus::Done;
+        tool.presentation.title = "Owner-authored completion".into();
+        // Successful submit rows are intentionally hidden in favor of PlanReady;
+        // inspect the shared heading policy to verify its final semantics too.
+        let text = super::super::presentation::tool_transcript_view(
+            &tool,
+            tool.presentation.display_kind,
+            ToolOutputMode::Preview,
+        )
+        .heading
+        .title;
+        assert!(text.contains("Owner-authored completion"), "{text}");
+        assert!(!text.contains(live), "{text}");
+    }
+}
+
+#[test]
+fn live_inspect_unicode_multiline_command_wraps_without_duplication() {
+    let input = json!({"action": "inspect", "session_id": 4242});
+    let mut tool = ToolCall::running(
+        "inspect",
+        "shell",
+        &input,
+        mimir_tools::shell::ShellTool.presentation(&input),
+    );
+    tool.input.command = Some("printf '你好'\nprintf done".into());
+    for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+        for width in [24, 80] {
+            let lines = tool_lines(&tool, width, mode).lines;
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+            assert_eq!(text.matches("你好").count(), 1, "{text}");
+            assert_eq!(text.matches("done").count(), 1, "{text}");
+            assert!(!text.contains("4242"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn live_inspect_session_only_has_honest_context() {
+    let input = json!({"action": "inspect", "session_id": 4242});
+    let mut tool = ToolCall::preparing(
+        "inspect",
+        "shell",
+        mimir_tools::shell::ShellTool.presentation(&serde_json::Value::Null),
+    );
+    let rendered = |tool: &ToolCall| {
+        tool_lines(tool, 80, ToolOutputMode::Preview)
+            .lines
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(rendered(&tool).contains("Preparing"));
+    tool.start(crate::state::ToolStartedUpdate::from_arguments(
+        "inspect",
+        "shell",
+        &input,
+        mimir_tools::shell::ShellTool.presentation(&input),
+    ));
+    let text = rendered(&tool);
+    assert!(text.contains("Inspecting command"), "{text}");
+    assert!(text.contains("session 4242"), "{text}");
+}
+
+#[test]
 fn capability_blocked_shell_uses_error_label_instead_of_ran() {
     let mut tool = tool_with_kind(
         "shell",
@@ -76,7 +240,7 @@ fn shell_exploration_summaries_cover_commands_and_states() {
             None,
             ToolStatus::Running,
             vec![
-                "◆︎ Run command: rg ToolInput crates/mimir-cli/src",
+                "◆︎ Running command: rg ToolInput crates/mimir-cli/src",
                 "  └ Search ToolInput in crates/mimir-cli/src",
             ],
         ),
@@ -475,8 +639,8 @@ fn shell_preview_caps_lines_while_full_output_does_not() {
 #[test]
 fn terminal_actions_name_the_operation_instead_of_claiming_a_command_ran() {
     for (action, expected) in [
-        ("inspect", "◆︎ Inspect command"),
-        ("terminate", "◆︎ Stop command"),
+        ("inspect", "◆︎ Inspect command · session 4242"),
+        ("terminate", "◆︎ Stop command · session 4242"),
     ] {
         let tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,
@@ -513,7 +677,7 @@ fn active_terminal_wait_shows_command_not_session_id() {
         .iter()
         .map(line_text)
         .collect::<Vec<_>>();
-    assert_eq!(rendered, ["◆︎ Inspect command: cargo test --workspace"]);
+    assert_eq!(rendered, ["◆︎ Inspecting command · cargo test --workspace"]);
     assert!(!rendered[0].contains("4242"));
 }
 
@@ -538,7 +702,7 @@ fn retained_terminal_command_uses_the_three_row_heading_cap() {
         .map(line_text)
         .collect::<Vec<_>>();
 
-    assert!(rendered[0].starts_with("◆︎ Inspect command: distrobox"));
+    assert!(rendered[0].starts_with("◆︎ Inspecting command · distrobox"));
     assert!(rendered[3].starts_with("  … +"), "{rendered:?}");
     assert!(rendered[3].ends_with(" lines"), "{rendered:?}");
     assert_eq!(
@@ -651,8 +815,8 @@ fn terminal_metadata_does_not_rewrite_owner_title() {
 #[test]
 fn interrupted_terminal_actions_are_not_reported_as_failures() {
     for (action, expected) in [
-        ("inspect", "◆︎ Inspect command"),
-        ("terminate", "◆︎ Stop command"),
+        ("inspect", "◆︎ Inspect command · session 4242"),
+        ("terminate", "◆︎ Stop command · session 4242"),
     ] {
         let mut tool = tool_with_input_kind(
             mimir_tools::tool_names::SHELL,

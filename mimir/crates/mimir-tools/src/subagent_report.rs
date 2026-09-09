@@ -64,6 +64,7 @@ impl Tool for ReportSubagentResultTool {
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::Agent, "Report findings")
+            .with_running_title("Reporting findings")
     }
 
     fn input_schema(&self) -> Value {

@@ -32,6 +32,7 @@ impl Tool for GrepTool {
             input,
             "path",
         )
+        .with_running_title("Searching file contents")
         .with_summary(
             input
                 .get("pattern")

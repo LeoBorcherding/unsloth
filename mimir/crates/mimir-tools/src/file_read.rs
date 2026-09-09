@@ -24,6 +24,7 @@ impl Tool for ReadFileTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         crate::tool_presentation::files(crate::ToolDisplayKind::FileRead, "Read", input, "paths")
+            .with_running_title("Reading files")
     }
 
     fn permission_level(&self) -> PermissionLevel {

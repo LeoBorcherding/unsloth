@@ -7,6 +7,170 @@ use crate::state::{PlanPreviewSection, ToolStatus};
 
 use super::*;
 
+#[test]
+fn retained_lookup_does_not_visit_history_without_unresolved_action() {
+    use serde_json::json;
+    for (kind, status, input) in [
+        (ToolDisplayKind::Shell, ToolStatus::Preparing, json!({})),
+        (
+            ToolDisplayKind::Shell,
+            ToolStatus::Running,
+            json!({"command": "sleep 1"}),
+        ),
+        (
+            ToolDisplayKind::Shell,
+            ToolStatus::Running,
+            json!({"action": "inspect"}),
+        ),
+        (
+            ToolDisplayKind::Shell,
+            ToolStatus::Running,
+            json!({"action": "inspect", "session_id": 41, "command": "known"}),
+        ),
+        (
+            ToolDisplayKind::Shell,
+            ToolStatus::Done,
+            json!({"action": "inspect", "session_id": 41}),
+        ),
+        (
+            ToolDisplayKind::Mcp,
+            ToolStatus::Running,
+            json!({"action": "inspect", "session_id": 41}),
+        ),
+    ] {
+        let mut tool = ToolCall::running(
+            "candidate",
+            "tool",
+            &input,
+            ToolPresentation::new(kind, "Owner"),
+        );
+        tool.status = status;
+        let mut parts = vec![TurnPart::Tool(tool)];
+        TranscriptState::resolve_retained_terminal_parts(
+            &mut parts,
+            std::iter::from_fn(|| panic!("history visited for {kind:?} {status:?} {input}")),
+        );
+    }
+    TranscriptState::resolve_retained_terminal_parts(
+        &mut [],
+        std::iter::from_fn(|| panic!("history visited with no progressing tools")),
+    );
+}
+
+#[test]
+fn inspect_completion_replaces_missing_or_cached_command_with_authoritative_metadata() {
+    use mimir_tools::Tool;
+    use serde_json::json;
+    for cached in [None, Some("old command")] {
+        let mut transcript = TranscriptState::default();
+        let input = json!({"action": "inspect", "session_id": 4242});
+        transcript.start_tool(started(
+            "inspect",
+            "shell",
+            &input,
+            mimir_tools::shell::ShellTool.presentation(&input),
+        ));
+        if let TurnPart::Tool(tool) = &mut transcript.progressing.parts[0] {
+            tool.input.command = cached.map(str::to_string);
+        }
+        let mut result = finished(
+            "inspect",
+            "shell",
+            "done",
+            false,
+            ToolPresentation::new(ToolDisplayKind::Shell, "Inspected command"),
+        );
+        result.details["shell_execution"] =
+            json!({"command": "printf authoritative", "sessionId": 4242});
+        assert!(transcript.finish_tool(&result));
+        let tool = tool_part(&transcript.progressing_parts()[0]);
+        assert_eq!(tool.input.command.as_deref(), Some("printf authoritative"));
+        assert_eq!(tool.status, ToolStatus::Done);
+        assert_eq!(tool.presentation.title, "Inspected command");
+        assert_eq!(transcript.progressing_parts().len(), 1);
+    }
+}
+
+#[test]
+fn inspect_resolves_matching_retained_session_before_completion() {
+    use mimir_tools::Tool;
+    use serde_json::json;
+    let mut transcript = TranscriptState::default();
+    for (id, session, command) in [
+        ("first", 41, "printf '你好'\nprintf done"),
+        ("newest", 42, "sleep 90"),
+    ] {
+        let input = json!({"command": command});
+        let mut tool = ToolCall::running(
+            id,
+            "shell",
+            &input,
+            mimir_tools::shell::ShellTool.presentation(&input),
+        );
+        tool.status = ToolStatus::Done;
+        tool.shell_execution = Some(
+            serde_json::from_value(json!({"command": command, "sessionId": session})).unwrap(),
+        );
+        transcript.turns.push(Turn {
+            role: TurnRole::Assistant,
+            parts: vec![TurnPart::Tool(tool)],
+        });
+    }
+    transcript.apply_stream_event(&StreamEvent::ContentBlockStart {
+        index: 0,
+        block_type: "tool_use".into(),
+        id: Some("inspect".into()),
+        name: Some("shell".into()),
+        presentation: Some(mimir_tools::shell::ShellTool.presentation(&serde_json::Value::Null)),
+        provider_data: serde_json::Value::Null,
+    });
+    transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: "{\"action\":\"inspect\",\"session_id\":".into(),
+    });
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0]).input.command,
+        None
+    );
+    transcript.apply_stream_event(&StreamEvent::InputJsonDelta {
+        index: 0,
+        partial_json: "41}".into(),
+    });
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .input
+            .command
+            .as_deref(),
+        Some("printf '你好'\nprintf done")
+    );
+    let input = json!({"action": "inspect", "session_id": 41});
+    transcript.start_tool(started(
+        "inspect",
+        "shell",
+        &input,
+        mimir_tools::shell::ShellTool.presentation(&input),
+    ));
+    assert_eq!(transcript.progressing_parts().len(), 1);
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[0])
+            .input
+            .command
+            .as_deref(),
+        Some("printf '你好'\nprintf done")
+    );
+    let input = json!({"action": "terminate", "session_id": 99});
+    transcript.start_tool(started(
+        "unknown",
+        "shell",
+        &input,
+        mimir_tools::shell::ShellTool.presentation(&input),
+    ));
+    assert_eq!(
+        tool_part(&transcript.progressing_parts()[1]).input.command,
+        None
+    );
+}
+
 fn update_live_subagent(
     transcript: &mut TranscriptState,
     parent_tool_call_id: Option<&str>,

@@ -432,6 +432,20 @@ async fn background_completion_never_interrupts_the_active_parent_turn() {
     attach_pending_agent_with_memory(&mut app, memory);
     app.start_agent_input(mimir_agent::RunInput::new("keep working"));
     assert!(app.controller().is_busy());
+    app.state
+        .apply_stream_event(&mimir_agent::events::StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "keep reasoning".into(),
+            kind: mimir_types::ThinkingKind::Summary,
+        });
+    let foreground = app.state.transcript.progressing_parts()[0].clone();
+    let status = app.state.view.status.clone();
+    app.state
+        .transcript
+        .transcript_scroll
+        .update_dimensions(300, 20);
+    app.state.transcript.transcript_scroll.scroll_up(60);
+    let offset = app.state.transcript.transcript_scroll.offset();
 
     app.subagents
         .insert_snapshot_for_test(completed_subagent_snapshot("agent-later", "Read module"));
@@ -439,6 +453,11 @@ async fn background_completion_never_interrupts_the_active_parent_turn() {
 
     assert!(app.controller().is_busy());
     assert!(app.subagents.completion_is_pending("agent-later"));
+    app.handle_subagent_completed("agent-later");
+    assert_eq!(app.state.transcript.progressing_parts()[0], foreground);
+    assert_eq!(app.state.transcript.progressing_parts().len(), 2);
+    assert_eq!(app.state.view.status, status);
+    assert_eq!(app.state.transcript.transcript_scroll.offset(), offset);
     app.controller().cancel();
     drain_until_idle(&mut app).await;
 }

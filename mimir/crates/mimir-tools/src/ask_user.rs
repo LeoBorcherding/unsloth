@@ -100,6 +100,7 @@ impl Tool for AskUserQuestionTool {
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(ToolDisplayKind::UserRequest, "Ask user")
+            .with_running_title("Asking user")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 

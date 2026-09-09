@@ -74,8 +74,38 @@ pub(super) fn tool_transcript_view(
     let grouping = tool_grouping(&activities);
     let detail_policy = detail_policy(tool, kind, output_mode);
 
-    let title = single_line(&tool.presentation.title);
+    let title = match tool.status {
+        ToolStatus::Preparing => format!("Preparing · {}", single_line(&tool.presentation.title)),
+        ToolStatus::Running => single_line(
+            tool.presentation
+                .running_title
+                .as_deref()
+                .unwrap_or(&tool.presentation.title),
+        ),
+        _ => single_line(&tool.presentation.title),
+    };
     let summary = non_empty_summary(tool)
+        .or_else(|| {
+            matches!(tool.status, ToolStatus::Preparing | ToolStatus::Running)
+                .then(|| match kind {
+                    ToolDisplayKind::FileContentSearch | ToolDisplayKind::FilePathSearch => tool
+                        .input
+                        .pattern
+                        .clone()
+                        .or_else(|| tool.input.glob.clone())
+                        .unwrap_or_else(|| tool.input.summary.clone()),
+                    ToolDisplayKind::Web => tool
+                        .input
+                        .query
+                        .clone()
+                        .or_else(|| tool.input.url.clone())
+                        .unwrap_or_else(|| tool.input.summary.clone()),
+                    // External owners alone decide whether arguments are displayable.
+                    ToolDisplayKind::Generic | ToolDisplayKind::Mcp => String::new(),
+                    _ => tool.input.summary.clone(),
+                })
+                .filter(|summary| !summary.is_empty())
+        })
         .map(|summary| single_line(&summary))
         .filter(|summary| !title.contains(summary));
     let heading = ToolHeading::plain(title).with_colon_summary(summary);

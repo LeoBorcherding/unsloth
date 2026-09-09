@@ -192,11 +192,18 @@ pub(super) fn render_live_parts_segments_with_cache(
     render_part_segments(parts, width, output_mode, thinking_state, Some(live_cache))
 }
 
+// Background notices retain chronological positions without owning foreground activity.
+fn foreground_part_index(parts: &[TurnPart]) -> Option<usize> {
+    parts
+        .iter()
+        .rposition(|part| !matches!(part, TurnPart::SubagentNotice(_)))
+}
+
 pub(super) fn render_active_thinking_segment(
     parts: &[TurnPart],
     width: u16,
 ) -> Option<Arc<[Line<'static>]>> {
-    let TurnPart::Thinking(thinking) = parts.last()? else {
+    let TurnPart::Thinking(thinking) = &parts[foreground_part_index(parts)?] else {
         return None;
     };
     thinking.is_active().then(|| {
@@ -224,6 +231,7 @@ fn render_part_segments(
         cache.prepare(width, output_mode, parts.len());
     }
 
+    let foreground_index = foreground_part_index(parts);
     let mut active_thinking_segment = None;
     let mut rendered_part = false;
     let mut index = 0usize;
@@ -236,13 +244,13 @@ fn render_part_segments(
             continue;
         }
 
-        let is_final_part = index + 1 == parts.len();
+        let is_foreground_part = Some(index) == foreground_index;
         let render_active_text = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Text(_))
-            && is_final_part;
+            && is_foreground_part;
         let render_active_thinking = matches!(thinking_state, ThinkingState::Streaming)
             && matches!(part, TurnPart::Thinking(thinking) if thinking.is_active())
-            && is_final_part;
+            && is_foreground_part;
         // Active markdown and thinking have their own incremental/time-dependent rendering.
         let cacheable = !render_active_text
             && !matches!(part, TurnPart::Thinking(thinking) if thinking.is_active());

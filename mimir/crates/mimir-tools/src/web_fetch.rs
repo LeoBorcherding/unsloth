@@ -19,6 +19,7 @@ impl Tool for WebFetchTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         crate::tool_presentation::subject(ToolDisplayKind::Web, "Fetch URL", input, "url")
+            .with_running_title("Fetching URL")
     }
 
     fn permission_level(&self) -> PermissionLevel {

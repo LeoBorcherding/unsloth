@@ -160,7 +160,7 @@ fn image_view_persists_owner_title_across_active_and_success_states() {
         .collect::<Vec<_>>();
     assert_eq!(
         running_lines,
-        ["◆︎ View image: /repo/artifacts/screenshots/image.webp"]
+        ["◆︎ Viewing image: /repo/artifacts/screenshots/image.webp"]
     );
 
     let completed = tool_with_input_presentation(

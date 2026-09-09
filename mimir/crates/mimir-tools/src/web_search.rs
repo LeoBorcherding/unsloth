@@ -164,6 +164,7 @@ impl Tool for WebSearchTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         crate::tool_presentation::subject(ToolDisplayKind::Web, "Search web", input, "query")
+            .with_running_title("Searching web")
     }
 
     fn permission_level(&self) -> PermissionLevel {

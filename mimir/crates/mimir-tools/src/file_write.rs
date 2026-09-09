@@ -22,6 +22,7 @@ impl Tool for WriteFileTool {
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
         crate::tool_presentation::files(ToolDisplayKind::FileChange, "Write", input, "path")
+            .with_running_title("Writing file")
             .with_preview(ToolPreviewPolicy::Compact)
     }
 

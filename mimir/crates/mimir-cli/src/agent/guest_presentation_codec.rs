@@ -136,6 +136,7 @@ pub(crate) fn presentation_to_wit(value: &host::ToolPresentation) -> wit::ToolPr
 pub(super) fn presentation_from_wit(value: wit::ToolPresentation) -> host::ToolPresentation {
     host::ToolPresentation {
         title: value.title,
+        running_title: None,
         display_kind: kind_from_wit(value.display_kind),
         summary: value.summary,
         locations: value.locations.into_iter().map(location_from_wit).collect(),

@@ -679,6 +679,254 @@ async fn transcript_cache_reuses_committed_preview_segments_while_streaming() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "combined inspect lifecycle and completion interleaving regression"
+)]
+async fn native_inspect_keeps_retained_command_across_background_completions() {
+    use crate::state::ToolStatus;
+    use mimir_tools::shell::ShellTool;
+    use serde_json::json;
+
+    fn notice(app: &mut App, id: &str, delivered: bool) {
+        app.state.transcript.record_subagent_completion(
+            mimir_types::PromptCommandSubagentCompletion::new(
+                id,
+                "explore",
+                id,
+                SubagentRunStatus::Completed,
+                "done",
+            ),
+            delivered,
+        );
+    }
+
+    fn inspect_tool(app: &App) -> &ToolCall {
+        app.state
+            .transcript
+            .progressing_parts()
+            .iter()
+            .find_map(|part| match part {
+                TurnPart::Tool(tool) if tool.id == "inspect" => Some(tool),
+                _ => None,
+            })
+            .expect("one inspect row")
+    }
+
+    fn draw(app: &App, width: u16, cache: &mut TranscriptRenderCache) -> String {
+        let lines = all_viewport_lines(app, width, cache);
+        // The startup ASCII logo is intentionally fixed-width; check transcript rows,
+        // beginning with the retained execution, rather than that unrelated splash.
+        let transcript_start = lines
+            .iter()
+            .position(|line| line_text(line).contains("Ran command"))
+            .expect("retained execution must remain visible");
+        for line in &lines[transcript_start..] {
+            assert!(
+                line.width() <= usize::from(width),
+                "width {width}: {:?}",
+                line_text(line)
+            );
+        }
+        let height = u16::try_from(lines.len()).unwrap().max(1);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(ratatui::widgets::Paragraph::new(lines), frame.area());
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(usize::from(width))
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    for width in [40, 80] {
+        let mut app = App::new();
+        for (id, session, command) in [
+            ("retained", 41, "sleep 42"),
+            ("unrelated", 42, "echo other"),
+        ] {
+            let input = json!({"command": command});
+            app.state
+                .start_tool(started(id, "shell", &input, ShellTool.presentation(&input)));
+            let mut result = finished(
+                id,
+                "shell",
+                "",
+                false,
+                ToolPresentation::new(ToolDisplayKind::Shell, "Ran command"),
+            );
+            result.details["shell_execution"] = json!({"command": command, "sessionId": session});
+            app.state.finish_tool(&result);
+            app.state.commit_assistant();
+        }
+        let committed = app.state.transcript.turns.clone();
+        app.state
+            .apply_stream_event(&StreamEvent::ContentBlockStart {
+                index: 0,
+                block_type: "tool_use".into(),
+                id: Some("inspect".into()),
+                name: Some("shell".into()),
+                presentation: Some(ShellTool.presentation(&serde_json::Value::Null)),
+                provider_data: serde_json::Value::Null,
+            });
+        app.state.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "{\"action\":\"inspect\",\"session_id\":".into(),
+        });
+        app.state
+            .transcript
+            .transcript_scroll
+            .update_dimensions(300, 20);
+        app.state.transcript.transcript_scroll.scroll_up(60);
+        let offset = app.state.transcript.transcript_scroll.offset();
+        let mut cache = TranscriptRenderCache::default();
+        notice(&mut app, "second-worker", false);
+        assert_eq!(inspect_tool(&app).status, ToolStatus::Preparing);
+        assert_eq!(inspect_tool(&app).input.command, None);
+        assert!(draw(&app, width, &mut cache).contains("Preparing"));
+        app.state.apply_stream_event(&StreamEvent::InputJsonDelta {
+            index: 0,
+            partial_json: "41}".into(),
+        });
+        assert_eq!(
+            inspect_tool(&app).input.command.as_deref(),
+            Some("sleep 42")
+        );
+        assert!(draw(&app, width, &mut cache).contains("Preparing"));
+        let input = json!({"action": "inspect", "session_id": 41});
+        app.state.start_tool(started(
+            "inspect",
+            "shell",
+            &input,
+            ShellTool.presentation(&input),
+        ));
+        let running = inspect_tool(&app).clone();
+        for id in ["first-worker", "second-worker"] {
+            notice(&mut app, id, false);
+            assert_eq!(inspect_tool(&app), &running);
+            assert_eq!(inspect_tool(&app).status, ToolStatus::Running);
+            let screen = draw(&app, width, &mut cache);
+            assert!(screen.contains("Inspecting command · sleep 42"), "{screen}");
+            assert!(
+                !screen.contains("Inspecting command · echo other"),
+                "{screen}"
+            );
+            assert_eq!(app.state.transcript.transcript_scroll.offset(), offset);
+        }
+        let mut result = finished(
+            "inspect",
+            "shell",
+            "done",
+            false,
+            ToolPresentation::new(ToolDisplayKind::Shell, "Inspected command"),
+        );
+        result.details["shell_execution"] = json!({"command": "sleep 42", "sessionId": 41});
+        app.state.finish_tool(&result);
+        for (id, delivered) in [
+            ("second-worker", true),
+            ("first-worker", true),
+            ("second-worker", false),
+        ] {
+            notice(&mut app, id, delivered);
+            assert_eq!(inspect_tool(&app).status, ToolStatus::Done);
+            assert_eq!(
+                inspect_tool(&app).input.command.as_deref(),
+                Some("sleep 42")
+            );
+            let screen = draw(&app, width, &mut cache);
+            assert!(screen.contains("Inspected command"), "{screen}");
+            assert!(!screen.contains("Inspecting command"), "{screen}");
+            assert!(!screen.contains("Running command"), "{screen}");
+            assert_eq!(app.state.transcript.transcript_scroll.offset(), offset);
+        }
+        assert_eq!(app.state.transcript.turns, committed);
+        assert_eq!(app.state.transcript.progressing_parts().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn completion_notices_preserve_cached_foreground_thinking() {
+    for width in [28, 80] {
+        let mut app = App::new();
+        stream_thinking(&mut app, 0, "foreground reasoning", ThinkingKind::Summary);
+        let original = app.state.transcript.progressing_parts()[0].clone();
+        let mut cache = TranscriptRenderCache::default();
+        let _ = all_viewport_lines(&app, width, &mut cache);
+        for id in ["second", "first", "second"] {
+            app.state.transcript.record_subagent_completion(
+                mimir_types::PromptCommandSubagentCompletion::new(
+                    id,
+                    "explore",
+                    id,
+                    SubagentRunStatus::Completed,
+                    "done",
+                ),
+                false,
+            );
+        }
+        assert_eq!(app.state.transcript.progressing_parts()[0], original);
+        assert_eq!(app.state.transcript.progressing_parts().len(), 3);
+        for mode in [ToolOutputMode::Preview, ToolOutputMode::Full] {
+            let (_, active) = render_live_parts_segments_with_cache(
+                app.state.transcript.progressing_parts(),
+                width,
+                mode,
+                ThinkingState::Streaming,
+                &mut LivePartsRenderCache::default(),
+            );
+            assert_eq!(
+                active,
+                Some(0),
+                "completion must not steal foreground ownership"
+            );
+        }
+        assert!(
+            super::turn::render_active_thinking_segment(
+                app.state.transcript.progressing_parts(),
+                width,
+            )
+            .is_some()
+        );
+        let first = all_viewport_lines(&app, width, &mut cache);
+        let pointers = cache.progressing_preview_segment_ptrs();
+        let count = cache.progressing_segment_render_count();
+        let start = Instant::now();
+        let second = loop {
+            let frame = all_viewport_lines(&app, width, &mut cache);
+            if frame != first || start.elapsed() >= Duration::from_millis(500) {
+                break frame;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_ne!(
+            first, second,
+            "cached foreground header must keep animating"
+        );
+        assert_eq!(cache.progressing_preview_segment_ptrs(), pointers);
+        assert_eq!(cache.progressing_segment_render_count(), count);
+        let first_text: Vec<_> = first.iter().map(line_text).collect();
+        let second_text: Vec<_> = second.iter().map(line_text).collect();
+        assert_eq!(
+            first_text, second_text,
+            "animation must not overwrite notices"
+        );
+    }
+}
+
+#[tokio::test]
 async fn shimmer_frames_reuse_preceding_live_segments() {
     let mut app = App::new();
     stream_text(&mut app, 0, "before");
@@ -702,6 +950,24 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
         ThinkingKind::Summary,
     );
     assert!(app.state.toggle_thinking_expansion());
+    let foreground = app.state.transcript.progressing_parts().to_vec();
+    app.state.transcript.record_subagent_completion(
+        mimir_types::PromptCommandSubagentCompletion::new(
+            "finished-worker",
+            "explore",
+            "Read module",
+            SubagentRunStatus::Completed,
+            "done",
+        ),
+        false,
+    );
+    assert_eq!(
+        &app.state.transcript.progressing_parts()[..foreground.len()],
+        foreground
+    );
+    assert!(app.state.transcript.progressing_parts().iter().all(|part| {
+        !matches!(part, TurnPart::Tool(tool) if tool.status != crate::state::ToolStatus::Done)
+    }));
 
     let mut cache = TranscriptRenderCache::default();
     let first = all_viewport_lines(&app, 80, &mut cache);
@@ -727,6 +993,51 @@ async fn shimmer_frames_reuse_preceding_live_segments() {
 
     assert!(rendered_text(&second).contains("expanded reasoning body"));
     assert!(rendered_text(&second).contains("printf"));
+}
+
+#[tokio::test]
+async fn completion_notice_keeps_foreground_text_in_streaming_cache() {
+    let mut app = App::new();
+    stream_text(&mut app, 0, "Stable paragraph.\n\nGrowing **answer");
+    let mut cache = LivePartsRenderCache::default();
+    let (before, _) = render_live_parts_segments_with_cache(
+        app.state.transcript.progressing_parts(),
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    app.state.transcript.record_subagent_completion(
+        mimir_types::PromptCommandSubagentCompletion::new(
+            "worker",
+            "explore",
+            "Read module",
+            SubagentRunStatus::Completed,
+            "done",
+        ),
+        false,
+    );
+    stream_text(&mut app, 0, "** continues.");
+    let (after, active) = render_live_parts_segments_with_cache(
+        app.state.transcript.progressing_parts(),
+        40,
+        ToolOutputMode::Preview,
+        ThinkingState::Streaming,
+        &mut cache,
+    );
+    assert!(std::sync::Arc::ptr_eq(&before[0].lines, &after[0].lines));
+    assert_eq!(active, None);
+    let lines: Vec<_> = after
+        .iter()
+        .flat_map(|segment| segment.lines.iter().cloned())
+        .collect();
+    let text = rendered_text(&lines);
+    assert!(text.contains("Growing answer continues."));
+    assert!(text.contains("Read module"));
+    assert!(
+        super::turn::render_active_thinking_segment(app.state.transcript.progressing_parts(), 40)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -1666,7 +1977,7 @@ async fn pasted_image_attachments_and_image_view_activity_remain_distinct_in_the
     assert!(
         running
             .iter()
-            .any(|line| line == "◆︎ View image: /repo/artifacts/screenshots/pasted.png")
+            .any(|line| line == "◆︎ Viewing image: /repo/artifacts/screenshots/pasted.png")
     );
 
     app.state.finish_tool(&finished(

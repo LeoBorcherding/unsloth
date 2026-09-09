@@ -701,7 +701,11 @@ impl ToolCall {
 
         self.shell_execution = ShellExecutionMetadata::from_details(&tool.details);
         if let Some(shell) = &self.shell_execution
-            && self.input.command.is_none()
+            && (self.input.command.is_none()
+                || matches!(
+                    self.input.shell_action.as_deref(),
+                    Some("inspect" | "terminate")
+                ))
         {
             self.input.command = Some(shell.command.clone());
         }

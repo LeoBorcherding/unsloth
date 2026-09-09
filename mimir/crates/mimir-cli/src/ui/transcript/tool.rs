@@ -107,6 +107,16 @@ pub(super) fn tool_lines(
             " · ",
             output_mode,
         )
+    } else if kind == mimir_tools::ToolDisplayKind::Shell
+        && is_shell_tool_name(&tool.name)
+        && matches!(
+            tool.input.shell_action.as_deref(),
+            Some("inspect" | "terminate")
+        )
+        && let Some(session_id) = tool.input.session_id
+    {
+        let heading = ToolHeading::plain(format!("{} · session {session_id}", view.heading.title));
+        tool_header_lines_for_status(header_status, &heading, width)
     } else {
         tool_header_lines_for_status(header_status, &view.heading, width)
     };

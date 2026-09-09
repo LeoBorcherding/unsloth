@@ -102,12 +102,13 @@ impl Tool for ShellTool {
     }
 
     fn presentation(&self, input: &Value) -> ToolPresentation {
-        let title = match input.get("action").and_then(Value::as_str) {
-            Some("inspect") => "Inspect command",
-            Some("terminate") => "Stop command",
-            _ => "Run command",
+        let (title, running_title) = match input.get("action").and_then(Value::as_str) {
+            Some("inspect") => ("Inspect command", "Inspecting command"),
+            Some("terminate") => ("Stop command", "Stopping command"),
+            _ => ("Run command", "Running command"),
         };
         crate::tool_presentation::subject(ToolDisplayKind::Shell, title, input, "command")
+            .with_running_title(running_title)
     }
 
     fn permission_level(&self) -> PermissionLevel {

@@ -48,6 +48,7 @@ impl Tool for ViewImageTool {
 
     fn presentation(&self, input: &Value) -> crate::ToolPresentation {
         crate::tool_presentation::files(ToolDisplayKind::ImageView, "View image", input, "path")
+            .with_running_title("Viewing image")
             .with_preview(crate::ToolPreviewPolicy::Compact)
     }
 

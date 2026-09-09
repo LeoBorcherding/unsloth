@@ -145,6 +145,7 @@ pub(crate) struct SessionController {
     host_operation: Mutex<()>,
     cancelled_flush: Mutex<()>,
     prompt_cancel: Arc<StdMutex<CancellationToken>>,
+    parent_preempt: StdMutex<CancellationToken>,
     command_lifetime: StdMutex<CancellationToken>,
     request_completions: StdMutex<commands::RequestCompletions>,
     model_observers: StdMutex<Vec<std::sync::Weak<commands::RequestObserverCallback>>>,
@@ -277,6 +278,7 @@ impl SessionController {
             host_operation: Mutex::new(()),
             cancelled_flush: Mutex::new(()),
             prompt_cancel,
+            parent_preempt: StdMutex::new(CancellationToken::new()),
             command_lifetime: StdMutex::new(CancellationToken::new()),
             request_completions: StdMutex::new(commands::RequestCompletions::default()),
             model_observers: StdMutex::new(Vec::new()),
@@ -673,6 +675,7 @@ impl SessionController {
         &self,
         input: RunInput,
         token: &CancellationToken,
+        preempt: &CancellationToken,
         request_id: &str,
         prepared_goal: Option<crate::goal::PreparedGoal>,
     ) -> Result<PromptOutcome, PromptError> {
@@ -950,6 +953,11 @@ impl SessionController {
                             cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
                             continue;
                         }
+                        () = preempt.cancelled() => {
+                            stream.control().cancel();
+                            cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_DRAIN_TIMEOUT);
+                            continue;
+                        }
                         event = stream.next() => event,
                     }
                 };
@@ -1022,6 +1030,9 @@ impl SessionController {
                             let follow_up = tokio::select! {
                                 biased;
                                 () = token.cancelled() => {
+                                    return Ok(PromptOutcome::new(StopReason::Cancelled));
+                                }
+                                () = preempt.cancelled() => {
                                     return Ok(PromptOutcome::new(StopReason::Cancelled));
                                 }
                                 follow_up = crate::runtime::host::next_subagent_follow_up_for(&subagents, &mut completions, &self.session_id, execution_window.as_ref()) => follow_up,

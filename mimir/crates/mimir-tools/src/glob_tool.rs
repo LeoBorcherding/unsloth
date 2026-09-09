@@ -26,6 +26,7 @@ impl Tool for GlobTool {
             input,
             "path",
         )
+        .with_running_title("Finding files")
         .with_summary(
             input
                 .get("pattern")

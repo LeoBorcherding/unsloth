@@ -129,6 +129,7 @@ impl Tool for StatusUpdateTool {
 
     fn presentation(&self, _input: &Value) -> ToolPresentation {
         ToolPresentation::new(crate::ToolDisplayKind::Status, "Update status")
+            .with_running_title("Updating status")
     }
 
     fn permission_level(&self) -> PermissionLevel {

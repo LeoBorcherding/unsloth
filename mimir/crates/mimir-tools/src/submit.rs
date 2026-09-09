@@ -51,6 +51,7 @@ impl Tool for SubmitTool {
             input,
             "name",
         )
+        .with_running_title("Submitting plan")
     }
 
     fn permission_level(&self) -> PermissionLevel {

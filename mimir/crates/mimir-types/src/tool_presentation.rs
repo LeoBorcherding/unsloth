@@ -39,6 +39,9 @@ impl ToolInvocationStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPresentation {
     pub title: String,
+    /// Owner-authored progressive label used only while execution is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_title: Option<String>,
     pub display_kind: ToolDisplayKind,
     pub summary: Option<String>,
     pub locations: Vec<ToolLocation>,
@@ -52,6 +55,7 @@ impl ToolPresentation {
     pub fn new(display_kind: ToolDisplayKind, title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            running_title: None,
             display_kind,
             summary: None,
             locations: Vec::new(),
@@ -59,6 +63,12 @@ impl ToolPresentation {
             preview: ToolPreviewPolicy::Full,
             subagent: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_running_title(mut self, title: impl Into<String>) -> Self {
+        self.running_title = Some(title.into());
+        self
     }
 
     #[must_use]

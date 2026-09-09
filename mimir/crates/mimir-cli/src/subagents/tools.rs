@@ -145,6 +145,11 @@ impl AgentTool {
             "Run agent"
         };
         ToolPresentation::new(ToolDisplayKind::Agent, title)
+            .with_running_title(if background {
+                "Starting background agent"
+            } else {
+                "Running agent"
+            })
             .with_preview(ToolPreviewPolicy::Compact)
     }
 
@@ -289,8 +294,14 @@ impl Tool for AgentTool {
             .unwrap_or_else(default_background);
         let mut presentation = Self::execution_presentation(background);
         match input.pointer("/operation/kind").and_then(Value::as_str) {
-            Some("continue") => presentation.title = "Continue agent".to_string(),
-            Some("replace") => presentation.title = "Replace agent".to_string(),
+            Some("continue") => {
+                presentation.title = "Continue agent".to_string();
+                presentation.running_title = Some("Continuing agent".to_string());
+            }
+            Some("replace") => {
+                presentation.title = "Replace agent".to_string();
+                presentation.running_title = Some("Replacing agent".to_string());
+            }
             _ => {}
         }
         let role = input
@@ -1345,6 +1356,11 @@ mod tests {
         let background = AgentTool::execution_presentation(true);
         assert_eq!(foreground.title, "Run agent");
         assert_eq!(background.title, "Start background agent");
+        assert_eq!(foreground.running_title.as_deref(), Some("Running agent"));
+        assert_eq!(
+            background.running_title.as_deref(),
+            Some("Starting background agent")
+        );
         assert_eq!(background.preview, ToolPreviewPolicy::Compact);
     }
 
