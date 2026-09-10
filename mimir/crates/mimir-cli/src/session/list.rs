@@ -8,7 +8,28 @@ pub type SessionListResult = mimir_memory::SessionListing;
 
 pub async fn load_sessions(dir: &Path) -> color_eyre::Result<SessionListResult> {
     let memory = mimir_memory::JsonlSessionStore::new(dir);
-    Ok(memory.sessions().await?)
+    let mut listing = memory.sessions().await?;
+    let sessions = std::mem::take(&mut listing.sessions);
+    for session in sessions {
+        if session.message_count > 0 || !is_creation_only_session(&memory, &session.id).await {
+            listing.sessions.push(session);
+        }
+    }
+    Ok(listing)
+}
+
+async fn is_creation_only_session(
+    memory: &mimir_memory::JsonlSessionStore,
+    session_id: &str,
+) -> bool {
+    memory
+        .session_entries(session_id)
+        .await
+        .is_ok_and(|entries| {
+            entries
+                .iter()
+                .all(|entry| entry.branch_state().is_some() || entry.selected_mode().is_some())
+        })
 }
 
 pub fn relative_time(now: DateTime<Utc>, then: DateTime<Utc>) -> String {
@@ -85,10 +106,14 @@ mod tests {
                     "id": "m1",
                     "parentId": null,
                     "timestamp": "2026-06-08T10:02:00Z",
-                    "payload": {
-                        "role": "user",
-                        "content": "  build   a sessions list  ",
-                    },
+                    "payload": mimir_types::Message::user_blocks(vec![
+                        mimir_types::ContentBlock::DisplayText {
+                            text: "  build   a sessions list  ".to_string(),
+                        },
+                        mimir_types::ContentBlock::ModelContext {
+                            text: "private ACP context".to_string(),
+                        },
+                    ]),
                 })
                 .to_string(),
             ]
@@ -106,6 +131,65 @@ mod tests {
         assert_eq!(sessions[0].id, "session-a");
         assert_eq!(sessions[0].title, "build a sessions list");
         assert_eq!(sessions[0].message_count, 1);
+    }
+
+    #[tokio::test]
+    async fn hides_creation_only_sessions_without_hiding_rewound_conversations() {
+        let tempdir = tempfile::tempdir().expect("tempdir should be created");
+        let cwd = std::env::current_dir().expect("current directory should be available");
+        let memory = mimir_memory::JsonlSessionStore::with_cwd(tempdir.path(), &cwd);
+        memory
+            .append_entries(
+                "creation-only",
+                mimir_memory::SessionAppendParent::Active,
+                &[mimir_memory::SessionAppendItem::SelectedMode(
+                    mimir_types::SelectedMode::new(
+                        mimir_types::TurnMode::Build(mimir_types::BuildSubmode::Code),
+                        mimir_types::ModeSelectionOrigin::Requested,
+                    ),
+                )],
+            )
+            .await
+            .expect("creation state should persist");
+        memory
+            .append_entries(
+                "rewound-conversation",
+                mimir_memory::SessionAppendParent::Active,
+                &[mimir_memory::SessionAppendItem::Message(
+                    mimir_types::Message::user("real request"),
+                )],
+            )
+            .await
+            .expect("conversation should persist");
+        memory
+            .move_active_leaf(
+                "rewound-conversation",
+                mimir_memory::SessionLeafTarget::Root,
+                None,
+            )
+            .await
+            .expect("conversation should rewind to root");
+
+        let sessions = load_sessions(tempdir.path())
+            .await
+            .expect("sessions should load")
+            .sessions;
+
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>(),
+            ["rewound-conversation"]
+        );
+
+        assert!(
+            !memory
+                .session_entries("creation-only")
+                .await
+                .expect("filtered session should remain persisted")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

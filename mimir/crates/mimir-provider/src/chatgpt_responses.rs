@@ -627,26 +627,16 @@ fn cached_websocket_body(
     body: &serde_json::Value,
     continuation: &ChatGptWebSocketContinuation,
 ) -> Option<serde_json::Value> {
-    let current_context = request_context_items(body);
-    let previous_context = request_context_items(&continuation.request_body);
-    // The server retains the previous request-local block behind `previous_response_id`.
-    // A newer block explicitly supersedes it, but removing the block cannot be represented
-    // as an append-only delta, so fall back to a full request in that case.
-    if current_context.is_empty() && !previous_context.is_empty() {
-        return None;
-    }
-    let reusable_body = reusable_websocket_body(body);
-    let reusable_continuation_body = reusable_websocket_body(&continuation.request_body);
-    if request_body_without_input(&reusable_body)
-        != request_body_without_input(&reusable_continuation_body)
-    {
+    if request_body_without_input(body) != request_body_without_input(&continuation.request_body) {
         return None;
     }
 
-    let current_input = reusable_body.get("input")?.as_array()?;
-    let previous_input = reusable_continuation_body
-        .get("input")
-        .and_then(serde_json::Value::as_array)?;
+    // Compare the actual input retained by previous_response_id, not a filtered
+    // view. Replacing request-local instructions is not append-only: stripping
+    // them here would leave old runtime context accumulating on the server.
+    // A full body still reuses the socket and the provider's prompt-cache key.
+    let current_input = body.get("input")?.as_array()?;
+    let previous_input = continuation.request_body.get("input")?.as_array()?;
     let baseline = previous_input
         .iter()
         .chain(continuation.response_items.iter())
@@ -666,9 +656,7 @@ fn cached_websocket_body(
         "previous_response_id".to_string(),
         serde_json::Value::String(continuation.response_id.clone()),
     );
-    let mut delta =
-        current_input[previous_input.len() + continuation.response_items.len()..].to_vec();
-    delta.extend(current_context);
+    let delta = current_input[baseline.len()..].to_vec();
     object.insert("input".to_string(), serde_json::Value::Array(delta));
     Some(cached)
 }
@@ -720,43 +708,6 @@ fn normalize_continuation_item(item: &mut serde_json::Value) {
             object.remove("logprobs");
         }
     }
-}
-
-fn reusable_websocket_body(body: &serde_json::Value) -> serde_json::Value {
-    let mut body = body.clone();
-    if let Some(input) = body
-        .get_mut("input")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        input.retain(|item| !is_request_context_item(item));
-    }
-    body
-}
-
-fn request_context_items(body: &serde_json::Value) -> Vec<serde_json::Value> {
-    body.get("input")
-        .and_then(serde_json::Value::as_array)
-        .map(|input| {
-            input
-                .iter()
-                .filter(|item| is_request_context_item(item))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn is_request_context_item(item: &serde_json::Value) -> bool {
-    matches!(
-        item.get("role").and_then(serde_json::Value::as_str),
-        Some("system" | "developer")
-    ) && item
-        .get("content")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|content| content.first())
-        .and_then(|part| part.get("text"))
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|text| text.starts_with(REQUEST_LOCAL_CONTEXT_PREFIX))
 }
 
 fn request_body_without_input(body: &serde_json::Value) -> serde_json::Value {
@@ -1624,7 +1575,14 @@ mod tests {
         );
         assert_eq!(input[1]["role"], "user");
         assert_eq!(input[2]["role"], "developer");
-        assert!(is_request_context_item(&input[2]));
+        assert_eq!(
+            input[2],
+            message_item(
+                "developer",
+                "input_text",
+                &request.request_local_instructions().unwrap(),
+            )
+        );
         assert!(
             input[2]["content"][0]
                 .get("prompt_cache_breakpoint")
@@ -1845,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_websocket_body_sends_only_latest_request_local_context() {
+    fn cached_websocket_body_rejects_replacing_request_local_context() {
         let previous_user = message_item("user", "input_text", "one");
         let previous_context = message_item(
             "developer",
@@ -1883,16 +1841,52 @@ mod tests {
             "store": false
         });
 
-        let cached = cached_websocket_body(&body, &continuation).expect("body should extend cache");
+        // Chaining would retain `old` on the server even though the canonical
+        // input contains only `new`. A prose supersession instruction is not a
+        // protocol-level deletion, so this request needs a full body.
+        assert!(cached_websocket_body(&body, &continuation).is_none());
 
-        assert_eq!(cached["previous_response_id"], "resp-1");
-        assert_eq!(cached["input"].as_array().unwrap().len(), 2);
-        assert_eq!(cached["input"][0], current_user);
-        assert_eq!(cached["input"][1], current_context);
-        assert_eq!(
-            request_context_items(&cached),
-            vec![cached["input"][1].clone()]
+        // Even identical current-only text has moved past the response, so it
+        // cannot be appended without retaining an extra copy of the old block.
+        let mut repeated = body;
+        repeated["input"][3] = continuation.request_body["input"][1].clone();
+        assert!(cached_websocket_body(&repeated, &continuation).is_none());
+    }
+
+    #[test]
+    fn cached_websocket_body_reconstructs_retained_developer_history_exactly() {
+        let user = message_item("user", "input_text", "one");
+        let context = message_item(
+            "developer",
+            "input_text",
+            &format!("{REQUEST_LOCAL_CONTEXT_PREFIX}: explicitly retained history"),
         );
+        let response = message_item("assistant", "output_text", "two");
+        let continuation = ChatGptWebSocketContinuation {
+            request_body: serde_json::json!({
+                "model": "gpt-5.5",
+                "input": [user.clone(), context.clone()],
+                "store": false
+            }),
+            response_id: "resp-1".to_string(),
+            response_items: vec![response.clone()],
+        };
+        let next = message_item("user", "input_text", "three");
+        let body = serde_json::json!({
+            "model": "gpt-5.5",
+            "input": [user, context, response, next.clone()],
+            "store": false
+        });
+        let cached = cached_websocket_body(&body, &continuation)
+            .expect("explicitly retained input remains append-only");
+        let mut server_input = continuation.request_body["input"]
+            .as_array()
+            .unwrap()
+            .clone();
+        server_input.extend(continuation.response_items);
+        server_input.extend(cached["input"].as_array().unwrap().iter().cloned());
+        assert_eq!(server_input, *body["input"].as_array().unwrap());
+        assert_eq!(cached["input"], serde_json::json!([next]));
     }
 
     #[test]
