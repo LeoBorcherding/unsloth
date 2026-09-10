@@ -335,6 +335,28 @@ struct RetainedFollowUp {
     removable_indices: Vec<usize>,
 }
 
+fn bounded_follow_up_prompt(prompt: &str, max_chars: usize) -> String {
+    if prompt.chars().count() <= max_chars {
+        return prompt.to_string();
+    }
+    let Some(delegated_task) = extract_last_tag(prompt, "delegated_task") else {
+        return bounded(prompt, max_chars);
+    };
+    let open = "<delegated_task>\n";
+    let close = "\n</delegated_task>";
+    let wrapper_chars = open.chars().count() + close.chars().count();
+    if max_chars <= wrapper_chars + TRUNCATION_MARKER.chars().count() {
+        return bounded(prompt, max_chars);
+    }
+    let body_chars = max_chars - wrapper_chars;
+    let delegated_task = mimir_types::text::truncate_middle_with_marker(
+        delegated_task.trim(),
+        body_chars,
+        TRUNCATION_MARKER,
+    );
+    format!("{open}{delegated_task}{close}")
+}
+
 fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowUp> {
     let mut retained = Vec::<RetainedFollowUp>::new();
     let mut pending = None;
@@ -349,7 +371,7 @@ fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowU
                 {
                     retained.push(RetainedFollowUp {
                         fact: FollowUpFact {
-                            prompt: bounded(&prompt, TASK_CHARS),
+                            prompt: bounded_follow_up_prompt(&prompt, TASK_CHARS),
                             response: None,
                         },
                         removable_indices: vec![index],
@@ -1689,6 +1711,8 @@ fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
             longest = (prompt_slot.saturating_add(1), response_chars);
         }
     }
+    let is_follow_up_prompt = longest.0 >= 2 && (longest.0 - 2).is_multiple_of(2);
+
     let text = match longest.0 {
         0 => &mut task.request,
         1 => match task.outcome.as_mut() {
@@ -1717,7 +1741,11 @@ fn shorten_longest_task_field(task: &mut TaskFact) -> bool {
     if chars <= TRUNCATION_MARKER.chars().count().saturating_add(1) {
         text.clear();
     } else {
-        *text = bounded(text, chars / 2);
+        *text = if is_follow_up_prompt {
+            bounded_follow_up_prompt(text, chars / 2)
+        } else {
+            bounded(text, chars / 2)
+        };
     }
     true
 }
@@ -1835,6 +1863,14 @@ fn extract_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = text.find(&open)?.saturating_add(open.len());
+    let end = text[start..].find(&close)?.saturating_add(start);
+    Some(text[start..end].trim_matches('\n'))
+}
+
+fn extract_last_tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.rfind(&open)?.saturating_add(open.len());
     let end = text[start..].find(&close)?.saturating_add(start);
     Some(text[start..end].trim_matches('\n'))
 }
@@ -3729,6 +3765,63 @@ mod tests {
         assert_eq!(finalization_context.matches(response).count(), 2);
         assert!(!finalization_context.contains("<real_time_follow_up>"));
         assert!(finalization_context.contains("\"follow_ups\""));
+    }
+    #[test]
+    fn retained_delegated_follow_up_preserves_authoritative_mandate_after_long_prior_attempt() {
+        let mandate = format!(
+            "## Objective\nImplement the current delegated assignment.\n{}\n## Constraints\n- Preserve existing edits.\n- Do not modify mimir-zg.",
+            "supporting context ".repeat(200),
+        );
+        let prompt = format!(
+            "<issue_update>\n<continuation_handoff>\n<prior_attempt>{}</prior_attempt>\n<delegated_task>{mandate}</delegated_task>\n</continuation_handoff>\n</issue_update>",
+            format!(
+                "<delegated_task>stale delegated mandate</delegated_task>{}",
+                "stale prior work ".repeat(400)
+            ),
+        );
+        let entries = [projected_message("continuation", Message::user(prompt))];
+
+        let retained = retained_follow_ups(&entries);
+
+        assert_eq!(retained.len(), 1);
+        let retained_prompt = &retained[0].fact.prompt;
+        assert!(retained_prompt.contains("Implement the current delegated assignment."));
+        assert!(retained_prompt.contains("- Preserve existing edits."));
+        assert!(retained_prompt.contains("- Do not modify mimir-zg."));
+        assert!(!retained_prompt.contains("stale prior work"));
+
+        assert!(!retained_prompt.contains("stale delegated mandate"));
+
+        assert!(retained_prompt.chars().count() <= TASK_CHARS);
+
+        let facts = CheckpointFacts {
+            tasks: vec![TaskFact {
+                request: "r".repeat(1_300),
+                follow_ups: vec![retained[0].fact.clone()],
+                outcome: Some("o".repeat(1_300)),
+            }],
+            ..CheckpointFacts::default()
+        };
+        let recovered =
+            CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
+        let rendered_prompt = &recovered.tasks[0].follow_ups[0].prompt;
+        assert!(rendered_prompt.chars().count() < retained_prompt.chars().count());
+        assert!(rendered_prompt.contains("Implement the current delegated assignment."));
+        assert!(rendered_prompt.contains("- Preserve existing edits."));
+        assert!(rendered_prompt.contains("- Do not modify mimir-zg."));
+    }
+
+    #[test]
+    fn oversized_ordinary_follow_up_keeps_existing_prefix_bounding() {
+        let prompt = format!(
+            "keep this current instruction {}",
+            "details ".repeat(TASK_CHARS)
+        );
+
+        assert_eq!(
+            bounded_follow_up_prompt(&prompt, TASK_CHARS),
+            bounded(&prompt, TASK_CHARS)
+        );
     }
 
     #[test]
